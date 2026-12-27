@@ -33,6 +33,12 @@ describe('when the offer dialog shows its form', () => {
     expect(screen.getByLabelText('Offer amount')).toHaveAttribute('inputmode', 'decimal')
     expect(screen.getByLabelText('Expiration date')).toHaveAttribute('type', 'date')
     expect(screen.getByLabelText('Expiration date')).toHaveAttribute('min', '2026-12-15')
+    expect(screen.getByLabelText('Expiration date')).not.toHaveAttribute('max')
+  })
+
+  it('should stop its date picker at the last day the page gives', () => {
+    render(<ShopSendOffer item={ITEM} step={form({ maxExpiresAt: '2027-12-14' })} onClose={() => {}} />)
+    expect(screen.getByLabelText('Expiration date')).toHaveAttribute('max', '2027-12-14')
   })
 
   it('should say what the offer is for when the name alone does not', () => {

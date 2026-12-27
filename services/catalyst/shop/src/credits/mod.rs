@@ -3,14 +3,14 @@
 //!
 //! The old `catalyrst-credits` single (`credits.decentraland.org`, the data
 //! bundle's :5146 behind the gateway's `/credits` prefix) as one module over
-//! the ONE pool, the ONE outbound client (Stripe and hCaptcha through the
+//! the shared pool, the outbound client (Stripe through the
 //! SSRF guard) and `jobs` for the two loops. Routes, mounted by `main.rs`
 //! under `/credits`: `/users`, `/users/{wallet}/{progress,credits}`,
 //! `/wallet/{wallet}/balance`, `/packs`, `/credits/packs`,
 //! `/packs/{sku}/intent`, `/packs/{sku}/mock-purchase`, `/topup/mock-card`,
 //! `/credits/checkout`, `/credits/orders/{id}`,
 //! `/credits/authorize[/cancel]`, `/stripe/webhook`, `/apple/webhook`, `/credits/iap/{quote,register,verify}`, `/prices/quote`,
-//! `/seasons`, seasonal photo goals and `/captcha`, and
+//! the inactive program routes `/seasons`, `/season` and `/captcha`, and
 //! the operator routes `/admin/credits/revoke`,
 //! `/admin/users/{a}/block`, `/admin/packs[/{sku}]`, `/admin/purchases`,
 //! `/admin/ledger`, `/admin/reconcile`,
@@ -52,14 +52,13 @@
 //! Authorization contracts kept exactly: the Stripe webhook verifies
 //! `Stripe-Signature` (HMAC over `t.body`, 5 minute tolerance) before any row
 //! is touched and grants from the purchase row, never from event metadata;
-//! the claim flow consumes a stored slider challenge and then the hCaptcha
-//! token when `CREDITS_CAPTCHA_SECRET(_FILE)` is set; signed fetch binds the
+//! signed fetch binds the
 //! wallet on every user route (over the public path or the route-local one);
 //! the operator bearer is compared in constant time and fails closed.
 //!
 //! Every write is behind `OPS_WRITES_ENABLED` (`writes.rs`, the social
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
-//! `credits-fulfillment-maintenance` (authorization expiry and captcha
+//! `credits-fulfillment-maintenance` (authorization expiry and record
 //! cleanup, every `CHECKOUT_WORKER_INTERVAL_SECS`; `maintenance.rs`),
 //! the writer-only settlement report in expiry dispatch, the independent
 //! revocation sender on writers with a configured key, and `credits-usage-index`
@@ -83,7 +82,6 @@ pub mod apple;
 mod apple_ocsp;
 pub mod authorize;
 pub mod batch;
-pub mod captcha;
 pub mod card_admission;
 pub mod charge;
 pub mod daily_summary;
@@ -92,7 +90,6 @@ pub mod dto;
 pub mod errors;
 pub mod events;
 pub mod feed;
-pub mod goals;
 pub mod handlers;
 pub mod history;
 pub mod iap;
@@ -154,7 +151,7 @@ mod usage_tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::shared::routing::{delete, erase, get, post};
+use crate::shared::routing::{delete, get, post};
 use axum::Router;
 use sqlx::PgPool;
 
@@ -165,7 +162,6 @@ use crate::jobs::Jobs;
 pub use errors::ApiError;
 pub use store::Credits;
 
-pub const DEFAULT_CAPTCHA_VERIFY_URL: &str = "https://hcaptcha.com/siteverify";
 pub const DEFAULT_CREDITS_CURRENCY: &str = "usd";
 pub const DEFAULT_MARKETPLACE_MARKUP_BPS: i64 = 2500;
 // Defined in config, which parses them from the environment.
@@ -177,7 +173,6 @@ pub const DEFAULT_CHECKOUT_WORKER_INTERVAL_SECS: u64 = 30;
 /// secrets through `<NAME>_FILE`). No `Debug`: several fields are credentials.
 #[derive(Clone)]
 pub struct RawSettings {
-    pub goal_flags_source: goals::flags::Source,
     /// `OPS_WRITES_ENABLED` (false).
     pub writes_enabled: bool,
     /// `CATALYRST_CREDITS_ADMIN_TOKEN` (or `_FILE`): the operator bearer; unset refuses the admin routes.
@@ -194,10 +189,6 @@ pub struct RawSettings {
     /// admin write (`admin::require_write_admin`) or studio grant
     /// (`handlers::studio_operators`) that signs no `bodySha256`.
     pub admin_writes_require_bound_body: bool,
-    /// `CREDITS_CAPTCHA_SECRET` (or `_FILE`): the hCaptcha secret; unset skips the token check.
-    pub captcha_secret: Option<String>,
-    /// `CREDITS_CAPTCHA_VERIFY_URL` (`https://hcaptcha.com/siteverify`).
-    pub captcha_verify_url: String,
     /// `CREDITS_ALERTS_SLACK_WEBHOOK` (or `_FILE`): the Slack incoming webhook
     /// the credits alerts are posted to (`alerts.rs`); unset, each is logged
     /// at error and not sent.
@@ -314,15 +305,12 @@ pub struct RawSettings {
 impl Default for RawSettings {
     fn default() -> Self {
         Self {
-            goal_flags_source: goals::flags::Source::default(),
             writes_enabled: false,
             admin_token: None,
             wallet_flags_api_only: false,
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
             admin_writes_require_bound_body: false,
-            captcha_secret: None,
-            captcha_verify_url: DEFAULT_CAPTCHA_VERIFY_URL.to_string(),
             alerts_slack_webhook: None,
             activity: None,
             stripe_secret_key: None,
@@ -381,7 +369,6 @@ impl Default for RawSettings {
 
 #[derive(Clone)]
 pub struct Settings {
-    pub goal_flags_source: goals::flags::Source,
     pub writes_enabled: bool,
     pub admin_token: Option<String>,
     /// Skip the leased listener after the producer migration to HTTP.
@@ -396,8 +383,6 @@ pub struct Settings {
     /// A wallet's admin write or studio grant must sign its body
     /// (`bodySha256`); off, one that signs none is accepted with a warning.
     pub admin_writes_require_bound_body: bool,
-    pub captcha_secret: Option<String>,
-    pub captcha_verify_url: String,
     /// The credits alerts' Slack webhook, checked to be a public https URL.
     pub alerts_slack_webhook: Option<String>,
     pub activity: Option<Arc<activity::Settings>>,
@@ -496,43 +481,25 @@ pub fn parse_fulfillment_mode(raw: &str) -> anyhow::Result<String> {
 }
 
 impl Settings {
-    /// Names the variable in every refusal, never a value. The two external
-    /// endpoints (Stripe, hCaptcha) must be public https: both carry a secret.
+    /// The Stripe endpoint must use public HTTPS when configured with a secret.
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
         let admin_token = non_empty(raw.admin_token);
         anyhow::ensure!(
             !raw.wallet_flags_api_only || !raw.writes_enabled || admin_token.is_some(),
             "CREDITS_WALLET_FLAGS_API_ONLY on a writer requires CATALYRST_CREDITS_ADMIN_TOKEN"
         );
-        let mut goal_flags_source = raw.goal_flags_source;
-        goal_flags_source.refresh = goal_flags_source
-            .refresh
-            .max(crate::shared::feature_flags::MIN_REFRESH);
         let stripe_api_base = raw.stripe_api_base.trim().trim_end_matches('/').to_string();
         let stripe_api_base = if stripe_api_base.is_empty() {
             stripe::DEFAULT_STRIPE_API_BASE.to_string()
         } else {
             stripe_api_base
         };
-        let captcha_verify_url = raw.captcha_verify_url.trim().to_string();
-        let captcha_verify_url = if captcha_verify_url.is_empty() {
-            DEFAULT_CAPTCHA_VERIFY_URL.to_string()
-        } else {
-            captcha_verify_url
-        };
         let stripe_secret_key = non_empty(raw.stripe_secret_key);
-        let captcha_secret = non_empty(raw.captcha_secret);
         if stripe_secret_key.is_some()
             && !(stripe_api_base.starts_with("https://")
                 && crate::http::is_safe_http_url(&stripe_api_base))
         {
             anyhow::bail!("STRIPE_API_BASE must be a public https:// endpoint");
-        }
-        if captcha_secret.is_some()
-            && !(captcha_verify_url.starts_with("https://")
-                && crate::http::is_safe_http_url(&captcha_verify_url))
-        {
-            anyhow::bail!("CREDITS_CAPTCHA_VERIFY_URL must be a public https:// endpoint");
         }
         let alerts_slack_webhook =
             non_empty(raw.alerts_slack_webhook).map(|url| url.trim().to_string());
@@ -727,7 +694,6 @@ impl Settings {
             None
         };
         Ok(Self {
-            goal_flags_source,
             writes_enabled: raw.writes_enabled,
             admin_token,
             wallet_flags_api_only: raw.wallet_flags_api_only,
@@ -737,8 +703,6 @@ impl Settings {
                 "CREDITS_WRITE_ADMIN_ADDRESSES",
                 &raw.write_admin_addresses,
             )?,
-            captcha_secret,
-            captcha_verify_url,
             alerts_slack_webhook,
             activity: raw.activity,
             stripe_secret_key,
@@ -867,7 +831,6 @@ pub struct State {
     pub credits: Credits,
     pub pricing: Arc<pricing::Pricing>,
     pub stripe: Option<stripe::StripeClient>,
-    pub captcha: Option<captcha::CaptchaProvider>,
     pub card_profiles: Arc<dyn card_admission::ProfileHistory>,
     pub quote_cache: handlers::prices::QuoteCache,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
@@ -883,17 +846,6 @@ pub struct State {
     pub alerts: alerts::Delivery,
     /// The daily summary's hour and chain (`daily_summary.rs`).
     pub daily_summary: daily_summary::DailySummary,
-    /// Existing chain transport for the seasonal program paused() view.
-    pub goals_chain: Option<Arc<crate::evm::chain::ChainComponent>>,
-    pub goal_flags: goals::flags::Flags,
-    /// Rotating in-process scan hint; receipts alone acknowledge source events.
-    pub(crate) goal_scan_after: std::sync::atomic::AtomicI64,
-    /// Fixed upper bound for the current round, so arrivals cannot postpone retries.
-    pub(crate) goal_scan_horizon: std::sync::atomic::AtomicI64,
-    pub(crate) goal_scan_reconcile_at_ms: std::sync::atomic::AtomicI64,
-    /// An event failed since the last round started: the next round starts
-    /// from the beginning without waiting for the reconcile interval.
-    pub(crate) goal_scan_retry: std::sync::atomic::AtomicBool,
     /// The `dapps` rollout flags the market reads (`market::features`); none without a market, and then every
     /// flag reads off.
     pub(crate) dapps_flags: Option<Arc<crate::market::features::DappsFlags>>,
@@ -959,9 +911,6 @@ impl State {
     ) -> Self {
         let stripe = settings.stripe_secret_key.clone().map(|secret| {
             stripe::StripeClient::new(secret, settings.stripe_api_base.clone(), http.clone())
-        });
-        let captcha = settings.captcha_secret.clone().map(|secret| {
-            captcha::CaptchaProvider::new(secret, settings.captcha_verify_url.clone(), http.clone())
         });
         let pricing = Arc::new(pricing::Pricing::new(
             market,
@@ -1037,19 +986,12 @@ impl State {
         };
         let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
         let name_routes = name_route::NameRoutes::from_settings(&settings, http.clone());
-        let goal_flags = goals::flags::Flags::new(settings.goal_flags_source, credits.pool.clone());
         Self {
             apple_http: http,
-            goal_flags,
-            goal_scan_after: std::sync::atomic::AtomicI64::new(0),
-            goal_scan_horizon: std::sync::atomic::AtomicI64::new(0),
-            goal_scan_reconcile_at_ms: std::sync::atomic::AtomicI64::new(0),
-            goal_scan_retry: std::sync::atomic::AtomicBool::new(false),
             credits,
             usage,
             pricing,
             stripe,
-            captcha,
             card_profiles,
             quote_cache: handlers::prices::QuoteCache::default(),
             eip1654,
@@ -1059,7 +1001,6 @@ impl State {
             feed,
             alerts,
             daily_summary,
-            goals_chain: chain,
             dapps_flags: None,
             publications: std::sync::OnceLock::new(),
             balance_changes: stream::BalanceChanges::default(),
@@ -1405,7 +1346,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/season", get(handlers::users::season))
         .route(
             "/captcha",
-            get(handlers::captcha::generate).post(erase(handlers::captcha::claim)),
+            get(handlers::users::challenge).post(handlers::users::claim),
         )
         .route(
             "/usage-index/status",
@@ -1539,7 +1480,7 @@ pub fn shop_router(state: SharedState) -> Router {
         .route("/v1/credit-program/season", get(handlers::users::season))
         .route(
             "/v1/captcha",
-            get(handlers::captcha::generate).post(erase(handlers::captcha::claim)),
+            get(handlers::users::challenge).post(handlers::users::claim),
         )
         .route(
             "/dev/packs/{sku}/mock-purchase",
@@ -1651,15 +1592,6 @@ mod schema_tests {
             err.contains("STRIPE_API_BASE") && !err.contains("sk"),
             "{err}"
         );
-        let err = Settings::parse(RawSettings {
-            captcha_secret: Some("cs".into()),
-            captcha_verify_url: "https://10.0.0.1/siteverify".into(),
-            ..RawSettings::default()
-        })
-        .err()
-        .expect("a private hCaptcha endpoint is refused")
-        .to_string();
-        assert!(err.contains("CREDITS_CAPTCHA_VERIFY_URL"), "{err}");
         assert!(
             Settings::parse(RawSettings {
                 stripe_api_base: "http://127.0.0.1:1".into(),

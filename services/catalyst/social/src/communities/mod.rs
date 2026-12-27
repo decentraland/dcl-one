@@ -497,6 +497,16 @@ impl State {
         }
     }
 
+    /// A join reaches the new member's own streams, on every replica, and no
+    /// co-member's.
+    pub async fn member_told_of_join(&self, community_id: CommunityId, member: &Address) {
+        if let Some(updates) = self.updates.get() {
+            updates
+                .community_member_joined(community_id.as_uuid(), member.as_str())
+                .await;
+        }
+    }
+
     /// A deleted community: its members on open streams hear it went
     /// OFFLINE (upstream's `COMMUNITY_DELETED_UPDATES_CHANNEL`).
     pub async fn community_deleted_update(&self, community_id: CommunityId) {

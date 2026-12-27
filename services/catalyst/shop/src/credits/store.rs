@@ -1,6 +1,4 @@
-//! The credits component: the ONE pool and the active-packs memo, plus the
-//! enrolment/progress reads over `credits.wallets`
-//! (the old `user_program` + `user_credits` pair, one row now) and the ONE
+//! Shared Credits pool, active packs, wallet claim status and the
 //! audit writer every operator mutation of this module records through
 //! (`ops.admin_audit`, domain `credits`).
 
@@ -8,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value as JsonValue;
-use sqlx::Row;
 use sqlx::postgres::PgPool;
 
 use super::errors::ApiError;
@@ -44,22 +41,6 @@ pub struct Credits {
     /// none pays no new scene reward.
     pub(crate) scene_evidence:
         Arc<std::sync::OnceLock<Arc<dyn super::scene_rewards::SceneEvidence>>>,
-}
-
-/// A wallet's balances in integer US cents at the peg (`floor(credits * 10)`;
-/// the numeric text is the ledger's, never an `f64`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WalletRow {
-    pub available_cents: i64,
-    pub earned_cents: i64,
-    /// The operator's block (`credits.wallets.is_blocked_for_claiming`) or a
-    /// multi-accounting flag (`credits.wallet_flags`, notified on its channel
-    /// or posted through `POST /admin/flags`). The flag blocks claiming only:
-    /// this row and the captcha claim fold it in, the spend and the
-    /// reservation read the operator's block alone, so paid credits are
-    /// never held by a flag. The admin's unflag and the operator's unblock
-    /// delete the wallet's flag.
-    pub is_blocked_for_claiming: bool,
 }
 
 /// One `ops.admin_audit` row: `action` is the verb under the `credits`
@@ -139,81 +120,17 @@ impl Credits {
         Ok(crate::shared::audit::record(executor, &row).await?)
     }
 
-    pub async fn mark_started(&self, address: &str) -> Result<(), ApiError> {
-        sqlx::query(
-            "INSERT INTO credits.wallets (address, has_started_program, enrolled_at) \
-             VALUES ($1, TRUE, timezone('UTC', now())) \
-             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, enrolled_at = COALESCE(credits.wallets.enrolled_at, EXCLUDED.enrolled_at), updated_at = timezone('UTC', now())",
-        )
-        .bind(address)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn has_started(&self, address: &str) -> Result<bool, ApiError> {
-        let row = sqlx::query("SELECT has_started_program FROM credits.wallets WHERE address = $1")
-            .bind(address)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row
-            .map(|r| r.get::<bool, _>("has_started_program"))
-            .unwrap_or(false))
-    }
-
-    pub async fn user_credits(&self, address: &str) -> Result<Option<WalletRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT floor(available * $2::numeric)::bigint AS available_cents, \
-                    floor(earned_available * $2::numeric)::bigint AS earned_cents, \
-                    (is_blocked_for_claiming OR EXISTS (SELECT 1 FROM credits.wallet_flags f WHERE f.address = $1)) AS is_blocked_for_claiming \
-             FROM credits.wallets WHERE address = $1",
-        )
-        .bind(address)
-        .bind(crate::types::UsdCents::CENTS_PER_CREDIT)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| WalletRow {
-            available_cents: r.get("available_cents"),
-            earned_cents: r.get("earned_cents"),
-            is_blocked_for_claiming: r.get("is_blocked_for_claiming"),
-        }))
-    }
-
-    /// Enrolment flag and balances in one statement; a wallet with no row
-    /// reads as not started with no credits, unless a flag holds it: then
-    /// zero credits, blocked, so the progress page agrees with the claim.
-    pub async fn user_progress(
-        &self,
-        address: &str,
-    ) -> Result<(bool, Option<WalletRow>), ApiError> {
-        Self::user_progress_on(&self.pool, address).await
-    }
-
-    pub(super) async fn user_progress_on<'e>(
+    /// Flags may precede the wallet row. Both checks use the same snapshot.
+    pub(super) async fn claim_blocked_on<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         address: &str,
-    ) -> Result<(bool, Option<WalletRow>), ApiError> {
-        let row = sqlx::query(
-            "SELECT COALESCE(w.has_started_program, false) AS started, \
-                    w.address IS NOT NULL AS has_credits, \
-                    COALESCE(floor(w.available * $2::numeric), 0)::bigint AS available_cents, \
-                    COALESCE(floor(w.earned_available * $2::numeric), 0)::bigint AS earned_cents, \
-                    (COALESCE(w.is_blocked_for_claiming, false) \
-                     OR EXISTS (SELECT 1 FROM credits.wallet_flags f WHERE f.address = $1)) \
-                        AS is_blocked_for_claiming \
-             FROM (VALUES ($1::text)) AS requested(address) \
-             LEFT JOIN credits.wallets w USING (address)",
+    ) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM credits.wallets WHERE address=$1 AND is_blocked_for_claiming) \
+             OR EXISTS(SELECT 1 FROM credits.wallet_flags WHERE address=$1)",
         )
         .bind(address)
-        .bind(crate::types::UsdCents::CENTS_PER_CREDIT)
         .fetch_one(executor)
-        .await?;
-        let blocked: bool = row.get("is_blocked_for_claiming");
-        let credits = (row.get::<bool, _>("has_credits") || blocked).then(|| WalletRow {
-            available_cents: row.get("available_cents"),
-            earned_cents: row.get("earned_cents"),
-            is_blocked_for_claiming: blocked,
-        });
-        Ok((row.get("started"), credits))
+        .await?)
     }
 }

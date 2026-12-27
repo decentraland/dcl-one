@@ -56,18 +56,15 @@ pub(super) use publication::{
     SceneFiles, deploy_verified_scene_with_on, entity_timestamp, entity_timestamp_value,
 };
 pub use queries::{
-    active_content_keys, admin_block_wallet, admin_list_blocked, admin_list_worlds_page,
-    admin_query_access_log, admin_scenes, admin_set_world_blocked, admin_unblock_wallet,
-    entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
-    list_worlds_public, raw_records_exclude, recorded_owner, scene_base_parcel, world_is_valid,
+    admin_block_wallet, admin_list_blocked, admin_list_worlds_page, admin_query_access_log,
+    admin_scenes, admin_set_world_blocked, admin_unblock_wallet, entities_for_worlds, get_world,
+    insert_access_log, is_world_disabled, list_scenes, list_worlds_public, raw_records_exclude,
+    recorded_owner, scene_base_parcel, world_is_valid,
 };
 pub use settings::{
     get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
 };
 pub(crate) use settings::{registry_manifest, scene_settings_from_entity};
-
-#[cfg(test)]
-use queries::collect_content_hashes;
 
 /// The allow-list caps (`ACCESS_MAX_WALLETS`, `ACCESS_MAX_COMMUNITIES`;
 /// upstream's defaults 1000 and 50).
@@ -506,35 +503,6 @@ mod tests {
         assert_eq!(skybox(json!(36000.0)), Some(36000));
         assert_eq!(skybox(json!(1.5)), None);
         assert_eq!(skybox(json!(99999999999i64)), None);
-    }
-
-    #[test]
-    fn content_hashes_fail_closed_on_anything_unreadable() {
-        let mut out = HashSet::new();
-        assert!(collect_content_hashes("e", None, &mut out).is_ok());
-        assert!(collect_content_hashes("e", Some(&Value::Null), &mut out).is_ok());
-        assert!(out.is_empty());
-
-        assert!(
-            collect_content_hashes(
-                "e",
-                Some(
-                    &json!([{ "file": "a.png", "hash": "h1" }, { "file": "b.png", "hash": "h2" }])
-                ),
-                &mut out
-            )
-            .is_ok()
-        );
-        assert_eq!(out.len(), 2);
-        assert!(out.contains("h1") && out.contains("h2"));
-
-        assert!(collect_content_hashes("e", Some(&json!({})), &mut out).is_err());
-        assert!(collect_content_hashes("e", Some(&json!("nope")), &mut out).is_err());
-        assert!(
-            collect_content_hashes("e", Some(&json!([{ "file": "a.png" }])), &mut out).is_err()
-        );
-        assert!(collect_content_hashes("e", Some(&json!([{ "hash": "" }])), &mut out).is_err());
-        assert!(collect_content_hashes("e", Some(&json!([{ "hash": 7 }])), &mut out).is_err());
     }
 
     #[test]

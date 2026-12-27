@@ -18,6 +18,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use sqlx::Connection as _;
 use tower::ServiceExt;
 
 use super::*;
@@ -721,6 +722,90 @@ async fn a_batch_is_refused_with_upstreams_messages() {
         body["errors"][0],
         "Partial deployments are only supported for scenes, but the entity type is 'profile'."
     );
+}
+
+/// An entity file past the largest one is refused by its size, whether or not it was read, and
+/// one with more values than a scene's takes by them.
+#[tokio::test]
+async fn an_entity_file_past_the_limits_is_refused() {
+    require_test_db!(Some(node) = Node::new("entity-limits", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let of = |bytes: Vec<u8>| {
+        let signer = signer.clone();
+        async move {
+            let mut scene = make_scene(&signer, &[b"limits"], "scene").await;
+            scene.id = hash_bytes_v1(&bytes);
+            scene.bytes = Bytes::from(bytes);
+            scene.chain = chain_for(&signer, &scene.id).await;
+            scene
+        }
+    };
+    let padded = of(vec![b' '; MAX_ENTITY_FILE_BYTES + 1]).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &padded,
+        &padded.chain,
+        vec![entity_file(&padded)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [format!(
+                "The entity file '{}' is too large (10485761 bytes, max 10485760).",
+                padded.id
+            )]})
+        )
+    );
+    let file = json!({"id": "any", "metadata": vec![0; (1 << 20) + 1]});
+    let values = of(serde_json::to_vec(&file).unwrap()).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &values,
+        &values.chain,
+        vec![entity_file(&values)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [
+                "The entity file holds too many values (more than 67108864 bytes once parsed)."
+            ]})
+        )
+    );
+}
+
+/// A batch without the entity file reads the stored one within the request's memory reservation.
+#[tokio::test]
+async fn a_resumed_upload_reserves_the_entity_file_it_reads_back() {
+    require_test_db!(Some(node) = Node::new("resume-memory", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let scene = make_scene(&signer, &[b"resume one", b"resume two"], "scene").await;
+    let router = node.router();
+    let first = vec![entity_file(&scene), scene.files[0].clone()];
+    let (status, _, body) = send(&router, &scene, &scene.chain, first).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let budget = &node.state.upload_budget;
+    let share = crate::upload_admission::MIN_UPLOAD_RESERVATION_BYTES;
+    let held = budget.try_reserve(budget.capacity() - share).unwrap();
+    let rest = vec![scene.files[1].clone()];
+    let (status, headers, body) = send(&router, &scene, &scene.chain, rest.clone()).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"errors": [BUDGET_EXHAUSTED_MESSAGE]})
+        )
+    );
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    drop(held);
+    let (status, _, body) = send(&router, &scene, &scene.chain, rest).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(budget.reserved(), 0);
 }
 
 /// `?partial=true` declares a batch before its body; a form without the
@@ -2225,9 +2310,126 @@ async fn a_dropped_entity_lock_is_freed() {
         .unwrap()
         .expect("free");
     drop(lock);
-    let again = EntityLock::acquire(pool, &id).await.unwrap();
-    assert!(again.is_some(), "the closed session released it");
-    again.unwrap().release().await;
+    let sessions = Arc::new(Semaphore::new(1));
+    let again = EntityLock::acquire(pool, &sessions, &id, ENTITY_LOCK_WAIT)
+        .await
+        .unwrap()
+        .expect("the closed session released it");
+    assert_eq!(sessions.available_permits(), 0, "kept with the lock");
+    again.release().await;
+    assert_eq!(sessions.available_permits(), 1);
+}
+
+/// The wait for a lock another batch holds, and the wait for a session, each end after their time
+/// with nothing kept, and the second does not count for the first.
+#[tokio::test]
+async fn a_wait_for_a_session_does_not_shorten_the_wait_for_the_lock() {
+    require_test_db!(Some(node) = Node::new("lock-session", Limits::default()).await);
+    let pool = &node.state.pool;
+    let sessions = Arc::new(Semaphore::new(1));
+    let short = Duration::from_millis(100);
+    let id = format!("lock-session-{}", uuid::Uuid::new_v4());
+
+    let busy = EntityLock::try_acquire(pool, &id).await.unwrap().unwrap();
+    let refused = EntityLock::acquire(pool, &sessions, &id, short)
+        .await
+        .unwrap();
+    assert!(refused.is_none(), "another session holds the lock");
+    assert_eq!(sessions.available_permits(), 1);
+
+    let session = Arc::clone(&sessions).acquire_owned().await.unwrap();
+    let free = format!("{id}-free");
+    let refused = EntityLock::acquire(pool, &sessions, &free, short)
+        .await
+        .unwrap();
+    assert!(refused.is_none(), "no session came");
+
+    let wait = Duration::from_secs(2);
+    let (taken, ()) = tokio::join!(EntityLock::acquire(pool, &sessions, &id, wait), async {
+        tokio::time::sleep(wait / 2).await;
+        drop(session);
+        // The lock is free only after `wait` has passed since the start.
+        tokio::time::sleep(wait * 3 / 4).await;
+        busy.release().await;
+    });
+    taken
+        .unwrap()
+        .expect("the lock is free in time")
+        .release()
+        .await;
+}
+
+/// Uploads of more scenes than the pool has connections, all waiting on one statement: a quarter
+/// of the pool keeps sessions, other requests still get a connection, and every batch is stored.
+#[tokio::test]
+async fn many_uploads_at_once_leave_connections_for_other_requests() {
+    const POOL: u32 = 8;
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(POOL).await);
+    let node = Node::on(pool.clone(), "sessions", Settings::for_tests(), None).await;
+    let router = node.router();
+    let mut scenes = Vec::new();
+    for i in 0..POOL + 4 {
+        let content = format!("sessions-{i}");
+        let files: [&[u8]; 2] = [content.as_bytes(), b"sessions-later"];
+        scenes.push(make_scene(&PrivateKeySigner::random(), &files, "scene").await);
+    }
+    // Every batch's accounting waits for this lock.
+    let mut budget = sqlx::PgConnection::connect_with(&pool.connect_options())
+        .await
+        .unwrap();
+    let key = "hashtextextended('partial-upload-budget', 0)";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_advisory_lock({key})"
+    )))
+    .execute(&mut budget)
+    .await
+    .unwrap();
+    let uploads = futures::future::join_all(scenes.iter().enumerate().map(|(i, scene)| {
+        let first = vec![entity_file(scene), scene.files[0].clone()];
+        let mut request = batch_request("?partial=true", &scene.id, &scene.chain, &first, true);
+        let from = format!("203.0.113.{}", i + 10);
+        request
+            .headers_mut()
+            .insert("x-real-ip", from.parse().unwrap());
+        call(&router, request)
+    }));
+    let checked = async {
+        // Until the sessions there are wait for the lock, each with its second connection.
+        let mut waiting: i64 = 0;
+        for _ in 0..500 {
+            waiting = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            )
+            .fetch_one(&mut budget)
+            .await
+            .unwrap();
+            if waiting == i64::from(POOL / 4) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let other = sqlx::query("SELECT 1").execute(&pool);
+        let other = tokio::time::timeout(Duration::from_secs(2), other).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT pg_advisory_unlock({key})"
+        )))
+        .execute(&mut budget)
+        .await
+        .unwrap();
+        (waiting, other.is_ok_and(|answer| answer.is_ok()))
+    };
+    let (answers, (waiting, other_answered)) = tokio::join!(uploads, checked);
+    for (scene, (status, _, body)) in scenes.iter().zip(answers) {
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body, json!({"missing": [scene.files[1].0]}));
+    }
+    assert_eq!(
+        waiting,
+        i64::from(POOL / 4),
+        "a quarter of the pool holds sessions"
+    );
+    assert!(other_answered, "another request waited for a connection");
 }
 
 /// Batches of one upload sent at once are serialized by the entity's lock:

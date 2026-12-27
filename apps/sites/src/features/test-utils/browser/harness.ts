@@ -22,6 +22,8 @@ export const BROWSERS = [
 type PageOptions = {
   /** The folder Vite serves the entry from: Sites unless another package runs the test. */
   root?: string;
+  /** Serve fixture assets directly when they are normally copied by the app build. */
+  publicDir?: string;
   /** The Vitest config whose aliases `aliases` applies: Sites' unless `root` names another package. */
   config?: string;
   /** Resolve the aliases of `config` (@shop and the like), as that Vitest config does. */
@@ -41,6 +43,7 @@ export function browserPage(
   {
     root = fileURLToPath(new URL("../../../..", import.meta.url)),
     config = fileURLToPath(new URL("../../../../vitest.config.ts", import.meta.url)),
+    publicDir,
     aliases = false,
     dedupe = [],
     prebundle = [],
@@ -89,6 +92,7 @@ export function browserPage(
         cacheDir,
         configFile: false,
         root,
+        publicDir,
         appType: "custom",
         logLevel: "error",
         // Shared libraries also need the host's scoped Noble resolver. Global
@@ -111,7 +115,15 @@ export function browserPage(
         response.setHeader("Content-Type", "text/html");
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });
-      await server.listen();
+      // Vite frees the port it found before it listens on it, so another server can take it.
+      for (let tries = 1; ; tries++) {
+        try {
+          await server.listen();
+          break;
+        } catch (error) {
+          if (tries === 3 || !/already in use/.test(String(error))) throw error;
+        }
+      }
       session = await openSession(await findBrowser());
       await session.send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     },

@@ -2,7 +2,6 @@
 use crate::social::communities;
 use crate::{builder, comms, config::Config, explore, shared, shop};
 use anyhow::Context;
-use std::time::Duration;
 
 pub(super) fn imposters_bake_settings(config: &Config) -> explore::imposters::RawBakeSettings {
     let non_empty = Config::non_empty;
@@ -49,18 +48,12 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         );
     }
     shop::credits::Settings::parse(shop::credits::RawSettings {
-        goal_flags_source: shop::credits::goals::flags::Source {
-            enabled: !config.shop.credits_feature_flags_url.trim().is_empty(),
-            refresh: Duration::from_secs(config.shop.credits_feature_flags_refresh_secs),
-        },
         writes_enabled: config.ops.ops_writes_enabled,
         admin_token: non_empty(&config.shop.catalyrst_credits_admin_token),
         wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,
-        captcha_secret: non_empty(&config.shop.credits_captcha_secret),
-        captcha_verify_url: config.shop.credits_captcha_verify_url.clone(),
         activity: shop::credits::activity::Settings::load(
             &config.shop.shop_slack_mode,
             config.shop.shop_slack_activated_at,

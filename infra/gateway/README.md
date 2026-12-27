@@ -87,6 +87,11 @@ its allowance. Tips have separate source budgets of 120 per /64 and 480
 per /48 per minute. Place reports, trade creation and Archipelago
 socket limits use /64 keys.
 
+The JSON-RPC relay (`/rpc`) gives one client, an IPv4 address or an IPv6
+/64, 8 MiB of the requests in flight and 256 WebSockets in each process;
+the /64s of one /48 have twice that together. An address that names no one
+client has no such share: only the limits for everybody apply.
+
 When a CDN forwards traffic through a load balancer to the gateway,
 list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
 Nginx reads `X-Forwarded-For` recursively and writes the selected

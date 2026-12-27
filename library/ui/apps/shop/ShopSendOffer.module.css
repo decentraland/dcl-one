@@ -65,32 +65,6 @@
     width: 100%;
   }
 
-  /* The two steps of an offer whose MANA isn't authorized yet. It takes the focus only to keep it in the dialog. */
-  .complete {
-    outline: none;
-    display: flex;
-    flex-direction: column;
-    gap: var(--dcl-space-32);
-    /* 24px under the title bar, where the dialog's other steps have 48px. */
-    margin-top: calc(-1 * var(--dcl-space-24));
-  }
-
-  .says {
-    display: flex;
-    flex-direction: column;
-    gap: var(--dcl-space-16);
-  }
-
-  .stepTitle {
-    composes: text68656164696e672f32 from '../../foundations/typography/text-styles.module.css';
-    margin: 0;
-    color: var(--dcl-text-primary);
-  }
-
-  .complete a {
-    color: inherit;
-  }
-
   /* What the offer's approval covers, and the warning when the open offers add up to more than the balance. */
   .terms {
     display: flex;

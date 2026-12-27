@@ -43,9 +43,13 @@ use super::abi::executeMetaTransactionCall;
 
 use super::admin::RelayerControl;
 
+use super::chain::ChainError;
+
 use super::errors::ApiError;
 
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
+
+use super::rpc::RpcError;
 
 use super::transaction::{MetaTxSender, TransactionComponent};
 
@@ -1590,6 +1594,9 @@ fn oz_app_over_chain(pool: &PgPool, relayer_url: String, chain_url: String) -> a
         oz_relayer_id: Some("relayer-under-test".into()),
         oz_relayer_api_key: Some("api-key-under-test".into()),
         polygon_rpc_url: Some(chain_url),
+        // Every relayer here ends its status checks itself: only a hang takes this long.
+        oz_max_status_checks: 1,
+        oz_sleep_between_checks: crate::shared::test_wait::HANG_GUARD,
         ..Settings::for_tests()
     };
     assert!(settings.has_relayer());
@@ -2587,12 +2594,8 @@ async fn upstream_connection_refused_refunds_the_slot() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind throwaway port");
-    let refused = format!("http://{}", listener.local_addr().expect("addr"));
-    drop(listener);
-    let app = upstream_app(&pool, &refused, Duration::from_secs(5));
+    let closed = crate::shared::test_http::ClosedPort::take().await;
+    let app = upstream_app(&pool, &closed.url(), Duration::from_secs(5));
     let buyer = unique_address();
     let (status, text) = post_with_auth(
         &app,
@@ -3103,6 +3106,12 @@ enum RpcFault {
     AnswerTheSendWithARevert,
     /// Simulation as the relayer reverts, before quota or any send.
     RevertTheRelayersEstimate,
+    /// The simulation gets a gateway 502.
+    LoseTheEstimate,
+    /// The simulation is over the node's request limit.
+    LimitTheEstimate,
+    /// The node answers the simulation with an error of its own about the call.
+    RefuseTheEstimate,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
     RefuseTheSend,
@@ -3144,14 +3153,15 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             .as_str()
             .unwrap_or("")
             .to_lowercase();
-        let rpc_error = |message: &str| {
+        let rpc_error_of = |code: i64, message: &str| {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": req["id"],
-                "error": { "code": -32000, "message": message }
+                "error": { "code": code, "message": message }
             }))
             .into_response()
         };
+        let rpc_error = |message: &str| rpc_error_of(-32000, message);
         let result = |value: Value| {
             Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": value })).into_response()
         };
@@ -3177,11 +3187,21 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             }
             _ => {}
         }
-        if method == "eth_estimateGas"
-            && matches!(fault, RpcFault::RevertTheRelayersEstimate)
-            && from == relayer
-        {
-            return revert.into_response();
+        if method == "eth_estimateGas" && from == relayer {
+            match fault {
+                RpcFault::RevertTheRelayersEstimate => return revert.into_response(),
+                RpcFault::LoseTheEstimate => {
+                    return (StatusCode::BAD_GATEWAY, "<html>502 Bad Gateway</html>")
+                        .into_response();
+                }
+                RpcFault::LimitTheEstimate => {
+                    return rpc_error_of(-32005, "daily request count exceeded");
+                }
+                RpcFault::RefuseTheEstimate => {
+                    return rpc_error("gas required exceeds allowance (30000000)");
+                }
+                _ => {}
+            }
         }
         let answer = reqwest::Client::new()
             .post(&chain)
@@ -3200,6 +3220,9 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                 RpcFault::RefuseASendTheNodeTook => return rpc_error(A_REFUSAL),
                 RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
                 RpcFault::RevertTheRelayersEstimate
+                | RpcFault::LoseTheEstimate
+                | RpcFault::LimitTheEstimate
+                | RpcFault::RefuseTheEstimate
                 | RpcFault::RefuseTheSend
                 | RpcFault::RefuseTheSendAndBlankTheLookup
                 | RpcFault::AnswerNonceTooLow => {}
@@ -3308,12 +3331,68 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     if scratch_pool().await.is_none() {
         return;
     }
-    let ((status, body), sent, rows, _) = relay_through(RpcFault::RevertTheRelayersEstimate).await;
-    assert_eq!(sent, 0, "nothing reached the node");
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["ok"], false, "{body}");
-    assert_eq!(body["not_sent"], true, "{body}");
-    assert_eq!(rows, 0, "the slot is released");
+    for fault in [
+        RpcFault::RevertTheRelayersEstimate,
+        RpcFault::RefuseTheEstimate,
+    ] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "the slot is released");
+    }
+}
+
+#[test]
+fn an_error_about_the_node_is_never_about_the_call() {
+    let of = |code, message: &str| {
+        ChainError::from(RpcError::Response {
+            code,
+            message: message.to_owned(),
+        })
+    };
+    for (code, message) in [
+        (-32005, "daily request count exceeded"),
+        (429, "Your app has exceeded its capacity"),
+        (-32000, "Too Many Requests"),
+        (-32603, "service unavailable"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Transport(message.to_owned()));
+    }
+    for (code, message) in [
+        (-32000, "gas required exceeds allowance (30000000)"),
+        (-32602, "invalid argument 0"),
+    ] {
+        let error = of(code, message);
+        assert!(matches!(error, ChainError::Response(_)), "{error:?}");
+    }
+    // The target's own words, whatever they say.
+    for (code, message) in [
+        (3, "too many requests"),
+        (-32000, "execution reverted: rate limit"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Revert(message.to_owned()));
+    }
+}
+
+/// A simulation the node did not answer says nothing of the call: a 503 the caller may repeat,
+/// without a quota reservation or any send.
+#[tokio::test]
+async fn an_unanswered_simulation_is_unavailable_not_an_invalid_transaction() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    for fault in [RpcFault::LoseTheEstimate, RpcFault::LimitTheEstimate] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 503, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "no slot is taken");
+    }
 }
 
 /// The node refused the send for a reason about the wallet (it cannot pay for the gas) and holds
@@ -6302,6 +6381,231 @@ async fn a_taken_name_is_refused_once_every_transaction_of_the_key_reverted() {
         );
     }
     delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// Indexes the registration of `label` as the NAMEs' index does: in the
+/// transaction `tx_hash`, for `beneficiary`.
+async fn index_registration(
+    pool: &PgPool,
+    (network, registrar): (&str, &str),
+    label: &str,
+    tx_hash: Option<&str>,
+    beneficiary: Option<&str>,
+) {
+    let token_id = crate::types::NameLabel::parse(label).unwrap().token_id();
+    sqlx::query("DELETE FROM shop.nft_event")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, to_address, detail, tx_hash) \
+         VALUES ($1, 100, 1, 1700000000, 'name_registered', $2, $2, $3::numeric, $4, $5, $6)",
+    )
+    .bind(network)
+    .bind(registrar)
+    .bind(token_id.to_string())
+    .bind(beneficiary)
+    .bind(label)
+    .bind(tx_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A buy whose transaction never mined and whose NAME somebody else registered
+/// is refused for good once the indexed registration says so. While it says
+/// nothing, or could be this key's own buy under a hash nobody recorded, the
+/// answer stays a 504.
+#[tokio::test]
+async fn a_taken_name_is_refused_once_the_index_shows_another_buy_registered_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(db) = crate::test_db::OwnDatabase::create("name_taken").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = dead_looking_name_buy(&pool, &chain, "OutBid").await;
+    let path = "/v1/broker/names/buy";
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 504);
+    age_dead_look(&pool, &key, 11, None).await;
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 409);
+    *chain.token_owner.lock().unwrap() = Some(VICTIM.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "not indexed yet: {reply}");
+
+    let custody: String = sqlx::query_scalar(
+        "SELECT escrow_address FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mainnet = ("ethereum", crate::market::nft_index::DCL_REGISTRAR);
+    let testnet = ("ethereum", "0x7518456ae93eb98f3e64571b689c626616bb7f30");
+    let polygon = ("matic", crate::market::nft_index::DCL_REGISTRAR);
+    let foreign = format!("0x{}", "ab".repeat(32));
+    let unknown = format!("0x{}", "cd".repeat(32));
+    let others = format!("0x{}", "ef".repeat(32));
+    // Another key bought the NAME for the same beneficiary.
+    sqlx::query(
+        "INSERT INTO shop.broker_purchases \
+             (idempotency_key, tx_hash, collection, escrow_address, price_wei, chain_id, mode, status) \
+         VALUES ('another-key', $1, $2, $3, 100, 1, 'name-mint', 'confirmed')",
+    )
+    .bind(&others)
+    .bind(mainnet.1)
+    .bind(&custody)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (case, index, label, tx_hash, beneficiary, answer) in [
+        ("no transaction", mainnet, "outbid", None, Some(VICTIM), 504),
+        (
+            "this key's own",
+            mainnet,
+            "outbid",
+            Some(&released),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "a hash nobody recorded",
+            mainnet,
+            "outbid",
+            Some(&unknown),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "no beneficiary",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            None,
+            504,
+        ),
+        (
+            "another NAME",
+            mainnet,
+            "outbids",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another registrar",
+            testnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another network",
+            polygon,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another key's",
+            mainnet,
+            "outbid",
+            Some(&others),
+            Some(custody.as_str()),
+            422,
+        ),
+        (
+            "another beneficiary's",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+        (
+            "in capitals",
+            mainnet,
+            "OUTBID",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+    ] {
+        index_registration(
+            &pool,
+            index,
+            label,
+            tx_hash.map(String::as_str),
+            beneficiary,
+        )
+        .await;
+        for _ in 0..2 {
+            let (status, reply) = keyed_post(&app, path, &key, &body).await;
+            assert_eq!(status, answer, "{case}: {reply}");
+            if answer == 422 {
+                refused(status, &reply, "nameTaken", case);
+            } else {
+                assert!(reply.to_string().contains(&released), "{case}: {reply}");
+            }
+        }
+    }
+
+    // Sold on to this buy's beneficiary since: still another's registration.
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address, tx_hash) \
+         SELECT network, 200, 1, 1700000100, 'transfer', emitter, contract_address, token_id, \
+             to_address, $1, $2 FROM shop.nft_event",
+    )
+    .bind(&custody)
+    .bind(&unknown)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "transferred since");
+
+    // The other key's buy, released as dead, mined after all.
+    index_registration(&pool, mainnet, "outbid", Some(&others), Some(&custody)).await;
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET tx_hash = NULL, released_tx_hashes = ARRAY[$1] \
+         WHERE idempotency_key = 'another-key'",
+    )
+    .bind(&others)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "another key's released buy");
+
+    // A claim from before a send followed its record may have sent one.
+    for (write_ahead, answer) in [(false, 409), (true, 422)] {
+        sqlx::query("UPDATE shop.broker_purchases SET write_ahead = $2 WHERE idempotency_key = $1")
+            .bind(&key)
+            .bind(write_ahead)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, answer, "write_ahead {write_ahead}: {reply}");
+    }
+
+    sqlx::query("ALTER TABLE shop.nft_event RENAME TO nft_event_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "the index cannot be read: {reply}");
+
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "error");
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    db.drop().await;
 }
 
 const NEW_KEY_ADVICE: &str = "Buy under a new key";

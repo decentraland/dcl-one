@@ -762,6 +762,16 @@ async fn store_room_event(
             .as_ref()
             .filter(|store| store.receivers().contains(receiver))
         else {
+            if receiver == super::events::RoomEventReceiver::Credits {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::CreditsRetired,
+                )
+                .await?;
+                continue;
+            }
             failure = Some(ApiError::http(
                 503,
                 "Required room event receiver is disabled",
@@ -769,7 +779,15 @@ async fn store_room_event(
             continue;
         };
         match store.store_room_event(event, receiver).await {
-            Ok(()) => durable::accept_receiver(&state.pool, receipt, attempt, receiver).await?,
+            Ok(()) => {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::Stored(receiver),
+                )
+                .await?
+            }
             Err(error) => {
                 tracing::warn!(%error,?receiver,event_id=event.event_id,"room event not stored");
                 failure = Some(ApiError::http(503, "Room event not stored"));

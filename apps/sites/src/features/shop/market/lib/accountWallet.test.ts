@@ -156,8 +156,16 @@ describe("the browser wallet of the signed-in account", () => {
       expect(state.asked).toEqual([]);
     });
 
-    it("is asked nothing for a transaction when it doesn't say its network", async () => {
-      const { state, wallet, say } = slow(new Error("disconnected"));
+    it("reads the network as the check before it does: one said without 0x is that network", async () => {
+      const { state, wallet, say } = slow("89");
+      const asked = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 }));
+      say();
+      await expect(asked).resolves.toBe(HASH);
+      expect(state.asked).toEqual([SENDS_ON("0x89")]);
+    });
+
+    it.each([["it fails", new Error("disconnected")], ["it says nothing", ""], ["it says null", null], ["it says zero", "0x0"]])("is asked nothing for a transaction when it doesn't say its network: %s", async (_what, chain) => {
+      const { state, wallet, say } = slow(chain);
       const refused = accountWallet(wallet, A).request(askingFor(SENDS(A), { review: reviewAttempt(), chainId: 137 })).catch((e: unknown) => e);
       say();
       expect(await refused).toMatchObject({ name: "WalletUnreadError" });
@@ -338,6 +346,17 @@ describe("the browser wallet of the signed-in account", () => {
         expect(state.asked).toHaveLength(1);
       });
 
+      it("is heard no more on the network when it refuses to stop telling its account", async () => {
+        const { heard, wallet } = moving("eth_chainId", {});
+        const stop = wallet.removeListener!;
+        wallet.removeListener = (event, listener) => {
+          if (event === "accountsChanged") throw new Error("revoked");
+          return stop(event, listener);
+        };
+        expect(await send(wallet)).toBe(HASH);
+        expect(heard.get("chainChanged")!.size).toBe(0);
+      });
+
       it("is asked nothing for a signature when it says that it left the account as it answered", async () => {
         const { state, wallet } = walletOn([A]);
         const answer = wallet.request;
@@ -487,5 +506,42 @@ describe("what a page says of a request that never reached the wallet", () => {
     await expect(guardStep(guarded, async ({ provider }) => { await provider.request(SENDS(A)); return refused(provider); })).rejects.toBeInstanceOf(OutcomeUnknownError);
     const lost = accountWallet({ request: async (args) => (args.method === "eth_accounts" ? [A] : Promise.reject(new Error("disconnected"))) } as Eip1193Provider, A);
     await expect(guardStep(lost, async ({ provider }) => { await provider.request(SENDS(A)).catch(() => {}); return refused(provider); })).rejects.toBeInstanceOf(OutcomeUnknownError);
+  });
+});
+
+describe("a wallet read right before a call", () => {
+  const asked = (answers: Partial<Record<string, () => unknown>>, readTimeoutMs?: number, tellsUnread = true) => {
+    const sent: string[] = [];
+    const provider = { request: async ({ method }: { method: string }) => (sent.push(method), answers[method] ? answers[method]!() : method === "eth_chainId" ? "0x89" : [A]) } as unknown as Eip1193Provider;
+    const review = reviewAttempt();
+    return { sent, call: () => sendCall(provider, { chainId: 137, to: B, abi: ERC20_ABI, functionName: "approve", args: [B, 1n], review, readTimeoutMs, tellsUnread }) };
+  };
+  const never = () => new Promise(() => {});
+  const gone = () => Promise.reject(Object.assign(new Error("Disconnected."), { code: 4900 }));
+
+  it.each<[string, Partial<Record<string, () => unknown>>, number | undefined, object]>([
+    ["is locked", { eth_accounts: () => [] }, undefined, { message: "Connect your wallet to continue." }],
+    ["doesn't answer in time", { eth_chainId: never }, 10, { name: "ReadTimeoutError" }],
+    ["is on another network", { eth_chainId: () => "0x1" }, undefined, { name: "WrongNetworkError", current: 1, required: 137 }],
+    ["disconnected before it said its network", { eth_chainId: gone }, undefined, { name: "WalletUnreadError", code: 4100 }],
+    ["disconnected before it said its account", { eth_accounts: gone }, undefined, { name: "WalletUnreadError", code: 4100 }],
+    ["names no network that can be read", { eth_chainId: () => null }, undefined, { name: "WalletUnreadError", code: 4100 }],
+    ["declined to say its network", { eth_chainId: () => Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) }, undefined, { message: "User rejected the request.", code: 4001 }],
+  ])("says so, and is asked for nothing, when it %s", async (_, answers, readTimeoutMs, error) => {
+    const { sent, call } = asked(answers, readTimeoutMs);
+    await expect(call()).rejects.toMatchObject(error);
+    expect(sent).not.toContain("eth_sendTransaction");
+  });
+
+  it.each(["eth_chainId", "eth_accounts"])("keeps the wallet's own failure of %s for a caller that doesn't ask for more", async (method) => {
+    const { sent, call } = asked({ [method]: gone }, undefined, false);
+    await expect(call()).rejects.toMatchObject({ message: "Disconnected.", code: 4900 });
+    expect(sent).not.toContain("eth_sendTransaction");
+  });
+
+  it("is told what the wallet answered once it had the call", async () => {
+    const { sent, call } = asked({ eth_sendTransaction: gone });
+    await expect(call()).rejects.toMatchObject({ message: "Disconnected.", code: 4900 });
+    expect(sent.at(-1)).toBe("eth_sendTransaction");
   });
 });

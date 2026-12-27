@@ -12,10 +12,11 @@
 //! option on screen, unavailable, with a retry).
 //!
 //! The lines of a request share their chain reads ([`Reads`]): one a line
-//! repeats is sent once, and all of them end within [`CHAIN_READS`], after
-//! which the MANA facts are unknown and Credits are still quoted. An endpoint
-//! that has not named its chain by then leaves MANA without a quote and without
-//! a missing fact, which the UI shows as unavailable too.
+//! repeats is sent once, or again if the endpoint soon failed it, and all of
+//! them end within [`CHAIN_READS`], after which the MANA facts are unknown and
+//! Credits are still quoted. An endpoint that has not named its chain by then
+//! leaves MANA without a quote and without a missing fact, which the UI shows
+//! as unavailable too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,7 +42,9 @@ use super::wire::{
 };
 use super::{SharedState, calls, verify};
 use crate::evm::rpc::Reads;
-use crate::policy::{Authoritative, CartLine, Quote, Refusal, eligibility, partition, quote};
+use crate::policy::{
+    Authoritative, CartLine, MissingFact, Quote, Refusal, eligibility, partition, quote,
+};
 use crate::types::{
     AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
     SettlementGroupKey, TokenRef,
@@ -95,9 +98,9 @@ impl QuoteRates {
 }
 
 /// The Shop's MANA/USD as the rule's rates, exact, never a float: the
-/// marketplace's feed where it is wired (`feed_rate::current` to show a
-/// price, `feed_rate::current_for_purchase` for a line priced in USD; no
-/// current answer is no rate, and that line says its price is unavailable),
+/// marketplace's feed where it is wired (`feed_rate::current_rates`: one to
+/// show a price, one for a line priced in USD; no current answer is no rate,
+/// and that line says its price is unavailable),
 /// else the newest price snapshot within its freshness budget for both.
 pub async fn mana_usd_rates(pool: &sqlx::PgPool) -> Result<QuoteRates, sqlx::Error> {
     if let Some((display, purchase)) = super::feed_rate::current_rates() {
@@ -583,6 +586,10 @@ pub(super) async fn quote_line(
     let mut mana_amount = None;
     for method in &elig.allowed {
         if without_mana && *method == PaymentMethod::Mana {
+            unavailable.push(Unavailable {
+                method: *method,
+                missing: MissingFact::ChainEndpoint,
+            });
             continue;
         }
         match quote(&authoritative, *method, rate) {

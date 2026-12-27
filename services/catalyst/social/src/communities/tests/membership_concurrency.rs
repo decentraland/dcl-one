@@ -226,6 +226,415 @@ async fn ban_serializes_join_and_both_request_acceptance_paths_across_its_commit
 }
 
 #[tokio::test]
+async fn a_change_to_public_stores_the_new_members_with_it_and_tells_them_without_its_request() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    let id = rig.community(&owner, true).await;
+    rig.request(id, &asker, "request_to_join").await;
+    let edit = async || {
+        Case::new("put", format!("/v1/communities/{id}"))
+            .body(
+                b"privacy=public".to_vec(),
+                "application/x-www-form-urlencoded",
+            )
+            .signed(&owner)
+            .await
+    };
+    let stored = async || {
+        sqlx::query_as::<_, (bool, i64)>(
+            "SELECT private, (SELECT count(*) FROM social.community_requests WHERE community_id = $1) \
+             FROM social.communities WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    };
+    // runs before this community gets a member
+    let gate = format!("social.gate_{}", Uuid::new_v4().simple());
+    let set_gate = async |step: &str| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE FUNCTION {gate}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {step} RETURN NEW; END $$"
+        )))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    };
+    set_gate("RAISE EXCEPTION 'refused';").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER new_member_gate BEFORE INSERT ON social.community_members FOR EACH ROW \
+         WHEN (NEW.community_id='{id}'::uuid) EXECUTE FUNCTION {gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let (status, _) = hit(&rig.app, edit().await).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stored().await, (true, 1), "the owner can repeat the edit");
+
+    let key = (Uuid::new_v4().as_u128() as i64) & i64::MAX;
+    set_gate(&format!("PERFORM pg_advisory_xact_lock({key});")).await;
+    let mut barrier = rig.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let (app, case) = (rig.app.clone(), edit().await);
+    let request = tokio::spawn(async move { hit(&app, case).await });
+    blocked_by(&rig.pool, pid).await;
+    assert_eq!(
+        stored().await,
+        (true, 1),
+        "neither is stored before the other"
+    );
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    barrier.commit().await.unwrap();
+    let told = told(&rig, id, &asker).await;
+    assert_eq!(told, ["community_request_to_join_accepted"]);
+    assert_eq!(stored().await, (false, 0));
+    assert_eq!(rig.role_of(id, &asker).await.as_deref(), Some("member"));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER new_member_gate ON social.community_members; DROP FUNCTION {gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    rig.finish();
+}
+
+/// The kinds of the wallet's notifications, once there is one.
+async fn told(rig: &Rig, id: CommunityId, w: &Wallet) -> Vec<String> {
+    let told = async {
+        loop {
+            let kinds: Vec<String> = sqlx::query_scalar(
+                "SELECT type FROM social.notifications WHERE address = $1 AND metadata->>'communityId' = $2",
+            )
+            .bind(&w.address)
+            .bind(id.to_string())
+            .fetch_all(&rig.pool)
+            .await
+            .unwrap();
+            if !kinds.is_empty() {
+                break kinds;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), told)
+        .await
+        .expect("the wallet is told")
+}
+
+/// The signed change to public goes on when its request ends during the commit.
+#[tokio::test]
+async fn a_signed_change_to_public_tells_the_new_members_without_its_request() {
+    use crate::fed::{domains, test_support::sign};
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    let id = rig.community(&owner, true).await;
+    rig.request(id, &asker, "request_to_join").await;
+    // the commit that stores the new member waits for this key
+    let gate = format!("commit_gate_{}", Uuid::new_v4().simple());
+    let key = (Uuid::new_v4().as_u128() as i64) & i64::MAX;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION social.{gate}() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN PERFORM pg_advisory_xact_lock({key}); RETURN NULL; END $$; \
+         CREATE CONSTRAINT TRIGGER {gate} AFTER INSERT ON social.community_members \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+           WHEN (NEW.community_id='{id}'::uuid) EXECUTE FUNCTION social.{gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let mut barrier = rig.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let update = crate::communities::fed::CommunityUpdate {
+        community_id: id.as_uuid().simple().to_string(),
+        name: None,
+        description: None,
+        private: Some(false),
+        unlisted: None,
+    };
+    let now = chrono::Utc::now().timestamp();
+    let update = sign(&owner.signer, domains::communities(), update, now);
+    let case = Case::new("put", format!("/v1/communities/{id}"))
+        .json(&serde_json::to_value(&update).unwrap())
+        .signed(&owner)
+        .await;
+    let app = rig.app.clone();
+    let request = tokio::spawn(async move { hit(&app, case).await });
+    blocked_by(&rig.pool, pid).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    barrier.commit().await.unwrap();
+    assert!(
+        crate::shared::test_wait::until(async || rig.role_of(id, &asker).await.is_some()).await,
+        "the commit was under way"
+    );
+    assert_eq!(
+        told(&rig, id, &asker).await,
+        ["community_request_to_join_accepted"]
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {gate} ON social.community_members; DROP FUNCTION social.{gate}()"
+    )))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    rig.finish();
+}
+
+/// An edit that sends the privacy it read changes none: the community that
+/// became private meanwhile stays private, with its requests, until it is
+/// made public again.
+#[tokio::test]
+async fn an_edit_that_repeats_public_leaves_a_change_to_private_made_meanwhile() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, moderator) = (wallet(), wallet());
+    for by in [&owner, &moderator] {
+        let asker = wallet();
+        let id = rig.community(&owner, false).await;
+        rig.member(id, &moderator, "moderator").await;
+        let edit = async |by: &Wallet, body: &str| {
+            Case::new("put", format!("/v1/communities/{id}"))
+                .body(
+                    body.as_bytes().to_vec(),
+                    "application/x-www-form-urlencoded",
+                )
+                .signed(by)
+                .await
+        };
+        let stored = async || {
+            sqlx::query_as::<_, (bool, String, i64)>(
+                "SELECT private, description, (SELECT count(*) FROM social.community_requests WHERE community_id = $1) \
+                 FROM social.communities WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap()
+        };
+        let mut meanwhile = rig.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "UPDATE social.communities SET private = TRUE WHERE id = $1 RETURNING pg_backend_pid()",
+        )
+        .bind(id)
+        .fetch_one(&mut *meanwhile)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO social.community_requests (id, community_id, member_address, type) VALUES ($1, $2, $3, 'request_to_join')")
+            .bind(Uuid::new_v4())
+            .bind(id)
+            .bind(&asker.address)
+            .execute(&mut *meanwhile)
+            .await
+            .unwrap();
+        let (app, case) = (
+            rig.app.clone(),
+            edit(by, "privacy=public&description=new").await,
+        );
+        let editing = tokio::spawn(async move { hit(&app, case).await });
+        // it has read "public" and waits to store the description
+        blocked_by(&rig.pool, pid).await;
+        meanwhile.commit().await.unwrap();
+        let (status, body) = editing.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["privacy"], "private", "{body}");
+        assert_eq!(stored().await, (true, "new".to_string(), 1));
+        assert_eq!(rig.role_of(id, &asker).await, None);
+
+        let (status, body) = hit(&rig.app, edit(&owner, "privacy=public").await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(stored().await, (false, "new".to_string(), 0));
+        assert_eq!(rig.role_of(id, &asker).await.as_deref(), Some("member"));
+    }
+    rig.finish();
+}
+
+const SUSPENDED: &str = "suspended = TRUE, suspended_at = now(), suspended_by = 'op'";
+
+/// What reaches the community between the stages of a change to public stays:
+/// after a later edit, a suspension or a deletion nobody is accepted or told.
+#[tokio::test]
+async fn a_change_to_public_yields_to_a_later_edit_and_to_a_closed_community() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let updates = crate::rpc::pubsub::PubSub::new();
+    rig.state.set_updates(updates.clone());
+    let owner = wallet();
+    for (meanwhile, answer) in [
+        ("", StatusCode::CONFLICT),
+        (SUSPENDED, StatusCode::NOT_FOUND),
+        ("active = FALSE", StatusCode::NOT_FOUND),
+    ] {
+        let asker = wallet();
+        let mut heard = updates.subscribe(asker.address.as_str());
+        let id = rig.community(&owner, true).await;
+        rig.request(id, &asker, "request_to_join").await;
+        sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ('p', $1, $2)")
+            .bind(id)
+            .bind(&owner.address)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        // the edit stops at this place: its first stage is stored, its last is not
+        let mut barrier = rig.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM social.community_places WHERE community_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+        let edit = async |body: &str| {
+            Case::new("put", format!("/v1/communities/{id}"))
+                .body(
+                    body.as_bytes().to_vec(),
+                    "application/x-www-form-urlencoded",
+                )
+                .signed(&owner)
+                .await
+        };
+        let (app, case) = (
+            rig.app.clone(),
+            edit("privacy=public&placeIds=%5B%5D").await,
+        );
+        let change = tokio::spawn(async move { hit(&app, case).await });
+        blocked_by(&rig.pool, pid).await;
+        if meanwhile.is_empty() {
+            let (status, body) = hit(&rig.app, edit("privacy=private").await).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        } else {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE social.communities SET {meanwhile} WHERE id = $1"
+            )))
+            .bind(id)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        }
+        barrier.rollback().await.unwrap();
+        let (status, body) = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, change)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, answer, "{meanwhile}: {body}");
+        let stored: (bool, i64) = sqlx::query_as(
+            "SELECT private, (SELECT count(*) FROM social.community_requests WHERE community_id = $1) \
+             FROM social.communities WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, (true, 1), "{meanwhile}");
+        assert_eq!(rig.role_of(id, &asker).await, None, "{meanwhile}");
+        assert!(heard.try_recv().is_err(), "{meanwhile}");
+        if meanwhile.is_empty() {
+            let (status, body) = hit(&rig.app, edit("privacy=public").await).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(rig.role_of(id, &asker).await.as_deref(), Some("member"));
+        }
+    }
+    rig.finish();
+}
+
+/// A request to join that waits while its community becomes public, or
+/// closes, gets the answer of one that comes after.
+#[tokio::test]
+async fn a_request_to_join_reads_its_community_again_after_a_wait() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    for (meanwhile, kind, answer) in [
+        (
+            "private = FALSE",
+            "request_to_join",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("private = FALSE", "invite", StatusCode::OK),
+        (SUSPENDED, "request_to_join", StatusCode::NOT_FOUND),
+        ("active = FALSE", "invite", StatusCode::NOT_FOUND),
+    ] {
+        let id = rig.community(&owner, true).await;
+        let mut held = acquire_membership(&rig.pool, id).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let by = if kind == "invite" { &owner } else { &asker };
+        let case = Case::new("post", format!("/v1/communities/{id}/requests"))
+            .json(&json!({"type": kind, "targetedAddress": asker.address.as_str()}))
+            .signed(by)
+            .await;
+        let app = rig.app.clone();
+        let asking = tokio::spawn(super::super::write_support::TEST_MEMBERSHIP_LIMITS.scope(
+            (
+                crate::shared::test_wait::HANG_GUARD,
+                "SET LOCAL lock_timeout = '30s'",
+            ),
+            async move { hit(&app, case).await },
+        ));
+        blocked_by(&rig.pool, pid).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE social.communities SET {meanwhile} WHERE id = $1"
+        )))
+        .bind(id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        held.release_now().await.unwrap();
+        let (status, body) = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, asking)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, answer, "{meanwhile} {kind}: {body}");
+        if status == StatusCode::BAD_REQUEST {
+            assert_eq!(
+                body["message"],
+                "Public communities do not accept requests to join"
+            );
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.community_requests WHERE community_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            i64::from(status == StatusCode::OK),
+            "{meanwhile} {kind}"
+        );
+    }
+    rig.finish();
+}
+
+#[tokio::test]
 async fn interrupted_and_failed_bans_release_the_native_session_lock_and_keep_committed_kicks() {
     let _triggers = BAN_TRIGGERS.lock().await;
     let Some(rig) = Rig::new(Settings::for_tests()).await else {

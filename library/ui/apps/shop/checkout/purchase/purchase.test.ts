@@ -1441,6 +1441,7 @@ describe("a kept credits group the wallet was handed", () => {
       return original(args as never);
     }) as typeof h.wallet.request;
     expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed", failure });
+    expect(statusOf(h)).toMatchObject({ status: "failed", txHash: null });
     expect(h.wallet.sent).toHaveLength(0);
     expect(cancels(h)).toBe(1);
   });

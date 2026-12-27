@@ -613,7 +613,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // the credit goes back.
     if ((e instanceof CallNotKeptError || e instanceof AccountUnreadError || e instanceof ReviewEndedError) && txHash === null) {
       const failure: GroupFailure = { kind: e instanceof AccountUnreadError ? "error" : "refused", message: e.message };
-      dispatchSafe(store, keyId, { type: "failed", failure });
+      // A group handed over with no hash ends only as rejected.
+      dispatchSafe(store, keyId, { type: "failed", failure: handedOff ? { ...failure, kind: "rejected" } : failure });
       return { status: "failed", failure, released: await release(deps, [creditId]) };
     }
     // A split's revert, or a kept group's, is its caller's to attribute first: a reverted receipt for the hash the relay

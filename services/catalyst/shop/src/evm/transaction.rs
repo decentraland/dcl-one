@@ -963,8 +963,11 @@ impl TransactionComponent {
                     "Error simulating transaction: {detail}"
                 )))
             }
-            Err(e) => Err(ApiError::InvalidTransaction(format!(
+            Err(e @ ChainError::Response(_)) => Err(ApiError::InvalidTransaction(format!(
                 "Error simulating transaction: {e}"
+            ))),
+            Err(e @ ChainError::Transport(_)) => Err(ApiError::RelayerUnavailable(format!(
+                "Could not simulate the transaction: {e}"
             ))),
         }
     }

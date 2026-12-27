@@ -14,8 +14,16 @@ export const clearsFirst = (chainId: number, allowance: bigint): boolean => allo
  */
 export const tookEffect = (chainId: number, clears: boolean, allowance: bigint): boolean => (clears ? allowance === 0n : allowance > 0n && !isPolygon(chainId as ChainId));
 
-/** The allowance couldn't be read, or no node answering it had the newest approval this page saw confirmed. */
-export const ALLOWANCE_UNREAD = "We couldn't read your MANA allowance. Nothing was sent; try again in a moment.";
+/**
+ * The allowance couldn't be read, or no node answering it had the newest approval this page saw confirmed: nothing is asked.
+ * `earlier`: this page already sent an approval or a clearing for that spender, so only the rest went unsent. It keeps
+ * `Error`'s name, which is how a failure report names it.
+ */
+export class AuthorizationUnreadError extends Error {
+  constructor(earlier: boolean) {
+    super(`We couldn't read your MANA authorization${earlier ? ", so nothing else was sent" : ". Nothing was sent"}. Try again in a moment.`);
+  }
+}
 
 /** What a wallet is asked first, while that step is asked for and confirms. */
 export const CLEARING_FIRST = "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm…";

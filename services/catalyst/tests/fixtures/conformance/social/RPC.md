@@ -133,6 +133,11 @@ Differences that apply throughout:
   moving to the oneof would change the wire. The community voice procedures answer a runtime failure in the oneof's
   `internalServerError` with upstream's fixed message ("Failed to start community voice chat", …; local
   `social/src/rpc/service/community_voice.rs:436-453`).
+- **Failed friend and block reads.** `GetFriends`, `GetBlockedUsers` and `GetBlockingStatus` answer a failed database
+  read with that same remote error, where upstream answers empty lists: a client reads them when it connects and keeps
+  them. When only the profiles can't be read, the two lists name each wallet by its address (FA
+  `a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list`,
+  `unreadable_profiles_leave_the_friends_and_blocked_users_by_address`).
 - **Profiles.** No procedure answers `profileNotFound` on either side at this revision. With its profile source
   (the active profile entities, as in every deployment), Catalyst leaves out a wallet without a usable profile where
   upstream's registry drops it: a listed friend or request (the total stays the row count), a friendship update or a

@@ -11,7 +11,7 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
-import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, AuthorizationUnreadError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { overBy } from "@shop/market/lib/sent";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
@@ -98,7 +98,7 @@ async function allowanceSince(chainId: ChainId, owner: string, spender: string, 
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
   }
-  throw new Error(ALLOWANCE_UNREAD);
+  throw new AuthorizationUnreadError(true);
 }
 
 /**
@@ -164,7 +164,7 @@ export async function ensureManaAllowance(opts: {
   onShort?: () => void;
   /** Right before each request, the clearing's and the approval's: a wait may have gone by since the last one. Throwing asks nothing more. */
   beforeAsk?: () => Promise<void>;
-  /** Only when an earlier allowance is cleared first: `clear` before the wallet is asked for that, `approve` before the new one. */
+  /** Right before each request, once `beforeAsk` let it through: `clear` when an earlier allowance has to go to zero first, then `approve`. */
   onStep?: (step: "clear" | "approve") => void;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
@@ -212,7 +212,7 @@ async function decideApproval(
   try {
     allowance = await allowed();
   } catch {
-    throw new Error(ALLOWANCE_UNREAD);
+    throw new AuthorizationUnreadError(!!earlier || approvalFloors.has(key));
   }
   if (allowance >= opts.amount) {
     await stillOn(opts.provider, owner, ms);
@@ -222,6 +222,7 @@ async function decideApproval(
   const mana = manaToken(opts.chainId);
   if (isPolygon(opts.chainId)) {
     await opts.beforeAsk?.();
+    opts.onStep?.("approve");
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
     const hash = await sendMetaTransaction({
@@ -236,18 +237,17 @@ async function decideApproval(
     });
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }
-  const approve = async (amount: bigint) => {
+  const approve = async (step: "clear" | "approve", amount: bigint) => {
     await opts.beforeAsk?.();
+    opts.onStep?.(step);
     return sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
   };
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
-    opts.onStep?.("clear");
-    await settled(opts, key, { hash: await approve(0n), allows: 0n, clears }, release);
-    opts.onStep?.("approve");
+    await settled(opts, key, { hash: await approve("clear", 0n), allows: 0n, clears }, release);
   }
   try {
-    return await settled(opts, key, { hash: await approve(opts.amount), allows: opts.amount }, release);
+    return await settled(opts, key, { hash: await approve("approve", opts.amount), allows: opts.amount }, release);
   } catch (e) {
     // One still confirming says so with its own hash.
     if (!clears || isTxPending(e)) throw e;

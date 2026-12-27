@@ -189,7 +189,7 @@ export async function signedBySigner(trade: Trade): Promise<boolean> {
 }
 
 export async function readSignatureIndexes(
-  marketplace: ContractData,
+  marketplace: { chainId: ChainId; address: string },
   signer: string,
 ): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([
@@ -293,32 +293,6 @@ export async function createManaListing(
     opts.expiresAtMs,
     [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
     [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(opts.nft.chainId).address, amount: opts.priceWei.toString(), extra: "", beneficiary: seller }],
-    deps,
-  );
-  return sign(opts.provider, seller, built, opts.review);
-}
-
-export async function createUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; fingerprint?: string },
-  deps: TradeDeps = {},
-): Promise<TradeCreation> {
-  const seller = await walletAccount(opts.provider);
-  const built = await draft(
-    seller,
-    opts.nft.chainId,
-    "public_nft_order",
-    1,
-    opts.expiresAtMs,
-    [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
-    [
-      {
-        assetType: TRADE_ASSET.USD_PEGGED_MANA,
-        contractAddress: manaToken(opts.nft.chainId).address,
-        amount: usdCentsToUsdWei(opts.usdCents),
-        extra: "",
-        beneficiary: seller,
-      },
-    ],
     deps,
   );
   return sign(opts.provider, seller, built, opts.review);
@@ -781,6 +755,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
+  /** Both `sendCall`'s. */
+  tellsUnread?: boolean;
+  onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
   if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
@@ -793,6 +770,8 @@ export async function acceptTrade(opts: {
     functionName: "accept",
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
+    tellsUnread: opts.tellsUnread,
+    onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);
