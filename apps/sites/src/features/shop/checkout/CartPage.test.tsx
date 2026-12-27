@@ -871,8 +871,9 @@ describe("the cart page", () => {
     });
 
     /** Checkout pressed signed out on the hat, then a sign-in to an account whose cart holds `saved`, and `hats` of that hat. */
-    const signInWith = async (saved: DemoScenario["lines"], hats = 0) => {
-      const demo = createDemo({ session: "web2", lines: [...HAT!, ...saved!] });
+    const signInWith = async (saved: DemoScenario["lines"], hats = 0, { offers, unseen }: { offers?: DemoScenario["offers"]; unseen?: boolean } = {}) => {
+      const demo = createDemo({ session: "web2", lines: [...HAT!.map((l) => ({ ...l, unseen })), ...saved!], offers });
+      const priced = createDemo({ session: "signedOut", lines: HAT });
       const { cart } = demo;
       const [hat, ...own] = cart.getSnapshot().lines;
       cart.clear();
@@ -881,10 +882,11 @@ describe("the cart page", () => {
       cart.scopeTo(null);
       cart.add(hat!);
       const out = render(
-        <DemoShell demo={{ ...demo, host: createDemo({ session: "signedOut" }).host }}>
+        <DemoShell demo={{ ...demo, host: priced.host, services: { ...demo.services, fetchOffers: priced.services.fetchOffers } }}>
           <CartPage />
         </DemoShell>,
       );
+      await waitFor(() => expect(screen.queryByText("Checking the price…")).toBeNull());
       await clickWhenEnabled(confirmButton);
       expect(sessionStorage.getItem("shop:resume_after_signin")).toContain(hat!.id);
       out.unmount();
@@ -927,6 +929,30 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(1);
     });
 
+    // Added from a list that gave no offer, the line's price is first shown in the cart.
+    it.each([false, true])("but not at a price that moved during the sign-in, nor once it is accepted (unseen until the cart: %s)", async (unseen) => {
+      const demo = await signInWith([], 0, { offers: "repriced", unseen });
+      const accept = await screen.findByRole("button", { name: "Accept the changes" });
+      expect(screen.getByText(/Price changed from 12 Credits to 14 Credits/)).toBeTruthy();
+      fireEvent.click(accept);
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+      fireEvent.click(confirmButton());
+      await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+      expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it("but not after a top-up, when accepting a price that moved meanwhile", async () => {
+      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      const { demo } = renderCart({ session: "web2", lines: HAT, offers: "repriced" });
+      fireEvent.click(await screen.findByRole("button", { name: "Accept the changes" }));
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
     it("but not with a line the account had saved: both wait for the buyer's own press", async () => {
       const demo = await signInWith([{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Saved Boots" }]);
       await waitFor(() => expect(confirmButton()).toBeEnabled());
@@ -963,12 +989,18 @@ describe("the cart page", () => {
 
   it("signed out: a resale stays priced in the cart, and checking out asks to sign in", async () => {
     onTestFinished(marketplaceOn());
-    renderCart({ session: "signedOut", lines: MIXED });
+    onTestFinished(() => sessionStorage.clear());
+    const { demo } = renderCart({ session: "signedOut", lines: MIXED });
+    const onSignIn = vi.spyOn(demo.host, "onSignIn");
+    const startCheckout = vi.spyOn(demo.services.cart!, "startCheckout");
     const resale = screen.getByRole("article", { name: "Vintage Jacket" });
     await waitFor(() => expect(within(resale).queryByText("Checking the price…")).toBeNull());
     expect(within(resale).queryByText(/Resales can't be bought/)).toBeNull();
     expect(resale.textContent).toMatch(/\d/);
     expect(screen.getByText("You'll be asked to sign in first.")).toBeTruthy();
+    await clickWhenEnabled(confirmButton);
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(startCheckout).not.toHaveBeenCalled();
     await walletSettled();
   });
 

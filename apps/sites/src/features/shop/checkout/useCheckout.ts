@@ -745,13 +745,22 @@ export function useCheckout(
     if (moved) endReview();
   }, [allLines, checkout, offers, account, session, provider, wallet.accountMismatch, wallet.walletAccount, endReview]);
 
+  // Before the buyer leaves for a sign-in or a top-up: a price that moves meanwhile is then a change to accept, not one the
+  // resumed checkout pays unseen. False when this page has no checked prices to keep.
+  const keepShownPrices = useCallback(() => {
+    if (review.kind !== "current" || revalidation.pricedFor !== revalidationIdentity(allLines)) return false;
+    for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
+    return true;
+  }, [review.kind, revalidation.pricedFor, allLines, lines, offers, services.cart]);
+
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
   // `whole`: only if the last check of each price leaves every group standing, and no further than a group that fails or
   // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
-      stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
+      // Pressed before the prices were checked, or with a change unaccepted, it is pressed again after the sign-in.
+      if (keepShownPrices()) stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
       wallet.host?.onSignIn?.();
       return;
     }
@@ -807,7 +816,7 @@ export function useCheckout(
       confirming.current = false;
       setRunning(false);
     }
-  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownPrices]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -968,11 +977,16 @@ export function useCheckout(
       setAutoConfirm(false);
       return;
     }
+    // Accepting a change says the new prices are fine, not to buy: Checkout is pressed again.
+    if (review.kind === "changed") {
+      setAutoConfirm(false);
+      return;
+    }
     if (canConfirm && paysWholeCart && !running) {
       setAutoConfirm(false);
       void confirm({ whole: true });
     }
-  }, [autoConfirm, cartIdentity, allLines, canConfirm, paysWholeCart, running, confirm]);
+  }, [autoConfirm, cartIdentity, allLines, review.kind, canConfirm, paysWholeCart, running, confirm]);
   // A purchase that starts long after the page came back surprises the buyer: past this, it waits for a press.
   useEffect(() => {
     if (!autoConfirm) return;
@@ -1030,6 +1044,7 @@ export function useCheckout(
     dismissTopUp: () => setTopUp(null),
     bindTopUp: bindTopUpReturn,
     stashForTopUp: () => {
+      keepShownPrices();
       stashTopUpReturn("/shop/cart");
       try {
         sessionStorage.setItem(RESUME_CART_KEY, "1");
