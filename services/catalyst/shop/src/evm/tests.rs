@@ -3106,6 +3106,12 @@ enum RpcFault {
     AnswerTheSendWithARevert,
     /// Simulation as the relayer reverts, before quota or any send.
     RevertTheRelayersEstimate,
+    /// The simulation gets a gateway 502.
+    LoseTheEstimate,
+    /// The simulation is over the node's request limit.
+    LimitTheEstimate,
+    /// The node answers the simulation with an error of its own about the call.
+    RefuseTheEstimate,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
     RefuseTheSend,
@@ -3147,14 +3153,15 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             .as_str()
             .unwrap_or("")
             .to_lowercase();
-        let rpc_error = |message: &str| {
+        let rpc_error_of = |code: i64, message: &str| {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": req["id"],
-                "error": { "code": -32000, "message": message }
+                "error": { "code": code, "message": message }
             }))
             .into_response()
         };
+        let rpc_error = |message: &str| rpc_error_of(-32000, message);
         let result = |value: Value| {
             Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": value })).into_response()
         };
@@ -3180,11 +3187,21 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             }
             _ => {}
         }
-        if method == "eth_estimateGas"
-            && matches!(fault, RpcFault::RevertTheRelayersEstimate)
-            && from == relayer
-        {
-            return revert.into_response();
+        if method == "eth_estimateGas" && from == relayer {
+            match fault {
+                RpcFault::RevertTheRelayersEstimate => return revert.into_response(),
+                RpcFault::LoseTheEstimate => {
+                    return (StatusCode::BAD_GATEWAY, "<html>502 Bad Gateway</html>")
+                        .into_response();
+                }
+                RpcFault::LimitTheEstimate => {
+                    return rpc_error_of(-32005, "daily request count exceeded");
+                }
+                RpcFault::RefuseTheEstimate => {
+                    return rpc_error("gas required exceeds allowance (30000000)");
+                }
+                _ => {}
+            }
         }
         let answer = reqwest::Client::new()
             .post(&chain)
@@ -3203,6 +3220,9 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                 RpcFault::RefuseASendTheNodeTook => return rpc_error(A_REFUSAL),
                 RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
                 RpcFault::RevertTheRelayersEstimate
+                | RpcFault::LoseTheEstimate
+                | RpcFault::LimitTheEstimate
+                | RpcFault::RefuseTheEstimate
                 | RpcFault::RefuseTheSend
                 | RpcFault::RefuseTheSendAndBlankTheLookup
                 | RpcFault::AnswerNonceTooLow => {}
@@ -3311,12 +3331,36 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     if scratch_pool().await.is_none() {
         return;
     }
-    let ((status, body), sent, rows, _) = relay_through(RpcFault::RevertTheRelayersEstimate).await;
-    assert_eq!(sent, 0, "nothing reached the node");
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["ok"], false, "{body}");
-    assert_eq!(body["not_sent"], true, "{body}");
-    assert_eq!(rows, 0, "the slot is released");
+    for fault in [
+        RpcFault::RevertTheRelayersEstimate,
+        RpcFault::RefuseTheEstimate,
+    ] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "the slot is released");
+    }
+}
+
+/// A simulation the node did not answer says nothing of the call: a 503 the caller may repeat,
+/// without a quota reservation or any send.
+#[tokio::test]
+async fn an_unanswered_simulation_is_unavailable_not_an_invalid_transaction() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    for fault in [RpcFault::LoseTheEstimate, RpcFault::LimitTheEstimate] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 503, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "no slot is taken");
+    }
 }
 
 /// The node refused the send for a reason about the wallet (it cannot pay for the gas) and holds
