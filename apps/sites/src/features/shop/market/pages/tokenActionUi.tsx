@@ -82,6 +82,7 @@ export function dateRefused(error: unknown): string | null {
 export function dateProblem(value: string, now: number): string | undefined {
   if (value === "") return "Choose an expiration date.";
   // First, and by its time: a year of more than four digits doesn't sort as text.
-  if (dateInputMs(value) > dateInputMs(lastDateInput(now))) return TOO_FAR;
+  // One past the last day a date can hold has no time at all.
+  if (!(dateInputMs(value) <= dateInputMs(lastDateInput(now)))) return TOO_FAR;
   return dateAfterToday(value, now) ? undefined : "Choose a date after today.";
 }
