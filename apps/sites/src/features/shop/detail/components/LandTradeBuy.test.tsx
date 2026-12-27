@@ -137,10 +137,11 @@ describe("LandTradeBuy", () => {
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
     it("a sale that confirms is a purchase completed", async () => {
-      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
       vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
       await buy(LAND);
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      // Confirmed only now, so that the wait is still on screen above however slow the machine is.
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
