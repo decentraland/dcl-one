@@ -2841,6 +2841,95 @@ mod tests {
         server.abort();
     }
 
+    /// Somebody who stopped moderating may be let speak after they join; a join of their earlier
+    /// session, delivered late with the token's old role, leaves that alone.
+    #[tokio::test]
+    async fn only_the_join_of_the_current_session_brings_the_stored_role() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let room = community(&pool).await;
+        sqlx::query("UPDATE social.community_voice_chat_users SET is_moderator=false")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let participant = |sid: &str| {
+            serde_json::json!({
+                "identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "sid": sid,
+                "state": "ACTIVE",
+                "metadata": r#"{"role":"moderator"}"#,
+            })
+        };
+        let at = chrono::Utc::now().timestamp_millis();
+        let join = |id: &str, sid: &str| {
+            serde_json::json!({
+                "id": id,
+                "event": "participant_joined",
+                "createdAt": at,
+                "room": {"name": room, "sid": "RM_test"},
+                "participant": participant(sid),
+            })
+        };
+        let shown = participant("PA_current");
+        let listed = serde_json::json!({"participants": [shown]});
+        let updates = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+        let captured = updates.clone();
+        let app = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/ListParticipants",
+                axum::routing::post(move || async move { axum::Json(listed) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/GetParticipant",
+                axum::routing::post(move || async move { axum::Json(shown) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/UpdateParticipant",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    captured.lock().push(body);
+                    axum::Json(serde_json::json!({}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut worker = state(pool.clone());
+        worker.livekit.api_url = url.clone();
+        worker.settings.livekit_live_participants_api_url = Some(url);
+        let worker = Arc::new(worker);
+
+        let current = join("current", "PA_current");
+        assert_eq!(
+            post(worker.clone(), &current).await,
+            axum::http::StatusCode::OK
+        );
+        let told = std::mem::take(&mut *updates.lock());
+        let publish = told
+            .iter()
+            .map(|update| update.pointer("/permission/canPublish"));
+        assert_eq!(
+            Vec::from_iter(publish),
+            [Some(&serde_json::json!(false))],
+            "{told:?}"
+        );
+
+        let late = join("late", "PA_earlier");
+        assert_eq!(
+            post(worker.clone(), &late).await,
+            axum::http::StatusCode::OK
+        );
+        let superseded: bool = sqlx::query_scalar(
+            "SELECT superseded AND completed FROM social.livekit_webhook_events WHERE event_id='late'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(superseded);
+        assert_eq!(*updates.lock(), Vec::<Value>::new());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn departed_short_session_delivers_both_facts_without_replacing_authority() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {

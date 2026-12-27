@@ -423,7 +423,12 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
         {
-            super::streaming::cast::refuse_on_join(state, p).await?;
+            // The token of an earlier session says nothing about the role shown now.
+            let joined = ParticipantEvent {
+                moderates: None,
+                ..p.clone()
+            };
+            super::streaming::cast::refuse_on_join(state, &joined).await?;
             durable::finish_effect(&state.pool, &event.id, "cast_guard", attempt).await?;
         }
         return Ok(());

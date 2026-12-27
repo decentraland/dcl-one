@@ -6853,7 +6853,7 @@ reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one. When the row's `is_moderator` differs from the role of
 the participant's token, which was issued before a role change, the webhook reads
 the stored role through `SocialDirectory`, before and after it applies the role as
-a role change does.
+a role change does. The join of a superseded session applies none.
 Credentials are answered only after the row commits, so a member who was not
 kicked, or who joined the chat again, has it.
 Social's membership, role, privacy and closing changes reach a live call after
