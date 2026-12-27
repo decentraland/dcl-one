@@ -17,6 +17,7 @@
 //! `social.community_voice_chat_users` (the old comms gatekeeper tables, now
 //! in this schema) instead of asking the gatekeeper over HTTP.
 
+use crate::CommunityStanding;
 use crate::comms::gatekeeper::voice::db::{PrivateVoiceChatRow, voice_row};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -134,6 +135,32 @@ pub struct VoiceGate {
     pub community: Option<VoiceCommunity>,
     pub a: VoiceParty,
     pub b: VoiceParty,
+}
+
+/// Whether a wallet may be in a community's call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoicePlace {
+    /// The community is closed or suspended, and has no call.
+    Closed,
+    /// It is banned, or no member of a private community.
+    Out,
+    /// With its stored role, `none` for a guest of a public community.
+    In(String),
+}
+
+impl VoiceGate {
+    /// The place of `a`, by the one rule that a join, an exit and a repeat follow.
+    pub fn place(&self) -> VoicePlace {
+        let Some(community) = self.community.as_ref().filter(|c| !c.suspended) else {
+            return VoicePlace::Closed;
+        };
+        let role = self.a.role.as_deref();
+        let member = CommunityStanding::from_rows(false, role) != CommunityStanding::NotAMember;
+        if self.a.banned || (community.private && !member) {
+            return VoicePlace::Out;
+        }
+        VoicePlace::In(role.filter(|_| member).unwrap_or("none").to_owned())
+    }
 }
 
 #[derive(Debug, Clone)]

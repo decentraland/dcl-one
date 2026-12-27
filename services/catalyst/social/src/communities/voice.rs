@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::comms::gatekeeper::voice::RoleChange;
-use crate::rpc::db::{Db, DbError};
+use crate::rpc::db::{Db, DbError, VoicePlace};
 use crate::{Address, CommunityId, CommunityStanding};
 
 use super::dto::{ActiveCommunityVoiceChat, ActiveVoiceChatsData};
@@ -124,14 +124,6 @@ enum Step {
     Guests,
 }
 
-/// Whether a wallet may be in the call, by the rule a join follows.
-enum Place {
-    /// The community is closed, and its call ends.
-    Closed,
-    Out,
-    In(String),
-}
-
 /// A community's voice call, which may have nobody in it.
 struct LiveCall {
     voice: Arc<dyn VoiceEviction>,
@@ -159,9 +151,9 @@ impl LiveCall {
             return None;
         }
         match self.place(wallet.as_str()).await {
-            Ok(Place::Closed) => None,
-            Ok(Place::Out) => self.remove(wallet.to_string(), false).await,
-            Ok(Place::In(role)) => self.show_role(wallet, role, false).await,
+            Ok(VoicePlace::Closed) => None,
+            Ok(VoicePlace::Out) => self.remove(wallet.to_string(), false).await,
+            Ok(VoicePlace::In(role)) => self.show_role(wallet, role, false).await,
             Err(error) => {
                 tracing::warn!(%error, community = %self.community, %wallet, "lookup for a voice call exit failed");
                 Some(Step::Exit(wallet))
@@ -216,19 +208,12 @@ impl LiveCall {
             .map(|standing| standing.stored_role_or_none().to_owned())
     }
 
-    async fn place(&self, wallet: &str) -> Result<Place, DbError> {
+    async fn place(&self, wallet: &str) -> Result<VoicePlace, DbError> {
         let community = self.community.as_uuid();
         let gate = Db::new(self.pool.clone())
             .community_voice_gate(community, wallet, wallet)
             .await?;
-        Ok(match gate.community {
-            Some(community) if !community.suspended => match gate.a.role {
-                _ if gate.a.banned => Place::Out,
-                None if community.private => Place::Out,
-                role => Place::In(role.unwrap_or_else(|| "none".into())),
-            },
-            _ => Place::Closed,
-        })
+        Ok(gate.place())
     }
 
     async fn remove(&self, wallet: String, again: bool) -> Option<Step> {
@@ -240,7 +225,7 @@ impl LiveCall {
                 }
                 // Its seat was never deleted, or it was let in again.
                 let place = self.place(&wallet).await;
-                if !matches!(place.map_err(|e| e.to_string())?, Place::Out) {
+                if !matches!(place.map_err(|e| e.to_string())?, VoicePlace::Out) {
                     return Ok(());
                 }
             }

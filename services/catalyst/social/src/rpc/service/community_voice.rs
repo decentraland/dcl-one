@@ -12,7 +12,7 @@ use crate::CommunityStanding;
 use crate::comms::gatekeeper::voice::rooms::{CommunityVoiceAction, VoiceUnavailable};
 use crate::notifications::community::{Audience, CommunityEvent, notify, now_ms};
 use crate::rpc::context::Context;
-use crate::rpc::db::VoiceGate;
+use crate::rpc::db::{VoiceGate, VoicePlace};
 use crate::rpc::drpc::service_module_definition::ProcedureContext;
 use crate::rpc::proto::errors::{
     ConflictingError, ForbiddenError, InternalServerError, InvalidRequest, NotFoundError,
@@ -152,21 +152,14 @@ async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<
 
 /// [`participation`] of the community and the wallet as they are stored now.
 fn participant_role(gate: &VoiceGate, raw: &str, me: &str) -> Result<String, Refusal> {
-    let Some(community) = gate.community.as_ref().filter(|c| !c.suspended) else {
-        return Err(room_not_found(raw));
-    };
-    if gate.a.banned {
-        return Err(Refusal::Forbidden(format!(
+    match gate.place() {
+        VoicePlace::In(role) => Ok(role),
+        VoicePlace::Closed => Err(room_not_found(raw)),
+        VoicePlace::Out if gate.a.banned => Err(Refusal::Forbidden(format!(
             "The user {me} is banned from community {raw}"
-        )));
+        ))),
+        VoicePlace::Out => Err(not_a_member(me, raw)),
     }
-    let member = CommunityStanding::from_rows(false, gate.a.role.as_deref())
-        != CommunityStanding::NotAMember;
-    if community.private && !member {
-        return Err(not_a_member(me, raw));
-    }
-    let role = gate.a.role.clone().filter(|_| member);
-    Ok(role.unwrap_or_else(|| "none".into()))
 }
 
 /// The role of a wallet that may start the call.
@@ -214,8 +207,12 @@ async fn take_seat(
             Ok((now, _)) => role = now,
             Err(refusal) => {
                 tracing::warn!(%me, community_id = %cid, "refused while taking a seat; evicting");
-                if let Err(e) = ctx.voice().kick_player(cid, me).await {
-                    tracing::error!(error = %e, community_id = %cid, "failed to evict after a refusal");
+                match ctx.voice().kick_player(cid, me).await {
+                    // Without its token the wallet is not in the room, and the seat is gone.
+                    Ok(()) | Err(VoiceUnavailable::NotFound) => {}
+                    Err(e) => {
+                        tracing::error!(error = %e, community_id = %cid, "failed to evict after a refusal");
+                    }
                 }
                 return Err(refusal);
             }

@@ -13,7 +13,6 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use tracing::Instrument as _;
 
 use crate::{
     Address, AuthorityNotEstablished, CommunityId, CommunityPermission, CommunityStanding,
@@ -106,13 +105,10 @@ pub(super) async fn acquire_membership(
 pub(super) async fn finish_in_task<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    match crate::shared::task::spawn_with(work.in_current_span()).await {
-        Ok(answer) => answer,
-        Err(e) => match e.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            // Only a runtime that stops cancels the task, and it stops this request too.
-            Err(_) => std::future::pending().await,
-        },
+    match crate::shared::task::finish(work).await {
+        Some(answer) => answer,
+        // The runtime stops, and this request with it.
+        None => std::future::pending().await,
     }
 }
 
