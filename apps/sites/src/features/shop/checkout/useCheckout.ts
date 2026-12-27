@@ -746,9 +746,9 @@ export function useCheckout(
   }, [allLines, checkout, offers, account, session, provider, wallet.accountMismatch, wallet.walletAccount, endReview]);
 
   // Before the buyer leaves for a sign-in or a top-up: a price that moves meanwhile is then a change to accept, not one the
-  // resumed checkout pays unseen. False when this page has no checked prices to keep.
+  // resumed checkout pays unseen. False while a line has no price to compare: none was shown yet.
   const keepShownPrices = useCallback(() => {
-    if (review.kind !== "current" || revalidation.pricedFor !== revalidationIdentity(allLines)) return false;
+    if (review.kind !== "current" || revalidation.pricedFor !== revalidationIdentity(allLines)) return allLines.every((l) => l.seen);
     for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
     return true;
   }, [review.kind, revalidation.pricedFor, allLines, lines, offers, services.cart]);
@@ -759,7 +759,7 @@ export function useCheckout(
   // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
-      // Pressed before the prices were checked, or with a change unaccepted, it is pressed again after the sign-in.
+      // Pressed before a line had a price, Checkout is pressed again after the sign-in.
       if (keepShownPrices()) stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
       wallet.host?.onSignIn?.();
       return;

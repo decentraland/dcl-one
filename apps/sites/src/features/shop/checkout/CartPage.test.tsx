@@ -886,7 +886,7 @@ describe("the cart page", () => {
           <CartPage />
         </DemoShell>,
       );
-      await waitFor(() => expect(screen.queryByText("Checking the price…")).toBeNull());
+      if (unseen) await waitFor(() => expect(screen.queryByText("Checking the price…")).toBeNull());
       await clickWhenEnabled(confirmButton);
       expect(sessionStorage.getItem("shop:resume_after_signin")).toContain(hat!.id);
       out.unmount();
@@ -942,6 +942,19 @@ describe("the cart page", () => {
       fireEvent.click(confirmButton());
       await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(1);
+    });
+
+    it.each([
+      [true, "leaves nothing to resume"],
+      [false, "resumes, with the price it was added at to compare"],
+    ])("pressed signed out while the prices are being checked (no price shown yet: %s), %s", async (unseen) => {
+      const { demo } = renderCart({ session: "signedOut", lines: HAT!.map((l) => ({ ...l, unseen })) }, (d) => {
+        d.services.fetchOffers = () => new Promise(() => {});
+      });
+      const onSignIn = vi.spyOn(demo.host, "onSignIn");
+      await clickWhenEnabled(confirmButton);
+      expect(onSignIn).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem("shop:resume_after_signin") === null).toBe(unseen);
     });
 
     it("but not after a top-up, when accepting a price that moved meanwhile", async () => {
