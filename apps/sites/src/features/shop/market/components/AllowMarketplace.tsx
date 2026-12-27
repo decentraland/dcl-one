@@ -30,7 +30,7 @@ const OLDER_RENTALS: Record<string, string> = {
 /** What a token's card and its words read of it. */
 type Token = Parameters<typeof tokenName>[0] & Parameters<typeof TokenAsset>[0]["token"] & { category: string };
 
-export function AllowMarketplace({ token, reviewed, title, blocked = null, warning = null, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, blocked = null, warning = null, feeWarning, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
@@ -40,6 +40,8 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
   blocked?: ReactNode;
   /** What to know before paying for it. */
   warning?: ReactNode;
+  /** The same, before confirming a fee that went up: leaving there closes the dialog. */
+  feeWarning?: ReactNode;
   /** Returns to the step before, in place of leaving. */
   onBack?: () => void;
   /** Read as it is pressed, and as a moved fee is confirmed: whether it is still needed. Nothing is sent otherwise. */
@@ -53,7 +55,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
   const { account } = useShopWallet();
   const rents = reviewed.purchase.action.name === "allowRentals";
   const [checking, setChecking] = useState(false);
-  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking, stopped: blocked !== null });
+  const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking, feeWarning, stopped: blocked !== null });
   const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked, buying });
   // Given on an earlier opening, it may have been taken back since: it is read again, and only what that finds counts.
   const earlier = useRef(done);
@@ -108,7 +110,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
         {fee}
         {updated.line}
         <DialogCtas stack>
-          <DialogButton variant="secondary" onClick={onBack ?? close} disabled={view.busy}>
+          <DialogButton variant="secondary" onClick={onBack ?? close} disabled={view.busy || (checking && !!onBack)}>
             {onBack ? "Back" : "Cancel"}
           </DialogButton>
           <DialogButton variant="primary" onClick={() => void allow("confirmWith")} disabled={!ready || checking}>

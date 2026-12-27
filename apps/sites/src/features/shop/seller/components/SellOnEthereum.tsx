@@ -279,6 +279,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         title="Sell item"
         blocked={stopped}
         warning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} />}
+        feeWarning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} cancels />}
         onBack={low === null ? undefined : () => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
         holds={() => dateAfterToday(expiresAt, now())}

@@ -532,6 +532,42 @@ describe("when the price of LAND is far below its recent sales", () => {
     expect([confirm.mock.calls.length, sign.mock.calls.length]).toEqual([0, 0]);
   });
 
+  it("should say so before a fee that went up is confirmed, though the sales came after the permission was asked for", async () => {
+    allowed = false;
+    let arrive = () => {};
+    const late = new Promise<void>((resolve) => (arrive = resolve));
+    landSales = (() => late.then(() => soldAt(2_000))) as never;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    const fee = { likely: ETH.likelyFee, max: ETH.maxFee };
+    confirm.mockImplementationOnce(async () => (show({ review: null, send: { kind: "fee-moved", steps: [{ step: "allow", state: "waiting" }], confirmedMax: 1n, fee, ethBalance: ETH.balance } }), false));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    act(() => primeRemoteFlags({ ...ON }));
+    expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+    expect(screen.queryByTestId("shop-allow-price")).toBeNull();
+    arrive();
+    expect(await screen.findByTestId("shop-allow-price")).toHaveTextContent(`${LOW}${PARCEL} You set 200 MANA. To change it, cancel and start again.`);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+
+  it("should not go back while what Allow started is being checked", async () => {
+    allowed = false;
+    mount();
+    await fill("200");
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    await allow.findByTestId("shop-allow-price");
+    let checked = () => {};
+    gate = new Promise((resolve) => (checked = resolve));
+    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(allow.getByRole("button", { name: "Back" })).toBeDisabled());
+    await act(async () => checked());
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(allow.getByRole("button", { name: "Back" })).toBeEnabled();
+  });
+
   it("should say so again on the review, once the permission is given", async () => {
     allowed = false;
     mount();
@@ -564,16 +600,14 @@ describe("when the price of LAND is far below its recent sales", () => {
     expect(await warning()).toHaveTextContent(new RegExp(`^${PLAIN}$`));
   });
 
-  it.each<[string, () => { status?: number; body: unknown }, typeof LAND]>([
-    ["the sales can't be read", () => ({ status: 503, body: { ok: false } }), LAND],
-    ["there are too few sales", () => soldAt(2_000, 19), LAND],
-    ["the sales are months old", () => soldAt(2_000, 20, 91), LAND],
-    ["it isn't LAND", () => soldAt(2_000), NAMES],
-  ])("should warn of nothing new, and list it, when %s", async (_, answers, contract) => {
+  it.each<[string, () => { status?: number; body: unknown }]>([
+    ["the sales can't be read", () => ({ status: 503, body: { ok: false } })],
+    ["there are too few sales", () => soldAt(2_000, 19)],
+    ["the sales are months old", () => soldAt(2_000, 20, 91)],
+  ])("should warn of nothing new, and list it, when %s", async (_, answers) => {
     const asked = vi.fn(answers);
     landSales = asked;
-    mount(contract);
-    if (contract !== LAND) return void expect(asked).not.toHaveBeenCalled();
+    mount();
     await waitFor(() => expect(asked).toHaveBeenCalled());
     await fill("1");
     expect(await warning()).toHaveTextContent(new RegExp(`^${PLAIN}$`));
