@@ -50,7 +50,7 @@ describe("the Shop's pinned bars", () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.load(`#${tabs}`);
     await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
-    const bar = await page.evaluate<{ cut: string[]; rows: number; search: number }>(`(() => {
+    const bar = await page.evaluate<{ cut: string[]; rows: number; under: boolean; search: number }>(`(() => {
       const root = document.querySelector("[data-testid=subnav-tabs]");
       const box = root.getBoundingClientRect();
       const cut = [...root.querySelectorAll("a")].filter((a) => { const r = a.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1; });
@@ -58,11 +58,13 @@ describe("the Shop's pinned bars", () => {
       return {
         cut: cut.map((a) => a.textContent),
         rows: new Set([root, ".shop-search", ".shop-subnav__credits"].map((s) => (typeof s === "string" ? middle(s) : Math.round((box.top + box.bottom) / 2 / 8)))).size,
+        under: box.top >= document.querySelector(".shop-search").getBoundingClientRect().bottom,
         search: document.querySelector(".shop-search").getBoundingClientRect().width,
       };
     })()`);
     expect(bar.cut).toEqual([]);
     expect(bar.rows).toBe(rows);
+    expect(bar.under).toBe(rows > 1);
     expect(bar.search).toBeGreaterThanOrEqual(240);
   }, 60_000);
 
