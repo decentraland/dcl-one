@@ -25,6 +25,12 @@ describe("social-outcomes (E-09)", () => {
     assert.equal(errors[0].limit, manifest.emote.maxSocialOutcomes);
   });
 
+  it("reads no further than the outcomes an emote may have", async () => {
+    const limit = manifest.emote.maxSocialOutcomes;
+    const errors = of(await runSocial({ outcomes: Array.from({ length: 500 }, () => outcome("Missing_Avatar")) }), "social-outcomes");
+    assert.deepEqual(errors.map((f) => f.data?.outcome), [undefined, ...Array.from({ length: limit }, (_, index) => index + 1)]);
+  });
+
   it("errors on startAnimation without outcomes", async () => {
     const result = await runSocial({ startAnimation: start("Wave_Avatar") });
     const errors = of(result, "social-outcomes").filter((f) => f.severity === "error");

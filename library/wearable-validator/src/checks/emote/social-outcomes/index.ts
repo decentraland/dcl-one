@@ -1,5 +1,6 @@
 /** E-09 Social outcomes — social emotes may declare a few outcomes, and every clip they name must really exist in the GLB (ADR-287). */
 import { emoteOnly, outcomeClips, startClips } from "../../../logic/animation.js";
+import { listSome } from "../../../logic/format.js";
 import { finding, type CheckDefinition, type CheckMeta, type Finding } from "../../../types.js";
 import { EMOTES } from "../../docs.js";
 
@@ -44,6 +45,7 @@ export const socialOutcomes: CheckDefinition = {
       );
     }
     const clipNamesInGlb = new Set(ctx.models.flatMap((m) => m.doc.getRoot().listAnimations().map((a) => a.getName())));
+    const clipsFound = listSome([...clipNamesInGlb]) || "none";
     const missing = (clips: string[], user: string, data?: Finding["data"]): Finding[] =>
       clips
         .filter((clip) => !clipNamesInGlb.has(clip))
@@ -51,12 +53,13 @@ export const socialOutcomes: CheckDefinition = {
           finding(
             meta,
             "error",
-            `${user} references the clip "${clip}", which doesn't exist in the GLB (clips found: ${[...clipNamesInGlb].join(", ") || "none"}). Fix the clip name.`,
+            `${user} references the clip "${clip}", which doesn't exist in the GLB (clips found: ${clipsFound}). Fix the clip name.`,
             { where: clip, data }
           )
         );
     findings.push(...missing(startClips(emoteData.startAnimation), "The start animation"));
-    outcomes?.forEach((outcome, index) => findings.push(...missing(outcomeClips(outcome), `Outcome ${index + 1}`, { outcome: index + 1 })));
+    // the first finding refuses the outcomes past the limit
+    outcomes?.slice(0, maxOutcomes).forEach((outcome, index) => findings.push(...missing(outcomeClips(outcome), `Outcome ${index + 1}`, { outcome: index + 1 })));
     return findings;
   }
 };

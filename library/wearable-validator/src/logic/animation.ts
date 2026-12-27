@@ -14,8 +14,21 @@ export function startClips(startAnimation: unknown): string[] {
 
 /** The clips one outcome of a social emote names under `clips`: both avatars', and the prop's. */
 export function outcomeClips(outcome: unknown): string[] {
-  const clips = outcome && typeof outcome === "object" && "clips" in outcome ? outcome.clips : undefined;
-  return armatureClips(clips, [ArmatureId.Armature, ArmatureId.Armature_Prop, ArmatureId.Armature_Other]);
+  return armatureClips(clipsOf(outcome), [ArmatureId.Armature, ArmatureId.Armature_Prop, ArmatureId.Armature_Other]);
+}
+
+/** The clips the avatar and its prop play together, for the start animation and each of the first `maxOutcomes` outcomes that has both. */
+export function propPairs({ startAnimation, outcomes }: NonNullable<CheckContext["item"]["emoteData"]>, maxOutcomes: number): { avatar: string; prop: string }[] {
+  const moves = [startAnimation, ...(outcomes ?? []).slice(0, maxOutcomes).map(clipsOf)];
+  return moves.flatMap((clips) => {
+    const [avatar] = armatureClips(clips, [ArmatureId.Armature]);
+    const [prop] = armatureClips(clips, [ArmatureId.Armature_Prop]);
+    return avatar !== undefined && prop !== undefined ? [{ avatar, prop }] : [];
+  });
+}
+
+function clipsOf(outcome: unknown): unknown {
+  return outcome && typeof outcome === "object" && "clips" in outcome ? outcome.clips : undefined;
 }
 
 /** The `{ animation }` of each of these armatures: nothing plays a clip held under another key. */

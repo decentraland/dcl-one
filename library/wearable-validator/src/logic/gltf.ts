@@ -277,6 +277,8 @@ export function computeAabb(doc: Document): { width: number; height: number; dep
   const colliders = colliderNodes(doc);
   const worlds = worldMatrices(doc);
   const jointsOf = new Map<Skin, number[][]>();
+  const idOf = identityNumbers();
+  const measured = new Set<string>();
   const { maxVertices } = manifest.skinDeformation;
   let skinnedVertices = 0;
   for (const node of doc.getRoot().listNodes()) {
@@ -288,13 +290,19 @@ export function computeAabb(doc: Document): { width: number; height: number; dep
       const pos = prim.getAttribute("POSITION");
       if (!pos) continue;
       // a quantizer keeps a skinned mesh's scale and offset in its inverse bind matrices, not on its node
-      if (skin && skin.listJoints().length > 0 && pos.getComponentType() !== Accessor.ComponentType.FLOAT) {
-        skinnedVertices += pos.getCount();
-        if (skinnedVertices > maxVertices) throw new TooManyVerticesError(`More than ${maxVertices} skinned vertices.`);
+      if (skin && pos.getComponentType() !== Accessor.ComponentType.FLOAT) {
         const joints = jointsOf.get(skin) ?? jointMatrices(skin, worlds);
         jointsOf.set(skin, joints);
-        eachSkinnedVertex(prim, pos, joints, add);
-        continue;
+        if (joints.length > 0) {
+          // the same vertices under the same skin land in the same place, whatever node or material draws them
+          const vertices = [skin, pos, ...SKIN_ATTRIBUTES.map((name) => prim.getAttribute(name))].map(idOf).join(",");
+          if (measured.has(vertices)) continue;
+          measured.add(vertices);
+          skinnedVertices += pos.getCount();
+          if (skinnedVertices > maxVertices) throw new TooManyVerticesError(`More than ${maxVertices} skinned vertices.`);
+          eachSkinnedVertex(prim, pos, joints, add);
+          continue;
+        }
       }
       // KHR_mesh_quantization stores normalized integers: decode them to the values the vertices stand for
       const pMin = pos.getMinNormalized([0, 0, 0]);
@@ -307,16 +315,40 @@ export function computeAabb(doc: Document): { width: number; height: number; dep
   return { width: max[0] - min[0], height: max[1] - min[1], depth: max[2] - min[2] };
 }
 
+/** The attributes that tie a vertex to its joints. */
+export const SKIN_ATTRIBUTES = ["JOINTS_0", "WEIGHTS_0", "JOINTS_1", "WEIGHTS_1"] as const;
+
+/** Numbers things in the order it first sees them: the same number for the same thing, one for null. */
+export function identityNumbers(): (thing: object | null) => number {
+  const ids = new Map<object | null, number>();
+  return (thing) => {
+    const known = ids.get(thing);
+    if (known !== undefined) return known;
+    ids.set(thing, ids.size);
+    return ids.size - 1;
+  };
+}
+
+/**
+ * Multiplies a matrix by the inverse bind matrix of one of the skin's joints. A joint the accessor has no matrix for, or
+ * an unreadable one, is bound at the origin, as glTF reads a skin without matrices: the matrix comes back as it is. One
+ * whose entries overflow once multiplied is as unreadable as one that already holds NaN.
+ */
+export function timesInverseBind(skin: Skin): (matrix: readonly number[], joint: number) => number[] {
+  const inverseBind = skin.getInverseBindMatrices();
+  // an accessor of another type holds no matrices to read
+  const stored = inverseBind?.getType() === "MAT4" ? inverseBind.getCount() : 0;
+  return (matrix, joint) => {
+    if (joint >= stored) return [...matrix];
+    const product = multiply(matrix, inverseBind!.getElement(joint, new Array<number>(16).fill(NaN)));
+    return product.every((value) => Number.isFinite(value)) ? product : [...matrix];
+  };
+}
+
 /** Where each joint of a skin puts its vertices in the rest pose: joint world matrix × inverse bind matrix. */
 function jointMatrices(skin: Skin, worlds: Map<Node, number[]>): number[][] {
-  const inverseBind = skin.getInverseBindMatrices();
-  const stored = inverseBind?.getType() === "MAT4" ? inverseBind.getCount() : 0;
-  return skin.listJoints().map((joint, index) => {
-    const world = worlds.get(joint)!;
-    // a joint with no matrix, or an unreadable one, is bound at the origin, as in a skin without matrices
-    const matrix = index < stored ? multiply(world, inverseBind!.getElement(index, [])) : world;
-    return matrix.every((value) => Number.isFinite(value)) ? matrix : world;
-  });
+  const bound = timesInverseBind(skin);
+  return skin.listJoints().map((joint, index) => bound(worlds.get(joint)!, index));
 }
 
 /** Visits each vertex where its joints put it, by weight. One without weight follows the first joint: its stored numbers are not metres. */
@@ -337,7 +369,8 @@ function eachSkinnedVertex(prim: Primitive, position: Accessor, joints: number[]
       joint.getElement(v, indices);
       weight.getElement(v, weights);
       for (let c = 0; c < 4; c++) {
-        if (!(weights[c] > 0) || !(indices[c] in joints)) continue;
+        // an infinite weight says no more about the place than none
+        if (!(weights[c] > 0 && weights[c] < Infinity) || !(indices[c] in joints)) continue;
         const point = transformPoint(joints[indices[c]], stored);
         for (let i = 0; i < 3; i++) drawn[i] += weights[c] * point[i];
         total += weights[c];

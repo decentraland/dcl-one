@@ -56,6 +56,17 @@ describe("bounding-box (M-08)", () => {
       assert.match((await measure({ skinData: { zeroWeightVertices: 3 } })).measured ?? "", /^1 × 1 × 0\.1\d* m$/);
     });
 
+    it("places a vertex with an infinite weight with the rest of the mesh", async () => {
+      const large = await measure({ scale: 3, skinData: { weights: [Infinity, 0, 0, 0] } });
+      assert.equal(large.status, "failed");
+      assert.match(large.measured ?? "", /^3 × 3 × 0\.1\d* m$/);
+    });
+
+    it("counts vertices that several primitives draw once", async () => {
+      const extraMaterials = Math.ceil(manifest.skinDeformation.maxVertices / 4500);
+      assert.match((await measure({ triangles: 1500, extraMaterials })).measured ?? "", /^1 × 1 × 0\.1\d* m$/);
+    });
+
     it("errors on more skinned vertices than it measures", async () => {
       const triangles = Math.ceil(manifest.skinDeformation.maxVertices / 3) + 1;
       const result = await validate(await wearableZip({ quantizedPositions: "normalized", triangles }), { checks: ["bounding-box"] });

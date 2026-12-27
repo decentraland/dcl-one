@@ -92,6 +92,25 @@ describe("animation-clips (E-02)", () => {
     }
   });
 
+  it("errors when a social emote's prop clip diverges from the avatar clip it plays with", async () => {
+    const clip = (animation: string) => ({ animation });
+    const emoteData = {
+      ...social(),
+      startAnimation: { loop: true, Armature: clip("Start_Avatar"), Armature_Prop: clip("Start_Prop") },
+      outcomes: [{ title: "Five", loop: false, clips: { Armature: clip("Five_Avatar"), Armature_Other: clip("Five_Other"), Armature_Prop: clip("Five_Prop") } }]
+    };
+    const run = async (seconds: Record<string, number>): Promise<unknown[]> => {
+      const glb = await syntheticGlb({ animations: Object.entries(seconds).map(([name, length]) => ({ name, seconds: length })) });
+      const result = await validate({ files: new Map([["model.glb", glb]]), metadata: { name: "High five", emoteDataADR74: emoteData } }, { checks: ["animation-clips"] });
+      return of(result, "animation-clips").map((f) => f.data?.clips);
+    };
+    // the start and the outcome may differ from each other, and so may the other avatar
+    const matching = { Start_Avatar: 1, Start_Prop: 1, Five_Avatar: 2, Five_Prop: 2, Five_Other: 3 };
+    assert.deepEqual(await run(matching), []);
+    assert.deepEqual(await run({ ...matching, Start_Prop: 4 }), [["Start_Prop", "Start_Avatar"]]);
+    assert.deepEqual(await run({ ...matching, Five_Prop: 1 }), [["Five_Prop", "Five_Avatar"]]);
+  });
+
   for (const [shape, embedded] of [["beside its name", { name: "High five", ...social() }], ["under emoteDataADR74", { name: "High five", emoteDataADR74: social() }]] as const) {
     it(`reads the clips that an emote.json names ${shape}`, async () => {
       const checks = ["animation-clips", "social-outcomes"];
