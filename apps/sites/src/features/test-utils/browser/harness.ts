@@ -115,7 +115,15 @@ export function browserPage(
         response.setHeader("Content-Type", "text/html");
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });
-      await server.listen();
+      // Vite frees the port it found before it listens on it, so another server can take it.
+      for (let tries = 1; ; tries++) {
+        try {
+          await server.listen();
+          break;
+        } catch (error) {
+          if (tries === 3 || !/already in use/.test(String(error))) throw error;
+        }
+      }
       session = await openSession(await findBrowser());
       await session.send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     },

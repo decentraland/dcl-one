@@ -42,7 +42,7 @@ export type ShopAuthorizeStepsProps = {
   /** Where the account changes what it authorized. */
   settingsHref: string
   /** The step is under way: what the wallet waits for, or what is being done. */
-  busy?: string
+  busy?: ReactNode
   /** The step's failure, under everything else. */
   status?: ReactNode
 } & (
@@ -92,7 +92,7 @@ function says(permission: ShopPermission) {
 export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const { at, action, busy } = props
   const ref = useRef<HTMLDivElement>(null)
-  const waiting = busy !== undefined
+  const waiting = busy != null
   // Each step takes the focus from the button that brought it, and from its own while it is off.
   useEffect(() => ref.current?.focus(), [at, waiting])
   const steps = ['Authorize', action]
