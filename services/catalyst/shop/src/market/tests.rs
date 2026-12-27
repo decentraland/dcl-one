@@ -2157,7 +2157,7 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         .collect();
     // A trade already signed elsewhere remains visible even if a new
     // local submission with the same expiry would be refused.
-    let distant = chrono::Utc::now() + chrono::Duration::days(400);
+    let distant = chrono::Utc::now() + chrono::Duration::days(800);
     heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
     let path = format!("/v1/trades/{}", heads[0]["id"].as_str().unwrap());

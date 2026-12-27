@@ -1,7 +1,7 @@
 //! `POST /v1/trades`: a wallet-signed off-chain listing or bid accepted as
 //! local authority (`shop.trades`, `mirrored_from` NULL) behind
 //! `DATA_WRITES_ENABLED`. New NFT listings and bids must expire within
-//! 365 days. Trades use the current marketplace. The signed-fetch chain must carry
+//! 730 days. Trades use the current marketplace. The signed-fetch chain must carry
 //! `signer` dcl:marketplace|dcl:builder and intent `dcl:create-trade`, the
 //! recovered address must be the trade's signer, the EIP-712 signature must
 //! verify against the chain's current off-chain marketplace (v3; one that
@@ -798,7 +798,7 @@ impl std::fmt::Display for TradeCreationError {
         match self {
             Self::Reported(refusal) => write!(f, "{refusal}"),
             Self::Expired => write!(f, "the trade has already expired"),
-            Self::ExpirationTooFar => write!(f, "the trade must expire within 365 days"),
+            Self::ExpirationTooFar => write!(f, "the trade must expire within 730 days"),
             Self::EffectiveAfterExpiration => {
                 write!(f, "the trade becomes effective after it expires")
             }
@@ -1339,7 +1339,7 @@ pub fn checks_json(checks: &TradeChecksInput) -> serde_json::Value {
     v
 }
 
-const MAX_TRADE_EXPIRATION_MS: i64 = chrono::Duration::days(365).num_milliseconds();
+const MAX_TRADE_EXPIRATION_MS: i64 = chrono::Duration::days(730).num_milliseconds();
 
 /// The whole policy, then the insert; `state` carries the RPC access (none
 /// = an erc721 listing fails closed as unverifiable).
@@ -2235,7 +2235,7 @@ mod tests {
         let (_, mut expected) =
             status_and_json(creation_error_to_api(TradeCreationError::Expired)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        expected["message"] = json!("the trade must expire within 365 days");
+        expected["message"] = json!("the trade must expire within 730 days");
         assert_eq!(body, expected);
     }
 

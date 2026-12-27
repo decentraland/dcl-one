@@ -4469,7 +4469,7 @@ async fn only_the_creator_can_list_an_item_with_no_chosen_end_date() {
 }
 
 #[tokio::test]
-async fn nft_listings_and_bids_expire_at_most_365_days_from_admission() {
+async fn nft_listings_and_bids_expire_at_most_730_days_from_admission() {
     let contract = contract_of(&tag(), 4);
     let address = listings::test_support::signer().address();
     let owner = Arc::new(std::sync::Mutex::new(address));
@@ -4488,7 +4488,7 @@ async fn nft_listings_and_bids_expire_at_most_365_days_from_admission() {
     for mut trade in [nft, bid] {
         // A later effective date cannot move the deadline.
         trade.checks.effective = *NOW_MS + 60_000;
-        for expiration in [CREATE_NO_EXPIRATION, *NOW_MS + 31_536_000_001] {
+        for expiration in [CREATE_NO_EXPIRATION, *NOW_MS + 63_072_000_001] {
             trade.checks.expiration = expiration;
             listings::test_support::sign(&mut trade, &marketplace);
             assert!(matches!(
@@ -4496,7 +4496,7 @@ async fn nft_listings_and_bids_expire_at_most_365_days_from_admission() {
                 Err(listings::TradeCreationError::ExpirationTooFar)
             ));
         }
-        trade.checks.expiration = *NOW_MS + 31_536_000_000;
+        trade.checks.expiration = *NOW_MS + 63_072_000_000;
         listings::test_support::sign(&mut trade, &marketplace);
         let id = listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS)
             .await
