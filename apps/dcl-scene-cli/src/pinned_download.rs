@@ -6,11 +6,12 @@ use std::process::{Command, ExitStatus};
 
 /// Downloads `url` to `dest`. Whatever fails, a busy host or a cut connection, is tried five
 /// more times, after 1, 2, 4, 8 and 16 s or a longer `Retry-After`; no try starts after two
-/// minutes. A transfer that stands still for 30 s has failed. The caller checks the hash.
+/// minutes. A connection not made in 20 s, or a transfer that stands still for 30 s, has failed.
+/// The caller checks the hash.
 pub fn download(url: &str, dest: &Path) -> std::io::Result<ExitStatus> {
     Command::new("curl")
         .args(["-fsSL", "--retry", "5", "--retry-all-errors"])
-        .args(["--retry-max-time", "120"])
+        .args(["--retry-max-time", "120", "--connect-timeout", "20"])
         .args(["--speed-limit", "1024", "--speed-time", "30", "-o"])
         .arg(dest)
         .arg(url)
