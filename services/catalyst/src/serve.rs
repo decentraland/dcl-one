@@ -75,27 +75,41 @@ mod signer_startup_tests {
     #[tokio::test]
     async fn serve_checks_resolved_signers_before_connecting() {
         const CHILD: &str = "CATALYST_SIGNER_STARTUP_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let path = std::env::temp_dir().join(format!("signer-{}", uuid::Uuid::new_v4()));
-            std::fs::write(&path, "fixture-only").unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "serve::signer_startup_tests::serve_checks_resolved_signers_before_connecting",
-                ])
-                .env(CHILD, "1")
-                .env("CREDITS_SIGNER_KEY_FILE", &path)
-                .output();
-            std::fs::remove_file(path).unwrap();
-            let output = result.unwrap();
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+        let Ok(key) = std::env::var(CHILD) else {
+            for key in [
+                "CREDITS_SIGNER_KEY",
+                "STRIPE_SECRET_KEY",
+                "STRIPE_WEBHOOK_SECRET",
+                "WERT_PRIVATE_KEY",
+                "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+                "WERT_API_KEY",
+                "TRANSAK_API_KEY",
+                "TRANSAK_API_SECRET",
+                "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
+            ] {
+                let path = std::env::temp_dir().join(format!("signer-{}", uuid::Uuid::new_v4()));
+                // The token refresh credential also has a 32-byte minimum.
+                std::fs::write(&path, "fixture-only".repeat(3)).unwrap();
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "serve::signer_startup_tests::serve_checks_resolved_signers_before_connecting",
+                    ])
+                    .env_clear()
+                    .env(CHILD, key)
+                    .env(format!("{key}_FILE"), &path)
+                    .output();
+                std::fs::remove_file(path).unwrap();
+                let output = result.unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{key}: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
             return;
-        }
+        };
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "unused"),
             ("SERVE_STANDALONE", "true"),
@@ -105,7 +119,7 @@ mod signer_startup_tests {
         .unwrap();
         let error = super::serve(config).await.unwrap_err().to_string();
         assert!(
-            error.contains("SCENE_HOST_ENABLED") && error.contains("CREDITS_SIGNER_KEY"),
+            error.contains("SCENE_HOST_ENABLED") && error.contains(&key),
             "{error}"
         );
         assert!(!error.contains("fixture-only"));

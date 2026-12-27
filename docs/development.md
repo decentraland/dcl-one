@@ -229,9 +229,17 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    `RELAYER_MAX_FEE_PER_GAS_WEI`, even when OZ is configured. A disabled local relay or an
    upstream-only forwarder can start without these settings. Alert on the relayer account's balance.
 
-   Run a scene host in a separate process from Credits signers, the revoker and the relay.
-   With `SCENE_HOST_ENABLED=true`, loading any of their signing keys or an OZ API key stops
-   startup, even with writes disabled. The check runs after resolving secret files.
+   A broadcaster cannot use `MAX_RELAYED_TRANSACTIONS_PER_DAY=0` for unlimited transactions.
+   Choose a positive limit before deploying.
+
+   Run a scene host in a separate process from Credits signers, the revoker, the relay and payment
+   providers. When `SCENE_HOST_ENABLED=true`, the server refuses to start with any of these
+   credentials, even when writes are disabled. The check runs after resolving secret files.
+
+   - Credits and relay signing keys or an OZ API key
+   - Stripe API and webhook secrets
+   - Wert API, purchase signing and publication fee signing keys
+   - Transak API key, API secret and token refresh credential
 
    The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
    payload (a decimal string) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the

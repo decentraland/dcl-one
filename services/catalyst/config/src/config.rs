@@ -933,6 +933,7 @@ impl Config {
         let relay = &self.economy;
         let present = |slot: &Option<String>| slot.as_deref().is_some_and(|s| !s.trim().is_empty());
         if self.worlds.scene_host_enabled {
+            let market = &self.marketplace;
             for (name, slot) in [
                 ("CREDITS_SIGNER_KEY", &self.shop.credits_signer_key),
                 (
@@ -942,6 +943,20 @@ impl Config {
                 ("CREDITS_REVOKER_KEY", &self.shop.credits_revoker_key),
                 ("RELAYER_PRIVATE_KEY", &relay.relayer_private_key),
                 ("OZ_RELAYER_API_KEY", &relay.oz_relayer_api_key),
+                ("STRIPE_SECRET_KEY", &self.shop.stripe_secret_key),
+                ("STRIPE_WEBHOOK_SECRET", &self.shop.stripe_webhook_secret),
+                ("WERT_PRIVATE_KEY", &market.wert_private_key),
+                (
+                    "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+                    &market.wert_publication_fees_private_key,
+                ),
+                ("WERT_API_KEY", &market.wert_api_key),
+                ("TRANSAK_API_KEY", &market.transak_api_key),
+                ("TRANSAK_API_SECRET", &market.transak_api_secret),
+                (
+                    "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
+                    &market.transak_refresh_access_token_auth,
+                ),
             ] {
                 anyhow::ensure!(
                     !present(slot),
@@ -1375,6 +1390,14 @@ mod tests {
             "CREDITS_REVOKER_KEY",
             "RELAYER_PRIVATE_KEY",
             "OZ_RELAYER_API_KEY",
+            "STRIPE_SECRET_KEY",
+            "STRIPE_WEBHOOK_SECRET",
+            "WERT_PRIVATE_KEY",
+            "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+            "WERT_API_KEY",
+            "TRANSAK_API_KEY",
+            "TRANSAK_API_SECRET",
+            "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
         ] {
             let mut cfg = Config::parse_env_for_tests([
                 ("DATABASE_URL", "unused"),
@@ -1391,6 +1414,9 @@ mod tests {
         let cfg = Config::parse_env_for_tests([
             ("DATABASE_URL", "unused"),
             ("SCENE_HOST_ENABLED", "true"),
+            ("WERT_API_URL", "https://example.org"),
+            ("TRANSAK_API_URL", "https://example.org"),
+            ("STRIPE_API_BASE", "https://example.org"),
         ])
         .unwrap();
         cfg.validate_serve_signers().unwrap();
