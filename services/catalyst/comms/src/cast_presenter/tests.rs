@@ -1407,17 +1407,42 @@ async fn cast_link_viewers_keep_the_presentation_of_an_empty_room() {
     tokio::time::pause();
     *rooms.link_viewers.lock() = Some(true);
     room.participants(0);
-    tokio::time::sleep(IDLE_TIMEOUT * 4).await;
+    // They leave a second before a check: the five minutes start then.
+    tokio::time::sleep(IDLE_TIMEOUT * 4 - Duration::from_secs(1)).await;
     assert_eq!(presenter.active_sessions(), 1);
-    // An unanswered check does not end what somebody may be watching.
-    *rooms.link_viewers.lock() = None;
-    tokio::time::sleep(IDLE_TIMEOUT * 2).await;
-    assert_eq!(presenter.active_sessions(), 1);
-    // The five minutes start once the viewers are gone.
     *rooms.link_viewers.lock() = Some(false);
-    tokio::time::sleep(IDLE_TIMEOUT - LINK_CHECK - Duration::from_secs(1)).await;
+    tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
     assert_eq!(presenter.active_sessions(), 1);
     tokio::time::sleep(LINK_CHECK + Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+/// A check without an answer does not end what somebody may be watching, and does not keep an
+/// empty presentation for good.
+#[tokio::test]
+async fn unanswered_cast_link_checks_end_an_empty_presentation_after_ten_minutes() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    let rooms = TestRooms::offline();
+    presenter.set_room_service(rooms.clone());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, room) = launcher.last();
+    tokio::time::pause();
+    *rooms.link_viewers.lock() = None;
+    room.participants(0);
+    tokio::time::sleep(IDLE_TIMEOUT * 2 - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    // One answer starts the wait again.
+    *rooms.link_viewers.lock() = Some(true);
+    tokio::time::sleep(LINK_CHECK).await;
+    *rooms.link_viewers.lock() = None;
+    tokio::time::sleep(IDLE_TIMEOUT * 2 - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::sleep(LINK_CHECK * 2).await;
     settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
     assert_eq!(presenter.active_sessions(), 0);
 }
