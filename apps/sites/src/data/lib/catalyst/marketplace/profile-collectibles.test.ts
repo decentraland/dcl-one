@@ -570,6 +570,17 @@ describe("fetchWornCollectibles", () => {
     expect(quotes).not.toHaveBeenCalled();
   });
 
+  it("groups Amoy and Sepolia under the matching catalog networks without changing their URNs", async () => {
+    const amoy = matic(CONTRACT, "0").replace(":matic:", ":amoy:");
+    const sepolia = ETH_URN.replace(":ethereum:", ":sepolia:");
+    json.mockResolvedValueOnce({ data: [item({ urn: amoy, creator: CREATOR })], total: 1 })
+      .mockResolvedValueOnce({ data: [mask({ urn: sepolia, creator: OTHER })], total: 1 });
+    const creators = await fetchAssetCreators([amoy, sepolia]);
+    expect(catalogPaths().map(({ searchParams }) => [searchParams.get("network"), searchParams.getAll("urn")]))
+      .toEqual([["MATIC", [amoy]], ["ETHEREUM", [sepolia]]]);
+    expect(creators).toEqual({ [amoy]: CREATOR.toLowerCase(), [sepolia]: OTHER.toLowerCase() });
+  });
+
   it("keeps creators from the other network when one fails", async () => {
     json.mockRejectedValueOnce(new Error("503")).mockResolvedValueOnce({ data: [mask({ creator: CREATOR })], total: 1 });
     expect(await fetchAssetCreators([matic(CONTRACT, "0"), ETH_URN])).toEqual({ [ETH_URN]: CREATOR.toLowerCase() });

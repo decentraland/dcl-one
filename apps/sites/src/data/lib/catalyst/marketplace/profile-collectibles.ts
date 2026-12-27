@@ -313,15 +313,16 @@ function itemsPath(): string {
 
 async function catalogByUrn(urns: readonly string[], opts: GetOptions) {
   const path = itemsPath();
-  const byNetwork = (network: "matic" | "ethereum") => urns.filter((urn) => urnKey(urn).split(":")[2] === network);
+  // The catalog groups each testnet with its parent network but matches the full item URN.
+  const byNetwork = (...chains: string[]) => urns.filter((urn) => chains.includes(urnKey(urn).split(":")[2]));
   const read = async (network: "MATIC" | "ETHEREUM", wanted: string[]): Promise<ParsedCreation[]> => {
     const query = new URLSearchParams({ network, first: String(wanted.length) });
     for (const urn of wanted) query.append("urn", urn);
     return collect(requirePage(await getJSON<unknown>(`${path}?${query}`, opts), path).data, toCreation);
   };
   const reads: Promise<ParsedCreation[]>[] = [];
-  const matic = byNetwork("matic");
-  const ethereum = byNetwork("ethereum");
+  const matic = byNetwork("matic", "amoy");
+  const ethereum = byNetwork("ethereum", "sepolia");
   if (matic.length > 0) reads.push(read("MATIC", matic));
   if (ethereum.length > 0) reads.push(read("ETHEREUM", ethereum));
   const results = await Promise.allSettled(reads);

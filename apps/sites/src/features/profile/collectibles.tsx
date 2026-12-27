@@ -14,7 +14,6 @@ import {
   type ProfileCopy,
 } from "@dcl/one-ui";
 
-import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import type { MemberProfiles } from "@/data/lib/catalyst/social/member-profiles";
 import { assetPage } from "@/core/lib/shop/redirects";
@@ -26,7 +25,6 @@ export function itemCreator(address?: string, profiles?: MemberProfiles): ShopCa
   return {
     name: profile?.name || shortAddress(address),
     picture: profile?.picture ?? undefined,
-    color: profile?.name ? getAvatarBackgroundColor(getDisplayName(profile.name, profile.claimed, address)) : undefined,
   };
 }
 

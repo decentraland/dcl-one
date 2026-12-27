@@ -594,12 +594,14 @@ describe("ProfileAssetsScreen", () => {
     net.fetchProfileAssets.mockResolvedValueOnce(page(first, 25)).mockResolvedValueOnce(page([asset(24, { urn: "second" })], 25));
     net.creators.mockResolvedValueOnce({ first: creator }).mockResolvedValueOnce({ second: other });
     net.profiles.mockResolvedValueOnce({ [creator]: { name: "Jenny" } }).mockRejectedValueOnce(new Error("503"));
-    show();
+    const { client } = show();
     expect(await screen.findAllByText("Jenny")).toHaveLength(24);
     await user.click(screen.getByRole("button", { name: "Load more" }));
     const link = await screen.findByRole("link", { name: "Power Up 24" });
     expect(link.closest("[data-creations]")).toBeNull();
-    expect(await within(card("Power Up 24")).findByText("0x3333…3333")).toBeTruthy();
+    await waitFor(() => expect(net.profiles).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(within(card("Power Up 24")).getByText("0x3333…3333")).toBeTruthy();
     expect(net.creators.mock.calls.map(([urns]) => urns)).toEqual([["first"], ["second"]]);
     expect(net.profiles.mock.calls.map(([addresses]) => addresses)).toEqual([[creator], [other]]);
     expect(screen.getAllByText("Jenny")).toHaveLength(24);
