@@ -74,8 +74,10 @@ export function ShopNavigation({
         />
       </div>
       <hr className="shop-subnav__divider" aria-hidden="true" />
-      {search}
-      {children}
+      <div className="shop-subnav__tools">
+        {search}
+        {children}
+      </div>
     </SectionSubnav>
   )
 }

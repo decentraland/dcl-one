@@ -37,6 +37,35 @@ describe("the Shop's pinned bars", () => {
     expect([left, right]).toEqual([gutter, gutter]);
   }, 30_000);
 
+  it.each([
+    [1440, 4, 1],
+    [1440, 6, 1],
+    [1280, 6, 2],
+    [1200, 4, 1],
+    [1100, 4, 2],
+    [1024, 4, 2],
+    [901, 4, 2],
+    [768, 4, 3],
+  ])("at %ipx, %i tabs show whole, in a bar of %i row(s)", async (width, tabs, rows) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.load(`#${tabs}`);
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    const bar = await page.evaluate<{ cut: string[]; rows: number; search: number }>(`(() => {
+      const root = document.querySelector("[data-testid=subnav-tabs]");
+      const box = root.getBoundingClientRect();
+      const cut = [...root.querySelectorAll("a")].filter((a) => { const r = a.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1; });
+      const middle = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 8); };
+      return {
+        cut: cut.map((a) => a.textContent),
+        rows: new Set([root, ".shop-search", ".shop-subnav__credits"].map((s) => (typeof s === "string" ? middle(s) : Math.round((box.top + box.bottom) / 2 / 8)))).size,
+        search: document.querySelector(".shop-search").getBoundingClientRect().width,
+      };
+    })()`);
+    expect(bar.cut).toEqual([]);
+    expect(bar.rows).toBe(rows);
+    expect(bar.search).toBeGreaterThanOrEqual(240);
+  }, 60_000);
+
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {
     const { top, tools } = await bars(1440);
     for (const bar of [top, tools]) {
