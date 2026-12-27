@@ -95,8 +95,7 @@ pub const SETTLE_MARGIN_SECS: i64 = 3;
 /// Upstream's approval buffer over a USD-pegged trade's MANA (shop@3a322cf9
 /// `app/src/lib/buy.ts` `tradeManaPriceWei`: `mul(102).div(100)`). It is an
 /// approval margin for the rate moving before the block that settles the
-/// trade, not a slippage bound: the broker's `USD_PEGGED_SLIPPAGE_BPS` (1%)
-/// is what a broker purchase checks the settled MANA against.
+/// trade, not a slippage bound.
 pub const USD_PEGGED_ALLOWANCE_BUFFER_PCT: u64 = 2;
 
 /// The rate as the Shop prices with it.
