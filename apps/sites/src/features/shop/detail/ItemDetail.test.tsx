@@ -767,6 +767,25 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.PRIMARY_WEARABLE.name);
     });
 
+    it("should show a token with no row of its own from its resale, past the item's thousand cheapest", async () => {
+      onTestFinished(marketplaceOn());
+      const mine = 1000;
+      tokenPage({
+        session: "web3",
+        overrides: {
+          "/v1/nfts": { data: [], total: 0 },
+          "/v1/items": { data: [], total: 0 },
+          "/v3/catalog/unified": (url: URL) => {
+            if (url.searchParams.get("listingType") !== "secondary") return { data: [], total: 0 };
+            const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+            const data = Array.from({ length: Math.min(first!, mine + 1 - skip!) }, (_, i) => ({ ...catalogFixtures.RESALE_WEARABLE, tokenId: skip! + i === mine ? TOKEN_ID : `9${skip! + i}`, tradeId: `trade-${skip! + i}` }));
+            return { data, total: mine + 1 };
+          },
+        },
+      });
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+    });
+
     it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {
       onTestFinished(marketplaceOn());
       const row = catalogFixtures.tokenNft();

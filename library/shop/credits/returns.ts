@@ -27,7 +27,7 @@ const MAX_AGE_MS = 2 * 60 * 60 * 1000;
  */
 export type TopUpReturn = { path: string; at: number; attempt?: string; orderId?: string; confirmAgain?: true };
 
-/** The cart Checkout was pressed on before a top-up, as its page describes it, and the account that pressed. */
+/** The cart and prices Checkout was pressed on before a top-up, as its page writes them, and the account that pressed. */
 export type PressedCart = { cart: string; account: string };
 
 /** What Buy now's buyer confirmed before leaving for the pack checkout. */

@@ -71,6 +71,16 @@ export async function fetchItemResales(contractAddress: string, itemId: string, 
   return resales.filter((i) => !!i.tokenId && !!i.tradeId);
 }
 
+/** One token's resale among those past the item's listed ones (`fetchItemResales`): the feed has no filter by token. */
+export async function fetchUnlistedTokenResale(contractAddress: string, itemId: string, network: CatalogNetwork, tokenId: string, opts: Opts): Promise<UnifiedListing | null> {
+  for (let skip = MAX_LISTINGS; ; ) {
+    const { items, total } = await fetchUnified({ contractAddress, itemId, network, first: RESALES_PAGE, skip, sortBy: "cheapest", listingType: "secondary", manaResales: true }, opts);
+    const found = items.find((i) => i.tokenId === tokenId && !!i.tradeId);
+    skip += items.length;
+    if (found || items.length === 0 || skip >= total) return found ?? null;
+  }
+}
+
 export async function fetchSecondarySaleState(contractAddress: string, opts: Opts): Promise<Record<string, { tradeId: string }>> {
   const { listings } = await fetchShopListingsRaw({ contractAddress, first: 200 }, opts);
   const map: Record<string, { tradeId: string }> = {};

@@ -7,13 +7,14 @@ import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
+import { createCartStore } from "@shop/cart/store";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
-import { cartContents, lineRule, useCheckout } from "./useCheckout";
+import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import { batchAuthorization, createFakeLocks, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
@@ -29,9 +30,15 @@ import { setShopClient } from "@play/shop/api";
 import { fakeShop, type FakeRoute } from "../market/testing";
 import { shopFavorites } from "../market/store/favorites";
 
+/** The demo cart's terms, at the prices its lines were added with. */
+const termsOf = ({ cart, session }: ReturnType<typeof createDemo>) => {
+  const { lines } = cart.getSnapshot();
+  return checkoutTerms(lines, Object.fromEntries(lines.map((l) => [l.id, l.seen])), session);
+};
+
 /** The buyer pressed Checkout on this cart, as it is now, and left for a top-up that was credited: the state it comes back with. */
-function backFromTopUp({ cart }: Pick<ReturnType<typeof createDemo>, "cart">) {
-  stashCartTopUp({ cart: cartContents(cart.getSnapshot().lines), account: BOOK.buyer });
+function backFromTopUp(demo: ReturnType<typeof createDemo>) {
+  stashCartTopUp({ cart: termsOf(demo)!, account: BOOK.buyer });
   onTestFinished(() => sessionStorage.clear());
   return { resumeCheckout: true };
 }
@@ -764,7 +771,7 @@ describe("the cart page", () => {
     const cartOf = (lines: DemoScenario["lines"], resolvers?: DemoScenario["resolvers"]) => {
       onTestFinished(marketplaceOn());
       const demo = createDemo({ session: "web2", lines: lines!.map((l) => ({ ...l, unseen: true })), resolvers });
-      const state = backFromTopUp(demo);
+      const state = backFromTopUp(createDemo({ session: "web2", lines, resolvers }));
       demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
       const page = (held: boolean | null) => (
         <ShopManaHeldContext.Provider value={held}>
@@ -864,7 +871,7 @@ describe("the cart page", () => {
       ["a top-up", true],
     ])("after %s", async (_from, toppedUp) => {
       const { demo } = renderCart({ session: "web2", lines: HAT }, (d) => {
-        if (!toppedUp) stashResumeIntent({ type: "cart-checkout", cart: cartContents(d.cart.getSnapshot().lines) });
+        if (!toppedUp) stashResumeIntent({ type: "cart-checkout", cart: termsOf(d)! });
       }, toppedUp);
       await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(1);
@@ -933,7 +940,7 @@ describe("the cart page", () => {
         return state;
       }],
       ["on a cart another account pressed Checkout on", (demo) => {
-        stashCartTopUp({ cart: cartContents(demo.cart.getSnapshot().lines), account: BOOK.reseller });
+        stashCartTopUp({ cart: termsOf(demo)!, account: BOOK.reseller });
         return { resumeCheckout: true };
       }],
       ["that says nothing of the cart", () => ({ resumeCheckout: true })],
@@ -991,7 +998,7 @@ describe("the cart page", () => {
       await waitFor(() => expect(result.current.review.kind).toBe(checking ? "checking" : "current"));
       act(() => result.current.stashForTopUp());
       expect(!!demo.cart.getSnapshot().lines[0]!.seen).toBe(!checking);
-      expect(takePressedCart(BOOK.buyer)).toBe(checking ? null : cartContents(demo.cart.getSnapshot().lines));
+      expect(takePressedCart(BOOK.buyer)).toBe(checking ? null : termsOf(demo));
       expect(!!takeTopUpReturn()?.confirmAgain).toBe(checking);
     });
 
@@ -1003,9 +1010,61 @@ describe("the cart page", () => {
         d.services.fetchOffers = () => new Promise(() => {});
       });
       const onSignIn = vi.spyOn(demo.host, "onSignIn");
+      // An earlier press on the same cart, whose sign-in the buyer backed out of.
+      stashResumeIntent({ type: "cart-checkout", cart: "an earlier press" });
       await clickWhenEnabled(confirmButton);
       expect(onSignIn).toHaveBeenCalledTimes(1);
       expect(sessionStorage.getItem("shop:resume_after_signin") === null).toBe(unseen);
+    });
+
+    it("but not when pressed on an offer with no Credits price, though it was seen", async () => {
+      const { demo } = renderCart({ session: "signedOut", lines: [{ offer: (s) => ({ ...storeMint(s), quotes: storeMint(s).quotes.filter((q) => q.method === "mana") }), name: "Rainbow Hat", method: "credits" }] }, (d) => {
+        d.services.fetchOffers = () => new Promise(() => {});
+      });
+      expect(demo.cart.getSnapshot().lines[0]!.seen).toBeTruthy();
+      await clickWhenEnabled(confirmButton);
+      expect(sessionStorage.getItem("shop:resume_after_signin")).toBeNull();
+    });
+
+    it("but not after a top-up, at a price another tab accepted meanwhile", async () => {
+      const demo = createDemo({ session: "web2", lines: HAT, offers: "repriced" });
+      const state = backFromTopUp(demo);
+      const { lines } = demo.cart.getSnapshot();
+      demo.cart.markSeen(lines[0]!.id, (await demo.services.fetchOffers!(lines, new AbortController().signal))[lines[0]!.id]!);
+      render(
+        <DemoShell demo={demo} state={state}>
+          <CartPage />
+        </DemoShell>,
+      );
+      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(screen.queryByRole("button", { name: "Accept the changes" })).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+    });
+
+    it("but not once another tab changed the quantity while this one waited: the cart it left is shown", async () => {
+      const data = new Map<string, string>();
+      const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v), removeItem: (k: string) => void data.delete(k) };
+      const demo = createDemo({ session: "web2", lines: [{ ...HAT![0]!, quantity: 2 }], storage });
+      const answer = demo.services.fetchOffers!;
+      let priced: () => void = () => {};
+      const waiting = new Promise<void>((resolve) => (priced = resolve));
+      demo.services.fetchOffers = async (...args) => (await waiting, answer(...args));
+      render(
+        <DemoShell demo={demo} state={backFromTopUp(demo)} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+      await walletSettled();
+      const other = createCartStore({ storage: () => storage });
+      other.scopeTo(BOOK.buyer);
+      other.setQuantity(demo.lines[0]!.id, 1);
+      await act(async () => priced());
+      await waitFor(() => expect(demo.cart.getSnapshot().lines).toMatchObject([{ quantity: 1 }]));
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(other.getSnapshot().checkout).toBeNull();
+      expect(confirmButton()).toBeEnabled();
     });
 
     it("but not after a top-up, when accepting a price that moved meanwhile", async () => {

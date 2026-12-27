@@ -6,7 +6,7 @@
 const RESUME_KEY = "shop:resume_after_signin";
 const MAX_AGE_MS = 15 * 60 * 1000;
 
-/** `cart` is the cart the buyer pressed Checkout on, as its page writes it: a sign-in may add lines the account had saved. */
+/** `cart` is the cart and prices the buyer pressed Checkout on, as its page writes them: a sign-in may add lines the account had saved. */
 export type ResumeIntent = { type: "cart-checkout"; cart: string } | { type: "item-buy"; path: string };
 
 type StoredIntent = ResumeIntent & { at: number };

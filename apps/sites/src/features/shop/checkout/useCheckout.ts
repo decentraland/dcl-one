@@ -235,8 +235,18 @@ const NONE: string[] = [];
 const RESUME_WITHIN_MS = 60_000;
 const RUNNING = "Purchase in progress…";
 
-/** What a cart holds, whatever the order: each line, how many of it, and whether the buyer chose MANA for it. */
-export const cartContents = (lines: readonly CartLine[]) => lines.map((l) => `${l.id}x${l.quantity}${l.method === "mana" ? ":mana" : ""}`).sort().join(",");
+/** What Checkout is pressed on: each line, how many of it, how it is paid and at what price. Null while a line has no such price. */
+export function checkoutTerms(lines: readonly CartLine[], offers: Record<string, PurchaseOffer | null | undefined>, session: Session): string | null {
+  const terms: string[] = [];
+  for (const line of lines) {
+    const offer = offers[line.id];
+    const method = line.method ?? (offer ? ruleFor(offer, session).default : null);
+    const quote = offer && method && offerQuote(offer, method);
+    if (!quote) return null;
+    terms.push([line.id, line.quantity, quote.method, quote.method === "credits" ? quote.quoted : quote.amount].join("|"));
+  }
+  return terms.sort().join(",");
+}
 
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
@@ -747,12 +757,12 @@ export function useCheckout(
   }, [allLines, checkout, offers, account, session, provider, wallet.accountMismatch, wallet.walletAccount, endReview]);
 
   // Before the buyer leaves for a sign-in or a top-up: a price that moves meanwhile is then a change to accept, not one the
-  // resumed checkout pays unseen. False while a line has no price to compare: none was shown yet.
-  const keepShownPrices = useCallback(() => {
-    if (review.kind !== "current" || revalidation.pricedFor !== revalidationIdentity(allLines)) return allLines.every((l) => l.seen);
-    for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
-    return true;
-  }, [review.kind, revalidation.pricedFor, allLines, lines, offers, services.cart]);
+  // resumed checkout pays unseen. The terms shown; null while a line has no price to compare: none was shown yet.
+  const keepShownTerms = useCallback(() => {
+    const priced = review.kind === "current" && revalidation.pricedFor === revalidationIdentity(allLines);
+    if (priced) for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
+    return checkoutTerms(allLines, priced ? offers : Object.fromEntries(allLines.map((l) => [l.id, l.seen])), session);
+  }, [review.kind, revalidation.pricedFor, allLines, lines, offers, session, services.cart]);
 
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
@@ -760,8 +770,10 @@ export function useCheckout(
   // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
-      // Pressed before a line had a price, Checkout is pressed again after the sign-in.
-      if (keepShownPrices()) stashResumeIntent({ type: "cart-checkout", cart: cartContents(allLines) });
+      const shown = keepShownTerms();
+      if (shown !== null) stashResumeIntent({ type: "cart-checkout", cart: shown });
+      // Pressed before a line had a price, Checkout is pressed again after the sign-in: an earlier press left behind doesn't stand for it.
+      else takeResumeIntent("cart-checkout");
       wallet.host?.onSignIn?.();
       return;
     }
@@ -794,6 +806,11 @@ export function useCheckout(
         existing = await releaseAuthorizing(d, existing);
         if (takenElsewhere()) return;
       }
+      // Another tab may have changed the cart since this one read it: the buyer sees that cart and presses again.
+      if (whole) {
+        services.cart.takeStored();
+        if (revalidationIdentity(services.cart.getSnapshot().lines) !== revalidationIdentity(allLines)) return;
+      }
       if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
       else {
         const keep = existing.groups.filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending");
@@ -817,7 +834,7 @@ export function useCheckout(
       confirming.current = false;
       setRunning(false);
     }
-  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownPrices]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -929,9 +946,9 @@ export function useCheckout(
   const [autoConfirm, setAutoConfirm] = useState(false);
   // This visit's alone, kept from its first render: the page clears it from the history entry before the account may be known.
   const toppedUp = useRef(!!opts.autoConfirm);
-  // The cart Checkout was pressed on before the sign-in or the top-up. The account's own saved lines, or another tab's, may
-  // join it meanwhile, and those were never on that screen: with any of them in the cart, the buyer presses Checkout again.
-  const pressedCart = useRef<string | null>(null);
+  // The terms Checkout was pressed on before the sign-in or the top-up. The account's own saved lines may join the cart
+  // meanwhile, and another tab may change it or accept a new price: none of that was on that screen, so the buyer presses again.
+  const pressedTerms = useRef<string | null>(null);
   const claimsCartResume = opts.claimsCartResume !== false;
   useEffect(() => {
     // The cart's hand-off (a sign-in or a top-up taken from the cart) belongs to the cart's checkout alone: a
@@ -941,7 +958,7 @@ export function useCheckout(
     const topUpCart = takePressedCart(account);
     const pressed = takeResumeIntent("cart-checkout")?.cart ?? (toppedUp.current ? topUpCart : null);
     if (pressed === null) return;
-    pressedCart.current = pressed;
+    pressedTerms.current = pressed;
     setAutoConfirm(true);
   }, [account, claimsCartResume]);
   // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
@@ -972,7 +989,7 @@ export function useCheckout(
     }
     resumedCart.current ??= cartIdentity;
     if (resumedCart.current === null) return;
-    if (resumedCart.current !== cartIdentity || pressedCart.current !== cartContents(allLines)) {
+    if (resumedCart.current !== cartIdentity) {
       setAutoConfirm(false);
       return;
     }
@@ -983,9 +1000,9 @@ export function useCheckout(
     }
     if (canConfirm && paysWholeCart && !running) {
       setAutoConfirm(false);
-      void confirm({ whole: true });
+      if (checkoutTerms(allLines, offers, session) === pressedTerms.current) void confirm({ whole: true });
     }
-  }, [autoConfirm, cartIdentity, allLines, review.kind, canConfirm, paysWholeCart, running, confirm]);
+  }, [autoConfirm, cartIdentity, allLines, offers, session, review.kind, canConfirm, paysWholeCart, running, confirm]);
   // A purchase that starts long after the page came back surprises the buyer: past this, it waits for a press.
   useEffect(() => {
     if (!autoConfirm) return;
@@ -1043,7 +1060,8 @@ export function useCheckout(
     dismissTopUp: () => setTopUp(null),
     bindTopUp: bindTopUpReturn,
     stashForTopUp: () => {
-      stashCartTopUp(keepShownPrices() && account ? { cart: cartContents(allLines), account } : null);
+      const shown = keepShownTerms();
+      stashCartTopUp(shown !== null && account ? { cart: shown, account } : null);
     },
   };
 }

@@ -8,6 +8,7 @@ import {
   fetchClassicItemOrders,
   fetchItemMeta,
   fetchItemResales,
+  fetchUnlistedTokenResale,
   fetchOwnedItemCount,
   fetchTokenById,
   fetchUnifiedListingForItem,
@@ -355,6 +356,11 @@ describe("the detail reads", () => {
     expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
     expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
     expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
+    // A token past them is still found, looked for alone.
+    unified.mockClear();
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2500", opts)).toMatchObject({ tokenId: "2500", tradeId: "trade-2500" });
+    expect(unified).toHaveBeenCalledTimes(2);
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "9999", opts)).toBeNull();
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
