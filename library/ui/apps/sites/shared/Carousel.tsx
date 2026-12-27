@@ -259,8 +259,11 @@ function Carousel<T>({
     pressedArrow.current = null
     // A click can change the input method without changing which arrow has focus.
     if (source === 'keyboard') {
-      // An assisted press may arrive without DOM focus. Focus the arrow so leaving resumes rotation.
-      if (!root.current?.contains(document.activeElement)) arrow.focus({ preventScroll: true })
+      // The outgoing slide becomes inert. Keep focus on a control that can resume rotation on blur.
+      const focused = document.activeElement
+      if (!root.current?.contains(focused) || activeSlide.current?.contains(focused)) {
+        arrow.focus({ preventScroll: true })
+      }
       setFocusPauses(true)
     } else if (document.activeElement === arrow) setFocusPauses(false)
     move(offset)

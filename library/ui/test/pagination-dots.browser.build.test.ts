@@ -511,7 +511,8 @@ describe('when Weekly Rituals rotates automatically', () => {
     await expectPaused(2)
     await browser.evaluate('document.activeElement.blur()')
     await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
-  }, 10000)
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 15000)
 
   it('pauses after a mouse click, pointer exit and ArrowRight', async () => {
     await clickNext()
@@ -521,7 +522,7 @@ describe('when Weekly Rituals rotates automatically', () => {
     await expectPaused(3)
   }, 10000)
 
-  it('pauses on Tab into the slide link without activation', async () => {
+  async function tabToLink() {
     await browser.evaluate(`(() => {
       const before = document.querySelector('#weekly-rituals h2')
       before.tabIndex = -1
@@ -529,6 +530,16 @@ describe('when Weekly Rituals rotates automatically', () => {
     })()`)
     await pressKey('Tab')
     expect(await browser.evaluate("document.activeElement.matches('#weekly-rituals a')")).toBe(true)
+  }
+
+  it('keeps the pause when an assisted click makes the focused slide inert', async () => {
+    await tabToLink()
+    await assisted('Next')
+    await expectPaused(2)
+  }, 10000)
+
+  it('pauses on Tab into the slide link without activation', async () => {
+    await tabToLink()
     await expectPaused(1, false)
   }, 10000)
 
