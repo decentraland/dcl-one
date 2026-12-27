@@ -2903,8 +2903,8 @@ ON CONFLICT (id) DO UPDATE
             .unwrap();
     }
 
-    /// A trade of several assets, stored by either writer, is read back in the
-    /// order its signature covers, wherever its rows lie.
+    /// A trade of several assets, which either writer receives in the signed
+    /// order, is read back in that order, wherever its rows lie.
     #[tokio::test]
     async fn a_trades_assets_are_read_back_in_the_signed_order() {
         use crate::market::trades;

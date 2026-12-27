@@ -122,7 +122,7 @@ CREATE TABLE shop.trade_assets (
     contract_address varchar(42) NOT NULL,
     beneficiary varchar(42),
     extra text,
-    -- Orders a trade's assets as its signature covers them: the node stores an
+    -- Orders a trade's assets as their writer received them: the node stores an
     -- asset a millisecond after the one before it, an import keeps its source's.
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
