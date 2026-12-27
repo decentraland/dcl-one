@@ -340,6 +340,8 @@ export function ProfileFriendsButton({
 }) {
   const copy = useProfileCopy().friends
   const label = copy.button(count, mutual)
+  const number = String(count)
+  const start = label.indexOf(number)
   return (
     <Button
       ref={triggerRef}
@@ -368,7 +370,21 @@ export function ProfileFriendsButton({
       }
       onClick={onOpen}
     >
-      {label}
+      {mutual ? (
+        <span className={styles.mutualLabel}>
+          {start < 0 ? (
+            label
+          ) : (
+            <>
+              {label.slice(0, start)}
+              <strong>{number}</strong>
+              {label.slice(start + number.length)}
+            </>
+          )}
+        </span>
+      ) : (
+        label
+      )}
     </Button>
   )
 }

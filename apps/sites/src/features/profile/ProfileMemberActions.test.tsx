@@ -496,8 +496,7 @@ describe("friends counters", () => {
     net.profiles.mockResolvedValue(Object.fromEntries(addresses.map((address) => [address, { name: "Alice", picture: "/face.png" }])));
     show();
 
-    const trigger = await screen.findByText(total + " Mutual");
-    const control = trigger.closest("button")!;
+    const control = await findButton(total + (total === 1 ? " Mutual friend" : " Mutual friends"));
     await waitFor(() => expect(control.querySelectorAll('img[alt=""]')).toHaveLength(addresses.length));
     expect(within(control).queryByRole("img")).toBeNull();
     expect(net.fetchMutualFriendsPage).toHaveBeenCalledTimes(1);
@@ -541,7 +540,7 @@ describe("friends counters", () => {
     net.fetchMutualFriendsPage.mockResolvedValue({ addresses: [], total: 3 });
     show();
 
-    expect(await screen.findByText("3 Mutual")).toBeTruthy();
+    expect(await findButton("3 Mutual friends")).toBeTruthy();
     expect(client.getQueryData(friendsKeys.mutualPreview(ME, OTHER))).toMatchObject({ total: 3 });
 
     cleanup();
@@ -559,7 +558,7 @@ describe("friends counters", () => {
 
     await waitFor(() => expect(client.getQueryData(friendsKeys.mutualPreview(ME, OTHER))).toMatchObject({ total: 3 }));
     if (state === "failed") expect(await screen.findByText("Block unavailable")).toBeTruthy();
-    expect(screen.queryByText("3 Mutual")).toBeNull();
+    expect(screen.queryByRole("button", { name: "3 Mutual friends" })).toBeNull();
   });
 
   it.each([

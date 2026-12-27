@@ -157,3 +157,16 @@
 .mutualPictures > * + * {
   margin-inline-start: calc(-1 * var(--dcl-space-8));
 }
+
+.mutualLabel {
+  color: var(--dcl-neutrals-pearl);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.mutualLabel strong {
+  font-weight: 600;
+}
