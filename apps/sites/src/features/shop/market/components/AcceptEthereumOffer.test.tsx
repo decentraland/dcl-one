@@ -114,19 +114,35 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     const page = open(await offer());
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
-    expect(allow.getByText("Step 1 of 2: allow the Decentraland Marketplace to move your parcel when it sells.")).toBeInTheDocument();
-    expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("This permission covers every parcel you have, now and later.");
-    expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older parcel listings that you never removed and that haven't expired, they can be bought again at those prices.");
+    expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    const step = screen.getByRole("group", { name: "Authorize the sale" });
+    expect(step).toHaveTextContent("on Ethereum to transfer your parcels when you sell them. Nothing is sold yet: you only pay the network fee.");
+    expect(step).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet. Any other parcel listings you still have can be bought again at their prices.");
+    expect(screen.getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", expect.stringContaining(MARKET.toLowerCase()));
+    expect(screen.queryByRole("link", { name: /Settings/ })).toBeNull();
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("up to 0.0002 ETH");
     expect(s.seen.at(-1)).toMatchObject({ kind: "action", chainId: 1, action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(did.confirm).toHaveBeenCalledOnce());
     expect(names()).not.toContain("acceptOffer");
     s.views.allowSales = view({ review: null, done: { kind: "allowed", steps: [] } });
     page.again();
-    // Allowing sells nothing: the sale is confirmed apart.
+    // Authorizing sells nothing: the sale is confirmed apart.
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+    expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should go on to the sale as the second step, paying for nothing, when the permission was given somewhere else meanwhile", async () => {
+    s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    open(await offer());
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    s.states = { acceptOffer: { kind: "live" } };
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+    expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
+    expect(did.confirm).not.toHaveBeenCalled();
   });
 
   it("should never ask for the permission of a token reported as stolen", async () => {
@@ -141,7 +157,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     open(await offer());
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     s.reported = true;
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("This item was reported as stolen.");
     expect(did.confirm).not.toHaveBeenCalled();
   });
@@ -162,12 +178,12 @@ describe("when an email account accepts an offer on Ethereum", () => {
   });
 
   it.each([
-    ["estate", "If you have older Estate listings that you never removed and that haven't expired, they can be bought again at those prices."],
-    ["wearable", "If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."],
+    ["estate", "Any other Estate listings you still have can be bought again at their prices."],
+    ["wearable", "Any other listings you still have in this collection can be bought again at their prices."],
   ])("should say which older listings of an %s the permission brings back", async (category, text) => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     open(await offer(), undefined, { category });
-    expect(await screen.findByTestId("shop-allow-older")).toHaveTextContent(text);
+    expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent(text);
   });
 
   describe("and its token is on sale", () => {
@@ -207,7 +223,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     });
 
     it.each<[string, Record<string, unknown>, () => Promise<unknown>]>([
-      ["the permission", NEEDED, () => screen.findByRole("button", { name: "Allow" })],
+      ["the permission", NEEDED, () => screen.findByRole("button", { name: "Authorize" })],
       ["the review", { acceptOffer: { kind: "live" } }, () => screen.findByTestId("shop-accept-confirm")],
     ])("should go on to %s once the listing it found as it opened comes down somewhere else", async (_, states, next) => {
       s.listed = () => [signed];
@@ -228,7 +244,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     it("should ask for no permission once it was listed with the dialog open", async () => {
       s.states = NEEDED;
       open(await offer());
-      const allow = await screen.findByRole("button", { name: "Allow" });
+      const allow = await screen.findByRole("button", { name: "Authorize" });
       s.listed = () => [signed];
       fireEvent.click(allow);
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
@@ -286,7 +302,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect(names()).toEqual([]);
       s.listed = () => [];
       fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
-      expect(await screen.findByRole("button", { name: "Allow" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Authorize" })).toBeInTheDocument();
     });
 
     it.each([
@@ -304,7 +320,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect(names()).toEqual([]);
       Object.assign(s, { trade: null, listed: () => [] });
       fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
-      expect(await screen.findByRole("button", { name: "Allow" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Authorize" })).toBeInTheDocument();
     });
 
     it("should send nothing once its dialog closed while its listings were read", async () => {
@@ -453,7 +469,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
   ])("should pay for no permission when the offer %s with the dialog open", async (_, change, text) => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     open(await offer());
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await screen.findByRole("button", { name: "Authorize" });
     change();
     fireEvent.click(allow);
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(text);
@@ -463,7 +479,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
   it("should send no permission once its dialog closed while the offer was read again", async () => {
     s.states = { acceptOffer: { kind: "unknown", needs: "permission" } };
     const page = open(await offer());
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
     page.unmount();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(did.confirm).not.toHaveBeenCalled();
@@ -473,7 +489,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const needed = { kind: "unknown", needs: "permission" };
     s.states = { acceptOffer: needed };
     const page = open(await offer());
-    const allow = await screen.findByRole("button", { name: "Allow" });
+    const allow = await screen.findByRole("button", { name: "Authorize" });
     let answer: (state: object) => void = () => {};
     s.states = { acceptOffer: new Promise((resolve) => (answer = resolve)) };
     fireEvent.click(allow);

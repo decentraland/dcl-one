@@ -3,7 +3,7 @@
 // with its own fee and its own confirmation. The offer is read, matched to its row and held against the chain before either
 // is asked for, so an offer that can't be accepted never costs the permission. A token on sale is taken off sale first: its
 // listings are read again as each is confirmed (`useOwnListing`).
-import { GeneralVerified, InputWebCreatorTools, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -117,7 +117,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
       Try again
     </DialogButton>
   );
-  if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
+  if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
   if (offer?.behind) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
   const block: Block | null =
     account !== openedAs || !owner
@@ -146,7 +146,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   );
   // Once asked for, a permission on its way stays on screen whatever stops the next one.
   if (offer && !offer.ended && !block) asked.current = true;
-  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
+  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
   return shell;
 }
 
@@ -174,7 +174,7 @@ function whyNot(error: unknown): ReactNode {
 /** The dialog each lock is open in: one closed meanwhile doesn't let go what another took over. */
 const openIn = new WeakMap<OfferReservation, object>();
 
-function Accept({ token, bid, reported = false, reviewed, moved, capable, onClose, env }: Props & { reviewed: Send<"acceptOffer">; moved: boolean; capable: boolean }) {
+function Accept({ token, bid, reported = false, reviewed, authorized, moved, capable, onClose, env }: Props & { reviewed: Send<"acceptOffer">; /** This dialog asked for the permission first, so the sale is the second step. */ authorized: boolean; moved: boolean; capable: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -321,10 +321,25 @@ function Accept({ token, bid, reported = false, reviewed, moved, capable, onClos
     follow("confirmWith");
   };
   return (
-    <DialogShell {...shell} busy={view.busy} tall>
+    <DialogShell {...shell} busy={view.busy} tall titled={authorized}>
+      {authorized ? (
+        <ShopAuthorizeSteps
+          label="The sale's steps"
+          action="Accept"
+          settingsHref={null}
+          at="action"
+          title="Accept the offer"
+          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA.</>}
+          unless="accept this offer"
+        />
+      ) : null}
       <DialogBody testId="shop-accept-confirm">
-        <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
-        <TokenAsset token={token} />
+        {authorized ? null : (
+          <>
+            <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
+            <TokenAsset token={token} />
+          </>
+        )}
         <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} managed />
         {fee}
         {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">An earlier sale or transfer of this item hasn&apos;t shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.</DialogHint> : null}

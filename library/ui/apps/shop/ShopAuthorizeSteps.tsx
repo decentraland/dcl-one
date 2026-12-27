@@ -22,7 +22,8 @@ type PermissionOn = {
 
 /**
  * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase. `collection`:
- * moving every item of one collection, until the account turns it off. Amounts are whole MANA to show, such as "180".
+ * moving every item of one collection as it is sold, until the account turns it off. `rentals`: the same of its LAND, as
+ * somebody rents it. Amounts are whole MANA to show, such as "180".
  */
 export type ShopPermission =
   | (PermissionOn & { of: 'mana'; total: string } & (
@@ -38,14 +39,15 @@ export type ShopPermission =
       /** LAND and NAMEs have no collection their owner knows of: they are named instead. */
       sells?: 'parcel' | 'estate' | 'name'
     })
+  | (PermissionOn & { of: 'rentals'; rents: 'parcel' | 'estate' })
 
 export type ShopAuthorizeStepsProps = {
   /** The steps, for a screen reader: "Your offer's steps". */
   label: string
   /** The second step in a word: "Sign", "Buy". */
   action: string
-  /** Where the account changes what it authorized. */
-  settingsHref: string
+  /** Where the account changes what it authorized; null while it has no way to. */
+  settingsHref: string | null
   /** The step is under way: what the wallet waits for, or what is being done. */
   busy?: ReactNode
   /** The step's failure, under everything else. */
@@ -68,7 +70,7 @@ const MANA_USE = {
   purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
 } as const
 
-/** What a sale's permission covers: all of it, one of it, and what it is given for the first time. */
+/** What a sale's or a rental's permission covers: all of it, one of it, and what it is given for the first time. */
 const SOLD = {
   collection: { all: 'items of this collection', one: 'item of this collection', first: 'this collection' },
   parcel: { all: 'parcels', one: 'parcel', first: 'your parcels' },
@@ -91,6 +93,18 @@ function says(permission: ShopPermission) {
       parts: undefined,
       only: `Only the first time for ${SOLD[permission.sells ?? 'collection'].first}`
     }
+  if (permission.of === 'rentals')
+    return {
+      title: 'Authorize the rental',
+      lead: (
+        <>
+          First, authorize the {contract} on {permission.chain} to transfer your {SOLD[permission.rents].all} when you rent them out.
+          {permission.networkFee ? ' Nothing is rented yet: you only pay the network fee.' : null}
+        </>
+      ),
+      parts: undefined,
+      only: `Only the first time for ${SOLD[permission.rents].first}`
+    }
   const { use, only } = MANA_USE[permission.for]
   const parts = permission.for === 'offer' ? permission.parts : undefined
   return {
@@ -106,6 +120,14 @@ function says(permission: ShopPermission) {
   }
 }
 
+/** What it lets others take besides what it is asked for. */
+function reopens(permission: Extract<ShopPermission, { of: 'collection' | 'rentals' }>) {
+  if (permission.of === 'rentals') return `Any other ${SOLD[permission.rents].one} rental listings you still have can be rented again at their prices.`
+  return permission.sells
+    ? `Any other ${SOLD[permission.sells].one} listings you still have can be bought again at their prices.`
+    : 'Any other listings you still have in this collection can be bought again at their prices.'
+}
+
 export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const { at, action, busy } = props
   const ref = useRef<HTMLDivElement>(null)
@@ -115,7 +137,7 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
   const steps = ['Authorize', action]
   const number = at === 'authorize' ? 1 : 2
   const { title, lead, only, parts } = props.at === 'authorize' ? says(props.permission) : { ...props, only: undefined, parts: undefined }
-  const settings = (
+  const settings = props.settingsHref !== null && (
     <a
       className={styles.settings}
       href={props.settingsHref}
@@ -126,7 +148,8 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
       Settings
     </a>
   )
-  const change = <>You can change it anytime in {settings}.</>
+  const kept = "You can't turn it off from the Shop yet."
+  const change = settings ? <>You can change it anytime in {settings}.</> : kept
   return (
     <div ref={ref} className={styles.root} tabIndex={-1} role="group" aria-label={title}>
       <Stepper steps={steps} current={number} label={props.label} summary={`Step ${number} of 2 · ${steps[number - 1]}`} />
@@ -140,12 +163,11 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
         <Alert tone="success">
           It stays authorized even if you don&apos;t {props.unless}. {change}
         </Alert>
-      ) : props.permission.of === 'collection' ? (
+      ) : props.permission.of !== 'mana' ? (
         <Alert tone="info" title={only}>
-          It covers every {SOLD[props.permission.sells ?? 'collection'].one} in your account, until you turn it off in {settings}.{' '}
-          {props.permission.sells
-            ? `Any other ${SOLD[props.permission.sells].one} listings you still have can be bought again at their prices.`
-            : 'Any other listings you still have in this collection can be bought again at their prices.'}
+          It covers every {SOLD[props.permission.of === 'rentals' ? props.permission.rents : (props.permission.sells ?? 'collection')].one} in your account,{' '}
+          {settings ? <>until you turn it off in {settings}.</> : <>now and later. {kept}</>}{' '}
+          {reopens(props.permission)}
         </Alert>
       ) : (
         <Alert tone="info" title={only}>

@@ -61,6 +61,37 @@ describe('when a permission is still missing', () => {
   })
 })
 
+describe('when the account has no way to turn a permission off yet', () => {
+  const NOT_YET = "You can't turn it off from the Shop yet."
+
+  it.each([
+    ['parcel', `It covers every parcel in your account, now and later. ${NOT_YET} Any other parcel listings you still have can be bought again at their prices.`],
+    [undefined, `It covers every item of this collection in your account, now and later. ${NOT_YET} Any other listings you still have in this collection can be bought again at their prices.`]
+  ] as const)('should say so of what a sale authorizes, with no link to Settings (%s)', (sells, covers) => {
+    render(<ShopAuthorizeSteps {...authorize({ ...collection, sells }, { settingsHref: null })} />)
+    expect(screen.getByRole('status')).toHaveTextContent(covers)
+    expect(screen.queryByText(/Settings/)).toBeNull()
+  })
+
+  it.each([
+    ['parcel', 'your parcels', 'every parcel', 'Any other parcel rental listings'],
+    ['estate', 'your Estates', 'every Estate', 'Any other Estate rental listings']
+  ] as const)('should say what renting out authorizes (%s)', (rents, all, every, other) => {
+    render(<ShopAuthorizeSteps {...authorize({ of: 'rentals', rents, contract, chain: 'Ethereum', networkFee: true }, { settingsHref: null })} />)
+    const step = screen.getByRole('group', { name: 'Authorize the rental' })
+    expect(step).toHaveTextContent(`on Ethereum to transfer ${all} when you rent them out. Nothing is rented yet: you only pay the network fee.`)
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `Only the first time for ${all}It covers ${every} in your account, now and later. ${NOT_YET} ${other} you still have can be rented again at their prices.`
+    )
+  })
+
+  it('should say so on the second step', () => {
+    render(<ShopAuthorizeSteps {...buy({ settingsHref: null })} />)
+    expect(screen.getByRole('status')).toHaveTextContent(`It stays authorized even if you don't buy. ${NOT_YET}`)
+    expect(screen.queryByText(/Settings/)).toBeNull()
+  })
+})
+
 describe('when one press takes both steps', () => {
   it('should go on by itself, saying what the wallet waits for and keeping the focus', () => {
     const { rerender } = render(<ShopAuthorizeSteps {...authorize(mana, { busy: 'Authorize 3,500 MANA in your wallet.' })} />)

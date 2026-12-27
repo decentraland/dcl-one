@@ -3,7 +3,7 @@
 // listing, which costs nothing to sign. The in-app wallet asks nobody, so the review here is the only one. A LAND the
 // contract still holds from an ended rental needs no permission. An open listing is removed first (EthereumRentalAction):
 // another price is another listing.
-import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -24,7 +24,7 @@ import { isShopApiError } from "@shop/api/client";
 import type { ShopClient } from "@shop/api/shop";
 import { sameAddress } from "@shop/model/address";
 
-import { typedManaProblem, type ManaWei } from "@shop/model/money";
+import { formatMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
@@ -102,6 +102,8 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
   const [periods, setPeriods] = useState<readonly PeriodOption[]>([]);
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  // This dialog asked for the permission first, so the listing is the second step.
+  const [authorized, setAuthorized] = useState(false);
   const moved = !lessor || !sameAddress(account, lessor);
   const attempts = useReviewAttempts(moved || reported);
   const busy = stage.kind === "working";
@@ -207,8 +209,10 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
         setStage({ kind: "form" });
         return false;
       }
-      if (mayMove) setStage({ kind: "review" });
-      return !mayMove;
+      if (!mayMove) return true;
+      setAuthorized(true);
+      setStage({ kind: "review" });
+      return false;
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
       return false;
@@ -270,10 +274,12 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
             </DialogShell>
           )
         }
+        onBack={() => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
         holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
+          setAuthorized(true);
           setStage({ kind: "review" });
         }}
         onClose={() => onClose(false)}
@@ -282,7 +288,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
 
   const blocked = editing && block !== null;
   const close = () => onClose(stage.kind === "done");
-  const title = blocked ? "List for rent" : stage.kind === "done" ? "Listed for rent!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" ? "Check the price" : "List for rent";
+  const title = blocked ? "List for rent" : stage.kind === "done" ? "Listed for rent!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" && !authorized ? "Check the price" : "List for rent";
   return (
     <DialogShell
       title={title}
@@ -292,6 +298,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
       busy={busy}
       onClose={close}
       tall={busy}
+      titled={stage.kind === "review" && !blocked && authorized}
       phase={stage.kind}
       status={stage.kind === "working" ? stage.text : stage.kind === "done" ? `${name} is listed for rent.` : stage.kind === "unknown" ? "We couldn't tell how it ended." : ""}
     >
@@ -345,7 +352,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
               ))}
             </fieldset>
             <DialogNote>
-              Renters pay for all the days at once, in MANA on Ethereum. {!held && approval.data === false ? "You first allow the Rentals contract to move your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
+              Renters pay for all the days at once, in MANA on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
             </DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
@@ -359,30 +366,49 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
         </DialogBody>
       ) : null}
 
+      {stage.kind === "review" && !blocked && authorized && terms.listed ? (
+        <ShopAuthorizeSteps
+          label="The rental's steps"
+          action="Sign"
+          settingsHref={null}
+          at="action"
+          title="Sign your listing"
+          lead={<>Authorized. Sign to list {named} for rent at {formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} MANA per day until {formatDate(expiresAtMs)}.</>}
+          unless="sign this listing"
+        />
+      ) : null}
       {stage.kind === "review" && !blocked && terms.listed ? (
         <DialogBody testId="shop-rent-out-confirm">
-          <TokenAsset token={asset} />
-          <dl className={styles.terms}>
-            <div>
-              <dt className={styles.label}>Price per day</dt>
-              <dd className={styles.price} data-testid="shop-rent-out-price">
-                <ManaAmount wei={BigInt(terms.listed[0]!.pricePerDay) as ManaWei} network={network} valueClassName={styles.priceValue} />
-              </dd>
-            </div>
-            <div>
-              <dt className={styles.label}>Listed until</dt>
-              <dd className={styles.until} data-testid="shop-rent-out-until">
-                {formatDate(expiresAtMs)}
-              </dd>
-            </div>
-          </dl>
+          {/* As the second step, the price and the date are in the line over it. */}
+          {authorized ? null : (
+            <>
+              <TokenAsset token={asset} />
+              <dl className={styles.terms}>
+                <div>
+                  <dt className={styles.label}>Price per day</dt>
+                  <dd className={styles.price} data-testid="shop-rent-out-price">
+                    <ManaAmount wei={BigInt(terms.listed[0]!.pricePerDay) as ManaWei} network={network} valueClassName={styles.priceValue} />
+                  </dd>
+                </div>
+                <div>
+                  <dt className={styles.label}>Listed until</dt>
+                  <dd className={styles.until} data-testid="shop-rent-out-until">
+                    {formatDate(expiresAtMs)}
+                  </dd>
+                </div>
+              </dl>
+            </>
+          )}
           <DialogHint testId="shop-rent-out-days">It can be rented for {inWords(periods.map((period) => PERIOD_LABEL[period]))}, as the renter chooses.</DialogHint>
           <DialogWarning testId="shop-rent-out-warning">
             Anyone can rent it at this price. Until the rental ends, the renter decides what is on your {word}, and you can&apos;t sell or transfer it.
           </DialogWarning>
-          <DialogHint testId="shop-rent-out-older">
-            An older rental listing of this {word} that you never removed and that hasn&apos;t expired can still be rented at its own price.
-          </DialogHint>
+          {/* The step before said it of all of them. */}
+          {authorized ? null : (
+            <DialogHint testId="shop-rent-out-older">
+              An older rental listing of this {word} that you never removed and that hasn&apos;t expired can still be rented at its own price.
+            </DialogHint>
+          )}
           <DialogHint>2.5% of the price goes to the DAO. Claiming your {word} back after a rental has a network fee.</DialogHint>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>

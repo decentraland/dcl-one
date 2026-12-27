@@ -184,7 +184,7 @@ describe("when an email account puts its LAND up for rent", () => {
   });
 
   it.each([
-    ["the permission is asked for", false, "Allow", false],
+    ["the permission is asked for", false, "Authorize", false],
     ["it is reviewed", true, "List for rent", false],
     ["it is reviewed, drawn again since", true, "List for rent", true],
   ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
@@ -209,11 +209,15 @@ describe("when an email account puts its LAND up for rent", () => {
     manage();
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
-    expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("covers every parcel you have, now and later. It doesn't rent out anything by itself");
-    expect(allow.getByTestId("shop-allow-older")).toHaveTextContent("If you have older rental listings of parcels that you never removed and that haven't expired, they can be rented again at those prices.");
+    expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    const step = screen.getByRole("group", { name: "Authorize the rental" });
+    expect(step).toHaveTextContent("on Ethereum to transfer your parcels when you rent them out. Nothing is rented yet: you only pay the network fee.");
+    expect(step).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet. Any other parcel rental listings you still have can be rented again at their prices.");
+    expect(screen.getByRole("link", { name: /^Decentraland Rentals contract/ })).toHaveAttribute("href", expect.stringContaining(NET.rentals.toLowerCase()));
+    expect(allow.getByRole("button", { name: "Back" })).toBeInTheDocument();
     expect(allow.getByTestId("shop-allow-fee")).toHaveTextContent("about 0.0001 ETH");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowRentals", args: { owner: OWNER, collection: NET.land.toLowerCase() } } });
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect([sign.mock.calls.length, posted.length]).toEqual([0, 0]);
   });
@@ -229,8 +233,43 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     change();
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["here", 1],
+    ["somewhere else meanwhile", 0],
+  ])("should go on to the listing as the second step once the permission is given %s", async (_, paid) => {
+    s.allowed = false;
+    manage();
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm"));
+    if (paid) confirm.mockImplementationOnce(async () => ((s.allowed = true), (s.view = { ...s.view, review: null, done: { kind: "allowed", steps: [] } }), true));
+    else s.allowed = true;
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
+    if (paid) await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    // The mocked store tells nobody: the page draws again.
+    act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    await screen.findByTestId("shop-rent-out-confirm");
+    expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to list .+ for rent at [\d,.]+ MANA per day until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    // Said by the step's own line, and by the step before.
+    expect([screen.queryByTestId("shop-rent-out-price"), screen.queryByTestId("shop-rent-out-older")]).toEqual([null, null]);
+    expect(screen.getByTestId("shop-rent-out-warning")).toHaveTextContent("Anyone can rent it at this price.");
+    expect([confirm.mock.calls.length, sign.mock.calls.length]).toEqual([paid, 0]);
+    await press();
+    await waitFor(() => expect(posted).toHaveLength(1));
+  });
+
+  it("should go back from the permission to the form as it was filled", async () => {
+    s.allowed = false;
+    manage();
+    await fill();
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeEnabled();
+    expect(screen.getByText(/You first authorize the Rentals contract to transfer your LAND, which has a network fee\. Listing it is free\./)).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -263,7 +302,7 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
     whileAsked = () => void vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
     fireEvent.click(allow);
     expect(await screen.findByLabelText("Expiration date")).toBeInTheDocument();
@@ -279,7 +318,7 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
     expect(holds()).toBe(true);
@@ -389,7 +428,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     const dialog = within(await screen.findByTestId(allowed ? "shop-rent-out-confirm" : "shop-allow-confirm"));
     since = true;
-    fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Allow" }));
+    fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Authorize" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
   });

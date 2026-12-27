@@ -1,41 +1,29 @@
 // The permission an email account gives a marketplace on Ethereum before it sells there, or the Rentals contract before it
 // rents its LAND out, from its own address (market/ethereum/actions.ts `allowSales`, `allowRentals`): a send of its own, with its fee, confirmed apart from the sale. It covers every
 // token the account has in the collection, and says so.
+import { ShopAuthorizeSteps } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { RentalsPermission, SalesPermission } from "@shop/market/lib/ethereumActions";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
-import { OLDER_LISTINGS_TEXT } from "../emailTrading";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { ethereumWalletNow } from "../ethereum/capability";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { useFeeUpdated } from "./feeUpdated";
-import { DialogHint, TokenAsset, tokenName } from "./tokenDialog";
+import { rentalPermission, salePermission } from "./saleAuthorization";
+import { DialogHint, tokenName } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
-/** What it is, as a sentence calls it. */
-const IN_TEXT: Record<string, string> = { parcel: "parcel", estate: "Estate", wearable: "wearable", emote: "emote" };
-const COVERS: Record<string, string> = { parcel: "every parcel you have", estate: "every Estate you have" };
-/** `OLDER_LISTINGS_TEXT` for LAND, which nobody calls a collection. */
-const OLDER: Record<string, string> = {
-  parcel: "If you have older parcel listings that you never removed and that haven't expired, they can be bought again at those prices.",
-  estate: "If you have older Estate listings that you never removed and that haven't expired, they can be bought again at those prices.",
-};
-/** The same of rental listings: the Rentals contract takes the LAND from its owner as somebody rents it. */
-const OLDER_RENTALS: Record<string, string> = {
-  parcel: "If you have older rental listings of parcels that you never removed and that haven't expired, they can be rented again at those prices.",
-  estate: "If you have older rental listings of Estates that you never removed and that haven't expired, they can be rented again at those prices.",
-};
+type Token = Parameters<typeof tokenName>[0] & { category: string };
 
-/** What a token's card and its words read of it. */
-type Token = Parameters<typeof tokenName>[0] & Parameters<typeof TokenAsset>[0]["token"] & { category: string };
-
-export function AllowMarketplace({ token, reviewed, title, blocked = null, warning = null, feeWarning, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, action = "Sign", blocked = null, warning = null, feeWarning, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
   /** What it is the first step of. */
   title: string;
+  /** The step after it, in a word. */
+  action?: "Sign" | "Accept";
   /** What takes its place while it can't be asked for; never one already on its way. */
   blocked?: ReactNode;
   /** What to know before paying for it. */
@@ -53,7 +41,8 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
   env?: EthereumPurchaseEnv;
 }): ReactNode {
   const { account } = useShopWallet();
-  const rents = reviewed.purchase.action.name === "allowRentals";
+  const { action: asked, chainId } = reviewed.purchase;
+  const rents = asked.name === "allowRentals";
   const [checking, setChecking] = useState(false);
   const { view, done, close, screen, buying, fee, ready } = useEthereumAction({ reviewed, account, purpose: rents ? "allow-rentals" : "allow", done: "allowed", feeTestId: "shop-allow-fee", onClose, env, onConfirmFee: () => void allow("confirmFeeWith"), checking, feeWarning, stopped: blocked !== null });
   const updated = useFeeUpdated({ ready: ready && !blocked, busy: view.busy && !blocked, buying });
@@ -96,17 +85,22 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
     );
   if (blocked) return blocked;
   return (
-    <DialogShell {...shell} busy={view.busy}>
+    <DialogShell {...shell} busy={view.busy} titled>
+      {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
+      {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
+      <ShopAuthorizeSteps
+        label={rents ? "The rental's steps" : "The sale's steps"}
+        action={action}
+        settingsHref={null}
+        at="authorize"
+        permission={
+          asked.name === "allowSales"
+            ? salePermission({ category: token.category, chainId }, { name: "Decentraland Marketplace", address: asked.args.marketplace })
+            : rentalPermission({ category: token.category, chainId })
+        }
+      />
       <DialogBody testId="shop-allow-confirm">
-        <TokenAsset token={token} />
         {warning}
-        <DialogNote>
-          Step 1 of 2: allow the {rents ? "Decentraland Rentals contract" : "Decentraland Marketplace"} to move your {IN_TEXT[token.category] ?? "item"} when it {rents ? "is rented" : "sells"}.
-        </DialogNote>
-        <DialogHint testId="shop-allow-covers">
-          This permission covers {COVERS[token.category] ?? "every item you have in this collection"}, now and later. It doesn&apos;t {rents ? "rent out" : "sell"} anything by itself, and you can&apos;t turn it off from the Shop yet.
-        </DialogHint>
-        <DialogHint testId="shop-allow-older">{(rents ? OLDER_RENTALS : OLDER)[token.category] ?? OLDER_LISTINGS_TEXT}</DialogHint>
         {fee}
         {updated.line}
         <DialogCtas stack>
@@ -114,7 +108,7 @@ export function AllowMarketplace({ token, reviewed, title, blocked = null, warni
             {onBack ? "Back" : "Cancel"}
           </DialogButton>
           <DialogButton variant="primary" onClick={() => void allow("confirmWith")} disabled={!ready || checking}>
-            Allow
+            Authorize
           </DialogButton>
         </DialogCtas>
         {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}

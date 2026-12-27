@@ -1,8 +1,9 @@
-// What a wallet's owner authorizes before a sale, as the steps of an accepted offer and of a listing say it: the marketplace
-// may move every item of the token's collection, which outlives the sale it was given for.
+// What an account authorizes before a sale, as the steps of an accepted offer and of a listing say it: the marketplace may
+// move every item of the token's collection, which outlives the sale it was given for. And the same before LAND is rented out.
 
 import { ShopContractLink, type ShopPermission } from "@dcl/one-ui";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { landNetwork } from "@shop/land/contracts";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import type { TokenRecord } from "./TokenAction";
@@ -24,6 +25,17 @@ export function salePermission(token: Sold, { name, address }: { name: string; a
     contract: { name, href: explorerAddressUrl(token.chainId, address) ?? undefined },
     chain: chainLabel(token.chainId),
     networkFee: !isPolygon(token.chainId as ChainId),
+  };
+}
+
+/** The permission the Rentals contract needs to take a LAND as somebody rents it. */
+export function rentalPermission(land: Sold): ShopPermission {
+  return {
+    of: "rentals",
+    rents: land.category === "estate" ? "estate" : "parcel",
+    contract: { name: "Decentraland Rentals contract", href: explorerAddressUrl(land.chainId, landNetwork(land.chainId).rentals) ?? undefined },
+    chain: chainLabel(land.chainId),
+    networkFee: true,
   };
 }
 

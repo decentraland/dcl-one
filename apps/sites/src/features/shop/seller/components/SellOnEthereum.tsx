@@ -2,7 +2,7 @@
 // permission over the collection when it is missing (AllowMarketplace, with a fee), then the listing, which costs nothing to
 // sign. The in-app wallet asks nobody, so the review here is the only one. A token already on sale is taken down first
 // (RemoveEthereumListing): there is no new price for a listing without its cancellation, which is a transaction of its own.
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -83,6 +83,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  // This dialog asked for the permission first, so the listing is the second step.
+  const [authorized, setAuthorized] = useState(false);
   const moved = useKeptScreen(keep, stage.kind !== "form");
   const attempts = useReviewAttempts(moved || !owner);
   const busy = stage.kind === "working";
@@ -197,6 +199,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         return false;
       }
       if (!mayMove) return true;
+      setAuthorized(true);
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
@@ -280,11 +283,12 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         blocked={stopped}
         warning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} />}
         feeWarning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} cancels />}
-        onBack={low === null ? undefined : () => setStage({ kind: "form" })}
+        onBack={() => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
         holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
+          setAuthorized(true);
           setStage({ kind: "review" });
         }}
         onClose={onClose}
@@ -294,7 +298,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
 
   const usd = manaInUsd(amount, rate);
   const label = amount === null ? "" : formatMana(amount, { group: true });
-  const title = stage.kind === "done" ? "Your item is on sale!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" ? "Check the price" : "Sell item";
+  const title = stage.kind === "done" ? "Your item is on sale!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" && !authorized ? "Check the price" : "Sell item";
   const toMyItems = () => navigate(myItemsRouteFor([token.category]));
   return (
     <DialogShell
@@ -305,6 +309,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       busy={busy}
       onClose={onClose}
       tall={busy}
+      titled={stage.kind === "review" && authorized}
       phase={stage.kind}
       status={stage.kind === "working" ? stage.text : stage.kind === "done" ? `${name} is now on sale.` : stage.kind === "unknown" ? "We couldn't tell how it ended." : ""}
     >
@@ -351,7 +356,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               />
             </div>
             <DialogNote>
-              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first allow the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
+              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
             </DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
@@ -365,9 +370,20 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         </DialogBody>
       ) : null}
 
+      {stage.kind === "review" && authorized && amount !== null ? (
+        <ShopAuthorizeSteps
+          label="The sale's steps"
+          action="Sign"
+          settingsHref={null}
+          at="action"
+          title="Sign your listing"
+          lead={<>Authorized. Sign to put {named} on sale for {label} MANA until {formatDate(expiresAtMs)}.</>}
+          unless="sign this listing"
+        />
+      ) : null}
       {stage.kind === "review" && amount !== null ? (
         <DialogBody testId="shop-sell-confirm">
-          <TokenAsset token={token} detail={estate.detail} />
+          {authorized ? null : <TokenAsset token={token} detail={estate.detail} />}
           <dl className={styles.terms}>
             <div>
               <dt className={styles.label}>Price</dt>
