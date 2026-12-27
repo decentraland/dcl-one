@@ -7642,6 +7642,29 @@ A repeated release is a no-op once the table is absent. Normal schema
 migration does not recreate it. Rollback after deletion requires the backup;
 retained data is not a supported application feature.
 
+## Credits manager handover
+
+The CreditUsed job writes one `credits.usage_index_cursor` row per chain.
+Every new on-chain authorization reads the same row by primary key.
+Its chain, contract and initial block must describe the same log that
+settles those authorizations. A fresh fold alone cannot prove this.
+
+For the Polygon manager that requires a handover, only a new cursor may
+record `handover_block`. The first insert fixes the acknowledged start.
+Competing starts cannot overwrite the winner. A replay may clear the fold
+marker and rewind as far as the acknowledged block. It cannot replace the
+manager or change the start. Readiness requires a full fold through at least
+that block. The check adds no index or extra lookup to the cursor read. A nonempty
+revocation pass for this manager also verifies the cursor binding once by chain before sending.
+A queued row alone never authorizes a transfer of signing authority.
+
+Step `0150_credits_manager_handover` adds a nullable bigint with no default
+or backfill. This takes an ACCESS EXCLUSIVE lock on the small cursor table
+without rewriting rows. Unmarked cursors continue to serve their existing
+configuration. Never infer a handover from a pre-existing cursor or reset
+a database to grant authority. The credits-server import excludes this
+node-owned table.
+
 ## Credits grant keys and purchase history
 
 The operator console records a grant under the session wallet. The bearer

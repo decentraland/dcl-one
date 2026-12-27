@@ -1254,6 +1254,9 @@ fn routes_are_off_until_fully_configured() {
     shared.credits_manager_contract =
         Some("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5".to_string());
     assert!(!on(&shared), "a shared upstream manager");
+    let mut read_only = full.clone();
+    read_only.writes_enabled = false;
+    assert!(!on(&read_only), "no co-signing on read-only nodes");
     let mut closed = full;
     closed.credits_onchain_authorize_enabled = false;
     assert!(!on(&closed), "authorization off");

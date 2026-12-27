@@ -440,6 +440,39 @@ async fn overlapping_passes_over_one_pending_row_send_once() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn manager_handover_requires_a_bound_revoker_and_rejects_foreign_rows() {
+    let Some(db) = OwnDatabase::create("revoke_handover").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let mut revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xe4);
+    enqueue(&db.pool, &hash).await;
+    let mut foreign = row(&hash, "pending", None, None);
+    foreign.contract = format!("{:#x}", super::settlement::HANDOVER_MANAGER);
+    assert_eq!(
+        revoker.step(&foreign).await.unwrap(),
+        RevocationStep::Nothing,
+        "a queued row alone cannot authorize a different manager"
+    );
+    revoker.handover_block = Some(1000);
+    assert_eq!(
+        revoker
+            .step(&row(&hash, "pending", None, None))
+            .await
+            .unwrap(),
+        RevocationStep::Nothing
+    );
+    assert!(matches!(
+        revoker.run_pass(None).await,
+        Err(super::errors::ApiError::Internal(message)) if message.contains("handover")
+    ));
+    assert!(chain.lock().unwrap().sent.is_empty());
+    assert_eq!(state(&db.pool, &hash).await.0, "pending");
+    db.drop().await;
+}
+
 /// A `sent` row with no receipt re-sends its recorded bytes; a stale pass
 /// cannot move a confirmed row: not back to `sent` by a stale `pending`
 /// read, not to `failed` by the reverted receipt of another hash.
