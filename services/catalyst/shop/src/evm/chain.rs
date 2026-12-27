@@ -218,10 +218,6 @@ impl ChainComponent {
             .ok_or_else(|| ChainError::Transport(format!("eth_getCode non-hex: {hex_code}")))
     }
 
-    pub async fn is_contract(&self, address: Address) -> Result<bool, ChainError> {
-        Ok(!self.get_code(address).await?.is_empty())
-    }
-
     pub async fn get_storage_at(
         &self,
         address: Address,

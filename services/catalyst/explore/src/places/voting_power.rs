@@ -3,7 +3,8 @@
 //! `Snapshot/utils.ts:72-105`, `fetchScore`): the `get_vp` JSON-RPC call
 //! against the score API with upstream's strategies, a 10 s timeout, and 0
 //! for a non-address. A failed request or a body without `result.vp`, which
-//! upstream stores as 0, scores nothing: the vote waits for its next request.
+//! upstream stores as 0, scores nothing: the vote waits for its next request
+//! or the `place-vote-power` job (`super::interactions`).
 //! Only votes with `user_activity >= 100` weigh in `like_rate` and
 //! `like_score` (`shared/entityInteractions.ts:20`).
 //!

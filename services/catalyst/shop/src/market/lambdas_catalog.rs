@@ -95,10 +95,12 @@ impl Default for Caches {
 
 /// The parsed base wearables, memoized while not empty: an empty answer is
 /// never served from the memo (`current`), so the next request reads again,
-/// and so does each request that waited on it, as before. A failed read
-/// answers empty, and reaches the requests that waited on it (with its cut,
-/// if a cut ended it) instead of each reading again.
-pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<BaseWearable>> {
+/// and so does each request that waited on it, as before. A failed read is
+/// logged and is an error, never an empty list, and reaches the requests that
+/// waited on it (with its cut, if a cut ended it) instead of each reading again.
+pub(crate) async fn cached_base_wearables(
+    state: &MarketplaceState,
+) -> Result<Arc<Vec<BaseWearable>>, ()> {
     state
         .lambdas
         .base_wearables
@@ -117,7 +119,6 @@ pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<B
             },
         )
         .await
-        .unwrap_or_default()
 }
 
 fn catalog_params_from_query(qs: &str) -> CatalogParams {
@@ -975,7 +976,9 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     // The base leg reads through the pool, so it runs before the catalogue
     // read holds a connection: never wait on a second one while holding it.
     let mut items = if in_base_range {
-        let base = cached_base_wearables(state).await;
+        let Ok(base) = cached_base_wearables(state).await else {
+            return lambdas_internal_error();
+        };
         filter_and_extract_base_wearables(
             &base,
             filters,
@@ -2101,7 +2104,7 @@ mod tests {
         let logs = crate::market::tests::support::Logs::capture();
         let reads_failed = || logs.take().matches("base wearables lookup failed").count();
         assert!(
-            cached_base_wearables(&state).await.is_empty(),
+            cached_base_wearables(&state).await.unwrap().is_empty(),
             "none synced"
         );
         assert_eq!(reads_failed(), 0);
@@ -2136,7 +2139,7 @@ mod tests {
             read_scope::scope(wait.clone(), cached_base_wearables(&state)),
         );
         let both = started.elapsed();
-        assert!(a.is_empty() && b.is_empty());
+        assert!(a.is_err() && b.is_err());
         assert_eq!(
             reads_failed(),
             1,
@@ -2153,7 +2156,7 @@ mod tests {
 
         let later = request("later");
         let c = read_scope::scope(later.clone(), cached_base_wearables(&state)).await;
-        assert!(c.is_empty() && later.cut());
+        assert!(c.is_err() && later.cut());
         assert_eq!(reads_failed(), 1, "the failure was not kept");
         tx.rollback().await.unwrap();
         drop(locker);

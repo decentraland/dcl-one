@@ -288,6 +288,19 @@ impl PubSub {
         })
         .await;
     }
+    /// The member's own update alone.
+    pub async fn community_member_joined(&self, community: Uuid, member: &str) {
+        let update = CommunityMemberConnectivityUpdate {
+            stream_closed: None,
+            community_id: community.to_string(),
+            member: Some(User {
+                address: member.to_lowercase(),
+            }),
+            status: ConnectivityStatus::Online as i32,
+        };
+        self.publish_mutation(member, SocialEvent::CommunityMemberStatus(update))
+            .await;
+    }
     pub(crate) async fn deliver_community_member(
         &self,
         pool: &PgPool,

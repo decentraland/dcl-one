@@ -233,6 +233,11 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     // A repeatable-read writer whose snapshot predates the build start fails
     // to serialize on its first captured write.
     let mut stale = connect(pool).await;
+    // It stays open however long the build takes.
+    stale
+        .execute("SET idle_in_transaction_session_timeout = 0")
+        .await
+        .unwrap();
     stale
         .execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await

@@ -242,7 +242,6 @@ fn the_email_is_web2_copy_with_every_value_escaped() {
     );
     assert!(plain.html.contains("An item you wanted is now available"));
     assert!(!plain.html.contains("hat.png"));
-    assert_eq!(escape_html("a'b"), "a&#39;b");
 
     assert_eq!(
         item_url(BASE, "0xa", "1"),

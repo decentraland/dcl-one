@@ -590,11 +590,12 @@ pub struct WritesConfig {
     /// The data plane's write switch, the one list of what it gates. Off by
     /// default: each write route below answers 503 with `Retry-After` and
     /// each job below does not run, while the reads keep answering. Places:
-    /// favorites, likes and reports. Events: creating, editing and deleting
-    /// events, RSVPs, poster uploads, event profile settings and
-    /// subscriptions. Marketplace: signed trades, local lists and picks,
-    /// cancellations, federated bids, orders and trades, moderation and
-    /// disputes, coupons and the coupon-sync job, campaign images. Shop: MANA
+    /// favorites, likes, the place-vote-power job and reports. Events:
+    /// creating, editing and deleting events, RSVPs, poster uploads, event
+    /// profile settings and subscriptions. Marketplace: signed trades, local
+    /// lists and picks, cancellations, federated bids, orders and trades,
+    /// moderation and disputes, coupons and the coupon-sync job, campaign
+    /// images. Shop: MANA
     /// actions and executions, NAME custody, outfits and notify
     /// subscriptions. Also the economy relay's transactions
     /// (OPS_WRITES_ENABLED decides them in trial mode), the price override

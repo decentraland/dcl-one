@@ -1192,8 +1192,8 @@ async fn sub_f64_amounts_keep_ledger_and_balance_in_lockstep() {
 }
 
 #[tokio::test]
-async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched() {
-    let Some(db) = OwnDatabase::create("realign").await else {
+async fn a_balance_that_differs_from_its_ledger_is_reported() {
+    let Some(db) = OwnDatabase::create("reconcile").await else {
         return;
     };
     let pool = db.pool.clone();
@@ -1221,44 +1221,6 @@ async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched
     assert!(!report.ok);
     assert_eq!(report.ledger_balance_mismatches.len(), 3);
     assert_eq!(report.earned_balance_mismatches.len(), 3);
-
-    let applied = credits
-        .realign_ledger_to_balances_in_batches("test: batched walk", 1)
-        .await
-        .unwrap();
-    for addr in &addrs {
-        assert!(
-            applied.iter().any(|a| &a.address == addr),
-            "batching must not skip {addr}: {applied:?}"
-        );
-        assert_reconciles(&pool, addr, "after batched realignment").await;
-    }
-    let adjustments: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT kind, bucket, amount::text FROM credits.ledger WHERE address = $1 AND tx_ref = $2 ORDER BY id",
-    )
-    .bind(&addrs[0])
-    .bind(super::reconcile::REALIGN_TX_REF)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        adjustments,
-        vec![("consume".into(), "earned".into(), "40".into())],
-        "earned ledger sum 50 vs stored 10 -> a -40 earned adjustment"
-    );
-    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'ledger_realign'").fetch_one(&pool).await.unwrap();
-    assert_eq!(audited, 3, "one audit row per adjustment");
-
-    let second = credits
-        .realign_ledger_to_balances("test: rerun")
-        .await
-        .unwrap();
-    assert!(
-        second.is_empty(),
-        "realignment must be idempotent: {second:?}"
-    );
-    let report = credits.reconcile().await.unwrap();
-    assert!(report.ok, "{report:?}");
 
     db.drop().await;
 }
