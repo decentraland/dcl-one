@@ -147,11 +147,11 @@ async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<
         return Err(room_not_found(raw));
     }
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
-    participant_role(gate, raw, me)
+    participant_role(&gate, raw, me)
 }
 
 /// [`participation`] of the community and the wallet as they are stored now.
-fn participant_role(gate: VoiceGate, raw: &str, me: &str) -> Result<String, Refusal> {
+fn participant_role(gate: &VoiceGate, raw: &str, me: &str) -> Result<String, Refusal> {
     let Some(community) = gate.community.as_ref().filter(|c| !c.suspended) else {
         return Err(room_not_found(raw));
     };
@@ -165,11 +165,62 @@ fn participant_role(gate: VoiceGate, raw: &str, me: &str) -> Result<String, Refu
     if community.private && !member {
         return Err(not_a_member(me, raw));
     }
-    Ok(gate
-        .a
-        .role
-        .filter(|_| member)
-        .unwrap_or_else(|| "none".into()))
+    let role = gate.a.role.clone().filter(|_| member);
+    Ok(role.unwrap_or_else(|| "none".into()))
+}
+
+/// The role of a wallet that may start the call.
+fn starter_role(gate: &VoiceGate, raw: &str, me: &str) -> Result<String, Refusal> {
+    host_gate(gate, me, raw, "start voice chats")?;
+    if gate.community.as_ref().is_some_and(|c| c.suspended) {
+        return Err(Refusal::Forbidden(
+            "Suspended communities cannot start voice chats".into(),
+        ));
+    }
+    Ok(gate.a.role.clone().unwrap_or_default())
+}
+
+/// Stores the wallet's seat and mints its token, then reads its gate again,
+/// since a change in between found no seat: who may no longer be in the call is
+/// taken out and refused, and a new role gets a new seat and token.
+async fn take_seat(
+    ctx: &Context,
+    cid: Uuid,
+    raw: &str,
+    me: &str,
+    action: CommunityVoiceAction,
+    mut role: String,
+    profile: Option<serde_json::Value>,
+) -> Result<(String, VoiceGate), Refusal> {
+    let allowed = match action {
+        CommunityVoiceAction::Create => starter_role,
+        CommunityVoiceAction::Join => participant_role,
+    };
+    loop {
+        let conn = ctx
+            .voice()
+            .community_voice_credentials(cid, me, &role, action, profile.clone())
+            .await
+            .map_err(|error| match error {
+                VoiceUnavailable::NotFound => resource_not_found(raw),
+                other => internal("community voice credentials")(other),
+            })?;
+        let now = match ctx.db().community_voice_gate(cid, me, me).await {
+            Ok(gate) => allowed(&gate, raw, me).map(|role| (role, gate)),
+            Err(error) => Err(error.into()),
+        };
+        match now {
+            Ok((now, gate)) if now == role => return Ok((conn, gate)),
+            Ok((now, _)) => role = now,
+            Err(refusal) => {
+                tracing::warn!(%me, community_id = %cid, "refused while taking a seat; evicting");
+                if let Err(e) = ctx.voice().kick_player(cid, me).await {
+                    tracing::error!(error = %e, community_id = %cid, "failed to evict after a refusal");
+                }
+                return Err(refusal);
+            }
+        }
+    }
 }
 
 /// The STARTED update and its audience (upstream `startCommunityVoiceChat`
@@ -274,12 +325,7 @@ pub(crate) async fn start_community_voice_chat(
 ) -> Result<String, Refusal> {
     let cid = community_id(raw, false)?;
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
-    host_gate(&gate, me, raw, "start voice chats")?;
-    if gate.community.as_ref().is_some_and(|c| c.suspended) {
-        return Err(Refusal::Forbidden(
-            "Suspended communities cannot start voice chats".into(),
-        ));
-    }
+    let role = starter_role(&gate, raw, me)?;
     gatekeeper_identifiers(raw, None, true)?;
     let live = ctx
         .voice()
@@ -296,22 +342,13 @@ pub(crate) async fn start_community_voice_chat(
     } else {
         None
     };
-    let role = gate.a.role.clone().unwrap_or_default();
-    let conn = ctx
-        .voice()
-        .community_voice_credentials(cid, me, &role, CommunityVoiceAction::Create, profile)
-        .await
-        .map_err(|error| match error {
-            VoiceUnavailable::NotFound => resource_not_found(raw),
-            other => internal("community voice credentials")(other),
-        })?;
+    let create = CommunityVoiceAction::Create;
+    let (conn, gate) = take_seat(ctx, cid, raw, me, create, role, profile).await?;
     announce_started(ctx, me, cid, raw, &gate).await?;
     Ok(conn)
 }
 
-/// A participant joins a live room (upstream `joinCommunityVoiceChat`). Its
-/// gate is read again once the seat exists: a wallet that may no longer be in
-/// the call is taken out and refused, and a new role gets a new seat and token.
+/// A participant joins a live room (upstream `joinCommunityVoiceChat`).
 pub(crate) async fn join_community_voice_chat(
     ctx: &Context,
     me: &str,
@@ -320,40 +357,14 @@ pub(crate) async fn join_community_voice_chat(
 ) -> Result<String, Refusal> {
     let cid = community_id(raw, false)?;
     gatekeeper_identifiers(raw, None, true)?;
-    let mut role = participation(ctx, cid, raw, me).await?;
+    let role = participation(ctx, cid, raw, me).await?;
     let profile = if include_profile {
         voice_profile(ctx, me).await
     } else {
         None
     };
-    let conn = loop {
-        let conn = ctx
-            .voice()
-            .community_voice_credentials(
-                cid,
-                me,
-                &role,
-                CommunityVoiceAction::Join,
-                profile.clone(),
-            )
-            .await
-            .map_err(|error| match error {
-                VoiceUnavailable::NotFound => resource_not_found(raw),
-                other => internal("community voice credentials")(other),
-            })?;
-        let gate = ctx.db().community_voice_gate(cid, me, me).await?;
-        match participant_role(gate, raw, me) {
-            Ok(now) if now == role => break conn,
-            Ok(now) => role = now,
-            Err(refusal) => {
-                tracing::warn!(%me, community_id = %cid, "refused while joining; evicting");
-                if let Err(e) = ctx.voice().kick_player(cid, me).await {
-                    tracing::error!(error = %e, community_id = %cid, "failed to evict after a refused join");
-                }
-                return Err(refusal);
-            }
-        }
-    };
+    let join = CommunityVoiceAction::Join;
+    let (conn, _) = take_seat(ctx, cid, raw, me, join, role, profile).await?;
     if let Some(state) = ctx.communities() {
         state.fire_analytics(
             "JOIN_COMMUNITY_CALL",

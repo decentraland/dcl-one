@@ -77,6 +77,7 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
+use crate::comms::gatekeeper::voice::RoleChange;
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::storage::Storage;
 use crate::{Address, CommunityId};
@@ -222,13 +223,14 @@ pub trait VoiceEviction: Send + Sync {
         community_id: CommunityId,
         target: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), String>>;
-    /// Repeats an [`Self::evict`] that failed, unless the wallet has a seat again.
+    /// Repeats what LiveKit did not confirm of an [`Self::evict`]. False, and nothing done, while
+    /// the wallet has a seat.
     fn evict_again<'a>(
         &'a self,
         _community_id: CommunityId,
         _target: &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
     }
     /// The wallets with a seat; none without a call.
     fn seats(
@@ -237,16 +239,16 @@ pub trait VoiceEviction: Send + Sync {
     ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    /// A wallet's seat and what its participant may do follow its community role; false without a
-    /// seat. `before` is the role this change set last, when it corrects itself.
+    /// A wallet's seat and what its participant may do follow its community role. `restate`: the
+    /// participant may still show a moderator, whatever the seat says.
     fn set_role<'a>(
         &'a self,
         _community_id: CommunityId,
         _target: &'a str,
         _role: &'a str,
-        _before: Option<&'a str>,
-    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async { Ok(false) })
+        _restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
+        Box::pin(async { Ok(RoleChange::NoSeat) })
     }
     /// Ends the call, when there is one.
     fn end_call(
@@ -284,11 +286,11 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
         &'a self,
         community_id: CommunityId,
         target: &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             // Without LiveKit nobody is connected.
             if !self.livekit.configured {
-                return Ok(());
+                return Ok(true);
             }
             crate::comms::gatekeeper::voice::repeat_community_kick(
                 self,
@@ -317,15 +319,15 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
         community_id: CommunityId,
         target: &'a str,
         role: &'a str,
-        before: Option<&'a str>,
-    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
         Box::pin(async move {
             crate::comms::gatekeeper::voice::set_community_role(
                 self,
                 community_id,
                 target,
                 role,
-                before,
+                restate,
             )
             .await
             .map_err(|e| e.to_string())

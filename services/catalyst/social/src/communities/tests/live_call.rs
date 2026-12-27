@@ -16,6 +16,8 @@ struct Media {
     unreadable: Arc<AtomicBool>,
     /// The server refuses this many removals.
     refusals: Arc<AtomicUsize>,
+    /// And this many updates of a participant.
+    refused_updates: Arc<AtomicUsize>,
     gatekeeper: Arc<CommsState>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -27,8 +29,9 @@ impl Media {
         let calls = RoomCalls::default();
         let unreadable = Arc::new(AtomicBool::new(false));
         let refusals = Arc::new(AtomicUsize::new(0));
+        let refused_updates = Arc::new(AtomicUsize::new(0));
         let (recorded, refuses) = (calls.clone(), unreadable.clone());
-        let left = refusals.clone();
+        let left = (refusals.clone(), refused_updates.clone());
         let router = axum::Router::new().route(
             "/twirp/livekit.RoomService/{method}",
             axum::routing::post(
@@ -36,10 +39,16 @@ impl Media {
                       axum::Json(body): axum::Json<Value>| async move {
                     let read = method == "GetParticipant";
                     let known = json!({"identity": body["identity"], "metadata": r#"{"name":"kept","isSpeaker":true}"#});
-                    let refused = method == "RemoveParticipant"
-                        && left
-                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                            .is_ok();
+                    let left = match method.as_str() {
+                        "RemoveParticipant" => Some(&left.0),
+                        "UpdateParticipant" => Some(&left.1),
+                        _ => None,
+                    };
+                    let one_less = |n: usize| n.checked_sub(1);
+                    let refused = left.is_some_and(|left| {
+                        left.try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
+                            .is_ok()
+                    });
                     recorded.lock().unwrap().push((method, body));
                     if refused || read && refuses.load(Ordering::SeqCst) {
                         return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({})));
@@ -68,6 +77,7 @@ impl Media {
             calls,
             unreadable,
             refusals,
+            refused_updates,
             gatekeeper,
             server,
         }
@@ -410,6 +420,48 @@ async fn a_community_that_becomes_private_keeps_only_its_members_in_the_call() {
 }
 
 #[tokio::test]
+async fn guests_leave_a_call_when_the_request_that_makes_it_private_ends_early() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let _media = Media::attach(&rig).await;
+    let (owner, guest) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    rig.voice(id, &guest, "connected", false).await;
+    // the edit waits for the row until the test lets it go
+    let mut held = rig.pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM social.communities WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    let (body, ct) = multipart(&[("privacy", b"private")]);
+    let case = Case::new("put", format!("/v1/communities/{id}"));
+    let case = case.signed(&owner).await.body(body, &ct);
+    let app = rig.app.clone();
+    let request = tokio::spawn(async move { hit(&app, case).await });
+    let waits = async || -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    };
+    assert!(crate::shared::test_wait::until(waits).await);
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    held.rollback().await.unwrap();
+    eventually_seated(&rig, id, &[(&owner, true)]).await;
+    rig.finish();
+}
+
+#[tokio::test]
 async fn a_removal_that_livekit_refuses_is_repeated_after_the_answer() {
     let _voice = VOICE_ROWS.lock().await;
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
@@ -452,9 +504,9 @@ async fn a_repeated_removal_leaves_a_wallet_that_has_a_seat_again() {
     assert_eq!(seats(&rig, id).await, seated(&[(&owner, true)]));
     rig.voice(id, &back, "not_connected", false).await;
     let first = std::mem::take(&mut *media.calls.lock().unwrap()).swap_remove(0);
-    for w in [&out, &back] {
+    for (w, gone) in [(&out, true), (&back, false)] {
         let repeated = media.gatekeeper.evict_again(id, w.address.as_str()).await;
-        assert_eq!(repeated, Ok(()));
+        assert_eq!(repeated, Ok(gone));
     }
     assert_eq!(first.1["identity"], out.address.as_str());
     assert_eq!(*media.calls.lock().unwrap(), [first], "from the same room");
@@ -465,9 +517,169 @@ async fn a_repeated_removal_leaves_a_wallet_that_has_a_seat_again() {
         .await
         .unwrap();
     let repeated = media.gatekeeper.evict_again(id, out.address.as_str()).await;
-    assert_eq!(repeated, Ok(()));
+    assert_eq!(repeated, Ok(true));
     let calls = media.calls.lock().unwrap();
     assert_eq!((calls.len(), &calls[1]), (2, &calls[0]));
+    rig.finish();
+}
+
+/// The first write of `event` to the wallet's seat fails. A sequence keeps its
+/// count when the write it counts is undone.
+async fn seat_write_fails_once(rig: &Rig, w: &Wallet, event: &str) {
+    let name = format!("social.once_{}", Uuid::new_v4().simple());
+    let sql = format!(
+        "CREATE SEQUENCE {name}_n; \
+         CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF nextval('{name}_n') = 1 THEN RAISE EXCEPTION 'the database fails once'; END IF; \
+           RETURN COALESCE(NEW, OLD); END $$; \
+         CREATE TRIGGER once_{} BEFORE {event} ON social.community_voice_chat_users FOR EACH ROW \
+           WHEN (OLD.address = '{}') EXECUTE FUNCTION {name}()",
+        Uuid::new_v4().simple(),
+        w.address
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_removal_that_fails_in_the_database_runs_again_for_who_is_still_out() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, banned, back) = (wallet(), wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    for w in [&back, &banned] {
+        rig.voice(id, w, "connected", false).await;
+        seat_write_fails_once(&rig, w, "DELETE").await;
+    }
+    // no ban of this wallet is stored any more when its removal runs again
+    rig.state.call_follows_ban(id, &back.address).await;
+    let bans = format!("/v1/communities/{id}/members/{}/bans", banned.address);
+    let status = member_request(&rig, "post", &owner, bans).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let all = seated(&[(&owner, true), (&back, false), (&banned, false)]);
+    assert_eq!(seats(&rig, id).await, all);
+    assert!(media.removed().is_empty());
+    eventually_seated(&rig, id, &[(&owner, true), (&back, false)]).await;
+    let out = [banned.address.to_string()];
+    assert!(crate::shared::test_wait::until(async || media.removed() == out).await);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_role_change_that_fails_is_repeated_after_the_answer() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, refused, unwritten) = (wallet(), wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    for w in [&refused, &unwritten] {
+        rig.member(id, w, "moderator").await;
+        rig.voice(id, w, "connected", true).await;
+    }
+    seat_write_fails_once(&rig, &unwritten, "UPDATE").await;
+    // the update and the one without metadata that takes its place
+    media.refused_updates.store(2, Ordering::SeqCst);
+    for (w, updates, moderates) in [(&refused, 2, false), (&unwritten, 0, true)] {
+        let status = assign(&rig, id, &owner, w, "member").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(seats(&rig, id).await[w.address.as_str()], moderates);
+        assert_eq!(media.updates(w).len(), updates);
+    }
+    for w in [&refused, &unwritten] {
+        let mut updates = Vec::new();
+        let shown = crate::shared::test_wait::until(async || {
+            updates.extend(media.updates(w));
+            !updates.is_empty()
+        });
+        assert!(shown.await);
+        assert_eq!(updates, [follows("member")]);
+    }
+    let members = seated(&[(&refused, false), (&unwritten, false)]);
+    assert_eq!(seats(&rig, id).await, members);
+    rig.finish();
+}
+
+/// The first look at each community's seats fails.
+struct LateSeats {
+    seats: Vec<String>,
+    looked: std::sync::Mutex<std::collections::HashSet<CommunityId>>,
+    removed: std::sync::Mutex<Vec<(CommunityId, String)>>,
+}
+
+impl super::super::VoiceEviction for LateSeats {
+    fn evict<'a>(
+        &'a self,
+        community: CommunityId,
+        target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+        let removal = (community, target.to_owned());
+        self.removed.lock().unwrap().push(removal);
+        Box::pin(async { Ok(()) })
+    }
+    fn seats(
+        &self,
+        community: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        let first = self.looked.lock().unwrap().insert(community);
+        let seats = self.seats.clone();
+        Box::pin(async move { (!first).then_some(seats).ok_or("no answer".into()) })
+    }
+}
+
+#[tokio::test]
+async fn guests_leave_a_call_that_is_still_private_when_its_seats_are_read_late() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, guest) = (wallet(), wallet());
+    let public = rig.community(&owner, false).await;
+    let private = rig.community(&owner, true).await;
+    let voice = Arc::new(LateSeats {
+        seats: vec![owner.address.to_string(), guest.address.to_string()],
+        looked: Default::default(),
+        removed: Default::default(),
+    });
+    rig.state.set_voice_eviction(voice.clone());
+    for id in [public, private] {
+        rig.state.call_follows_privacy(id).await;
+    }
+    assert!(voice.removed.lock().unwrap().is_empty());
+    let left = [(private, guest.address.to_string())];
+    let removed =
+        crate::shared::test_wait::until(async || !voice.removed.lock().unwrap().is_empty());
+    assert!(removed.await);
+    assert_eq!(*voice.removed.lock().unwrap(), left);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn an_exit_leaves_a_wallet_that_belongs_to_the_community_with_its_role() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, back) = (wallet(), wallet());
+    let id = rig.community(&owner, true).await;
+    rig.member(id, &back, "member").await;
+    // it moderated before it left and came back
+    for w in [&owner, &back] {
+        rig.voice(id, w, "connected", true).await;
+        rig.state.call_follows_exit(id, &w.address).await;
+    }
+    let expected = seated(&[(&owner, true), (&back, false)]);
+    assert_eq!(seats(&rig, id).await, expected);
+    assert_eq!(media.updates(&owner), [follows("owner")]);
+    assert_eq!(media.updates(&back), [follows("member")]);
+    assert!(media.removed().is_empty());
     rig.finish();
 }
 
@@ -729,8 +941,8 @@ async fn a_signed_leave_whose_request_ends_early_still_frees_the_seat() {
     rig.finish();
 }
 
-/// Runs `change` in the transaction that stores the wallet's seat, so a join
-/// finds it after it read the community.
+/// Runs `change` in the transaction that stores the wallet's seat, so a start or
+/// a join finds it after it read the community.
 async fn while_joining(rig: &Rig, w: &Wallet, change: String) {
     let name = format!("social.join_{}", Uuid::new_v4().simple());
     let sql = format!(
@@ -748,6 +960,17 @@ async fn while_joining(rig: &Rig, w: &Wallet, change: String) {
 
 /// The role in the token of a join, or the refusal's text.
 async fn join(rig: &Rig, media: &Media, id: CommunityId, w: &Wallet) -> Result<String, String> {
+    take_seat(rig, media, id, w, false).await
+}
+
+/// The role in the token of a start or a join, or the refusal's text.
+async fn take_seat(
+    rig: &Rig,
+    media: &Media,
+    id: CommunityId,
+    w: &Wallet,
+    start: bool,
+) -> Result<String, String> {
     use crate::rpc::{context::Context, db::Db, profiles::Profiles, service::ops};
     use base64::Engine as _;
     let ctx = Context::new(
@@ -756,9 +979,13 @@ async fn join(rig: &Rig, media: &Media, id: CommunityId, w: &Wallet) -> Result<S
         Profiles::new(None),
         media.gatekeeper.clone(),
     );
-    let url = ops::join_community_voice_chat(&ctx, w.address.as_str(), &id.to_string(), false)
-        .await
-        .map_err(|refusal| refusal.message().to_string())?;
+    let (me, id) = (w.address.as_str(), id.to_string());
+    let url = if start {
+        ops::start_community_voice_chat(&ctx, me, &id, false).await
+    } else {
+        ops::join_community_voice_chat(&ctx, me, &id, false).await
+    }
+    .map_err(|refusal| refusal.message().to_string())?;
     let token = url.split("access_token=").nth(1).expect("a token");
     let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(token.split('.').nth(1).unwrap())
@@ -804,5 +1031,65 @@ async fn a_join_follows_a_change_that_lands_while_its_seat_is_stored() {
         seated(&[(&owner, true), (&member, true), (&moderator, false)])
     );
     assert_eq!(media.removed(), [guest.address.to_string()]);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_start_follows_a_change_that_lands_while_its_seat_is_stored() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let ban = "INSERT INTO social.community_bans (community_id, banned_address, banned_by, active) \
+               VALUES (NEW.community_id, NEW.address, NEW.address, true)";
+    let role = |role| {
+        format!(
+            "UPDATE social.community_members SET role = '{role}' \
+             WHERE community_id = NEW.community_id AND member_address = NEW.address"
+        )
+    };
+    let transfer = format!(
+        "UPDATE social.community_members SET role = 'moderator' \
+         WHERE community_id = NEW.community_id AND role = 'owner'; {}",
+        role("owner")
+    );
+    let private = "UPDATE social.communities SET private = true WHERE id = NEW.community_id";
+    for (change, refusal) in [
+        (ban.to_owned(), Some("Banned users cannot")),
+        (role("member"), Some("Only community owners and moderators")),
+        (transfer, None),
+        (private.to_owned(), None),
+    ] {
+        let (owner, starter) = (wallet(), wallet());
+        let id = rig.community(&owner, false).await;
+        rig.member(id, &starter, "moderator").await;
+        while_joining(&rig, &starter, change.clone()).await;
+        let started = take_seat(&rig, &media, id, &starter, true).await;
+        let scope: Option<String> = sqlx::query_scalar(
+            "SELECT notification_scope FROM social.community_voice_notifications WHERE community_id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&rig.pool)
+        .await
+        .unwrap();
+        if let Some(expected) = refusal {
+            let refused = started.unwrap_err();
+            assert!(refused.contains(expected), "{refused}");
+            assert!(seats(&rig, id).await.is_empty());
+            assert!(media.removed().contains(&starter.address.to_string()));
+            assert_eq!(scope, None, "nobody hears of a start that was refused");
+            continue;
+        }
+        let becomes = if change == private {
+            "moderator"
+        } else {
+            "owner"
+        };
+        assert_eq!(started.as_deref(), Ok(becomes));
+        assert_eq!(seats(&rig, id).await, seated(&[(&starter, true)]));
+        let audience = if change == private { "members" } else { "all" };
+        assert_eq!(scope.as_deref(), Some(audience));
+    }
     rig.finish();
 }
