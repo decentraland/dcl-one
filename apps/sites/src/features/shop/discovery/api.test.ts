@@ -344,10 +344,11 @@ describe("the detail reads", () => {
   });
 
   it("reads a thousand of an item's listings at most, the cheapest ones", async () => {
+    let total = 5000;
     const page = (row: (n: number) => unknown) =>
       vi.fn((url: URL) => {
         const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
-        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: "5000" };
+        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: String(total) };
       });
     const unified = page((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }));
     const orders = page((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }));
@@ -356,11 +357,14 @@ describe("the detail reads", () => {
     expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
     expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
     expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
-    // A token past them is still found, looked for alone.
+    // A token past them is still found, looked for alone among the next thousand.
     unified.mockClear();
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2500", opts)).toMatchObject({ tokenId: "2500", tradeId: "trade-2500" });
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "1999", opts)).toMatchObject({ tokenId: "1999", tradeId: "trade-1999" });
+    expect(unified).toHaveBeenCalledTimes(1);
+    await expect(fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).rejects.toThrow("too many listings");
     expect(unified).toHaveBeenCalledTimes(2);
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "9999", opts)).toBeNull();
+    total = 2000;
+    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).toBeNull();
   });
 
   it("keeps classic orders without a signed trade, with their exact MANA", async () => {
