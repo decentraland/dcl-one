@@ -123,6 +123,14 @@ export interface BaseComponent<T> {
   __onChangeCallbacks(entity: Entity, value: T): void
 
   /**
+   * Drops the timestamp of an entity that was removed and that no one is told more of, unless it
+   * was written again since. A native core drops its own (`NativeCore.forget`). Callbacks stay: a
+   * component made again on a removed entity still calls them.
+   * @internal
+   */
+  __forget?(entity: Entity): void
+
+  /**
    * @public
    * Triggers the callback if the entity has changed on the last tick.
    * If the value is undefined, the component was deleted.

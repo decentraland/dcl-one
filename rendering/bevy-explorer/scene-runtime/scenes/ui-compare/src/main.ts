@@ -55,6 +55,7 @@ import { differences } from './cases/differences'
 import { unsupported } from './cases/unsupported'
 import { storeChurn } from './cases/store-churn'
 import { storeDiffers } from './cases/store-differs'
+import { storeRemoved } from './cases/store-removed'
 import { storeReuse, storeReuseDiffers } from './cases/store-reuse'
 import { receiveCommon, receiveDealt } from './cases/receive-common'
 import { decode, decodeDiffers } from './cases/decode'
@@ -109,6 +110,7 @@ const cases: Record<string, () => void> = {
   // a known difference, like those of `differences`: held to what it says, not compared
   'tween-stale-reference': tweenStaleReference,
   'store-order': storeOrder,
+  'store-removed': storeRemoved,
   'store-loops': storeLoops,
   'store-queries': storeQueries,
   'store-by-name': storeByName,

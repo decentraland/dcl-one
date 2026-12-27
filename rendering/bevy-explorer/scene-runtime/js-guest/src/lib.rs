@@ -318,6 +318,7 @@ fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     core.set("force", Function::new(ctx.clone(), ecs::force)?)?;
     core.set("hold", Function::new(ctx.clone(), ecs::hold)?)?;
     core.set("pending", Function::new(ctx.clone(), ecs::pending)?)?;
+    core.set("forget", Function::new(ctx.clone(), ecs::forget)?)?;
     // and under it, the user interface rendered natively
     let interface = Object::new(ctx.clone())?;
     interface.set("start", Function::new(ctx.clone(), ui::start)?)?;

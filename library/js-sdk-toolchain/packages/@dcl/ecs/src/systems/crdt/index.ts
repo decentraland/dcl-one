@@ -105,6 +105,8 @@ export function crdtSceneSystem(
   const receivedMessages: ReceiveMessage[] = []
   // Messages already processed by the engine but that we need to broadcast to other transports.
   const broadcastMessages: OutgoingMessage[] = []
+  // The entities another peer or the renderer removed, whose components' deletes are yet to be sent
+  const removed: Entity[] = []
   // The entities whose Transform the renderer is told of with a parent peers know of
   const rendered = new Map<Entity, RenderedChild>()
   // The newest timestamp a renderer and this scene have told each other for the Transform of
@@ -369,6 +371,7 @@ export function crdtSceneSystem(
       // which removes every earlier version of the entity too, and those were not told
       if (entity > MAX_U16) core?.input?.deleted()
       onProcessEntityComponentChange && onProcessEntityComponentChange(entity, CrdtMessageType.DELETE_ENTITY)
+      removed.push(entity)
     }
   }
 
@@ -565,9 +568,16 @@ export function crdtSceneSystem(
    * Iterates the dirty map and generates crdt messages to be send
    */
   async function sendMessages(entitiesDeletedThisTick: Entity[]) {
+    const gone = getMessages(removed).concat(entitiesDeletedThisTick)
     if (core && coreSendsAlone()) {
-      return sendMessagesThroughCore(core, entitiesDeletedThisTick)
+      await sendMessagesThroughCore(core, entitiesDeletedThisTick)
+    } else {
+      await sendMessagesToTransports(entitiesDeletedThisTick)
     }
+    if (gone.length > 0) forgetRemoved(gone)
+  }
+
+  async function sendMessagesToTransports(entitiesDeletedThisTick: Entity[]) {
     const shared = entitiesSharedWithPeers()
 
     // CRDT Messages will be the merge between the recieved transport messages and the new crdt messages
@@ -750,17 +760,22 @@ export function crdtSceneSystem(
         await transport.send(message)
       }
     }
-    forgetRemoved(crdtMessages)
   }
 
-  // What was kept of an entity goes with it, once its last messages are written
-  function forgetRemoved(messages: OutgoingMessage[]) {
-    for (const message of messages) {
-      if (message.type === CrdtMessageType.DELETE_ENTITY || message.type === CrdtMessageType.DELETE_ENTITY_NETWORK) {
-        const entity = message.localEntityId ?? message.entityId
-        rendered.delete(entity)
-        transformTimes.delete(entity)
-      }
+  // What was kept of an entity goes with it, once its last messages are sent
+  function forgetRemoved(entities: Entity[]) {
+    for (const entity of entities) {
+      rendered.delete(entity)
+      transformTimes.delete(entity)
+    }
+    // (a reserved entity may be written to after its removal, so its timestamps still count; one
+    // that peers know of and this scene removed keeps its `NetworkEntity`, and the rest with it)
+    const forgotten = entities.filter(
+      (entity) => engine.entityContainer.getEntityState(entity) === EntityState.Removed && !NetworkEntity.has(entity)
+    )
+    core?.forget?.(forgotten)
+    for (const component of engine.componentsIter()) {
+      for (const entity of forgotten) component.__forget?.(entity)
     }
   }
 

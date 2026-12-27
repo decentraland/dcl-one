@@ -67,6 +67,8 @@ export function authoritativeCrdtSceneSystem(
   const receivedMessages: ReceiveMessage[] = []
   // Messages already processed by the engine but that we need to broadcast to other transports.
   const broadcastMessages: ReceiveMessage[] = []
+  // The entities a transport removed, whose components' deletes are yet to be sent
+  const removed: Entity[] = []
 
   /**
    * Reads a chunk of binary messages and adds all the valid
@@ -178,6 +180,7 @@ export function authoritativeCrdtSceneSystem(
       // which removes every earlier version of the entity too, and those were not told
       if (entity > MAX_U16) core?.input?.deleted()
       onProcessEntityComponentChange && onProcessEntityComponentChange(entity, CrdtMessageType.DELETE_ENTITY)
+      removed.push(entity)
     }
   }
 
@@ -370,9 +373,30 @@ export function authoritativeCrdtSceneSystem(
    * Simple CRDT message broadcasting - no network-specific logic
    */
   async function sendMessages(entitiesDeletedThisTick: Entity[]) {
+    const gone = getMessages(removed).concat(entitiesDeletedThisTick)
     if (core && transports.length === 1) {
-      return sendMessagesThroughCore(core, entitiesDeletedThisTick)
+      await sendMessagesThroughCore(core, entitiesDeletedThisTick)
+    } else {
+      await sendMessagesToTransports(entitiesDeletedThisTick)
     }
+    if (gone.length > 0) forgetRemoved(gone)
+  }
+
+  // What was kept of an entity goes with it, once its last messages are sent
+  function forgetRemoved(entities: Entity[]) {
+    // (a reserved entity may be written to after its removal, so its timestamps still count; one
+    // that peers know of and this scene removed keeps its `NetworkEntity`, and the rest with it)
+    const network = engine.getComponentOrNull(networkEntity)
+    const forgotten = entities.filter(
+      (entity) => engine.entityContainer.getEntityState(entity) === EntityState.Removed && !network?.has(entity)
+    )
+    core?.forget?.(forgotten)
+    for (const component of engine.componentsIter()) {
+      for (const entity of forgotten) component.__forget?.(entity)
+    }
+  }
+
+  async function sendMessagesToTransports(entitiesDeletedThisTick: Entity[]) {
     const shared = entitiesSharedWithPeers()
 
     // Get messages from broadcast queue and component updates

@@ -84,17 +84,13 @@ export function storeOrder() {
           engine.removeEntityWithChildren(p)
           state('p removed with its children')
           break
-        case 9:
-          // an entity that is removed can still be given a value, by its number
-          component.createOrReplace(q, value(51))
-          state('q given a value again')
-          break
         case 10:
         case 11:
           state('at rest')
-          // everything it has ever sent, which is more entities than it has
-          say(`${kind} dumped: ${dumped(component)}`)
-          say(`${kind} dumped, of b and of d: ${dumped(component, (entity) => entity === b || entity === d)}`)
+          // everything it has ever sent of entities that were not removed (`store-removed` is
+          // about those), which is more entities than it has
+          say(`${kind} dumped: ${dumped(component, (entity) => ![d, p, q, r].includes(entity))}`)
+          say(`${kind} dumped, of b and of e: ${dumped(component, (entity) => entity === b || entity === e)}`)
           break
       }
     })

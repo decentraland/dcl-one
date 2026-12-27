@@ -2272,6 +2272,50 @@ mod tests {
         http::assert_logged(&logs, &expected);
     }
 
+    // What the core has of removed entities goes when the SDK says so, and of nothing else: one
+    // written to again since is still to be told of, with the timestamp after its last.
+    #[test]
+    #[ignore = "needs the guest built: see scene-runtime/README.md"]
+    fn the_native_core_forgets_removed_entities() {
+        let script = r#"
+            const core = require('~system/EngineApi').ecs;
+            async function run() {
+                const [values, changed] = [new Map(), new Set()];
+                const own = { iterator() {}, has() {}, get() {} };
+                const zero = { x: 0, y: 0, z: 0 };
+                const value = { position: zero, scale: zero, rotation: { ...zero, w: 1 }, parent: 0 };
+                const taken = core.store.take(1, 'transform', values, changed, own, (value) => value);
+                const write = (...entities) => {
+                    for (const entity of entities) taken.data.set(entity, value), taken.dirty.add(entity);
+                    core.updates(1);
+                };
+                const remove = (...entities) => {
+                    for (const entity of entities) taken.data.delete(entity), taken.dirty.add(entity);
+                };
+                const log = (name) => console.log(`${name} ${JSON.stringify(core.timestamps(1))}`);
+
+                write(515, 512, 514, 513);
+                remove(512, 513, 515);
+                core.updates(1);
+                log('removed');
+                taken.data.set(513, value);
+                taken.dirty.add(513);
+                core.forget([512, 513, 515, 600]);
+                log('forgotten');
+                core.updates(1);
+                write(512);
+                log('written');
+            }
+        "#;
+        let logs = http::run_script_in(interpreter().unwrap(), script, Engine::default(), None, 3);
+        let expected = [
+            "removed [[515,2],[512,2],[514,1],[513,2]]",
+            "forgotten [[514,1],[513,2]]",
+            "written [[514,1],[513,3],[512,1]]",
+        ];
+        http::assert_logged(&logs, &expected);
+    }
+
     // The same bundle has to drive the engine the same way in the guest as in V8.
     #[test]
     #[ignore = "needs the guest and the scene built: see scene-runtime/README.md"]

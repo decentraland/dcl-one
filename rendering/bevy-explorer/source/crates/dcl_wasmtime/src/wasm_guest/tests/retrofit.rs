@@ -1203,6 +1203,57 @@ fn where_the_cooperative_engine_is_not_sdk_7_24_3s() {
     }
 }
 
+// NOT THE SAME, and held to that: an SDK from before this repository's keeps the timestamps of
+// an entity that was removed, and the library's engine and the core drop them. So a dump has no
+// deletes of it, and a value it is given again has timestamp 1. The renderer has the same either
+// way: it takes no value of an entity that was removed.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn a_rewritten_bundle_forgets_what_the_original_keeps_of_a_removed_entity() {
+    let case = quiet("store-removed", 12);
+    // the entity and the timestamp of each message of the dumps: the two components' after the
+    // removal, and theirs after one of the removed entities was given a value again
+    let dumps = |played: &Played| -> Vec<Vec<(u32, u32)>> {
+        let number = |message: &str, at: usize| {
+            u32::from_str_radix(&message[at..at + 8], 16)
+                .unwrap()
+                .swap_bytes()
+        };
+        let lines = played.logs.iter();
+        let dumped = lines.filter_map(|line| line.trim_end_matches('"').split_once(" dumped: "));
+        let messages = |(_, dump): (&str, &str)| {
+            dump.split(' ')
+                .map(|message| (number(message, 16), number(message, 32)))
+                .collect()
+        };
+        dumped.map(messages).collect()
+    };
+    for (original, rewritten) in [(original(), rewritten()), for_an_authoritative_server()] {
+        let _turn = ui::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = play_in(In::V8, &original, case.engine(), case.ticks);
+        let (removed, again) = (
+            vec![(512, 3), (513, 3), (514, 2)],
+            vec![(512, 4), (513, 3), (514, 2)],
+        );
+        assert_eq!(
+            dumps(&kept),
+            [removed.clone(), removed, again.clone(), again]
+        );
+        for place in [In::V8, In::Guest] {
+            let forgot = play_in(place, &rewritten, case.engine(), case.ticks);
+            let (removed, again) = (vec![(514, 2)], vec![(514, 2), (512, 1)]);
+            assert_eq!(
+                dumps(&forgot),
+                [removed.clone(), removed, again.clone(), again],
+                "{place:?}"
+            );
+            assert_eq!(forgot.sent, kept.sent, "{place:?}");
+        }
+    }
+}
+
 // NOT THE SAME EITHER, and held to that: the bundle rewritten with nothing held back from the
 // core (`--core-writes-ui`). The two cases that give an element props 7.24.3 has no field for
 // then send other values than the original, and only for the components 7.24.3's React adapter

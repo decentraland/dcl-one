@@ -103,6 +103,13 @@ export function createNativeCore(
     receive: (_id, _put, entity, timestamp, theirs) => receive(entity, timestamp, theirs),
     timestamps: () => Array.from(timestamps),
     notify() {},
+    forget(entities) {
+      for (const entity of entities) {
+        if (data.has(entity) || dirty.has(entity)) continue
+        timestamps.delete(entity)
+        sent.delete(entity)
+      }
+    },
     flush(deleted, extra) {
       const buffer = new ReadWriteByteBuffer()
       for (const { type, entityId, timestamp, data } of updates()) {

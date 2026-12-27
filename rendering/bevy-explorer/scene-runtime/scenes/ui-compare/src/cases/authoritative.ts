@@ -192,7 +192,8 @@ function authoritativePut() {
     for (const [kind, component] of three) {
       const values = [a, b, c, d, e, stranger].map((entity) => has(component, entity)).join(' ')
       say(`${kind}: ${values} | changed ${changed(component)}`)
-      if (t === 5 || t === 9 || t === 11) say(`${kind} dumped: ${dumped(component)}`)
+      // (what a dump has of d, which is removed, is for `store-removed`)
+      if (t === 5 || t === 9 || t === 11) say(`${kind} dumped: ${dumped(component, (entity) => entity !== d)}`)
     }
     say(`heard ${heard.splice(0).join(' ')} | results ${PointerEventsResult.get(a).size}`)
   })

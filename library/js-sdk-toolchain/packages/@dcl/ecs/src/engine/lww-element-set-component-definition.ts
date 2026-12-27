@@ -733,6 +733,10 @@ export function createComponentDefinitionFromSchema<T>(
     __nativeCoreHoldsValues() {
       coreHoldsValues = !!core
     },
+    __forget(entity) {
+      if (data.has(entity) || isDirty(dirtyIterator, entity)) return
+      timestamps.delete(entity)
+    },
     __onChangeCallbacks(entity, value) {
       const cbs = onChangeCallbacks.get(entity)
       if (!cbs) return

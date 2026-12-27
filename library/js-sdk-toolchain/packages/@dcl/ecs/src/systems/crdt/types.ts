@@ -149,6 +149,11 @@ export type NativeCore = {
    * last sent stays as it is. `data` is the value's bytes.
    */
   force?(componentId: number, entity: number, timestamp: number, data: Uint8Array): void
+  /**
+   * The entities were removed, and their deletes have been written: drop the timestamps and what
+   * was last sent of each. A component one was written to again since keeps them.
+   */
+  forget?(entities: number[]): void
   /** The user interface rendered by the core, when it can do that too. */
   ui?: NativeUi
   /** The pointer results counted by the core as they arrive, when it can do that too. */

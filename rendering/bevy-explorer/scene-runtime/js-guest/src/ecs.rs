@@ -62,10 +62,11 @@ pub(crate) struct Component {
 /// What is kept of a component the core writes.
 pub(crate) struct Sent {
     writer: Writer,
-    timestamps: HashMap<u32, u32, Mix>,
-    // the entities that have a timestamp, in the order each got its first: the order the
-    // SDK's own `Map` of them has, which is the order a dump of the component is in
-    stamped: Vec<u32>,
+    // each entity's timestamp, and its place in the order the entities got their first: the
+    // order the SDK's own `Map` of them has, which is the order a dump of the component is in
+    timestamps: HashMap<u32, (u32, u32), Mix>,
+    // the place given last
+    stamped: u32,
     last_sent: HashMap<u32, Vec<u8>, Mix>,
     // the SDK has callbacks waiting on this component: `flush` reports what it writes for it
     notify: bool,
@@ -102,7 +103,7 @@ impl Sent {
             writer,
             make: make.map(Rc::new),
             timestamps: HashMap::default(),
-            stamped: Vec::new(),
+            stamped: 0,
             last_sent: HashMap::default(),
             notify: false,
             own: Vec::new(),
@@ -114,24 +115,27 @@ impl Sent {
 
     /// The entity's timestamp, to change: 0 for one that had none.
     fn timestamp(&mut self, entity: u32) -> &mut u32 {
-        self.timestamps.entry(entity).or_insert_with(|| {
-            self.stamped.push(entity);
-            0
-        })
+        let stamped = &mut self.stamped;
+        let (timestamp, _) = self.timestamps.entry(entity).or_insert_with(|| {
+            *stamped += 1;
+            (0, *stamped)
+        });
+        timestamp
+    }
+
+    fn timestamp_of(&self, entity: u32) -> Option<u32> {
+        self.timestamps
+            .get(&entity)
+            .map(|(timestamp, _)| *timestamp)
     }
 
     /// Put the entity's timestamp back to what it was before a message that was then not
     /// applied: `before`, or none at all.
     fn restore(&mut self, entity: u32, before: Option<u32>) {
         match before {
-            Some(before) => {
-                self.timestamps.insert(entity, before);
-            }
+            Some(before) => *self.timestamp(entity) = before,
             None => {
                 self.timestamps.remove(&entity);
-                if self.stamped.last() == Some(&entity) {
-                    self.stamped.pop();
-                }
             }
         }
     }
@@ -771,7 +775,7 @@ pub fn receive<'js>(
     };
     let answer = Array::new(ctx.clone())?;
     let index = written(&ctx, id)?;
-    let ours = with(|core| core.sent(index).timestamps.get(&entity).copied());
+    let ours = with(|core| core.sent(index).timestamp_of(entity));
     match arrived(&ctx, index, entity, &key, timestamp, theirs.as_deref())? {
         Arrived::Nothing => answer.set(0, 0)?,
         Arrived::Wins => answer.set(0, 1)?,
@@ -807,7 +811,7 @@ fn arrived<'js>(
     timestamp: u32,
     theirs: Option<&[u8]>,
 ) -> Result<Arrived> {
-    let ours = with(|core| core.sent(index).timestamps.get(&entity).copied());
+    let ours = with(|core| core.sent(index).timestamp_of(entity));
     // the newer timestamp wins; between equals, the longer value, then the greater bytes
     let wins = match ours {
         None => true,
@@ -960,7 +964,7 @@ pub(crate) fn apply<'js>(
 ) -> Result<Made> {
     let key = rquickjs::IntoJs::into_js(f64::from(entity), ctx)?;
     let (before, authoritative_puts) = with(|core| {
-        let before = core.sent(index).timestamps.get(&entity).copied();
+        let before = core.sent(index).timestamp_of(entity);
         (before, core.authoritative_puts)
     });
     if !matches!(
@@ -1040,18 +1044,44 @@ pub fn differs<'js>(
 /// for, in the order each got its first.
 pub fn timestamps<'js>(ctx: Ctx<'js>, id: u32) -> Result<Array<'js>> {
     let index = written(&ctx, id)?;
-    let timestamps: Vec<_> = with(|core| {
-        let sent = core.sent(index);
-        let stamped = sent.stamped.iter();
-        stamped
-            .map(|entity| vec![*entity, sent.timestamps[entity]])
+    let mut timestamps: Vec<_> = with(|core| {
+        let timestamps = core.sent(index).timestamps.iter();
+        timestamps
+            .map(|(entity, (timestamp, place))| (*place, vec![*entity, *timestamp]))
             .collect()
     });
+    timestamps.sort_unstable_by_key(|(place, _)| *place);
     let all = Array::new(ctx.clone())?;
-    for (index, pair) in timestamps.into_iter().enumerate() {
+    for (index, (_, pair)) in timestamps.into_iter().enumerate() {
         all.set(index, pair)?;
     }
     Ok(all)
+}
+
+/// `forget(entities)`: they were removed and their deletes are written, so what is kept of them
+/// goes. A component one was written to again since keeps its own.
+pub fn forget(entities: Array<'_>) -> Result<()> {
+    let entities = entities.iter::<f64>().map(|removed| removed.map(entity));
+    let entities = entities.collect::<Result<Vec<_>>>()?;
+    with(|core| {
+        for component in &mut core.components {
+            let Some(sent) = &mut component.sent else {
+                continue;
+            };
+            for entity in &entities {
+                let key = Key::entity(*entity);
+                if component.values.contains(key)
+                    || component.dirty.contains(key)
+                    || sent.holds(*entity)
+                {
+                    continue;
+                }
+                sent.timestamps.remove(entity);
+                sent.last_sent.remove(entity);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// `notify(id)`: report what `flush` writes for this component from now on.
