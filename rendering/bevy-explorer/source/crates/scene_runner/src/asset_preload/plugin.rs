@@ -123,44 +123,65 @@ fn asset_load_on_insert(
         debug_panic!("Root of AssetLoad does not contain RendererSceneContext.");
     };
 
+    let scene_hash = renderer_scene_context.hash.to_string();
+    let mut report = |file_path: &str, state: LoadingState| {
+        let event = PbAssetLoadLoadingState {
+            current_state: state as i32,
+            asset: file_path.to_owned(),
+            timestamp: timestamp.next_timestamp(),
+        };
+        renderer_scene_context.update_crdt(
+            SceneComponentId::ASSET_LOAD_LOADING_STATE,
+            CrdtType::GO_ANY,
+            container_entity.container_id,
+            &event,
+        );
+    };
+
     for file_path in &asset_load.assets {
         let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            renderer_scene_context.hash.to_string(),
+            scene_hash.clone(),
             file_path.to_owned(),
         ));
+        let content_hash = || ipfs_path.hash(&ipfas.ipfs().context.blocking_read());
+        report(file_path, LoadingState::Loading);
+
+        // Without a render app (the headless server) nothing plays a preloaded clip or sound, so
+        // no file is loaded before the scene places it: a file the scene has is ready.
+        if no_render_app.is_some() {
+            let state = match content_hash() {
+                Some(_) => LoadingState::Finished,
+                None => LoadingState::NotFound,
+            };
+            report(file_path, state);
+            continue;
+        }
         // gltfs must load with the same settings as gltf containers: assets are keyed by
         // path and the first load's settings win, so preloading with default settings
         // would drop the source document (and the render asset usages) from any
         // GltfContainer sharing the file.
         // Audio is held as well: kira's loaders take no settings, so a scene `AudioSource` of
         // the file shares the held clip, and avatar movement sounds find it through
-        // `PreloadedAudio`. Audio is held only where the app plays sound (it has a render app)
-        // and kira's `AudioSource` is registered: loading that type unregistered panics. Any
-        // other app (the headless server, an app without kira's audio assets) loads the file
-        // untyped and holds nothing once its load settles; with no audio loader that load fails
-        // as a missing loader, which is reported finished.
+        // `PreloadedAudio`. Audio is held only where kira's `AudioSource` is registered: loading
+        // that type unregistered panics. An app without it loads the file untyped and holds
+        // nothing once its load settles; with no audio loader that load fails as a missing
+        // loader, which is reported finished.
         let lower_file_path = file_path.to_lowercase();
         let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
-        let is_audio = no_render_app.is_none()
-            && audio_assets.is_some()
+        let is_audio = audio_assets.is_some()
             && AUDIO_EXTENSIONS
                 .iter()
                 .any(|ext| lower_file_path.ends_with(ext));
-        let content_hash = || ipfs_path.hash(&ipfas.ipfs().context.blocking_read());
-        let scene_hash = renderer_scene_context.hash.to_string();
         let mut preloaded = commands.spawn((PreloadedAssetOf(entity), LoadingPreloadedAsset));
         let handle = if is_gltf {
             let gltf = asset_server.load_with_settings::<Gltf, GltfLoaderSettings>(
                 PathBuf::from(&ipfs_path),
-                scene_gltf_loader_settings(
-                    RenderAssetTransferPriority::Priority(0),
-                    no_render_app.is_some(),
-                ),
+                scene_gltf_loader_settings(RenderAssetTransferPriority::Priority(0), false),
             );
             preloaded.insert(HoldWhenLoaded);
             if let Some(content_hash) = content_hash() {
                 preloaded.insert(PreloadedGltf {
-                    scene_hash,
+                    scene_hash: scene_hash.clone(),
                     content_hash,
                     handle: gltf.clone(),
                 });
@@ -172,7 +193,7 @@ fn asset_load_on_insert(
             preloaded.insert(HoldWhenLoaded);
             if let Some(content_hash) = content_hash() {
                 preloaded.insert(PreloadedAudio {
-                    scene_hash,
+                    scene_hash: scene_hash.clone(),
                     content_hash,
                     handle: audio.clone(),
                 });
@@ -187,18 +208,6 @@ fn asset_load_on_insert(
             file_path: file_path.to_owned(),
             handle,
         });
-
-        let event = PbAssetLoadLoadingState {
-            current_state: LoadingState::Loading as i32,
-            asset: file_path.to_owned(),
-            timestamp: timestamp.next_timestamp(),
-        };
-        renderer_scene_context.update_crdt(
-            SceneComponentId::ASSET_LOAD_LOADING_STATE,
-            CrdtType::GO_ANY,
-            container_entity.container_id,
-            &event,
-        );
     }
 }
 

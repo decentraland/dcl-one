@@ -268,27 +268,54 @@ fn an_asset_loaded_audio_file_that_fails_to_load_is_not_held() {
     assert!(held_step(&app).is_none(), "nothing holds the failed load");
 }
 
-#[test]
-fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hold_it() {
-    let mut app = app_with_scene_listing_step(Some(silent_wav()));
-    // kira's assets are registered, so only `NoRenderApp` marks this app as the headless server
+/// An app without a render app, as the headless server is, whose scene lists `STEP_FILE` alone.
+/// The reader has no bytes for it, so a load of the file would fail.
+fn app_without_a_render_app() -> App {
+    let mut app = app_with_scene_listing_step(None);
     app.insert_resource(NoRenderApp);
-    let asset_load = spawn_asset_load_of_step(&mut app);
-    update_until_reported(&mut app);
+    app
+}
 
-    assert!(
-        step_reported_finished(&app, asset_load),
-        "the step sound's load is reported finished"
-    );
-    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+/// The load states reported for `file`, in order.
+fn reported_for(app: &App, asset_load: Entity, file: &str) -> Vec<LoadingState> {
+    reported_states(app, asset_load)
+        .iter()
+        .filter(|state| state.asset == file)
+        .map(|state| state.current_state())
+        .collect()
+}
+
+#[test]
+fn an_app_without_a_render_app_reports_a_listed_file_finished_without_loading_it() {
+    let mut app = app_without_a_render_app();
+    let asset_load = spawn_asset_load_of_step(&mut app);
+
     assert_eq!(
-        preloaded.iter(app.world()).count(),
-        0,
-        "an app without a render app plays no sound, so it keeps no `PreloadedAudio`"
+        reported_for(&app, asset_load, STEP_FILE),
+        [LoadingState::Loading, LoadingState::Finished]
     );
-    assert!(
-        held_step(&app).is_none(),
-        "the step sound is dropped once loaded"
+    let mut preloads = app.world_mut().query::<&PreloadedAsset>();
+    assert_eq!(preloads.iter(app.world()).count(), 0, "nothing is held");
+    assert!(held_step(&app).is_none(), "nothing asked for the file");
+}
+
+#[test]
+fn an_app_without_a_render_app_reports_a_file_the_scene_lacks_not_found() {
+    const MISSING: &str = "models/missing.glb";
+    let mut app = app_without_a_render_app();
+    let asset_load = spawn_asset_load_of_step(&mut app);
+    // the scene asks for another file later: the new list is reported whole
+    app.world_mut().entity_mut(asset_load).insert(AssetLoad {
+        assets: vec![STEP_FILE.to_owned(), MISSING.to_owned()],
+    });
+
+    assert_eq!(
+        reported_for(&app, asset_load, MISSING),
+        [LoadingState::Loading, LoadingState::NotFound]
+    );
+    assert_eq!(
+        reported_for(&app, asset_load, STEP_FILE).last(),
+        Some(&LoadingState::Finished)
     );
 }
 
