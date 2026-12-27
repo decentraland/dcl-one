@@ -39,7 +39,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, stillMoves, staysAuthorized } from "./saleAuthorization";
+import { salePermission, StillMoves, staysAuthorized } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -67,15 +67,6 @@ type Phase =
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
 /** An email account's words for it; a wallet's are `StillMoves`. */
 const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
-
-/** What a wallet's owner authorized for an offer that a listing then held back. */
-function StillMoves({ token }: { token: TokenRecord }) {
-  return (
-    <>
-      The Marketplace can still move {stillMoves(token)}. You can turn that off in the <ShopContractLink name="Shop settings" href={shopPath("settings")} />.
-    </>
-  );
-}
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {

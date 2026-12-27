@@ -1,9 +1,10 @@
 // What a wallet's owner authorizes before a sale, as the steps of an accepted offer and of a listing say it: the marketplace
 // may move every item of the token's collection, which outlives the sale it was given for.
 
-import type { ShopPermission } from "@dcl/one-ui";
+import { ShopContractLink, type ShopPermission } from "@dcl/one-ui";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { shopPath } from "@shop/route-pages";
 import type { TokenRecord } from "./TokenAction";
 
 type Sold = Pick<TokenRecord, "category" | "chainId">;
@@ -26,8 +27,15 @@ export function salePermission(token: Sold, { name, address }: { name: string; a
   };
 }
 
-/** What the marketplace may still take of the owner's, as a sentence says it. */
-export const stillMoves = (token: Sold): string => NAMED[token.category]?.all ?? "your items in this collection";
+/** What a wallet's owner authorized for a sale that another listing then held back. */
+export function StillMoves({ token }: { token: Sold }) {
+  return (
+    <>
+      The Marketplace can still move {NAMED[token.category]?.all ?? "your items in this collection"}. You can turn that off in the{" "}
+      <ShopContractLink name="Shop settings" href={shopPath("settings")} />.
+    </>
+  );
+}
 
 /** What stays once the owner authorized it and the sale didn't go on. */
 export function staysAuthorized(token: Sold): string {
