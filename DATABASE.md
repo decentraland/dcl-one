@@ -11786,8 +11786,10 @@ Reads use the legs only with `TRADE_LISTING_LEGS_READS` on (`on`, `true`,
 item-keyed feeds' plans over the three parts are not yet within their
 bounds, and part (A) still names a leg's network as `network_key`, which
 the item offers' decision had to restate as `lower(l.network)` ("The item
-offers", the accepted legs' index). Off, every read takes today's live
-path; the drain keeps the legs either way.
+offers", the accepted legs' index). Off, reads take the live path, except
+the item offers' keys and the grouped open orders of a `/v2/catalog` request
+that names no contract or URN, which use the three parts whatever the
+variable says. The drain keeps the legs either way.
 
 Upgrade and rollback:
 - The object pass creates the three tables, the functions and the triggers
@@ -13015,6 +13017,19 @@ builder (`market::items::build_items_query`).
     network and the chain (`catalog::BOUND_ORDERS_JOIN`). Those two hold one
     or two values, which the planner can't see in an array: as keys, it can
     merge on the chain alone.
+  - Their trades come from the listing legs, whatever
+    `TRADE_LISTING_LEGS_READS` says ("Shop open-trade listing legs"), unless
+    the request names a contract or a URN. Read live, each open resale probes
+    its token, its transfers and its contract: pages that a request after a
+    quiet time seldom finds in memory. The legs are read in one pass over
+    their table.
+  - The item of an Ethereum resale (its token's wearable) is looked up behind
+    `OFFSET 0`, for those resales only. As plain joins, the planner probed a
+    token for each Polygon resale too, and could compare every order with
+    every collection.
+  - JIT is off for a v2 page's statements (`SET LOCAL jit = off`). The
+    planner prices the legs' live parts although they rarely run, which is
+    enough for PostgreSQL to compile the statement on every request.
   - Nested loops stay on: the legacy book, read in the page's statement,
     looks up the owner of each order's token.
   - No order is read when no item passes the request's item filters
@@ -13160,22 +13175,6 @@ The rank uses the later of the first off-chain mint listing
 and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
-
-When reading trades directly, these pages read open item orders and NFT
-orders separately. Only the ranked sale page makes the creator and
-collection minter checks unconditional in its item arm, which already
-selects only public item orders. This lets PostgreSQL plan both checks
-as semi-joins. Per-item reads, grouped reads and the versioned item
-offers decision retain their conditional checks.
-A wearable or emote subcategory restricts item orders
-to the contract and canonical item ID pairs of approved items in that
-subcategory. The pair can match several networks. The page checks the
-network and remaining filters when ranking. Without a subcategory the
-mint arm still requires the sent item row used by the creator check.
-For a subcategory, Polygon resales also check the approved item's category
-by contract and item ID before the NFT ownership check. Ethereum token IDs
-are sequential, so those resales keep the wearable lookup. Every resale
-still requires the same ownership and publication proofs.
 
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
