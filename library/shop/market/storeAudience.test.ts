@@ -16,7 +16,7 @@ async function failureOf(status: number, body: unknown): Promise<unknown> {
 describe("fetchTopOwners", () => {
   describe("when the ranking ran past the server's time limit", () => {
     it("should say the store is too large", async () => {
-      const failure = await failureOf(503, { error: "Service Unavailable", message: "the read ran past its 10 s statement bound" });
+      const failure = await failureOf(503, { error: "Service Unavailable", message: "ranking the owners ran past its time bound", reason: "ranking-timeout" });
       expect(failure).toBeInstanceOf(TopOwnersUnavailableError);
       expect(failure).toMatchObject({ tooLarge: true });
     });
@@ -25,6 +25,7 @@ describe("fetchTopOwners", () => {
   describe("when the 503 is about anything but the store", () => {
     it.each([
       ["another ranking is running", { error: "Service Unavailable", message: "sales analytics is busy", source: "sales-index" }],
+      ["a read before the ranking ran out of time", { error: "Service Unavailable", message: "the read ran past its 10 s statement bound" }],
       ["an index is not published", { error: "Service Unavailable", message: "the nft index is not published", source: "nft-index" }],
       ["a gateway answers", "<html>503 Service Temporarily Unavailable</html>"],
       ["the answer is empty", null],

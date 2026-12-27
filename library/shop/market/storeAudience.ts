@@ -25,9 +25,9 @@ export class TopOwnersUnavailableError extends Error {
   }
 }
 
-/** A 503 names its `source` when that is busy or not ready, which says nothing of the store. The time limit's names none. */
+/** Only the ranking's own time limit says something of the store's size: any other 503 is about the server. */
 function rankingTimedOut(body: unknown): boolean {
-  return typeof body === "object" && body !== null && !("source" in body);
+  return typeof body === "object" && body !== null && "reason" in body && body.reason === "ranking-timeout";
 }
 
 export async function fetchTopOwners(
