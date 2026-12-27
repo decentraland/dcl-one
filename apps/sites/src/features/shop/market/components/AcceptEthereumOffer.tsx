@@ -65,7 +65,7 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseLi
   // One this browser sent already is followed to its end, whatever became of the offer since: it may have expired meanwhile.
   const earlier = readHere.get(key);
   if (earlier && wasSent(account, earlier, chainId, env)) return { ...earlier, allowed: true, ended: null };
-  const { accept, allow } = await prepareAcceptance(bid, token, account);
+  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account), READ_TIMEOUT_MS);
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
   const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
   readHere.set(key, read);
@@ -77,7 +77,7 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseLi
   if (rival) throw new TokenTakenError();
   const offer = await venueState({ kind: "action", action: accept }, account, chainId, await headBlock(chainId), pause);
   if (offer.kind === "ended") return { ...read, allowed: false, ended: { cause: offer.cause } };
-  await refuseListed();
+  await bounded(refuseListed(), READ_TIMEOUT_MS);
   if (offer.kind === "live") return { ...read, allowed: true, ended: null };
   // Its permission is asked for only when it is all the offer lacks.
   if (offer.kind === "unknown" && offer.needs === "permission") {
@@ -104,6 +104,12 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
   const read = useResource(openedAs && isEthereumChain(token.chainId) ? () => readOffer(bid, token, openedAs, refuseListed, env) : null, [openedAs, bid.id, bid.tradeId, bid.price]);
   const offer = read.data;
+  // Once the listing that ended the read is gone, the offer is read again: that read has nothing of it to review.
+  const cleared = !listed && read.status === "error" && read.error instanceof TokenListedError;
+  const { reload } = read;
+  useEffect(() => {
+    if (cleared) reload();
+  }, [cleared, reload]);
   // What was read first is what is reviewed: it is never swapped under a step on its way.
   const named = <TokenNameText token={token} />;
   const again = (
@@ -124,7 +130,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
             ? { text: whyNot(read.error) }
             : offer?.ended
               ? { text: ENDED[offer.ended.cause ?? ""] ?? <>This offer can&apos;t be accepted right now. Nothing was sent.</> }
-              : (listed ?? (read.status === "error" ? { text: whyNot(read.error), action: again } : null));
+              : (listed ?? (read.status === "error" && !cleared ? { text: whyNot(read.error), action: again } : null));
   // As it is once the seller allows it: an offer that ended meanwhile, or a token put on sale, is read again, and says why, and
   // nothing is paid for it.
   const stillNeeded = async () => {

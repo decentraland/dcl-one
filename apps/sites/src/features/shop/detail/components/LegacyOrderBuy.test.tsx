@@ -362,6 +362,8 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     const ASKS = "Authorize 1 MANA in your wallet, then wait for Polygon to confirm it. The purchase comes next.";
     const says = within(authorize).getByRole("status");
     expect(says).toHaveTextContent(ASKS);
+    // The contract authorized is the one that sells it.
+    expect(within(authorize).getByRole("link", { name: /Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${LEGACY_MARKETPLACE[137]!.address}`);
     await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS));
 
     act(() => step("confirming"));
