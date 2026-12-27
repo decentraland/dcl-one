@@ -245,7 +245,8 @@ describe("List a token for sale: a resale, MANA only", () => {
     decline();
     await first;
     if (change === "date" || change === "granted-date") expect(await dialog().findByRole("textbox", { name: "Price" })).toBeInTheDocument();
-    else expect(await screen.findByRole("dialog", { name: /^This listing changed/ })).toBeInTheDocument();
+    else if (change === "order" || change === "granted") expect(await screen.findByRole("dialog", { name: /^This listing changed/ })).toBeInTheDocument();
+    else expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Cyber Boots isn't in this account anymore.");
     expect([wallet.signed.length, wallet.sent.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
   });
 
@@ -447,7 +448,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     } });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await sell("3");
-    await screen.findByTestId("shop-sell-changed");
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
     expect(moved).toBe(true);
     expect([relayed.length, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
@@ -955,11 +956,10 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await dialog().findByRole("group", { name: "Sign your listing" })).toBeInTheDocument();
     });
 
-    const CHANGED = "The listing of Cyber Boots isn't the one you were editing. Open it again to see how it is now.";
-    const MOVES = "The Marketplace can still move your items in this collection. You can turn that off in the Shop settings.";
+    const MOVED = "Nothing was listed. Cyber Boots isn't in this account anymore.";
     it.each<["Authorize" | "Sign listing", number, string]>([
-      ["Authorize", 0, CHANGED],
-      ["Sign listing", 1, `${CHANGED} ${MOVES}`],
+      ["Authorize", 0, MOVED],
+      ["Sign listing", 1, `${MOVED} ${STAYS}`],
     ])("asks the wallet nothing more once the item has another owner while its listings are read: %s", async (press, sent, says) => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
@@ -984,8 +984,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       });
       holds = false;
       answer!();
-      expect((await screen.findByTestId("shop-sell-changed")).textContent).toContain(says);
-      if (press === "Authorize") expect(screen.getByTestId("shop-sell-changed")).not.toHaveTextContent("can still move");
+      expect((await dialog().findByRole("alert")).textContent).toBe(says);
+      expect(dialog().getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["Close", "Close"]);
       expect([relayed.length, wallet.signed.length, wallet.sent.length, posted.length]).toEqual([sent, sent, 0, 0]);
     });
 

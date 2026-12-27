@@ -39,7 +39,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, StillMoves, staysAuthorized } from "./saleAuthorization";
+import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -83,11 +83,6 @@ class EmailTradingOffError extends Error {
 
 /** Another try may do. After the permission went through, it isn't said that nothing was sent. */
 const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment.");
-
-/** The token isn't the account's any more. */
-class TokenMovedError extends Error {
-  override name = "TokenMovedError";
-}
 
 /**
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.

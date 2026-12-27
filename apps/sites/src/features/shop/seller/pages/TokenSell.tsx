@@ -52,7 +52,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
-import { salePermission, StillMoves, staysAuthorized } from "../../market/components/saleAuthorization";
+import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -112,8 +112,8 @@ type Phase =
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
   | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean; relayed?: boolean }
   | { kind: "changed" }
-  /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). `at`: the step it failed in. */
-  | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string; at?: At }
+  /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). `at`: the step it failed in. `over`: nothing is left to cancel. */
+  | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string; at?: At; over?: boolean }
   | { kind: "done"; wei: ManaWei };
 
 /** The listing on screen is not the one the token has now: another was signed, or this one was taken down or sold. */
@@ -148,6 +148,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed." };
   if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
   if (error instanceof ListingChangedError) return { kind: "changed" };
+  if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{authorized ? ` ${staysAuthorized(token)}` : null}</> };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
   const nothingListed = removed ? (
@@ -429,7 +430,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
       if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingOf(live, dead), down)) {
         if (live) qc.setQueryData(["token", token.contractAddress, token.tokenId], live);
-        throw new ListingChangedError();
+        throw live && !sameAddress(live.owner, account) ? new TokenMovedError() : new ListingChangedError();
       }
     };
     /** The listing this sale replaces, read again: one gone, or not this seller's listing of this token, sends nothing. */
@@ -576,8 +577,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (thrown) {
-      // Its new owner ended the confirmation, as reading the token would have.
-      const error = thrown instanceof ReviewEndedError && lost.current ? new ListingChangedError() : thrown;
+      // Its new owner ended the confirmation.
+      const error = thrown instanceof ReviewEndedError && lost.current ? new TokenMovedError() : thrown;
       // It is down: My items stops showing its price, and is read again for a listing that may be up. When an earlier attempt
       // took it down, that one did so, and what is on sale by now may be what it published. Then, or
       // when the network rejected it (most often a listing already sold or removed), the pages read the token again.
@@ -943,7 +944,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           text: phase.message,
           action: <DialogButton variant="primary" onClick={() => setRecovering(phase.recovery)}>Manage listings</DialogButton>,
         }} onClose={onClose} testId="shop-sell-blocked" />
-      ) : phase.kind === "error" ? <ErrorBody headline={phase.headline ?? "We couldn't list it."} message={phase.message} onClose={onClose} onRetry={phase.retry === false ? undefined : () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "form" })} /> : null}
+      ) : phase.kind === "error" ? <ErrorBody closeLabel={phase.over ? "Close" : undefined} headline={phase.headline ?? "We couldn't list it."} message={phase.message} onClose={onClose} onRetry={phase.retry === false ? undefined : () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "form" })} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody

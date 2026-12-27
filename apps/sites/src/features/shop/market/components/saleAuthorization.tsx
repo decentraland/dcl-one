@@ -27,6 +27,11 @@ export function salePermission(token: Sold, { name, address }: { name: string; a
   };
 }
 
+/** The token isn't the account's any more. */
+export class TokenMovedError extends Error {
+  override name = "TokenMovedError";
+}
+
 /** What a wallet's owner authorized for a sale that another listing then held back. */
 export function StillMoves({ token }: { token: Sold }) {
   return (
