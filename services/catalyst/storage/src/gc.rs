@@ -1276,7 +1276,7 @@ fn scene_walks() -> impl Iterator<Item = String> {
             "(WITH RECURSIVE walk(n, named) AS (SELECT 0, '{{}}'::text[] UNION ALL \
                 SELECT n + 1, CASE WHEN ($1::text[])[n + 1] = ANY(named) THEN named ELSE named || ARRAY( \
                   SELECT unnest(($1::text[])[n + 1] || ARRAY( \
-                    SELECT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
+                    SELECT DISTINCT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
                     WHERE jsonb_typeof(e) = 'string' AND e #>> '{{}}' IN (SELECT unnest($1::text[])))) \
                   FROM (SELECT entity FROM {table} \
                     WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[($1::text[])[n + 1]]) LIMIT 1) scene) END \
