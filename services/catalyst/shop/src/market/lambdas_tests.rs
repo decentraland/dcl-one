@@ -1597,23 +1597,44 @@ async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
             .map(|e| e["urn"].as_str().unwrap().to_owned())
             .collect()
     };
-    let unread = (
+    let failed = (
         StatusCode::BAD_GATEWAY,
         json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
+    );
+    let cut = super::nft_reads::timed_out().into_body();
+    let cut = axum::body::to_bytes(cut, usize::MAX).await.unwrap();
+    let cut = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::from_slice(&cut).unwrap(),
     );
     let (status, body) = get(&state, &backpack).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let whole = urns(&body);
     assert!(whole.len() > 1 && whole.iter().any(|urn| urn == TP_URN));
 
-    for (page, fail, repair) in [
+    run(
+        "CREATE FUNCTION content.cut() RETURNS boolean LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '57014'; END $$",
+    )
+    .await;
+    for (page, unread, fail, repair) in [
         (
             "first",
+            &failed,
             "ALTER TABLE content.active_pointers RENAME TO active_pointers_away",
             "ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
         ),
         (
+            "first, cut by the time bound",
+            &cut,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away; \
+             CREATE VIEW content.active_pointers AS SELECT * FROM content.active_pointers_away WHERE content.cut()",
+            "DROP VIEW content.active_pointers; \
+             ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
             "later",
+            &failed,
             r#"UPDATE content.deployments SET entity_metadata = '{"v":1e999}' WHERE entity_id = 'bafymore1000'"#,
             r#"UPDATE content.deployments SET entity_metadata = '{"v":{}}' WHERE entity_id = 'bafymore1000'"#,
         ),
@@ -1621,7 +1642,7 @@ async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
         state.third_party.forget_items();
         state.explorer_cache.clear();
         run(fail).await;
-        assert_eq!(get(&state, &of_owner).await, unread, "{page}");
+        assert_eq!(get(&state, &of_owner).await, *unread, "{page}");
         let (status, body) = get(&state, &linked).await;
         assert_eq!((status, urns(&body)), (StatusCode::OK, vec![]), "{page}");
         if page == "later" {
@@ -1634,7 +1655,7 @@ async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
         run(repair).await;
         assert_eq!(
             get(&state, &of_owner).await,
-            unread,
+            *unread,
             "{page}: a burst does not repeat the read"
         );
         state.third_party.forget_failures();

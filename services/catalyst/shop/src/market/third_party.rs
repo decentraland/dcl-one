@@ -46,6 +46,7 @@ use serde_json::{Value, json};
 use crate::content::queries::{
     active_entity_docs_by_pointers, active_entity_docs_by_prefix, retain_non_denylisted,
 };
+use crate::db::read_scope;
 use crate::shared::cache::TtlMap;
 use crate::shared::query_params::{
     JsPagination, parse_pagination_js, parse_query_string, qs_get_array, qs_get_string,
@@ -59,8 +60,9 @@ use super::{MarketplaceState, SharedState, bad_request};
 const COLLECTION_ENTITIES_TTL: Duration = Duration::from_secs(300);
 const OWNED_TTL: Duration = Duration::from_secs(60);
 /// A holdings or items read that failed is answered from memory this long, so
-/// a burst of requests does not repeat it.
-const FAILED_TTL: Duration = Duration::from_secs(5);
+/// a burst of requests does not repeat it. A test ends it itself
+/// ([`Caches::forget_failures`]).
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 const OWNED_MAX_ENTRIES: usize = 4096;
 
 sol! {
@@ -107,11 +109,14 @@ type OwnedKey = (String, String, u64);
 /// why they could not be read.
 type ContractRead = (String, Result<Vec<String>, String>);
 
+/// Why a provider's items could not be read, and the cut that read met.
+type UnreadItems = (Arc<str>, Option<read_scope::SharedCut>);
+
 /// The third-party readers' memo: each provider's mapped entities (5 min) and
 /// the owner's tokens per network (60 s); a failed read of either `FAILED_TTL`.
 pub struct Caches {
     collection_entities: TtlMap<String, Arc<Vec<Value>>>,
-    unread_entities: TtlMap<String, Arc<str>>,
+    unread_entities: TtlMap<String, UnreadItems>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
 }
@@ -1219,20 +1224,27 @@ async fn collection_entity_lists<'a>(
     let caches = &state.third_party;
     let reads = futures::future::join_all(providers.map(|id| async move {
         let id = id.to_owned();
-        if let Some(error) = caches.unread_entities.get_fresh(&id) {
+        if let Some((error, cut)) = caches.unread_entities.get_fresh(&id) {
+            if let Some(cut) = &cut {
+                read_scope::count_shared_cut(cut);
+            }
             return Err(error);
         }
         let read = || async {
-            fetch_collection_entities(state, &id)
-                .await
-                .map(Arc::new)
-                .map_err(|e| {
-                    crate::db::read_scope::observe(&e);
-                    tracing::warn!(provider = %id, error = %e, "third-party items read failed");
-                    let error: Arc<str> = format!("the items of {id}: {e}").into();
-                    caches.unread_entities.insert(id.clone(), error.clone());
-                    error
+            let read = async {
+                let read = fetch_collection_entities(state, &id).await;
+                read.inspect_err(|e| {
+                    read_scope::observe(e);
                 })
+            };
+            let (read, cut) = read_scope::cut_during(read).await;
+            read.map(Arc::new).map_err(|e| {
+                tracing::warn!(provider = %id, error = %e, "third-party items read failed");
+                let error: Arc<str> = format!("the items of {id}: {e}").into();
+                let unread = (error.clone(), cut);
+                caches.unread_entities.insert(id.clone(), unread);
+                error
+            })
         };
         caches
             .collection_entities
