@@ -437,8 +437,19 @@ async fn a_token_whose_older_order_ended_last_is_listed_from_the_book_only() {
     .await
     .unwrap();
     serve_rows(pool).await;
-    let state = state(pool);
-    let (exact, projected) = scopes();
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT 'collections', n, 'test', timezone('UTC', now()) FROM unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let state = MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        super::super::owned_items::test_support::walking(super::super::Settings::for_tests()),
+    );
+    let (exact, _) = scopes();
     let mut read = catalogue::begin_unchecked(&state).await;
     let f = filters(&[
         ("onlyListing", "true"),
@@ -446,11 +457,18 @@ async fn a_token_whose_older_order_ended_last_is_listed_from_the_book_only() {
         ("first", "20"),
     ]);
     for is_v2 in [false, true] {
-        let (page, total) = fetch_page(&state, &mut read, &f, is_v2, Some(&projected))
+        // The request's own scope, so a route that stops reading the rows
+        // answers the book's page.
+        let scope = catalog_scope(&state, &mut read, &f, is_v2).await.unwrap();
+        assert!(
+            scope.reads_book && scope.nets == ChainNet::ALL,
+            "v2={is_v2}"
+        );
+        let (page, total) = fetch_page(&state, &mut read, &f, is_v2, Some(&scope))
             .await
             .unwrap();
         let (mut book, book_total) = book_page(&mut read, &f, is_v2, &exact).await;
-        assert_eq!(total, book_total - 1);
+        assert_eq!(total, book_total - 1, "v2={is_v2}");
         let at = book
             .iter()
             .position(|i| i.id == format!("{POLY}-4"))
