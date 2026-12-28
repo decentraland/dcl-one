@@ -30,9 +30,9 @@ every other client file with `max-age=0`, so each visit revalidates those.
 - The preview has its own Cargo lockfile and patches. Its key keeps those, the locked local
   packages' manifests, inherited workspace settings for locked packages, build scripts,
   protocol, toolchain and the content cache script copied into both modules. An unknown
-  local package keeps the full fingerprint. The engine and assembled artifact retain
-  independent input and integrity checks.
-- CI restores a previous pair of file lists as a lookup hint. Missing or stale lists can
+  local package or a locked local crate absent from either backend keeps the full
+  fingerprint. The engine and assembled artifact retain independent integrity checks.
+- CI looks up previous file lists separately for the branch and main. Missing or stale lists can
   cause a cache miss. A hit must pass verification against the cached modules' own lists,
   current inputs, optimization mode and checksums. A fresh build saves under the key
   computed from the dependencies it actually used.

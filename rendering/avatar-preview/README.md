@@ -459,13 +459,15 @@ ignored.
 ## Publication
 
 The preview ships in the Explorer's web build
-([ADR 2026-11-25](../../docs/adr/2026-11-25-avatar-preview-served-by-sites.md)). The web job of
-`.github/workflows/bevy-explorer-ci.yml` compiles both modules from the same commit as the engine
-(`apps/bevy-explorer/build-web.py`), caches them by their inputs (`tooling/play-artifact.py
-preview-inputs`: the engine's inputs and this crate; a page or packaging change reuses them) and
-packages them with `tools/package.py` into the play artifact's `avatar-preview/`. Pull requests
-build the modules without wasm-opt; `main` builds them optimized and fails over 10 MB gzip per
-module. Sites serves:
+([ADR 2026-11-25](../../docs/adr/2026-11-25-avatar-preview-served-by-sites.md)). The web job in
+`.github/workflows/bevy-explorer-ci.yml` caches the WebGPU and WebGL2 modules as a pair.
+`apps/bevy-explorer/build-web.py` records both Cargo dependency lists. The cache key in
+`tooling/play-artifact.py` covers the files either backend uses, build-script watches,
+dependency settings and build tools. Unrelated engine edits and changes to the page or
+packaging can reuse the compiled pair. The job verifies the modules before
+`tools/package.py` packages them into the play artifact's `avatar-preview/` directory.
+Standard pull request builds skip wasm-opt. The optimized build on `main` fails if
+either module exceeds 10 MB gzip. Sites serves:
 
 - `/avatar-preview/`: the page, revalidated on every visit;
 - `/assets/avatar-preview/`: everything it loads, under content-hashed names, cached for good.

@@ -638,12 +638,19 @@ class WorkflowTest(unittest.TestCase):
     def test_the_avatar_preview_is_compiled_once_per_input_and_only_main_saves_its_target(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         job = workflow.split('\n  build-deploy-web:\n', 1)[1].split('\n  package-web:\n', 1)[0]
-        self.assertIn('          key=$(python3 tooling/play-artifact.py preview-inputs .cache/avatar-preview-deps.json)\n', job)
-        self.assertLess(job.index('Restore avatar preview dependency lists'), job.index('Identify compiled avatar preview inputs'))
-        self.assertEqual(job.count('key: avatar-preview-deps-v1-${{ github.sha }}'), 2)
-        # As the engine: a PR may take main's optimized preview, main never an unoptimized one.
+        self.assertIn("PREVIEW_SCOPE: ${{ github.ref == 'refs/heads/main' && 'main' || 'branch' }}", job)
+        for scope in ('main', 'branch'):
+            restore = job.index(f'path: .cache/avatar-preview-deps-{scope}.json')
+            self.assertLess(restore, job.index('Identify compiled avatar preview inputs'))
+            self.assertIn(f'restore-keys: avatar-preview-deps-v2-{scope}-', job)
+            self.assertIn(f'preview-inputs "${scope}"', job)
+        self.assertIn('key: avatar-preview-deps-v2-${{ env.PREVIEW_SCOPE }}-${{ github.sha }}', job)
+        self.assertIn('echo "main=$main_key" >> "$GITHUB_OUTPUT"', job)
+        # Either hint can restore an optimized preview. Only the primary key may request an unoptimized one.
         self.assertIn('          key: avatar-preview-v2-${{ env.BEVY_WEB_OPT }}-${{ steps.preview-inputs.outputs.key }}\n'
-                      '          restore-keys: avatar-preview-v2-optimized-${{ steps.preview-inputs.outputs.key }}\n', job)
+                      '          restore-keys: |\n'
+                      '            avatar-preview-v2-optimized-${{ steps.preview-inputs.outputs.key }}\n'
+                      '            avatar-preview-v2-optimized-${{ steps.preview-inputs.outputs.main }}\n', job)
         self.assertIn("verify-preview .cache/avatar-preview ${{ env.BEVY_WEB_OPT == 'optimized' && '--production' || '' }}\n",
                       job)
         # The compilers are set up when either the engine or the preview is compiled.
@@ -672,7 +679,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(times, build)
         self.assertLess(build, record)
         self.assertLess(record, save)
-        tested = job.index('verify-preview .cache/avatar-preview --write-preview-deps .cache/avatar-preview-deps.json')
+        tested = job.index('verify-preview .cache/avatar-preview --write-preview-deps .cache/avatar-preview-deps-${{ env.PREVIEW_SCOPE }}.json')
         self.assertLess(build, tested)
         self.assertLess(tested, job.index('Save tested compiled avatar preview'))
         self.assertIn('          path: .cache/avatar-preview\n'

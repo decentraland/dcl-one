@@ -111,6 +111,37 @@ class EngineCacheTests(unittest.TestCase):
         self.write(artifact.SOURCE + 'crates/comms/src/lib.rs', 'changed again')
         self.assertNotEqual(artifact.preview_inputs(self.root), current)
         self.assertEqual(artifact.preview_inputs(self.root, tree), info['inputs'])
+        # A main build with no lists may have recorded the full tree at its producer.
+        full = artifact.input_files(self.root, tree, engine_only=True, preview=True, full_preview=True)
+        self.assertIn(artifact.SOURCE + 'crates/comms/src/lib.rs', full)
+        old = {**info, 'inputs': artifact.digest(json.dumps(full, sort_keys=True).encode())}
+        self.assertNotEqual(old['inputs'], info['inputs'])
+        self.assertEqual(artifact.verify_preview_info(old, self.root, producer=tree), old)
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info({**old, 'inputs': 'bad'}, self.root, producer=tree)
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info(old, self.root)
+
+    def test_preview_keeps_full_tree_for_backend_specific_or_optional_crates(self):
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        crate = artifact.SOURCE + 'crates/optional/'
+        source = crate + 'src/lib.rs'
+        self.write(artifact.PREVIEW + 'Cargo.lock',
+                   '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "optional"\n')
+        self.write(crate + 'Cargo.toml', '[package]\nname = "optional"')
+        self.write(lib, 'root')
+        self.write(source, 'original')
+        subprocess.run(['git', 'add', artifact.PREVIEW, artifact.SOURCE], cwd=self.root, check=True)
+        full = artifact.input_files(self.root, engine_only=True, preview=True, full_preview=True)
+        for gpu in ([lib], sorted([lib, source])):
+            deps = {'pkg': gpu, 'pkg-gl': [lib]}
+            with self.subTest(gpu=gpu):
+                self.assertEqual(artifact.input_files(self.root, engine_only=True, preview=True,
+                                                      dependencies=deps), full)
+        # Check missing inputs even when the lockfile would force a wider key.
+        deps['pkg-gl'] = sorted([lib, 'library/extra/file.txt', 'library/extra/other.txt'])
+        with self.assertRaisesRegex(ValueError, 'library/extra/file.txt.*library/extra/other.txt'):
+            artifact.preview_inputs(self.root, dependencies=deps)
 
     def test_preview_reads_each_backend_before_the_next_cargo_build(self):
         preview = self.root / artifact.PREVIEW
@@ -192,7 +223,7 @@ class EngineCacheTests(unittest.TestCase):
         hint.write_text(json.dumps({'pkg': deps['pkg']}))
         self.assertEqual(artifact.preview_lookup(self.root, hint), artifact.preview_inputs(self.root))
         with self.assertRaises(ValueError):
-            artifact.preview_inputs(self.root, dependencies={k: [lib] for k in deps})
+            artifact.preview_inputs(self.root, dependencies={k: [] for k in deps})
 
     def test_missing_manifest_refuses_assembled_identity_without_invalidating_engine_cache(self):
         self.pack()

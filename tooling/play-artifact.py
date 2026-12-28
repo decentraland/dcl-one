@@ -162,10 +162,9 @@ def preview_sources(hashes, manifests, dependencies):
                 excluded.append(directory + 'src/')
             else:
                 excluded.append(directory)
-    # A new path dependency outside the known layout keeps the full fingerprint.
-    if local != crates.keys():
-        return hashes
     if dependencies is None:
+        if local != crates.keys():
+            return hashes
         prefixes = tuple(excluded)
         return {p: h for p, h in hashes.items() if not p.startswith(prefixes)}
 
@@ -177,12 +176,17 @@ def preview_sources(hashes, manifests, dependencies):
     for paths in dependencies.values():
         if (not isinstance(paths, list) or not all(isinstance(p, str) and p and not p.startswith('/')
                                                    and '..' not in p.split('/') for p in paths)
-                or paths != sorted(set(paths)) or not required.issubset(paths)):
+                or paths != sorted(set(paths)) or PREVIEW + 'src/lib.rs' not in paths):
             raise ValueError('Incomplete avatar preview dependency list')
         used.update(paths)
     watched = tuple(p for p in used if p.endswith('/'))
-    if any(p not in hashes for p in used if not p.endswith('/')):
-        raise ValueError('Missing or untracked avatar preview dependency')
+    missing = sorted(p for p in used if not p.endswith('/') and p not in hashes)
+    if missing:
+        raise ValueError(f'Missing or untracked avatar preview dependencies: {missing!r}')
+    # The lockfile includes optional and target-specific packages. Only narrow the key
+    # when both backends cover every known local package and its build script.
+    if local != crates.keys() or any(not required.issubset(paths) for paths in dependencies.values()):
+        return hashes
     # Cargo uses the preview workspace's lockfile and patches. Path crates still inherit
     # Explorer workspace settings. Keep declarations for every locked package, including
     # renamed dependencies, across both features and all targets.
@@ -205,7 +209,7 @@ def preview_sources(hashes, manifests, dependencies):
             if p in used or p.startswith(watched) or not p.startswith(prefixes)}
 
 
-def input_files(root=ROOT, revision=None, engine_only=False, preview=False, dependencies=None):
+def input_files(root=ROOT, revision=None, engine_only=False, preview=False, dependencies=None, full_preview=False):
     shared = shared_inputs.input_hashes(root, revision) if not engine_only else {}
     manifests = {}
 
@@ -299,7 +303,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False, depe
             path not in hashes for path in INPUTS):
         raise ValueError('Incomplete Explorer source inputs')
     hashes.update(shared)
-    if preview and PREVIEW + 'Cargo.lock' in manifests:
+    if preview and not full_preview and PREVIEW + 'Cargo.lock' in manifests:
         return preview_sources(hashes, manifests, dependencies)
     return hashes
 
@@ -411,6 +415,11 @@ def verify_preview_info(info, root=ROOT, allow_unoptimized=True, producer=None, 
     if not trust_inputs:
         expected = (preview_inputs(root, producer, info['dependencies']) if 'dependencies' in info
                     else preview_inputs(root, producer))
+        # Sites can import an earlier main build by producer commit. Older manifests
+        # without compiler lists hashed the full preview tree at that commit.
+        if producer and 'dependencies' not in info and info.get('inputs') != expected:
+            full = input_files(root, producer, engine_only=True, preview=True, full_preview=True)
+            expected = digest(json.dumps(full, sort_keys=True).encode())
         if info.get('inputs') != expected:
             raise ValueError('Compiled avatar preview inputs differ; rebuild the preview')
     if not re.fullmatch(r'(?:[0-9a-f]{40}|local)', str(info.get('revision', ''))):
