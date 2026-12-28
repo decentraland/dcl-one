@@ -1,3 +1,4 @@
+import '@dcl/one-ui/foundations.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as StoreProvider } from 'react-redux';

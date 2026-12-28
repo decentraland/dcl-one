@@ -42,7 +42,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
       const containerContent = childrenArray[containerContentIndex];
       const otherChildren = childrenArray.filter((_, index) => index !== containerContentIndex);
 
-      if (React.isValidElement(containerContent)) {
+      if (React.isValidElement<React.ComponentProps<typeof ContainerContent>>(containerContent)) {
         const { content, rightContent } = containerContent.props;
         return {
           children: [...otherChildren, content],

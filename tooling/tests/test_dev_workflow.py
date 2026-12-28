@@ -629,15 +629,16 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             return any(fnmatch.fnmatch(path, pattern) for pattern in selection)
 
         roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
-        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
+        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts',
+                 'apps/hud/features/places/placeCategories.ts', 'package.json']
         shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
 
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
-        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts'}
+        renderer_filter = shared_filter | {'library/ui/vite-assets.ts'}
         self.assertEqual(ui_paths(push_patterns), renderer_filter)
-        for path in ['library/ui/apps/creatorHub.ts', 'library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
+        for path in ['library/ui/vite-assets.ts', 'library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
                      'library/ui/components/Modal/ModalPortalContext.ts', 'library/ui/foundations/foundations.css',
                      'library/ui/apps/sites/assets/video_landing.webm', 'library/ui/package.json',
                      'library/ui/css-modules.d.ts']:
@@ -645,7 +646,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
                 self.assertTrue(selected(path))
         for unrelated in ['docs/ui-components.md', 'library/ui/gallery/README.md',
-                          'library/ui/apps/creatorHub.test.ts', 'library/ui/pnpm-lock.yaml']:
+                          'library/ui/apps/creatorHub.ts', 'library/ui/pnpm-lock.yaml']:
             self.assertFalse(selected(unrelated), unrelated)
 
         for workflow in ['build', 'e2e']:
@@ -659,14 +660,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            imported = {'library/ui/components/Tooltip', 'library/ui/package.json'}
+            # The desktop version counts every shared UI input. The Inspector publishes to npm on each bump, so it counts
+            # only what it uses: test_creator_hub_ci.py checks its imports against these paths.
+            used = {'library/ui/foundations', 'library/ui/components/Tooltip', 'library/ui/package.json'}
+            shared = {path.removesuffix('/**') for path in renderer_filter}
+            self.assertEqual(ui_paths(version_paths), used if workflow == 'inspector' else shared, workflow)
             if workflow == 'inspector':
-                imported |= {'library/ui/foundations'}
-            if workflow == 'desktop':
-                imported |= {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas'}
-            self.assertEqual(ui_paths(version_paths), imported, workflow)
-            if workflow == 'inspector':
-                self.assertIn(atoms, version_paths)
+                self.assertEqual(set(version_paths), {'apps/creator-hub/packages/inspector', atoms} | used)
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')
                 self.assertEqual(set(version_paths), set(note_paths))

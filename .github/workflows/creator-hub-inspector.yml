@@ -66,8 +66,9 @@ jobs:
           bump_each_commit_patch_pattern: "/^(patch|fix).+/"
           search_commit_body: true
           user_format_type: "json"
-          # The bundle also holds the Creator Hub atoms (the `@atoms` alias in build.js) and the UI foundations
-          # (build.js resolves the bare `@dcl/one-ui` to library/ui/foundations/index.ts).
+          # The Creator Hub atoms (the `@atoms` alias in build.js) and the parts of `@dcl/one-ui` the Inspector uses.
+          # The bundle holds the rest of the entry's styles and media too, but nothing in the Inspector renders them, so
+          # they release nothing. tooling/tests/test_creator_hub_ci.py fails when an import needs another path here.
           change_path: "apps/creator-hub/packages/inspector apps/creator-hub/packages/creator-hub/renderer/src/atoms library/ui/foundations library/ui/components/Tooltip library/ui/package.json"
 
       # With no `@dcl/inspector@X.Y.Z` tag, semantic-version counts from 0.0.0, and a release on main

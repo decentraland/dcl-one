@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../hooks/useDndRef';
 import { useCallback, useMemo } from 'react';
 import { useDrop } from 'react-dnd';
 import { cx } from '../../../lib/utils/cx';
@@ -83,6 +84,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     }),
     [files],
   );
+  const dropRef = useDndRef(drop);
 
   const playing = getInputProps('playing', e => e.target.checked);
   const loop = getInputProps('loop', e => e.target.checked);
@@ -118,7 +120,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     >
       <Block
         label="Path/URL"
-        ref={drop}
+        ref={dropRef}
       >
         <TextField
           autoSelect

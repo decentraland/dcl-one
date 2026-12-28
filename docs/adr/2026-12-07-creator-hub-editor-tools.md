@@ -121,7 +121,7 @@ gizmo keeps an item's height above the ground. The terrain tool's own look, the 
 its water, applies only to its water models (`assets/terrain/chunks/water-*.glb`).
 
 The tools' pictures (presets, textures) are files beside the bundle
-(`public/editor-tools/`), loaded when a panel shows them, not data in the bundle.
+(`public/shared-media/`), loaded when a panel shows them, not data in the bundle.
 
 ### Terrain
 

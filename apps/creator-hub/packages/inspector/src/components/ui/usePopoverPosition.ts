@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface PopoverDismissOptions {
-  popoverRef: React.RefObject<HTMLElement>;
+  popoverRef: React.RefObject<HTMLElement | null>;
   /** The control that opened the popover: a mousedown on it is left to its own handler. */
-  anchorRef?: React.RefObject<HTMLElement>;
+  anchorRef?: React.RefObject<HTMLElement | null>;
   open: boolean;
   onDismiss: () => void;
   /** A selector for elements outside the popover that belong to it, such as a panel it opens. */
@@ -43,8 +43,8 @@ export function usePopoverDismiss({
 }
 
 interface PopoverPositionOptions {
-  anchorRef: React.RefObject<HTMLElement>;
-  popoverRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  popoverRef: React.RefObject<HTMLElement | null>;
   open: boolean;
   onDismiss: () => void;
   /** Omit to measure the rendered popover instead — required when it sizes to its own content. */

@@ -202,7 +202,7 @@ const SmartItemTooltipContent: React.FC<{ asset: AssetType }> = ({ asset }) => {
 
 const SmartItemTooltip: React.FC<{
   asset: AssetType;
-  assetRef: React.RefObject<HTMLDivElement>;
+  assetRef: React.RefObject<HTMLDivElement | null>;
   open: boolean;
 }> = ({ asset, assetRef, open }) => {
   const author = useAuthorData(asset.author || null);
@@ -243,7 +243,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   // The name tooltip is drawn in a portal on the body: a class of this tile's own (its id, less the
   // colons a class selector can't hold) finds it there, and no other tile's tip.
   const nameTooltipClass = `AssetNameTooltip-${useId().replace(/:/g, '')}`;
-  const timeoutRef = useRef<NodeJS.Timeout>();
+  const timeoutRef = useRef<NodeJS.Timeout>(undefined);
 
   const handleInfoTooltipOpen = useCallback(() => {
     setIsHovered(true);

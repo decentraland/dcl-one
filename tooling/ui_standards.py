@@ -673,8 +673,6 @@ SHARED_IMPORT_KEPT = frozenset(
     ('apps/sites/src/features/shop/detail/components/previewPending.browser.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/discovery/components/LivePromo.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/names/NamesLiveAvatar.tsx', SHOP_PREVIEW_ENTRY),
-    ('apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts',
-     '@dcl/one-ui/components/Tooltip/Tooltip'),
 }
 
 
@@ -907,9 +905,10 @@ def floor_issues(floor, current):
 
 KIT_FILE = 'tooling/ui-kit-ceiling.json'
 # App-owned component kits that library/ui/components replaces, and whose consumers can already import
-# @dcl/one-ui. The Creator Hub atoms, the Explorer HUD's kit and the inspector's join when the surfaces that
-# build from them can (docs/adr/2026-11-24-library-ui-single-source.md).
-KIT_PATHS = ('library/ui/apps/sites/shared',)
+# @dcl/one-ui. The Explorer HUD's kit joins when the surfaces that build from it can
+# (docs/adr/2026-11-24-library-ui-single-source.md).
+KIT_PATHS = ('library/ui/apps/sites/shared', 'apps/creator-hub/packages/creator-hub/renderer/src/atoms',
+             'apps/creator-hub/packages/inspector/src/components/ui')
 KIT_TEST = re.compile(r'\.(?:test|spec|stories)\.[jt]sx$')
 
 

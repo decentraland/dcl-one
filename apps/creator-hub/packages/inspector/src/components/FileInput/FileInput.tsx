@@ -1,3 +1,4 @@
+import { useDndRef } from '../../hooks/useDndRef';
 import React, { useImperativeHandle, useCallback, useEffect, useRef } from 'react';
 import { useDrop } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
@@ -41,6 +42,7 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
       }),
       [props],
     );
+    const dropRef = useDndRef(drop);
 
     // A document-wide target registers the root element, so every part of the page (canvas,
     // hierarchy, inspector, any assets tab) accepts the files. It only accepts native file
@@ -81,7 +83,7 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
     );
 
     return (
-      <div ref={dropTarget === 'children' ? drop : undefined}>
+      <div ref={dropTarget === 'children' ? dropRef : undefined}>
         <input
           disabled={disabled}
           ref={inputRef}

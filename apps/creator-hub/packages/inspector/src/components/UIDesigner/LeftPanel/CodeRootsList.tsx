@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { EditorNodeTypeGuiroot } from '@dcl/one-ui';
+import { useDndRef } from '../../../hooks/useDndRef';
 import { cx } from '../../../lib/utils/cx';
 import { Alert } from '../../ui';
 
@@ -81,10 +82,11 @@ const RootRow: React.FC<{
     }),
     [root.name],
   );
+  const dragRef = useDndRef(drag);
 
   return (
     <div
-      ref={editing ? undefined : (drag as unknown as React.Ref<HTMLDivElement>)}
+      ref={editing ? undefined : dragRef}
       className={cx('ui-designer-code-root-row', {
         'is-active': active,
         'is-hidden': !root.topLevel,

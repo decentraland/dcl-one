@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../../../hooks/useDndRef';
 import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { useDrop } from 'react-dnd';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
@@ -123,6 +124,7 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
     }),
     [files],
   );
+  const dropRef = useDndRef(drop);
 
   const isVideoURLDisabled = useMemo(() => {
     return videoScreenComponent.defaultMediaSource === MediaSource.LiveStream;
@@ -187,7 +189,7 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
       >
         <Block
           label="Video Path or .m3u8 URL"
-          ref={drop}
+          ref={dropRef}
         >
           <TextField
             autoSelect
