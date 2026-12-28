@@ -87,12 +87,14 @@ describe("the credits account", () => {
     expect(creditOrderPill("initiated")).toBe("UNFINISHED");
     expect(creditOrderPill("crediting")).toBe("PENDING");
     expect(creditOrderPill("abandoned")).toBe("FAILED");
+    expect(creditOrderPill("reversed")).toBe("REVERSED");
+    expect(creditOrderPill("partially_reversed")).toBe("PARTLY_REVERSED");
   });
 
-  it("resuming a pack checkout says four different things", async () => {
+  it("resuming a pack checkout says five different things", async () => {
     const answer = (status: number, body: unknown) => createFakeShop({ resumePackOrder: () => ({ status, body }) }).client;
     expect(await resumeCreditOrder("o", answer(200, { url: "https://checkout.stripe.com/x" }))).toEqual({ kind: "url", url: "https://checkout.stripe.com/x" });
-    expect(await resumeCreditOrder("o", answer(409, { status: "processing" }))).toEqual({ kind: "unavailable" });
+    expect(await resumeCreditOrder("o", answer(409, { status: "processing" }))).toEqual({ kind: "processing" });
     expect(await resumeCreditOrder("o", answer(409, { status: "crediting" }))).toEqual({ kind: "paid" });
     expect(await resumeCreditOrder("o", answer(409, { status: "credited" }))).toEqual({ kind: "paid" });
     expect(await resumeCreditOrder("o", answer(409, { status: "abandoned" }))).toEqual({ kind: "expired" });

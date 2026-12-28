@@ -14,8 +14,10 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { chainLabel } from "@shop/model/chain";
 import { manaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { fetchUserActivity, fetchUserSales } from "@shop/market/activityReads";
 import { fetchAssetDisplay, fetchTradeDisplay } from "@shop/checkout/lib/api";
 import { formatAmount } from "@shop/checkout/lib/currency";
@@ -131,7 +133,7 @@ function OrderLine({ item }: { item: OrderLineItem }) {
   );
 }
 
-const PILL_TEXT = { SETTLED: "Completed", PENDING: "Processing", FAILED: "Failed", UNFINISHED: "Unfinished", SOLD: "Sold" } as const;
+const PILL_TEXT = { SETTLED: "Completed", PENDING: "Processing", FAILED: "Failed", UNFINISHED: "Unfinished", REVERSED: "Reversed", PARTLY_REVERSED: "Partly reversed", SOLD: "Sold" } as const;
 
 function Card({ date, label, pill, total, lead, action, children, testId }: { date: number; label: string; pill: keyof typeof PILL_TEXT; total: ReactNode; lead?: ReactNode; action?: ReactNode; children?: ReactNode; testId: string }) {
   return (
@@ -189,11 +191,19 @@ function Mana({ wei, chainId }: { wei: string; chainId: number | null }) {
   }
 }
 
+const RESUME_TEXT = {
+  paid: "Already paid: the Credits are on the way.",
+  processing: "Your payment is still being processed: there is no need to pay again.",
+  expired: "This checkout expired.",
+  unavailable: "Couldn't reopen it right now.",
+};
+
 function CreditOrderCard({ order }: { order: CreditOrder }) {
   const { client, openExternal } = useShopServices();
   const qc = useQueryClient();
   const [state, setState] = useState<"idle" | "busy" | string>("idle");
   const pill = creditOrderPill(order.status);
+  const income = pill === "SETTLED" || pill === "PENDING";
   async function resume() {
     setState("busy");
     // An older order finishes nothing a later purchase left behind, only what its own top-up left: Buy now's at the price
@@ -204,8 +214,9 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
       openExternal(r.url);
       return;
     }
-    setState(r.kind === "paid" ? "Already paid: the Credits are on the way." : r.kind === "expired" ? "This checkout expired." : "Couldn't reopen it right now.");
-    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+    setState(r.kind === "url" ? RESUME_TEXT.unavailable : RESUME_TEXT[r.kind]);
+    // Read again, the list leaves an expired order out, and with it what this one says.
+    if (r.kind !== "expired") void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
   }
   return (
     <Card
@@ -225,8 +236,8 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
         ) : null
       }
       total={
-        <span data-kind={pill === "UNFINISHED" ? undefined : "income"}>
-          {pill === "UNFINISHED" ? "" : "+"}
+        <span data-kind={income ? "income" : undefined}>
+          {income ? "+" : ""}
           {formatAmount(order.credits)}
         </span>
       }
@@ -266,23 +277,33 @@ function Entry({ entry }: { entry: ActivityEntry }) {
   }
 }
 
+const WALLET_EVENT_TEXT: Record<string, string> = { sale_buyer: "Purchase", sale_seller: "Sale", transfer_sent: "Transfer sent", transfer_received: "Transfer received" };
+
+/** The chain this deployment uses for a network the node names. */
+function chainOf(network: string): number | null {
+  return network === "MATIC" ? settlementChainId() : network === "ETHEREUM" ? ethereumChainId() : null;
+}
+
 function Transactions({ address }: { address: string }) {
   const { client } = useShopServices();
+  // A managed wallet sees no network and no explorer, as on the page after a purchase.
+  const selfCustody = showsWalletConfirmations(useShopWallet().host?.walletKind ?? null);
   const { data, isError } = useQuery({ queryKey: [SHOP_QUERY_KEYS.activity, "wallet", address], queryFn: () => fetchUserActivity({}, client), staleTime: 30_000, retry: false });
-  const items = (data?.items ?? []).filter((t) => typeof t.txHash === "string");
-  if (isError || items.length === 0) return null;
+  const items = data?.items ?? [];
+  const onChain = items.flatMap((t) => (t.txHash ? [{ ...t, txHash: t.txHash, chainId: selfCustody ? chainOf(t.network) : null }] : []));
+  if (isError || onChain.length === 0) return null;
   return (
     <section className="shop-activity__txs" aria-labelledby="shop-activity-txs">
       <h2 id="shop-activity-txs">Wallet transactions</h2>
       <ul>
-        {items.slice(0, 10).map((t) => {
-          const url = t.txHash && t.chainId ? explorerTxUrl(t.chainId, t.txHash) : null;
+        {onChain.slice(0, 10).map((t) => {
+          const url = t.chainId ? explorerTxUrl(t.chainId, t.txHash) : null;
           return (
-            <li key={t.txHash}>
-              <span>{t.type ?? "Transaction"}</span>
+            <li key={t.id}>
+              <span>{WALLET_EVENT_TEXT[t.type] ?? "Transaction"}</span>
               <span>{t.chainId ? chainLabel(t.chainId) : ""}</span>
-              <span className="shop-activity__pill" data-status={t.status === "confirmed" ? "SETTLED" : t.status === "reverted" ? "FAILED" : "PENDING"}>
-                {t.status ?? "pending"}
+              <span className="shop-activity__pill" data-status="SETTLED">
+                {PILL_TEXT.SETTLED}
               </span>
               {url ? (
                 <a href={url} target="_blank" rel="noopener noreferrer">
