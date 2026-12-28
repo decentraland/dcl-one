@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useReducer, useState } from 'react'
+import { useCallback, useMemo, useReducer, useRef, useState } from 'react'
 import { useSpringBones } from '../../hooks/useSpringBones'
 import { createItemDraft, isItemDraftDirty, itemDraftReducer, type ItemDraft } from '@/data/lib/creators/itemDraft'
 import type { Item } from '@/data/lib/creators/items'
@@ -35,6 +35,9 @@ export function useItemForm(item: Item | null) {
   )
   const springBones = useSpringBones(item)
   const { initialParams } = springBones
+  // A save calls the `reset` of the render it started in: the item may have been read again since.
+  const initialParamsRef = useRef(initialParams)
+  initialParamsRef.current = initialParams
   const [springBoneParams, setSpringBoneParams] = useState<SpringBoneParamsByHash>(initialParams)
   const [base, setBase] = useState({ item, initialParams })
 
@@ -53,13 +56,10 @@ export function useItemForm(item: Item | null) {
     [springBoneParams, initialParams]
   )
 
-  const reset = useCallback(
-    (from: Item) => {
-      dispatch({ type: 'reset', item: from })
-      setSpringBoneParams(initialParams)
-    },
-    [initialParams]
-  )
+  const reset = useCallback((from: Item) => {
+    dispatch({ type: 'reset', item: from })
+    setSpringBoneParams(initialParamsRef.current)
+  }, [])
 
   return {
     draft,

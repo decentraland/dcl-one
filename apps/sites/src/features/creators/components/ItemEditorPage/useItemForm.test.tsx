@@ -175,4 +175,22 @@ describe('useItemForm', () => {
     expect(result.current.springBoneParams.bafymale.tail.stiffness).toBe(9)
     expect(result.current.isDirty).toBe(false)
   })
+
+  it.each([
+    ['as someone else changed it', 5],
+    ['as this save already stored it', 9]
+  ])('has no changes left after a save during which the item was read again, %s', (_, stiffness) => {
+    const withBones = (male: number): Item => ({ ...hat, data: { ...hat.data, springBones: springBones(male, 1) } })
+    const { result, rerender } = renderForm()
+    act(() => result.current.setSpringBoneParams(params => ({ ...params, bafymale: { tail: chain(9) } })))
+    const { reset } = result.current
+    rerender({ item: withBones(stiffness) })
+
+    const saved = withBones(9)
+    act(() => reset(saved))
+    rerender({ item: saved })
+
+    expect(result.current.springBoneParams.bafymale.tail.stiffness).toBe(9)
+    expect(result.current.isDirty).toBe(false)
+  })
 })
