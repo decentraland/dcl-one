@@ -20,15 +20,20 @@ export type CartItemProps = Omit<HTMLAttributes<HTMLDivElement>, 'title'> & {
    * purchase does.
    */
   quantity?: ReactNode
+  /**
+   * `lg` is the card a purchase ends on (Figma "Purchase completed"): a 20px name on up to two lines and the price in
+   * 24px at the row's end. At 767px and narrower the name keeps one line and the price goes back to the bottom.
+   */
+  size?: 'lg'
 }
 
 /**
  * One item in a cart or a purchase (Figma `cart-item`): its item-card, then its name, its creator and its price on a
  * dark row.
  */
-export function CartItem({ art, title, creator, price, quantity, className, ...rest }: CartItemProps) {
+export function CartItem({ art, title, creator, price, quantity, size, className, ...rest }: CartItemProps) {
   return (
-    <div {...rest} className={[styles.root, className].filter(Boolean).join(' ')}>
+    <div {...rest} className={[styles.root, className].filter(Boolean).join(' ')} data-size={size}>
       <div className={styles.art}>{art}</div>
       <div className={styles.info}>
         <div className={styles.description}>

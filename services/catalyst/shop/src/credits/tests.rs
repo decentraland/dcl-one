@@ -11988,7 +11988,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
 }
 
 /// Waits until `waiting` sessions of the current database wait on a lock.
-async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
+pub(super) async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let now: i64 = sqlx::query_scalar(

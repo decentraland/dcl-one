@@ -12,14 +12,13 @@ import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
 import { optionStateText } from "@shop/payment/copy";
-import ManaGuidance, { type GuidanceRevalidation } from "../wallet/ManaGuidance";
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
@@ -27,7 +26,7 @@ import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainR
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
-import { useShopAccountKind } from "../market/components/kit";
+import { manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { reportShopFailure } from "../market/lib/failureReport";
 import { nonceKnown } from "@shop/market/lib/sent";
 import { Mana, shortDateText } from "./format";
@@ -128,7 +127,6 @@ export default function RentPage(props: RentPageProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
   const now = (props.now ?? Date.now)();
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
-  const here = `${location.pathname}${location.search}`;
 
   const result = asset.data;
   const rental = result?.rental ?? null;
@@ -137,7 +135,7 @@ export default function RentPage(props: RentPageProps) {
 
   const seenPeriods = useRef<string | null>(null);
   const seenRevision = useRef(wallet.revision);
-  const [revalidation, setRevalidation] = useState<GuidanceRevalidation["status"] | null>(null);
+  const [revalidation, setRevalidation] = useState<"checking" | "changed" | null>(null);
   useEffect(() => {
     if (wallet.revision !== seenRevision.current) {
       seenRevision.current = wallet.revision;
@@ -148,10 +146,10 @@ export default function RentPage(props: RentPageProps) {
   useEffect(() => {
     const key = rental ? JSON.stringify([rental.status, rental.periods, rental.nonces]) : null;
     if (asset.status === "ready") {
-      if (revalidation === "checking") setRevalidation(seenPeriods.current === null || seenPeriods.current === key ? "current" : "changed");
+      if (revalidation === "checking") setRevalidation(seenPeriods.current === null || seenPeriods.current === key ? null : "changed");
       seenPeriods.current = key;
     } else if (asset.status === "error" && revalidation === "checking") {
-      setRevalidation("failed");
+      setRevalidation(null);
     }
   }, [asset.status, rental, revalidation]);
 
@@ -339,25 +337,14 @@ export default function RentPage(props: RentPageProps) {
                       </label>
                     ))}
                   </fieldset>
-                  <p className="shop-land-page__sub">Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
+                  <p className="shop-land-page__sub">Paid in <ShopManaText network={manaNetworkOf(chainId)} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
                 </>
               ) : null}
             </section>
 
             {open && !partOfEstate && !isOwner && !unavailable && view ? (
-              wallet.session.kind !== "web3" ? (
-                <ManaGuidance
-                  guidance={view.guidance!}
-                  required={payable}
-                  reasons={view.reasons}
-                  item={{ name: result.nft.name, href: tokenHref }}
-                  returnTo={here}
-                  onSignIn={wallet.host?.onSignIn}
-                  onConnectWallet={wallet.host?.onConnectWallet}
-                  onSwitchAccount={wallet.host?.onSwitchAccount}
-                  revalidation={revalidation ? { status: revalidation, onRetry: asset.reload } : null}
-                />
-              ) : (
+              // The route lets only a web3 session in.
+              wallet.session.kind !== "web3" ? null : (
                 <section className="shop-land-box" aria-labelledby="shop-rent-pay">
                   <h2 id="shop-rent-pay">Pay with MANA</h2>
                   {wallet.accountMismatch ? (

@@ -139,6 +139,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(dialog.queryByText("5")).toBeNull();
     expect(dialog.queryByText("12.5")).toBeNull();
     expect(dialog.getByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
+    expect(dialog.getByTestId("shop-remove-in-usd").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
     expect(did.confirm).toHaveBeenCalledOnce();
     expect(handed()!.action.args.trade.signature).toBe(trade.signature);
@@ -217,7 +218,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const other: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: second } }) };
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2" })), reads(first), other]);
     const dialog = await confirm();
-    expect(dialog.getByText(/^Only the selected listing will be removed/)).toBeInTheDocument();
+    expect(dialog.getByRole("note")).toHaveTextContent("Only the selected listing will be removed. Other listings will stay active.");
     expect(handed()).toBeUndefined();
     expect(dialog.getByRole("button", { name: "Remove listing" })).toBeDisabled();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);

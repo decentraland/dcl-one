@@ -37,7 +37,7 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { fetchRentalListings } from "@shop/land/rentalListings";
-import { fetchBidsByAsset } from "@shop/market/lib/api";
+import { fetchBidsOnToken } from "@shop/market/lib/api";
 import type { Bid, Sale } from "@shop/market/lib/api";
 import type { Tiles } from "@shop/land/tiles";
 import { fetchTiles } from "../../land/tiles";
@@ -51,6 +51,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
 import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import LegacyOrderBuy from "./LegacyOrderBuy";
@@ -73,6 +74,7 @@ import { offerKey, tokenKey, useAcceptingOffer, useCancelledOffers } from "../..
 import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
+import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -700,6 +702,8 @@ type SaleRentBoxProps = { result: NftResult; land: LandNftData; reported: boolea
 
 function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
+  // An email account gives its LAND from its own address (TransferDialog), with no Manage page to reach it from.
+  const byEmail = useEthereumByEmail();
   const navigate = useNavigate();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
@@ -887,6 +891,13 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
+          </LinkButton>
+        ) : null}
+        {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
+            no parcels, which its registry doesn't transfer. */}
+        {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+            Transfer
           </LinkButton>
         ) : null}
       </div>
@@ -1230,7 +1241,7 @@ function BidList({
   /** Shown when the read fails, given another try. */
   failed?: (retry: () => void) => ReactNode;
 }) {
-  const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
+  const bids = useShopQuery(["land-bids", contractAddress, tokenId], (signal) => fetchBidsOnToken(shopClient(), contractAddress, tokenId, { signal, sleep: defaultSleep }));
   // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
@@ -1240,7 +1251,7 @@ function BidList({
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
-  const rows: Bid[] = bids.data?.results ?? [];
+  const rows: Bid[] = bids.data ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
     return bids.data ? <>{empty}</> : null;

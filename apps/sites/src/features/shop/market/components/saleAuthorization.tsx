@@ -6,6 +6,7 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { landNetwork } from "@shop/land/contracts";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
+import type { ReactNode } from "react";
 import type { TokenRecord } from "./TokenAction";
 
 type Sold = Pick<TokenRecord, "category" | "chainId">;
@@ -17,11 +18,12 @@ const NAMED: Partial<Record<string, { sells: "parcel" | "estate" | "name"; all: 
   ens: { sells: "name", all: "your NAMEs" },
 };
 
-/** The permission `marketplace`, named `name`, needs to take `token`. */
-export function salePermission(token: Sold, { name, address }: { name: string; address: string }): ShopPermission {
+/** The permission `marketplace`, named `name`, needs to take `token`. `item`: its name, when no screen before the steps showed it. */
+export function salePermission(token: Sold, { name, address }: { name: string; address: string }, item?: ReactNode): ShopPermission {
   return {
     of: "collection",
     sells: NAMED[token.category]?.sells,
+    item,
     contract: { name, href: explorerAddressUrl(token.chainId, address) ?? undefined },
     chain: chainLabel(token.chainId),
     networkFee: !isPolygon(token.chainId as ChainId),
