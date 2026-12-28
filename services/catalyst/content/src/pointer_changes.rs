@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 
 use super::SharedState;
-use super::deployments::{normalize_query_string, parse_sort};
+use super::deployments::parse_sort;
 use super::errors::{AppError, AppResult};
 use super::queries::{self, PointerChangesQueryOptions};
 use super::query_params::{
@@ -14,20 +14,19 @@ use super::query_params::{
 use super::wire_types::{HistoryPagination, PointerChangeDelta, PointerChangesResponse};
 
 /// Peers poll this continuously with identical queries; the 5 s deployments
-/// memo (cleared on every commit) serves them one keyset scan per window
-/// instead of one per poll.
+/// memo (cleared on every commit), keyed by the options read from the query,
+/// serves them one keyset scan per window instead of one per poll.
 pub async fn get_pointer_changes(
     State(state): State<SharedState>,
     request: Request,
 ) -> AppResult<impl IntoResponse> {
-    let query_string = request.uri().query().unwrap_or("").to_string();
-    let cache_key = format!("pc:{}", normalize_query_string(&query_string));
-    let cache_key = state.cache_epoch.key(&cache_key);
+    let options = parse_pointer_changes_options(request.uri().query().unwrap_or(""))?;
+    let cache_key = state.cache_epoch.key(&format!("pc:{options:?}"));
     let state_in_fetch = state.clone();
     let body = state
         .deployments_cache
         .get_or_fetch_shared(cache_key, move || async move {
-            fetch_pointer_changes(&state_in_fetch, &query_string).await
+            fetch_pointer_changes(&state_in_fetch, &options).await
         })
         .await?;
     Ok(Response::builder()
@@ -103,9 +102,11 @@ fn next_relative_path(
     format!("?{}", to_ordered_query_string(&pairs))
 }
 
-async fn fetch_pointer_changes(state: &SharedState, query_string: &str) -> AppResult<Bytes> {
-    let options = parse_pointer_changes_options(query_string)?;
-    let result = queries::get_pointer_changes(&state.pool, &options).await?;
+async fn fetch_pointer_changes(
+    state: &SharedState,
+    options: &PointerChangesQueryOptions,
+) -> AppResult<Bytes> {
+    let result = queries::get_pointer_changes(&state.pool, options).await?;
 
     let deltas: Vec<PointerChangeDelta> = result
         .deltas
@@ -117,7 +118,7 @@ async fn fetch_pointer_changes(state: &SharedState, query_string: &str) -> AppRe
     if result.pagination.more_data
         && let Some(last) = deltas.last()
     {
-        next = Some(next_relative_path(&options, last, result.pagination.limit));
+        next = Some(next_relative_path(options, last, result.pagination.limit));
     }
 
     let pagination = HistoryPagination {

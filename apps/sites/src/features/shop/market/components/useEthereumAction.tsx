@@ -28,9 +28,13 @@ type Options<T> = {
   /** What confirming a moved fee does instead of sending at once, with `checking` while it is at it. */
   onConfirmFee?: () => void;
   checking?: boolean;
+  /** What else to know before confirming a moved fee. */
+  feeWarning?: ReactNode;
+  /** Nothing new is sent, so no ETH is bought for it. */
+  stopped?: boolean;
 };
 
-export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env, onConfirmFee, checking = false }: Options<T>) {
+export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env, onConfirmFee, checking = false, feeWarning, stopped = false }: Options<T>) {
   // While something of it is being sent, or it ended, the dialog stays on that action, whatever its page reads meanwhile.
   // Back at a review nothing is under way, so it is the page's own again: what is confirmed is what is chosen there.
   const [started, setStarted] = useState<T | null>(null);
@@ -53,7 +57,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     if (view.send?.kind === "failed") seenFailures.add(view.send);
   }, [view.send]);
   // Done, it isn't read again: an order of ETH that ends then would take away what it says of how it ended.
-  const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
+  const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh(), stopped });
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
@@ -75,6 +79,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
         usd={view.usd}
         busy={view.busy || checking}
         onConfirmFee={onConfirmFee ?? (() => void view.confirmFee())}
+        warning={feeWarning}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}

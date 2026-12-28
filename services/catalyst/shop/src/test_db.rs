@@ -1,6 +1,6 @@
 //! A database of a test's own, for tests that the shared scratch database
 //! cannot isolate: statements that walk EVERY wallet (the credits
-//! realignment) would adjust the half-seeded wallets of the tests running
+//! reconciliation) would report the half-seeded wallets of the tests running
 //! beside them, and the mirrors' completeness rows (`shop.mirror_state`) are
 //! deleted and reset by other tests. Dropped at the end.
 

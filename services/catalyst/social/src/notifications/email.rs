@@ -532,7 +532,7 @@ impl EmailSender {
             .map_err(|e| {
                 let text = format!("sendgrid request failed: {e}");
                 let never_left = match &e {
-                    SendError::Refused(_) => true,
+                    SendError::Refused(_) | SendError::Unresolved(_) => true,
                     SendError::Http(e) => e.is_connect() || e.is_builder(),
                 };
                 if never_left {
@@ -582,7 +582,7 @@ impl EmailSender {
         address: &str,
         code: &str,
         user_name: Option<&str>,
-    ) -> Result<Option<String>, ApiError> {
+    ) -> Result<Option<String>, SendFailure> {
         let link = self.confirm_url(source, address, code);
         let mut data = validate_email_data(source, &link, user_name);
         let (template, own) = self.confirmation_template(source);
@@ -600,7 +600,7 @@ impl EmailSender {
                 .or(self.cfg.sendgrid_api_key.as_deref()),
             EmailSource::Credits => self.cfg.sendgrid_api_key.as_deref(),
         };
-        match self
+        let sent = self
             .send_with_template(
                 key,
                 template,
@@ -608,32 +608,20 @@ impl EmailSender {
                 data,
                 json!({ "email_type": "validation_attempt" }),
             )
-            .await
-        {
-            Ok(message_id) => {
-                tracing::info!(
-                    source = source.as_str(),
-                    ?message_id,
-                    "confirmation email sent"
-                );
-                Ok(message_id)
-            }
-            Err(SendFailure::Transient(e) | SendFailure::Unanswered(e)) => {
-                Err(ApiError::Internal(e))
-            }
-            Err(SendFailure::Permanent(_) | SendFailure::KeyRefused) => Err(ApiError::Internal(
-                "failed to send confirmation email".into(),
-            )),
-            Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => {
-                tracing::error!(
-                    source = source.as_str(),
-                    "SendGrid not configured; cannot send confirmation email"
-                );
-                Err(ApiError::Internal(
-                    "email delivery is not configured".into(),
-                ))
-            }
+            .await;
+        match &sent {
+            Ok(message_id) => tracing::info!(
+                source = source.as_str(),
+                ?message_id,
+                "confirmation email sent"
+            ),
+            Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => tracing::error!(
+                source = source.as_str(),
+                "SendGrid not configured; cannot send confirmation email"
+            ),
+            Err(_) => {}
         }
+        sent
     }
 
     /// One message through the generic template with the old sendgrid-client's
@@ -836,6 +824,19 @@ impl EmailSender {
         });
         self.send_generic(to, data, custom_args).await.map(|_| ())
     }
+}
+
+/// What `set-email` answers when its confirmation did not go out.
+pub fn confirmation_error(failure: SendFailure) -> ApiError {
+    ApiError::Internal(match failure {
+        SendFailure::Transient(e) | SendFailure::Unanswered(e) => e,
+        SendFailure::Permanent(_) | SendFailure::KeyRefused => {
+            "failed to send confirmation email".into()
+        }
+        SendFailure::NotConfigured | SendFailure::NoSigningKey => {
+            "email delivery is not configured".into()
+        }
+    })
 }
 
 /// Percent-encodes what could leave a quoted `href` or start markup (quotes,
@@ -1313,10 +1314,14 @@ mod tests {
         cfg.api_url = String::new();
         cfg.sendgrid_account_api_key = Some("account".into());
         let s = EmailSender::new(cfg, Outbound::for_tests());
+        let unsent = s
+            .send_confirmation(EmailSource::Account, "to@example.com", ADDR, CODE, None)
+            .await
+            .unwrap_err();
+        assert_eq!(unsent, SendFailure::NotConfigured);
         assert!(matches!(
-            s.send_confirmation(EmailSource::Account, "to@example.com", ADDR, CODE, None)
-                .await,
-            Err(ApiError::Internal(message)) if message == "email delivery is not configured"
+            confirmation_error(unsent),
+            ApiError::Internal(message) if message == "email delivery is not configured"
         ));
         assert_eq!(
             s.send_html("to@example.com", "s", "<p>h</p>", "h", &json!({}))
@@ -1826,7 +1831,7 @@ mod tests {
             .send_confirmation(EmailSource::Account, "user@example.com", ADDR, CODE, None)
             .await
             .expect_err("unconfigured mailer must error, never silently succeed");
-        assert!(matches!(err, ApiError::Internal(_)));
+        assert_eq!(err, SendFailure::NotConfigured);
         assert_eq!(
             sender()
                 .send_notification(

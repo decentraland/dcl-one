@@ -24,7 +24,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, MeshTag},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, MeshTag},
         view::{DynamicSkinnedMeshBounds, RenderLayers},
     },
     scene::InstanceId,
@@ -48,7 +48,7 @@ use common::{
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
         EMOTE_TRANSITION_SECONDS, PRIMARY_AVATAR_LIGHT_LAYER, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
-    util::TryPushChildrenEx,
+    util::{drop_orphaned_morph_weights, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
 use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
@@ -67,7 +67,7 @@ use scene_runner::{
 };
 
 #[cfg(feature = "explorer")]
-use crate::foreign_dynamics::{RemoteGait, RemoteStance};
+use crate::foreign_dynamics::{RemoteGait, RemotePace, RemoteStance};
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape, AVATAR_DITHER_BASE_OPACITY,
@@ -1030,6 +1030,11 @@ impl ActiveEmote {
     pub fn source(&self) -> ActiveEmoteSource {
         self.source
     }
+
+    #[cfg(test)]
+    pub(crate) fn speed(&self) -> f32 {
+        self.speed
+    }
 }
 
 /// The one emote the avatar is playing as far as the wire and scenes are concerned: a triggered
@@ -1086,6 +1091,7 @@ pub fn animate(
         Without<FrozenPose>,
     >,
     #[cfg(feature = "explorer")] remotes: Query<(&RemoteGait, &RemoteStance)>,
+    #[cfg(feature = "explorer")] remote_paces: Query<&RemotePace>,
     #[cfg(feature = "explorer")] movement_scenes: Query<&remote_stance::MovementSceneClips>,
     #[cfg(feature = "explorer")] ghosts: Query<&crate::ghost::AvatarGhost>,
     time: Res<Time>,
@@ -1489,6 +1495,11 @@ pub fn animate(
             // which is empty for requests received over the network.
             let is_new_anim = active_emote.source != ActiveEmoteSource::SceneMovementAnim
                 || active_emote.urn != urn;
+            // A remote avatar plays its sender's clip at the share of the sent speed it is drawn at.
+            #[cfg(feature = "explorer")]
+            let pace = remote_paces.get(avatar_ent).map_or(1.0, |pace| pace.0);
+            #[cfg(not(feature = "explorer"))]
+            let pace = 1.0;
             ActiveEmote {
                 playback: EmotePlayback {
                     urn,
@@ -1496,7 +1507,8 @@ pub fn animate(
                     restart: is_new_anim,
                     ..Default::default()
                 },
-                speed: req.usable_speed(),
+                // A peer's speed can be any finite number: hurried, it stays one.
+                speed: (req.usable_speed() * pace).clamp(f32::MIN, f32::MAX),
                 transition_seconds: req.usable_transition_seconds(),
                 initial_audio_mark: None,
                 overridable: req.idle,
@@ -1647,6 +1659,7 @@ struct PlayParams<'w, 's> {
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
             Has<SkinnedMesh>,
+            Has<MeshMorphWeights>,
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1873,7 +1886,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material, _)| {
+            .all(|(_, material, ..)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1946,7 +1959,10 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
+        if let Ok((mesh, material, skinned, has_weights)) = params.prop_meshes.get(spawned_ent) {
+            if has_weights {
+                drop_orphaned_morph_weights(commands, spawned_ent, params.meshes.get(mesh));
+            }
             let mesh_id = mesh.id();
             upload_cpu_mesh(&mut params.meshes, &mut params.images, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
@@ -4357,6 +4373,37 @@ mod prop_tests {
 
         let flame = named(&mut app, "Glider");
         assert!(app.world().get::<NotShadowCaster>(flame).is_some());
+    }
+
+    #[test]
+    fn an_emote_prop_keeps_morph_weights_only_with_targets() {
+        use bevy::render::mesh::{inherit_weights, morph::MorphWeights};
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        crate::tests::add_morph_weights(&mut app, "Trim");
+        app.add_systems(PostUpdate, inherit_weights);
+        app.update();
+        app.update();
+
+        let glider = named(&mut app, "Glider");
+        let trim = named(&mut app, "Trim");
+        prop_material(&app, glider);
+        prop_material(&app, trim);
+        let check = |app: &App, weight| {
+            assert!(app.world().get::<MeshMorphWeights>(glider).is_none());
+            assert_eq!(
+                app.world().get::<MeshMorphWeights>(trim).unwrap().weights(),
+                &[weight]
+            );
+        };
+        check(&app, 0.5);
+
+        let parent = app.world().get::<ChildOf>(trim).unwrap().parent();
+        app.world_mut()
+            .entity_mut(parent)
+            .insert(MorphWeights::new(vec![1.0], None).unwrap());
+        app.update();
+        check(&app, 1.0);
     }
 
     #[test]

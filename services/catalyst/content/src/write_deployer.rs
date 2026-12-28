@@ -6,7 +6,8 @@
 //! in `schemas/00_content.sql` ([`super::land_publish::content_functions_sql`]).
 //!
 //! Before that call, in upstream's order and with its texts: the entity
-//! file and its parse (its `id` is the request's), the operator denylist
+//! file and its parse within the limits of a new deployment
+//! ([`super::entity_limits`]; its `id` is the request's), the operator denylist
 //! ([`super::denylist::refusal`]: a listed entity id, content hash or
 //! pointer is refused, a dcl-one refusal), the signature at the entity's
 //! timestamp, the pointers and this process's in-flight claim on them, the
@@ -19,7 +20,7 @@
 //! batches through [`super::sync_deployer::LiveSyncDeployer`], which shares
 //! [`lock_deployment_pointers`].
 
-use crate::shared::casts::ApproxF64;
+use crate::shared::casts::{ApproxF64, len_i32};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -27,13 +28,14 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use super::Denylist;
 use super::entity::{Entity, EntityType};
+use super::entity_limits::{self, MAX_ENTITY_FILE_BYTES};
 use crate::auth::verify::verify_auth_chain_async;
 use crate::auth::{AuthChain, AuthError, Eip1654Validator, hash_bytes, hash_bytes_v1};
 use crate::land_authz::LandAuthzState;
@@ -211,22 +213,27 @@ async fn hash_uploads(files: Vec<Upload>) -> Result<Vec<HashedUpload>, String> {
 }
 
 /// The entity file among `uploads` (the first one hashing to `entity_id`),
-/// parsed, with its pointers lowercased and the request's id. It is in
-/// memory: `POST /entities` reads the part hashing to the id onto the heap
+/// parsed within the limits of a new deployment ([`entity_limits`]), with its
+/// pointers lowercased and the request's id. It is in memory unless it is past
+/// them: `POST /entities` reads the part hashing to the id onto the heap
 /// under its memory budget, and a partial upload publishes its entity bytes.
 fn entity_of(uploads: &[HashedUpload], entity_id: &str) -> Result<(Entity, Bytes), DeployFailure> {
-    let entity_bytes = uploads
+    let file = uploads
         .iter()
         .find(|upload| upload.names(entity_id))
-        .and_then(|upload| upload.file.bytes())
+        .map(|upload| &upload.file);
+    if let Some(len) = file.map(UploadedFile::len)
+        && len > MAX_ENTITY_FILE_BYTES as u64
+    {
+        return Err(vec![entity_limits::too_large(len, MAX_ENTITY_FILE_BYTES)].into());
+    }
+    let entity_bytes = file
+        .and_then(UploadedFile::bytes)
         .cloned()
         .ok_or_else(|| vec!["Failed to find the entity file.".to_string()])?;
 
-    // Upstream answers the bare sentence; the parser's text is logged.
-    let mut entity: Entity = serde_json::from_slice(&entity_bytes).map_err(|e| {
-        info!(entity_id, error = %e, "deployment refused: unparsable entity file");
-        vec!["There was a problem parsing the entity".to_string()]
-    })?;
+    let mut entity =
+        entity_limits::read_new_entity(&entity_bytes).map_err(|e| vec![e.answer(entity_id)])?;
     for pointer in &mut entity.pointers {
         *pointer = pointer.to_lowercase();
     }
@@ -298,12 +305,9 @@ fn stored_is_overwritten(stored_ts: i64, stored_id: &str, in_ts: i64, in_id: &st
 }
 
 fn metadata_unchanged(stored_wrapped: Option<&Value>, incoming: Option<&Value>) -> bool {
-    let active = match stored_wrapped {
-        Some(meta) => meta.get("v").cloned().unwrap_or(Value::Null),
-        None => return false,
-    };
-    let new_meta = incoming.cloned().unwrap_or(Value::Null);
-    active == new_meta
+    stored_wrapped.is_some_and(|stored| {
+        stored.get("v").unwrap_or(&Value::Null) == incoming.unwrap_or(&Value::Null)
+    })
 }
 
 /// Measured on tokio's clock, which is the system's outside a paused test runtime.
@@ -755,6 +759,9 @@ enum LocalValidation {
 
 pub struct WriteDeployer {
     pool: PgPool,
+    /// The connections partial batches may keep for their entity's lock:
+    /// a quarter of the pool, at least one ([`super::partial_deployments`]).
+    partial_sessions: Arc<Semaphore>,
     storage: Arc<Storage>,
     /// The shared EIP-1654 validator (`shared::eip1654_budget::cached_budgeted_validator`);
     /// `None` without `ETH_RPC_URL`: a contract-wallet link is undecidable.
@@ -805,8 +812,12 @@ impl WriteDeployer {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
         validator: LocalValidation,
     ) -> Self {
+        let partial_sessions = (pool.options().get_max_connections() / 4).max(1);
         Self {
             pool,
+            partial_sessions: Arc::new(Semaphore::new(crate::shared::casts::to_usize(
+                partial_sessions.into(),
+            ))),
             storage,
             eip1654,
             land_authz: None,
@@ -901,6 +912,10 @@ impl WriteDeployer {
 
     pub(crate) fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    pub(crate) fn partial_sessions(&self) -> &Arc<Semaphore> {
+        &self.partial_sessions
     }
 
     pub(crate) fn storage(&self) -> &Arc<Storage> {
@@ -1249,20 +1264,24 @@ impl WriteDeployer {
         let Some(pointer) = entity.pointers.first() else {
             return false;
         };
-        let row: Option<Option<Value>> = sqlx::query_scalar(
+        let limits = entity_limits::StoredProfileLimits::of(1);
+        let row: Option<Option<sqlx::types::Json<Box<RawValue>>>> = sqlx::query_scalar(
             r#"
             SELECT d.entity_metadata
             FROM content.active_pointers ap
             JOIN content.deployments d ON d.entity_id = ap.entity_id
-            WHERE ap.pointer = $1
+            WHERE ap.pointer = $1 AND octet_length(d.entity_metadata::text) <= $2
             "#,
         )
         .bind(pointer.to_lowercase())
+        .bind(len_i32(limits.text))
         .fetch_optional(&self.pool)
         .await
         .ok()
         .flatten();
-        let stored = row.flatten();
+        let stored = row
+            .flatten()
+            .and_then(|json| limits.metadata(json.0.get()).ok()?);
         metadata_unchanged(stored.as_ref(), entity.metadata.as_ref())
     }
 }

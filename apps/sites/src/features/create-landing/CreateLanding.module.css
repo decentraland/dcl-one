@@ -34,7 +34,8 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: calc(90vh - 96px);
+  min-height: calc(90vh - 96px);
+  padding-block: var(--dcl-space-8);
   margin-top: 92px;
   overflow: hidden;
 }

@@ -73,8 +73,7 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | `interfaces::LoginRecorder` | `social::communities::referral::Referral` (one instance, built by `serve` and shared with social) | a login for each completed `/ws` challenge handshake, recorded on a bounded spawned task with retries. Credits never delay or fail the handshake. Only the primary with social writes enabled submits credits. After socket teardown, root `serve` cancels pending credits and waits for their permits alongside job shutdown. `/ws` runs on the primary `serve` only ([ADR](../../../../docs/adr/2026-11-23-referral-logins-from-comms-handshake.md)) |
 | `interfaces::NameOwnerReader` | root `serve_adapters::ShopNameOwners` over shop `MarketplaceState::name_owner` | name ownership for Admin Toolkit targets |
 | `gatekeeper::events::RoomEventSink` | `worlds::core::CoreState` | worlds' join/leave access log |
-| `gatekeeper::events::RoomEventStore` | `social::badges::presence::EventSink`, root `serve_adapters::CreditsRoomEvents` | verified joins and leaves, with the initially enabled receiver set and per-owner acceptance retained across replicas; only admitted owners receive the fact, and missing required owners keep delivery retryable (503) |
-| `presence::Presence::session_observed_at` | root `serve` passes it to the Shop seasonal goal worker | fresh, complete roster evidence of a specific room, wallet and participant session |
+| `gatekeeper::events::RoomEventStore` | `social::badges::presence::EventSink` | Admissions record the badge requirement for verified joins and leaves. A missing required badge sink keeps delivery retryable (503). Comms records the retirement time of any outstanding historical Credits bit on the owned handoff. |
 | `interfaces::PulseGeneration` | root `pulse_generation`, using `jobs::Leases` | immutable committed audience/epoch/source UUID and local lease-loss cancellation; no assignment persistence |
 
 The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It must point at the same deployment's Gatekeeper with the avatar admission route. Pulse withholds World avatar placement and observation until the decision, and clears both on denial or expiry. It classifies `main`, the configured `REALM_NAME`, and the developer preview prefix locally. The Worlds catalogue reserves those names. Unknown or ambiguous World labels remain ineligible. A client must supply a destination in its initial state or teleport before receiving World avatars. The legacy client packet format stays unchanged. This is independent of the application relay's room leases.
@@ -99,6 +98,14 @@ current deployment; storage resolution and scene discovery read that binding.
 World aggregate discovery, upstream catalogue IDs, Genesis storage scopes and
 comms room-name contracts remain unchanged. The periodic catalogue job refreshes
 metadata; it does not own identity lifecycle.
+
+The join webhook of a player in a Genesis scene room reads the current bans and
+removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
+metadata could not be written. World rooms are covered by the access sweep.
+In a community voice room it removes a wallet without a seat. When the seat
+moderates and the role of the token does not, or the reverse, the participant gets
+the stored role (`voice::follow_stored_role`); between owner and moderator nothing
+is compared. A late join of an earlier session changes no role.
 
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
@@ -323,12 +330,26 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
   so a short visit between two observations resets the deadline. The room
   and bot belong to the local session.
 - Only a legacy registration with a configured control audience creates a
-  realm check timer. It checks immediately, then two seconds after each
-  attempt. Compare `dcl_connector_legacy_fenced_sockets` with the rate of
+  realm check timer. It polls immediately, then two seconds after each
+  attempt. A poll reads the assignment and the registered Pulse in one
+  statement. A complete check then asks Pulse and takes the wallet safety
+  lease. A poll skips it while the socket holds the delivered assignment of
+  the registered Pulse and its last complete check still counts. A pass counts
+  for 25 to 35 seconds, drawn each time, so sockets that connected together
+  check apart. A new assignment, a new registered Pulse and a socket that
+  needs its assignment get a complete check on the next poll. A change that
+  leaves both rows as they were is noticed by the next complete check, up to
+  about 35 seconds later: a lost change hint, a change in the wallet's
+  admission (a ban, its safety generation or token floor), or a Pulse that
+  stopped answering before a successor registered. After a lost hint or a new
+  safety generation, the sweep that announces every socket each 30 seconds can
+  replace the row sooner. Every delivery makes its own complete check. Bans
+  close sockets through `comms-connected-bans`.
+  Compare `dcl_connector_legacy_fenced_sockets` with the rate of
   `dcl_connector_legacy_assignment_attempts_total`. The rate of
   `dcl_connector_legacy_assignment_reads_total` counts successful reads
   including missing rows. A gap between those rates can include failures,
-  timeouts or in-flight queries. These series exclude stamp verification.
+  timeouts or in-flight queries. These series exclude complete checks.
 - Pulse fetches its optional full flags URL independently. The shared
   publisher uses a site audience and stores parsed JSON. Pulse depends on
   input order, duplicate detection and its process-local limiter defaults.
@@ -625,8 +646,8 @@ A stalled write keeps the existing five-second deadline and retires the socket.
 The producer waits for each acknowledgement and rechecks topology and privacy
 before writing. Other domains retain their default 16 KiB guarded-frame limit.
 
-Ordinary Social RPC frames use an opt-in pending-message queue in the same
-writer. Its source adaptive capacity is 128 messages with the defaults. The seven
+Ordinary Social RPC frames use a pending-message queue in the same writer. Its
+source adaptive capacity is 128 messages with the defaults. The seven
 `WS_TRANSPORT_*` queue, size-estimate and retry settings use numeric-prefix
 parsing. Fractional queue thresholds and finite large capacities are preserved;
 the queue allocates as messages arrive. Overflow or retry exhaustion closes with
@@ -655,8 +676,7 @@ disables its limit with zero, and the source transport can compute an infinite
 queue capacity. `WS_MAX_BACKPRESSURE`
 still uses an unsigned integer parser, so the source's numeric-prefix,
 fractional, negative and wrapping native conversion forms remain configuration
-differences to check before cutover. Other users of the shared transport keep
-their existing ordinary writer unless they select this queue.
+differences to check before cutover.
 
 Both Social socket protocols read `WS_AUTH_TIMEOUT_IN_MS` and
 `WS_AUTH_SIGNATURE_EXPIRATION_IN_MS` separately using the source environment
@@ -694,6 +714,22 @@ checked only after the source path answered 401; the source refuses it.
 Actual source verifier captures and real socket replays cover 81
 combinations. The Bevy Social client, the Unity explorer and
 `social-rpc-client-js` sign `/`.
+
+One `/social-rpc` socket holds at most 8 ports and 32 open streams, and one
+account runs at most 32 unary calls at once over all its sockets on a process;
+`DestroyPort`, a stream that ended and a finished call make room again. One
+more of any is answered at once with a `RemoteError` of code 6. It is not made
+to wait: the socket's stream acknowledgements come behind it on the same
+connection. `social_rpc_limit_refusals_total` counts the refusals
+([metrics](../metrics/social.md)). A subscription is a stream, not a call: the
+known clients hold six, and at most twelve while they open each one again. A
+stream counts from its request, before the client acknowledges its opening. It
+ends when its procedure does, when the client closes it (a `StreamMessage` with
+`closed`), with its port and with its socket. A call that started runs to its
+end when the socket closes, and counts for the account until then. At most 32
+frames of a socket wait for its receiver and 32 for the server loop, which
+every socket shares and which never waits; past them the socket is not read
+until one is handled.
 
 A fleet configures the same `NATS_URL` on every Serve process. A single Serve process may opt into brokerless local messaging with `SERVE_STANDALONE=true`. Brokerless startup requires `ARCHIPELAGO_CONTROL_V4_AUDIENCE` to be unset.
 
@@ -750,7 +786,14 @@ Delivery remains transient and at most once, as Redis pub/sub in
 A disconnect may lose hints; the existing broker reconnects and restores its
 subscriptions. There is no per-event retry, forced client closure, sequence ledger,
 or promise to replay missed bus updates. Private rings are derived from current pending state. A new friend-connectivity subscription starts
-with online friends only; community connectivity starts with live events.
+with online friends only; community connectivity starts with live events. A replica
+announces an OFFLINE for every wallet its topology held, its ONLINE announced or not,
+because a first list may have shown it, and an ONLINE again for a wallet that left and
+came back. Each status goes to the wallets subscribed on that replica only; the queries
+take the list of them from a wallet's second page of 256 on.
+A status whose page failed is tried again after every other wallet had its turn.
+After a batch in which all pages failed the worker waits 250 ms, doubled each time up
+to 5 s; a change of the online wallets ends a wait early, but not its first half.
 
 Community START facts are Social-owned rows in
 `social.community_voice_notifications`: the exact case-sensitive raw key, canonical
@@ -1083,7 +1126,9 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - The controller requests 384 MiB and 250m CPU for the engine by default, limits memory to
   512 MiB and leaves CPU uncapped. Each engine runs one scene with `--scene-threads 2`
-  (`MULTIPLAYER_SCENE_THREADS`). Allow another 32 MiB and 20m CPU for the supervisor,
+  (`MULTIPLAYER_SCENE_THREADS`) and `--compute-threads 1` (`MULTIPLAYER_COMPUTE_THREADS`): with CPU
+  uncapped the engine would otherwise size its compute pool from the node's core count. Allow
+  another 32 MiB and 20m CPU for the supervisor,
   which has a 64 MiB memory limit.
 - The [hosting trial](https://github.com/decentraland/dcl-one/issues/2779#issuecomment-7866792402)
   keeps those requests and sets `MULTIPLAYER_MEMORY_LIMIT=1Gi` and `MULTIPLAYER_CPU_LIMIT=1`.

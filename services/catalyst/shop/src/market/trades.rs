@@ -208,10 +208,11 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         },
         other => return Err(format!("unsupported assetType {other}")),
     };
+    // Only what the signer receives has one, as in `listings::insert_trade`.
     let beneficiary = v
         .get("beneficiary")
         .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| direction == "received" && !s.is_empty())
         .map(|s| s.to_lowercase());
     Ok(UpstreamTradeAsset {
         direction,
@@ -323,11 +324,12 @@ pub async fn insert_trade(
         return Ok(false);
     };
 
-    for asset in assets {
+    for (position, asset) in (0_i32..).zip(assets) {
         let (asset_id,): (String,) = sqlx::query_as(
             "INSERT INTO shop.trade_assets \
-                 (trade_id, direction, asset_type, contract_address, beneficiary, extra) \
-             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6) \
+                 (trade_id, direction, asset_type, contract_address, beneficiary, extra, created_at) \
+             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6, \
+                     timezone('UTC', now()) + $7 * interval '1 millisecond') \
              RETURNING id::text",
         )
         .bind(&trade_id)
@@ -336,6 +338,7 @@ pub async fn insert_trade(
         .bind(&asset.contract_address)
         .bind(asset.beneficiary.as_deref())
         .bind(&asset.extra)
+        .bind(position)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1471,7 +1474,7 @@ pub async fn trades_of_address(
             (SELECT s.id FROM shop.trades s WHERE s.signer = $1 AND {signer_counted} AND {signer_served} ORDER BY s.created_at DESC LIMIT $2) \
             UNION \
             (SELECT ta.trade_id FROM shop.trade_assets ta JOIN shop.trades t ON t.id = ta.trade_id \
-             WHERE ta.beneficiary = $1 AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
+             WHERE ta.beneficiary = $1 AND ta.direction = 'received' AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
          ORDER BY created_at DESC LIMIT $2",
         signer_counted = counted_sql("s.", "$3"),
         beneficiary_counted = counted_sql("t.", "$3"),
@@ -2117,6 +2120,9 @@ mod tests {
             "received beneficiary is stored lowercase"
         );
         assert_eq!(received.extra, "", "a bare '0x' extra normalizes to ''");
+        let mut both = fixture_detail();
+        both["sent"][0]["beneficiary"] = both["received"][0]["beneficiary"].clone();
+        assert_eq!(parse_detail_assets(&both).unwrap(), assets);
         assert_eq!(
             received.value,
             AssetValue::Erc20 {

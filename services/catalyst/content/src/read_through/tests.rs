@@ -432,6 +432,31 @@ async fn a_miss_is_copied_verified_as_a_synced_deployment_then_served_locally() 
     );
 }
 
+/// `fields` masks the answer; what this node lacks is still read from the sources.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_masked_lookup_reads_through() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("masked", &fake, HANG_GUARD, true).await);
+    let entity = Fixture::new("wearable", &pointer(), now_ms());
+    fake.publish(&entity, &signed_chain(&entity.id).await);
+    let request = Request::post("/content/entities/active?fields=metadata")
+        .body(Body::from(
+            json!({"pointers": [entity.pointer]}).to_string(),
+        ))
+        .unwrap();
+    let response = build_router(node.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let docs: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(docs[0]["id"], entity.id, "{docs}");
+    assert_eq!(docs[0]["metadata"], entity.doc["metadata"]);
+    assert_eq!(docs[0]["content"], json!([]));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_profile_past_the_sync_age_limit_is_reachable_through_the_profile_lookup() {
     let fake = start_fake().await;
