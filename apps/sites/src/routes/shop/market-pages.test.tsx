@@ -308,17 +308,19 @@ describe("My items", () => {
 
   describe("by pages, as the catalogue", () => {
     /** The account's `count` wearables and emotes, those left after a filter counted apart. */
-    const many = (state: { count: number; down?: boolean }): FakeRoute => ({
+    type State = { count: number; down?: boolean; held?: Promise<void> };
+    const many = (state: State): FakeRoute => ({
       method: "GET",
       path: /^\/v1\/nfts$/,
-      reply: ({ url }) => {
+      reply: async ({ url }) => {
+        await state.held;
         if (state.down) return { status: 500, body: { ok: false, message: "boom" } };
         const [skip, category] = [Number(url.searchParams.get("skip")), url.searchParams.get("category") as "wearable" | "emote"];
         return { body: { data: Array.from({ length: Math.max(0, Math.min(48, state.count - skip)) }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${category} ${skip + i}`, category })), total: state.count } };
       },
     });
     const pager = () => within(screen.getByRole("navigation", { name: /^(Wearables|Emotes) pages$/ }));
-    const open = (path: string, state: { count: number; down?: boolean }) => {
+    const open = (path: string, state: State) => {
       const m = mountShop({ path, who: "web3", routes: [many(state), importable(0)] });
       const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams);
       return { ...m, asked, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
@@ -330,6 +332,7 @@ describe("My items", () => {
       expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(48);
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
       expect(m.address()).toBe("");
+      const toTop = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
       fireEvent.click(pager().getByRole("button", { name: "3" }));
       // The page's own number of cards while it is read, under the count and the numbers of the whole list.
       expect(await screen.findByRole("status", { name: "Loading your wearables…" })).toBeInTheDocument();
@@ -338,6 +341,7 @@ describe("My items", () => {
       expect(await screen.findByText("wearable 96")).toBeInTheDocument();
       expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(14);
       expect(screen.queryByText("wearable 0")).toBeNull();
+      expect(toTop).toHaveBeenCalledOnce();
       expect(pager().getByRole("button", { name: "3" })).toHaveAttribute("aria-current", "page");
       expect([m.address(), m.skips()]).toEqual(["?page=3", ["0", "96"]]);
       await act(async () => void (await m.router.navigate(-1)));
@@ -367,6 +371,13 @@ describe("My items", () => {
       expect(await screen.findByText("emote 0")).toBeInTheDocument();
       const query = m.asked()[0]!;
       expect([query.get("isOnSale"), query.getAll("itemRarity"), query.get("isWearableHead"), query.get("sortBy"), query.get("skip")]).toEqual([null, ["epic"], null, "newest", "0"]);
+      expect(within(screen.getByTestId("filter-chips")).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["Remove Epic filter", "Clear all"]);
+    });
+
+    it("filters NAMEs by no rarity, which they don't have", async () => {
+      const m = open("/shop/my-items?section=names&rarities=epic", { count: 1 });
+      await waitFor(() => expect(m.asked()[0]?.get("category")).toBe("ens"));
+      expect(m.asked()[0]!.getAll("itemRarity")).toEqual([]);
     });
 
     it("starts a list filtered otherwise, or another section, from its first page", async () => {
@@ -388,6 +399,22 @@ describe("My items", () => {
       expect([m.asked().at(-1)!.get("isOnSale"), m.asked().at(-1)!.get("search")]).toEqual([null, null]);
     });
 
+    it("says nothing of a section it hasn't read yet, whatever the one before had", async () => {
+      const state: State = { count: 60 };
+      open("/shop/my-items", state);
+      await screen.findByText("wearable 0");
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+      expect(await screen.findByRole("status", { name: "Loading your emotes…" })).toBeInTheDocument();
+      expect(screen.getByTestId("browse-count-skeleton")).toBeInTheDocument();
+      expect(screen.queryByRole("navigation", { name: "Emotes pages" })).toBeNull();
+      state.count = 3;
+      answer();
+      expect(await screen.findByText("emote 2")).toBeInTheDocument();
+      expect(screen.getByTestId("browse-count")).toHaveTextContent("3");
+    });
+
     it("opens the last page there is once the one it was on empties", async () => {
       const state = { count: 49 };
       const m = open("/shop/my-items?page=2", state);
@@ -395,7 +422,8 @@ describe("My items", () => {
       state.count = 48;
       await act(() => m.client.invalidateQueries({ queryKey: ["my-assets"] }));
       expect(await screen.findByText("wearable 0")).toBeInTheDocument();
-      expect(m.address()).toBe("");
+      // In its place: Back doesn't lead to a page that is no more.
+      expect([m.address(), m.router.state.historyAction]).toEqual(["", "REPLACE"]);
       expect(screen.queryByText("Nothing here... yet!")).toBeNull();
     });
 
@@ -479,6 +507,8 @@ describe("My items", () => {
     await waitFor(() => expect(screen.getByTestId("owned-empty")).toHaveTextContent("Nothing matches these filters"));
     expect(within(screen.getByTestId("owned-empty")).queryByRole("link", { name: "Explore Shop" })).toBeNull();
     fireEvent.click(within(screen.getByTestId("owned-empty")).getByRole("button", { name: "Clear all" }));
+    // At once, not after the pause a typed search waits for.
+    expect(w.router.state.location.search).toBe("");
     await waitFor(() => expect(screen.getByTestId("owned-empty")).toHaveTextContent("Nothing here... yet!"));
     expect(screen.getByRole("searchbox", { name: "Search your items" })).toHaveValue("");
     expect(w.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).at(-1)!.url.searchParams.get("search")).toBeNull();
