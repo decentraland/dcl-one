@@ -218,6 +218,24 @@ impl AssetId {
         }
     }
 
+    /// The asset a trade's row names, `None` for an amount of MANA or a row
+    /// that does not read as an asset.
+    pub fn of_row(
+        chain_id: ChainId,
+        asset_type: i64,
+        contract: &str,
+        token_id: Option<&str>,
+        item_id: Option<&str>,
+    ) -> Option<Self> {
+        let contract = EvmAddress::parse(&contract.trim().to_ascii_lowercase()).ok()?;
+        let id = |id: Option<&str>| parse_decimal(id?.trim()).ok();
+        match i32::try_from(asset_type).ok()? {
+            ASSET_TYPE_ERC721 => Some(Self::token(chain_id, contract, id(token_id)?)),
+            ASSET_TYPE_COLLECTION_ITEM => Some(Self::item(chain_id, contract, id(item_id)?)),
+            _ => None,
+        }
+    }
+
     /// The registrar token a NAME is (or will be once registered).
     pub fn name(registrar: ContractRef, label: &NameLabel) -> Self {
         Self::token(registrar.chain_id, registrar.contract, label.token_id())
@@ -863,6 +881,52 @@ pub enum Offer {
         token_id: U256,
         price: ManaWei,
     },
+}
+
+impl Offer {
+    /// The assets a purchase of this offer moves, all of a bundle's.
+    pub fn assets(&self) -> Vec<AssetId> {
+        match self {
+            Self::StoreMint {
+                venue,
+                collection,
+                item_id,
+                ..
+            } => vec![AssetId::item(venue.chain_id, *collection, *item_id)],
+            Self::Trade { trade, .. } => trade
+                .sent
+                .iter()
+                .chain(&trade.received)
+                .filter_map(|asset| {
+                    let chain_id = trade.venue.chain_id;
+                    match asset.asset_type {
+                        TradeAssetType::Erc721 => {
+                            Some(AssetId::token(chain_id, asset.contract, asset.value))
+                        }
+                        TradeAssetType::CollectionItem => {
+                            Some(AssetId::item(chain_id, asset.contract, asset.value))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect(),
+            Self::LegacyOrder {
+                venue,
+                nft,
+                token_id,
+                ..
+            } => vec![AssetId::token(venue.chain_id, *nft, *token_id)],
+            Self::NameRegistration {
+                registrar, label, ..
+            } => vec![AssetId::name(*registrar, label)],
+            Self::Rental {
+                venue,
+                contract,
+                token_id,
+                ..
+            } => vec![AssetId::token(venue.chain_id, *contract, *token_id)],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

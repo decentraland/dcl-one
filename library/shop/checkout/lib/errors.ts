@@ -75,13 +75,14 @@ export function relayWaitText(e: unknown): string | undefined {
 }
 
 /**
- * A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now. Each of the node's routes
- * answers it in an envelope of its own, with the same sentence (services/catalyst/shop/src/reported.rs).
+ * A refusal of a token reported as stolen, of an Estate whose parcels can't be checked now, or of an item the node's
+ * operator took off sale. Each of the node's routes answers it in an envelope of its own, with the same sentence
+ * (services/catalyst/shop/src/reported.rs and market/moderation.rs).
  */
 export function reportedText(e: unknown): string | null {
   const err = e as (ErrLike & { body?: unknown }) | null;
   const said = [err?.message, (err?.body as { message?: unknown } | null | undefined)?.message];
-  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown].find((line) => said.includes(line)) ?? null;
+  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown, ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown].find((line) => said.includes(line)) ?? null;
 }
 
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
@@ -107,6 +108,8 @@ export const ERROR_COPY = {
   reported: "This item was reported as stolen, so this can't be completed.",
   reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
   tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought. A web3 wallet that pays the network fee can still buy it.",
+  unavailable: "This item is not available for purchase.",
+  unavailableUnknown: "This item can't be checked right now. Try again in a few minutes.",
 } as const;
 
 export function wrongNetworkText(current: number, required: number): string {

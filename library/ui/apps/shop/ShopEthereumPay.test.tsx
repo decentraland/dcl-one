@@ -635,6 +635,12 @@ describe('ShopEthereumSend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(onCheckAgain).toHaveBeenCalledOnce()
     expect(onConfirmFee).not.toHaveBeenCalled()
+    // While that read runs, the alert doesn't say it failed: Check again shows it is reading.
+    rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} busy onClose={noop} />)
+    expect(screen.queryByText(/We couldn't read your balance again/)).toBeNull()
+    expect(screen.getByText('You need more ETH for the new fee.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
     // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
@@ -642,6 +648,30 @@ describe('ShopEthereumSend', () => {
     // A token reported meanwhile can't go: no Check again either.
     rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} reported onClose={noop} />)
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+  })
+
+  it('should say over a new fee that another send of the account goes first, link it and read again, only when it can read again', () => {
+    const onCheckAgain = vi.fn()
+    const state = {
+      kind: 'fee-moved',
+      steps: [{ step: 'transfer', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(21000)
+    } as const
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={state} waits txUrl="https://etherscan.io/tx/0xd" onConfirmFee={noop} onCheckAgain={onCheckAgain} onClose={noop} />
+    )
+    expect(screen.getByText("Another transaction from your account is on its way, so your transfer can't be sent yet. Check again once it ends.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xd')
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    // With no way to read again, the new fee stays to confirm, and nothing is linked.
+    rerender(<ShopEthereumSend purpose="transfer" state={state} waits txUrl="https://etherscan.io/tx/0xd" onConfirmFee={noop} onClose={noop} />)
+    expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
+    expect(screen.queryByRole('link', { name: 'View on Etherscan' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeInTheDocument()
   })
 
   it('should show the exact price on the purchase complete, as the confirmation does', () => {
@@ -987,6 +1017,38 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(onCheckAgain).toHaveBeenCalledOnce()
+  })
+
+  it("should say in the failed screen's one warning box, above the link, what a new try reads first, leaving the fee's note a line", () => {
+    const state = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={state} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} retryNote="We couldn't read this Estate's parcels. Try again." onClose={noop} />
+    )
+    const why = screen.getByText("We couldn't read this Estate's parcels. Try again.")
+    expect(why.closest('[data-tone="warning"]')).not.toBeNull()
+    expect(document.querySelectorAll('[data-tone="warning"]')).toHaveLength(1)
+    expect(why.compareDocumentPosition(screen.getByRole('link', { name: /Etherscan/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('On Ethereum the fee is paid even when a step fails.').closest('[data-tone]')).toBeNull()
+    // With no new try, no reason: it is about that try.
+    rerender(<ShopEthereumSend purpose="transfer" state={state} txUrl="https://etherscan.io/tx/0x9" retryNote="We couldn't read this Estate's parcels. Try again." onClose={noop} />)
+    expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull()
+  })
+
+  it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
+    const onTryAgain = vi.fn()
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} retryNote="We couldn't read this Estate's parcels." onClose={noop} />
+    )
+    // In the warning box, as what stops the new fee's screen is.
+    expect(screen.getByText("We couldn't read this Estate's parcels.").closest('[data-tone="warning"]')).not.toBeNull()
+    rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} busy onClose={noop} />)
+    const button = screen.getByRole('button', { name: 'Try again' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    expect(onTryAgain).not.toHaveBeenCalled()
+    // With no new try, no note: it is about that try.
+    rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} retryNote="We couldn't read this Estate's parcels." onClose={noop} />)
+    expect(screen.queryByText("We couldn't read this Estate's parcels.")).toBeNull()
   })
 
   it('should offer to dismiss a purchase Ethereum no longer knows when nothing is on sale to try again', () => {
