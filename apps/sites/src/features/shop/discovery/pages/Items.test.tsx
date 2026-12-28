@@ -21,6 +21,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   invalidateShopQueries();
 });
+// The cards of a page ask for their prices on Ethereum a moment later: a page that is gone must not ask the next test's client.
+afterEach(() => new Promise((asked) => setTimeout(asked, 20)));
 afterEach(() => vi.unstubAllGlobals());
 
 function Where() {
@@ -48,8 +50,9 @@ function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; sessio
   );
 }
 
+/** The last read of the grid. Its cards on Ethereum ask for their own prices, by item. */
 function lastUrl(client: ShopClient & { calls: { url: string }[] }): URL {
-  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog"));
+  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog") && !u.searchParams.has("id"));
   return catalogue.at(-1)!;
 }
 
@@ -259,7 +262,7 @@ describe("the collectibles grid", () => {
     expect(resale.textContent).not.toMatch(/Credit/);
     // On Ethereum, where nothing sells it new, whatever its row says.
     const boots = byName("Genesis Boots")[0]!;
-    expect(boots).toHaveTextContent("Not for Sale");
+    await waitFor(() => expect(boots).toHaveTextContent("Not for Sale"));
     expect(within(boots).queryByTestId("card-price")).toBeNull();
     expect(screen.getByTestId("browse-count")).toHaveTextContent("5 Items");
   });
