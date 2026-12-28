@@ -13,7 +13,9 @@ import type { Locale } from '/shared/types/translation';
 
 import styles from './component.module.css';
 
-type LogEntry = { id: number; text: string };
+// The preview process's output, or the scene played inside the editor.
+type LogSource = 'preview' | 'scene';
+type LogEntry = { id: number; text: string; source: LogSource };
 
 const LOG_BATCH_INTERVAL = 100;
 const MAX_ENTRIES = 1000;
@@ -22,7 +24,8 @@ const SCROLL_THRESHOLD = 10;
 // The detached console window (#1272). It renders the same preview debug output as the inline
 // console tab, but in its own OS window. It keeps no store of its own: it subscribes to the
 // main-process preview debugger directly (editor.attachSceneDebugger) and only relies on the
-// main window to relay whether the preview is running (so it re-attaches on the next run).
+// main window to relay whether the preview is running (so it re-attaches on the next run) and
+// what a scene played inside the editor logs.
 export function ConsoleWindow() {
   const dispatch = useDispatch();
   const [entries, setEntries] = useState<LogEntry[]>([]);
@@ -48,6 +51,12 @@ export function ConsoleWindow() {
     setEntries([]);
   }, []);
 
+  const clearSource = useCallback((source: LogSource) => {
+    const isOther = (entry: LogEntry) => entry.source !== source;
+    pendingRef.current = pendingRef.current.filter(isOther);
+    setEntries(prev => prev.filter(isOther));
+  }, []);
+
   // Flush batched incoming lines into state, capped, on a timer (logs can be high-frequency).
   useEffect(() => {
     const timer = setInterval(() => {
@@ -66,10 +75,21 @@ export function ConsoleWindow() {
     const lines = Array.isArray(data) ? data : data.split('\n');
     for (const line of lines) {
       if (line.trim() !== '') {
-        pendingRef.current.push({ id: idRef.current++, text: line });
+        pendingRef.current.push({ id: idRef.current++, text: line, source: 'preview' });
       }
     }
   }, []);
+
+  // The scene played inside the editor. A line may hold a whole stack, so it is not split.
+  useEffect(() => {
+    const { cleanup } = consolePreload.onConsoleSceneLogs(({ logs, newRun }) => {
+      if (newRun) clearSource('scene');
+      for (const text of logs) {
+        pendingRef.current.push({ id: idRef.current++, text, source: 'scene' });
+      }
+    });
+    return cleanup;
+  }, [clearSource]);
 
   // Learn whether the preview is running from the main window's relay.
   useEffect(() => {
@@ -87,7 +107,7 @@ export function ConsoleWindow() {
       return;
     }
     // A new run (after a stop) starts with a clean console; the initial mount keeps its backlog.
-    if (prevRunningRef.current === false) clearEntries();
+    if (prevRunningRef.current === false) clearSource('preview');
     prevRunningRef.current = true;
 
     let aborted = false;
@@ -104,7 +124,7 @@ export function ConsoleWindow() {
       aborted = true;
       cleanupFn?.();
     };
-  }, [path, previewRunning, pushLines, clearEntries]);
+  }, [path, previewRunning, pushLines, clearSource]);
 
   const handleScroll = useCallback(() => {
     const el = logsRef.current;
