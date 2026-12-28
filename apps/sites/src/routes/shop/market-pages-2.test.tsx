@@ -57,6 +57,16 @@ describe("My favorites", () => {
     expect(document.body.textContent).not.toMatch(/MANA/);
   });
 
+  it("an item on Ethereum is not for sale, whatever its row says, and never an outage of its price", async () => {
+    const { shopFavorites } = await import("@/features/shop/market/store/favorites");
+    shopFavorites.reloadFor(null);
+    const onEthereum: FakeRoute = { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogRow("7", { chainId: 1, network: "ETHEREUM", priceCredits: null, isOnSale: true })], total: 1 } }) };
+    mountShop({ path: "/shop/my-favorites", who: "web2", routes: [picks([`${BOOK.collection}-7`]), onEthereum] });
+    const card = await screen.findByTestId("shop-item-card");
+    expect(within(card).getByTestId("shop-item-price")).toHaveTextContent("Not for Sale");
+    expect(within(card).queryByRole("button", { name: /add to cart/i })).toBeNull();
+  });
+
   it("lists tab: only the signer's own lists, with create", async () => {
     const m = mountShop({ path: "/shop/my-favorites?tab=lists", who: "web3", routes: [picks([]), catalog, { method: "GET", path: /^\/v1\/lists$/, reply: () => ({ body: { ok: true, data: { results: LISTS, total: 3 } } }) }] });
     const rows = await screen.findAllByTestId("shop-list-row");

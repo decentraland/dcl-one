@@ -115,6 +115,9 @@ export const liveFeedQuery = () =>
     queryFn: ({ signal }) => fetchDestinations({ limit: LIVE_FEED_LIMIT, offset: 0 }, { signal }),
   });
 
+/** Live Now's rows out of the grid's first page, for a grid of every place: the same feed in the same order. */
+export const liveFeedFrom = (grid: DestinationPage): DestinationPage => ({ data: grid.data.slice(0, LIVE_FEED_LIMIT), total: grid.total, copy: grid.copy });
+
 /** A member's own list, signed as them, page by page; the key names only their account. */
 const memberPlacesQuery = (list: MemberList, identity: AuthIdentity, params: DestinationParams) =>
   infiniteQueryOptions<DestinationPage, Error, InfiniteData<DestinationPage>, QueryKey, number>({

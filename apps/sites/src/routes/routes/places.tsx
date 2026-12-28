@@ -34,6 +34,7 @@ import {
   browsePlacesQuery,
   CATEGORY_OPTIONS,
   effectiveSearch,
+  liveFeedFrom,
   liveFeedQuery,
   LIVE_NOW_LIMIT,
   liveMinUsersFrom,
@@ -181,15 +182,22 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       isUnread(answer) ? null : liveMinUsersFrom((flag) => remoteFlagOn(answer, flag), (flag) => remoteFlagVariantIn(answer, flag)),
     () => null,
   );
+  // A grid of every place starts with Live Now's rows, so one read serves both.
+  const everyPlace = view.section === "all" && view.category === "all" && !view.search;
   const reads = Promise.all([
     selectedPlace(request),
     view.section === "all"
-      ? client.fetchInfiniteQuery(browsePlacesQuery(view)).catch(() => {
-          // A visitor who left aborted the read: that is not an outage.
-          if (!request.signal.aborted) unavailable = true;
-        })
+      ? client.fetchInfiniteQuery(browsePlacesQuery(view)).then(
+          ({ pages }) => {
+            if (everyPlace) client.setQueryData(liveFeedQuery().queryKey, liveFeedFrom(pages[0]!));
+          },
+          () => {
+            // A visitor who left aborted the read: that is not an outage.
+            if (!request.signal.aborted) unavailable = true;
+          },
+        )
       : undefined,
-    showsLive(view) ? client.prefetchQuery(liveFeedQuery()) : undefined,
+    showsLive(view) && !everyPlace ? client.prefetchQuery(liveFeedQuery()) : undefined,
   ]);
   // The query functions read their own signal; cancelling the queries aborts it, and so the upstream reads.
   const cancel = () => void client.cancelQueries();
