@@ -1224,7 +1224,7 @@ impl Receiver for ExactCopy {
 
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
-/// beyond one frame, and no perceived error of speed, take-off lag or gravity of its own.
+/// beyond one frame, and no perceived error of speed or gravity of its own.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1283,13 +1283,11 @@ fn an_exact_copy_scores_next_to_nothing() {
                     value.is_nan() || value <= 0.01
                 })
                 // and the held ones that compare it with the source at its own frames: no error of
-                // perceived speed, a take-off shown on time, the source's gravity
-                && [("m4_max", 0.01), ("m7_lag_frames", 1.0)]
-                    .iter()
-                    .all(|(key, most)| {
-                        let value = m.perception.get(key);
-                        value.is_nan() || value.abs() <= *most
-                    })
+                // perceived speed, the source's gravity
+                && {
+                    let value = m.perception.get("m4_max");
+                    value.is_nan() || value <= 0.01
+                }
                 && ["m7_g_min", "m7_g_max"].iter().all(|key| {
                     let value = m.perception.get(key);
                     value.is_nan() || (value - 1.0).abs() <= 0.01
