@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
@@ -201,11 +202,13 @@ export default function BuyModal(props: BuyModalProps) {
   lineRef.current = props.line;
   useEffect(() => holdLine(cart, lineRef.current), [cart]);
   const services = useMemo(() => ({ cart }), [cart]);
+  // The buyer's own cart, which the dialog's stands in for below.
+  const { cart: buyerCart } = useShopServices();
   if (typeof document === "undefined") return null;
   return createPortal(
     <EnsureQueryClient>
       <ShopServicesProvider value={services}>
-        <BuyDialog key={account ?? "anonymous"} {...props} />
+        <BuyDialog key={account ?? "anonymous"} {...props} buyerCart={buyerCart} />
       </ShopServicesProvider>
     </EnsureQueryClient>,
     document.body,
@@ -214,7 +217,7 @@ export default function BuyModal(props: BuyModalProps) {
 
 type Phase = "loading" | "nofunds" | "ready" | "processing" | "pending" | "complete" | "error";
 
-function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, onSent, changed: listingChanged = false, reported = false }: BuyModalProps) {
+function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, onSent, changed: listingChanged = false, reported = false, buyerCart }: BuyModalProps & { buyerCart: CartStore }) {
   const changed = listingChanged || reported;
   // The resume this dialog opened with, kept for its life: the page drops its own copy once it is used (so a dialog
   // mounted again never reuses it), but this one still owes the buyer the price-change notice it implies.
@@ -321,7 +324,16 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // the step says so instead of the option going missing.
   const methodMode = phase === "ready" && !manaOnly && (manaRail || (holdsMana && priceManaWei > 0n));
 
+  // Sent, or it may have been.
   const sent = phase === "complete" || phase === "pending";
+  // This dialog's for its whole life: another account's is another one (its `key`).
+  const buyer = co.account;
+  // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it.
+  const { chainId: tokenChain, contract: tokenContract } = line.asset;
+  const tokenId = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
+  useEffect(() => {
+    if (sent && tokenId !== null) removeSentToken(buyerCart, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
+  }, [sent, buyerCart, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -363,10 +375,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     if (!resume || resumed.current || phase !== "ready" || !cartLine || !co.canConfirm) return;
     resumed.current = true;
     onResumeUsed?.();
-    // A listing the page has moved from since the top-up started is never paid for on its own.
-    if (changed || resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
+    // A listing the page has moved from since the top-up started is never paid for on its own, nor one only MANA pays:
+    // the buyer agreed to a price in Credits.
+    if (changed || manaOnly || resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
     void co.confirm();
-  }, [resume, phase, cartLine, co, priceChanged, onResumeUsed, changed]);
+  }, [resume, phase, cartLine, co, priceChanged, onResumeUsed, changed, manaOnly]);
 
   // The page moved to another listing while an approval step was open: none is started and none goes on. The split goes
   // back to its method step, the checkout's approval is refused.

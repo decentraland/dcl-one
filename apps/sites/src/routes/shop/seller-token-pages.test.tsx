@@ -157,7 +157,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
     const m = mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
-    expect(await screen.findByText("Buyers pay a resale in MANA, and it goes to your wallet.")).toBeInTheDocument();
+    const paid = await screen.findByText(/^Buyers pay a resale in/);
+    expect(paid).toHaveTextContent("Buyers pay a resale in MANA, and it goes to your wallet.");
+    expect(paid.querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
     expect(screen.getByRole("dialog", { name: /^Sell item/ })).toBeInTheDocument();
     expect(screen.getByTestId("shop-sell")).not.toHaveTextContent(/credits/i);
     // A price with a comma stays as it was typed and can't be listed: it never becomes 725, or 1.0005.
@@ -843,6 +845,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await authorize();
       const second = await dialog().findByRole("group", { name: "Sign your listing" });
       expect(second).toHaveTextContent(/Authorized\. Sign to put Cyber Boots on sale for 3 MANA until \w+ \d+, \d{4}\./);
+      expect(second.querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
       expect(second).toHaveTextContent("It stays authorized even if you don't sign this listing.");
       expect([step(), relayedCalls(), signatures(wallet), posted.length]).toEqual(["Step 2 of 2 · Sign", ["setApprovalForAll"], ["MetaTransaction"], 0]);
       await signIt();

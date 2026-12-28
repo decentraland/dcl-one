@@ -136,7 +136,7 @@ export function StoreSalesPanel({
     previousTotal != null && previousTotal > 0 ? Math.round(((currentTotal - previousTotal) / previousTotal) * 100) : null
   const partial = truncated || !!comparison?.truncated
   const hasSales = current.some(point => point.sales > 0) || (previous?.some(point => point.sales > 0) ?? false)
-  const manaMark = metric === 'earnings' && !inDollars ? <ShopManaMark network="polygon" size={16} /> : null
+  const manaMark = metric === 'earnings' && !inDollars ? <ShopManaMark network="ethereum" size={16} /> : null
 
   return (
     <section className={styles.panel} aria-labelledby="store-chart-h" data-testid="store-chart-panel">
