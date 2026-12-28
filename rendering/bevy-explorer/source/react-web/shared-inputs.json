@@ -8792,14 +8792,6 @@
           "kind": "regular"
         },
         {
-          "name": "LeaveCreditsDialog.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "LeaveCreditsDialog.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "WalletTransactions.module.css",
           "kind": "regular"
         },
@@ -21062,14 +21054,6 @@
       "sha256": "73886257ddd3ca736ec433d5b558e79c2185fd8c68a6faa180b633c0c51d2252"
     },
     {
-      "path": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "sha256": "0c548110a2dfe08572ae9d8eabd3d66e1a91b9e2628b4e6f946b78507ce2bead"
-    },
-    {
-      "path": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "sha256": "0e83d1bf1339f7c122300d6bb5095c9504683abd852c208bd5b10c917fd3dce2"
-    },
-    {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
       "sha256": "fc70af29aed72c7e04c87f8d29cd2e8d6f7778cdcb4a6bd89dc2c747cb336062"
     },
@@ -22115,7 +22099,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "277ce14e28bd8c447b0de6f20ddec2a61088506efc7c9e6d6e26319cd2f2fc24"
+      "sha256": "b62012762f9c0ea22ddf8244f15bf12091621d57701970568673629d9e5f40a2"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -78717,66 +78701,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/account/WalletTransactions.module.css",
       "to": "library/ui/apps/sites/shared/a11y.module.css",
       "kind": "native:composes"
@@ -83859,21 +83783,6 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/account/EmailConfirmation.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
       "kind": "test:runtime"
     },
     {
@@ -103394,11 +103303,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/account/EmailConfirmation.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/account/LeaveCreditsDialog.tsx",
       "kind": "type"
     },
     {
