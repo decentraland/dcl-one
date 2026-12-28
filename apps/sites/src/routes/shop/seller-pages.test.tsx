@@ -173,6 +173,102 @@ describe("Store settings: the owner's own store", () => {
     expect(entity.metadata.links.map((l) => l.name)).toEqual(["website", "twitter"]);
   });
 
+  describe("when the store can't be read", () => {
+    let storeRead: () => Response;
+
+    beforeEach(() => {
+      const answer = globalThis.fetch;
+      storeRead = () => new Response("busy", { status: 503 });
+      globalThis.fetch = (async (url: string, init?: RequestInit) =>
+        String(url).endsWith("/content/entities/active") ? storeRead() : answer(url, init)) as typeof fetch;
+    });
+
+    const saved = (description: string) => () => Response.json([{ content: [], metadata: { description, images: [], links: [] } }]);
+
+    it("says so in place of an empty form, and Try again loads the store", async () => {
+      mountShop({ path: "/shop/store-settings", who: "web2" });
+      const failure = await screen.findByTestId("shop-error");
+      expect(screen.queryByLabelText("Description")).not.toBeInTheDocument();
+      storeRead = saved("Neon things");
+      fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByLabelText("Description")).toHaveValue("Neon things");
+    });
+
+    it("keeps the open form and what was typed in it when only a later read fails", async () => {
+      storeRead = saved("Neon things");
+      const { client } = mountShop({ path: "/shop/store-settings", who: "web2" });
+      fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+      storeRead = () => new Response("busy", { status: 503 });
+      await act(() => client.invalidateQueries({ queryKey: ["store"] }));
+      expect(client.getQueryCache().find({ queryKey: ["store"], exact: false })?.state.status).toBe("error");
+      expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
+      expect(screen.queryByTestId("shop-error")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["creator's", `/shop/items/creator/${BOOK.creator}`, "creator-page"],
+      ["collection's", `/shop/collection/${BOOK.collection}`, "collection-page"],
+    ])("shows the %s page without it", async (_whose, path, page) => {
+      const catalogue: FakeRoute[] = [
+        { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ body: { data: [{ contractAddress: BOOK.collection, name: "Neon Nights", creator: BOOK.creator, size: 2 }], total: 1 } }) },
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [], total: 0 } }) },
+      ];
+      mountShop({ path, who: "signedOut", routes: catalogue });
+      expect(await screen.findByTestId(page)).toBeInTheDocument();
+      await act(async () => {});
+      expect(document.querySelector('img[src*="default-cover"]')).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-error")).not.toBeInTheDocument();
+    });
+
+    it("shows the creator page with the store just saved, and reads it only once there", async () => {
+      let description = "Neon things";
+      const read = vi.fn();
+      storeRead = () => {
+        read();
+        return saved(description)();
+      };
+      const wallet = fakeWallet();
+      const { router } = mountShop({ path: `/shop/items/creator/${wallet.address}`, who: "web2", wallet });
+      expect(await screen.findByText("Neon things")).toBeInTheDocument();
+      await act(() => router.navigate("/shop/store-settings"));
+      fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+      description = "Neon things, since 2021";
+      read.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText("Neon things, since 2021", { ignore: "textarea" })).toBeInTheDocument();
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("never offers the store from before a save again", async () => {
+      storeRead = saved("Neon things");
+      const { router } = mountShop({ path: "/shop/store-settings", who: "web2" });
+      fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+      storeRead = () => new Response("busy", { status: 503 });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//));
+      expect(deployed).toHaveLength(1);
+      await act(() => router.navigate("/shop/store-settings"));
+      expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Description")).not.toBeInTheDocument();
+    });
+  });
+
+  it("does not save the store with an error page as its cover when the saved cover can't be read", async () => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/content/entities/active"))
+        return Response.json([{ content: [{ file: "cover/mine.png", hash: "bafkmine" }], metadata: { description: "Neon things", images: [{ name: "cover", file: "cover/mine.png" }], links: [] } }]);
+      return String(url).endsWith("/content/contents/bafkmine") ? new Response("busy", { status: 503 }) : answer(url, init);
+    }) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(deployed).toHaveLength(0);
+    expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
+  });
+
   it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
     const wallet = fakeWallet();
     mountShop({ path: "/shop/store-settings", who: "web2", wallet });
