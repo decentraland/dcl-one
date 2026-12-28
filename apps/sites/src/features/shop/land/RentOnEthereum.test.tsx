@@ -434,6 +434,17 @@ describe("when an email account puts its LAND up for rent", () => {
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
   });
 
+  it("should say when it can't tell whether the contract is authorized, and look again", async () => {
+    s.unread = true;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
+    expect(alert).toBeInTheDocument();
+    s.unread = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+  });
+
   it("should keep the permission it read when reading it again fails on the review", async () => {
     const queries = manage();
     await fill();

@@ -324,7 +324,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
           ) : null}
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Marketplace&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Marketplace is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form

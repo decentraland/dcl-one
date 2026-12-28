@@ -309,7 +309,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           <TokenAsset token={asset} />
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Rentals contract&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Rentals contract is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
