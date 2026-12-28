@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { removeBoughtToken } from "@shop/cart/bought";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -71,16 +71,13 @@ type LandTradeBuyProps = {
   watchMs?: number;
 };
 
-/**
- * `note`: what was still confirming before the purchase did, so Buy has one step less. `buyer`: the account that sent what
- * is still confirming, which may not be the one signed in when it does.
- */
+/** `note`: what was still confirming before the purchase did, so Buy has one step less. */
 type Phase =
   | { kind: "review"; note?: string }
   | PurchaseUnderWay
   | { kind: "success"; txHash: string }
   | Extract<PurchaseFailure, { kind: "error" }>
-  | (Exclude<PurchaseFailure, { kind: "error" }> & { buyer: string; look: () => Promise<TxLook> });
+  | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
 /** A plain listing's price in MANA (`plainListing`): null for a USD-pegged one and for a trade of any other shape. */
 export function tradeManaPrice(trade: Trade): ManaWei | null {
@@ -149,11 +146,10 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   };
   useLeaveHold(busy);
 
-  function bought(hash: string, buyer: string) {
+  function bought(hash: string) {
     setPhase({ kind: "success", txHash: hash });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
-    if (land) removeBoughtToken(cart, buyer, { ...land, chainId });
     onDone?.(hash);
   }
 
@@ -172,12 +168,13 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
+          if (land) removeSentToken(cart, asked.buyer, { ...land, chainId });
         },
       });
-      bought(hash, asked.buyer);
+      bought(hash);
     } catch (e) {
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
-      setPhase(failure.kind === "error" ? failure : { ...failure, buyer: asked.buyer, look: () => lookAtPurchase(failure, asked) });
+      setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, land);
@@ -196,7 +193,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     (end) => {
       if (!confirming) return;
       if (end !== "confirmed") setPhase({ kind: "error", message: endedText(confirming.kind, end) });
-      else if (confirming.kind === "pending") bought(confirming.txHash, confirming.buyer);
+      else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
       else setPhase({ kind: "review", note: confirming.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
     },

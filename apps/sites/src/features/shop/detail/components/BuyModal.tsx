@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { removeBoughtToken } from "@shop/cart/bought";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
@@ -324,16 +324,16 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // the step says so instead of the option going missing.
   const methodMode = phase === "ready" && !manaOnly && (manaRail || (holdsMana && priceManaWei > 0n));
 
-  const bought = phase === "complete";
+  // Sent, or it may have been.
+  const sent = phase === "complete" || phase === "pending";
   // This dialog's for its whole life: another account's is another one (its `key`).
   const buyer = co.account;
   // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it.
-  const { chainId: boughtOn, contract: boughtFrom } = line.asset;
-  const boughtToken = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
+  const { chainId: tokenChain, contract: tokenContract } = line.asset;
+  const tokenId = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
   useEffect(() => {
-    if (bought && boughtToken !== null) removeBoughtToken(buyerCart, buyer, { chainId: boughtOn, contractAddress: boughtFrom, tokenId: boughtToken });
-  }, [bought, buyerCart, buyer, boughtOn, boughtFrom, boughtToken]);
-  const sent = phase === "complete" || phase === "pending";
+    if (sent && tokenId !== null) removeSentToken(buyerCart, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
+  }, [sent, buyerCart, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {

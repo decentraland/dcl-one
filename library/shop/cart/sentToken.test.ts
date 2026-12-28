@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { BOOK, storeMint, wearableResale, web2 } from "../payment/fixtures";
-import { removeBoughtToken } from "./bought";
+import { removeSentToken } from "./sentToken";
 import { partitionCart } from "./partition";
 import { type CartStorage, createCartStore } from "./store";
 
@@ -31,11 +31,11 @@ function saved(storage: CartStorage | null = null, account: string = BOOK.buyer)
   return { cart, item: item.id, token: token.id, ids: () => cart.getSnapshot().lines.map((l) => l.id) };
 }
 
-describe("removeBoughtToken", () => {
+describe("removeSentToken", () => {
   it("takes the token off the cart whatever listing it was saved from, and leaves the rest", () => {
     const { cart, item, ids } = saved();
     cart.add({ asset: resale.asset, listing: { orderId: "order-9" }, display: { name: "Jacket" } });
-    removeBoughtToken(cart, BOOK.buyer, { ...TOKEN, contractAddress: TOKEN.contractAddress.toUpperCase().replace("0X", "0x") });
+    removeSentToken(cart, BOOK.buyer, { ...TOKEN, contractAddress: TOKEN.contractAddress.toUpperCase().replace("0X", "0x") });
     expect(ids()).toEqual([item]);
   });
 
@@ -45,12 +45,12 @@ describe("removeBoughtToken", () => {
     ["one it can't name", { contractAddress: "not an address" }],
   ])("leaves the cart as it was for %s", (_, other) => {
     const { cart, item, token, ids } = saved();
-    removeBoughtToken(cart, BOOK.buyer, { ...TOKEN, ...other });
+    removeSentToken(cart, BOOK.buyer, { ...TOKEN, ...other });
     expect(ids()).toEqual([item, token]);
   });
 
   it.each([
-    ["another account's, signed in before the purchase confirmed", BOOK.reseller],
+    ["another account's, signed in before the purchase was sent", BOOK.reseller],
     ["a visitor's", null],
   ])("leaves %s cart as it was, and the buyer's too", (_, signedIn) => {
     const storage = browser();
@@ -58,16 +58,16 @@ describe("removeBoughtToken", () => {
     const kept = ids();
     cart.scopeTo(signedIn);
     const theirs = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" } }).id;
-    removeBoughtToken(cart, BOOK.buyer, TOKEN);
+    removeSentToken(cart, BOOK.buyer, TOKEN);
     expect(ids()).toEqual([theirs]);
     expect(tab(storage).getSnapshot().lines.map((l) => l.id)).toEqual(kept);
   });
 
   it("takes it off the buyer's cart however its address is written, and off none for no buyer", () => {
     const { cart, item, token, ids } = saved();
-    removeBoughtToken(cart, null, TOKEN);
+    removeSentToken(cart, null, TOKEN);
     expect(ids()).toEqual([item, token]);
-    removeBoughtToken(cart, BOOK.buyer.toUpperCase().replace("0X", "0x"), TOKEN);
+    removeSentToken(cart, BOOK.buyer.toUpperCase().replace("0X", "0x"), TOKEN);
     expect(ids()).toEqual([item]);
   });
 
@@ -89,7 +89,7 @@ describe("removeBoughtToken", () => {
       if (status === "failed") buying.dispatch(keyId, { type: "failed", failure: { kind: "rejected", message: "Declined" } });
       if (status === "submitted" || status === "confirmed") buying.dispatch(keyId, { type: "submit" });
       if (status === "confirmed") buying.dispatch(keyId, { type: "confirmed" });
-      removeBoughtToken(page, BOOK.buyer, TOKEN);
+      removeSentToken(page, BOOK.buyer, TOKEN);
       const left = stays ? [item, token] : [item];
       expect(page.getSnapshot().lines.map((l) => l.id)).toEqual(left);
       // What a reload finds: the checkout, with every line it still follows.
