@@ -395,7 +395,7 @@ async fn write_scene_frame(
     } else if REPLY_CHANNELS
         .with_borrow_mut(|channels| channels.open(scene, opened.clone(), limits.replies))
     {
-        return write_frame(stream, &data).await;
+        return write_frame(stream, &[&data]).await;
     } else {
         format!(
             "scene ended: more than {} open reply channels",

@@ -4636,6 +4636,7 @@ dependencies = [
  "once_cell",
  "platform",
  "reqwest",
+ "rmp",
  "rmp-serde",
  "scene_host_sandbox",
  "serde",
