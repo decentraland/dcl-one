@@ -536,7 +536,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : allowance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void allowance.refetch()}>
                             Try again
@@ -547,7 +548,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : estate.retry ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={estate.retry}>
                             Try again
