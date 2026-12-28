@@ -13,6 +13,27 @@ groups:
         labels: {team: operators, severity: warning}
         annotations:
           summary: Index metrics are missing or the sampler has stopped
+      # Count only actual scrapes. A single outage and recovery produce at
+      # most two transitions. Keep an existing warning through consecutive
+      # failures until the preceding missing metrics alert takes over.
+      - record: catalyst_index:intermittent_scrape_success_ratio
+        expr: |
+          (avg_over_time(up{job="catalyst-index"}[10m]) <= 0.7)
+          and up{job="catalyst-index"}
+          and (
+            ((count_over_time(up{job="catalyst-index"}[10m]) >= 8)
+             and (changes(up{job="catalyst-index"}[10m]) >= 4))
+            or ((up{job="catalyst-index"} == 0)
+                and catalyst_index:intermittent_scrape_success_ratio offset 1m)
+          )
+          unless ignoring(alertname,alertstate,team,severity)
+            ALERTS{alertname="CatalystIndexMetricsMissing",alertstate="firing"}
+      - alert: CatalystIndexScrapeIntermittent
+        expr: catalyst_index:intermittent_scrape_success_ratio
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Intermittent index scrapes on {{ $labels.instance }} can prevent publication checks'
+          description: 'Scrape success over ten minutes is {{ $value | humanizePercentage }}. Check target health and scrape errors before diagnosing publication loss.'
       - alert: CatalystIndexSourceMetricsMissing
         expr: |
           ((catalyst_index_lag_limit_blocks{job="catalyst-index"}

@@ -27,6 +27,21 @@ the evaluating Prometheus per expected instance, with the scrape target's
 This deployment-owned inventory lets the missing-metrics rule identify a
 removed instance while its peers still report.
 
+`CatalystIndexScrapeIntermittent` warns per target when at least 30% of
+scrapes fail and the result switches between success and failure at least
+four times in ten minutes. It requires at least eight samples of `up`.
+For example, losing every third scrape can prevent three consecutive
+observations of a withdrawn publication. Check the target and the scrape
+errors before drawing conclusions about the publication.
+
+A single continuous outage from a healthy target stays with
+`CatalystIndexMetricsMissing`. If intermittent failures become continuous,
+the intermittent warning remains active until that alert fires. The
+missing metrics rule must run first in the group. A target that leaves
+discovery drops out of the intermittent check. Keep the inventory above
+for that case. Once scrapes succeed again, the warning clears when the
+rolling window no longer meets the thresholds.
+
 Load `index.rules.yml` through Prometheus `rule_files`. Configure its
 `alerting.alertmanagers` and add this child route under the deployment's
 Alertmanager `route.routes`. Bind the receiver to the operators' channel
