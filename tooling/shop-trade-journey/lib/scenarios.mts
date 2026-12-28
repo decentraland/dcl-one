@@ -2,12 +2,13 @@
 // both in, funds them and records the evidence. Each one brings what it needs, so an earlier run's leftovers change nothing.
 import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type Hex } from "viem";
 import { sentFromNow, type Actor } from "./actor.mts";
-import { issued, manaSpentAt, mintsIn, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
 import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
 import type { Asks, OnFailure, Stops, StepTools } from "./evidence.mts";
-import type { AmoyClient } from "./funding.mts";
+import type { ChainClient } from "./funding.mts";
 import { inbox, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
+import { placeOf, type Place } from "./places.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
 import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
@@ -27,8 +28,8 @@ export const CART_ITEMS = 3;
 
 export type Person = Actor & { key: Hex; address: Hex };
 /** `gas`: its wallets send, so what a use case starts from is really there. `known`: the notifications A and B already had,
- * and then each one the scenario has accounted for. */
-export type Context = { gas: boolean; a: Person; b: Person; known: Set<string>; sites: string; amoy: AmoyClient; item: Item; price: string; topup: string };
+ * and then each one the scenario has accounted for. `chain`: the testnet it runs on. */
+export type Context = { gas: boolean; a: Person; b: Person; known: Set<string>; sites: string; chain: ChainClient; item: Item; price: string; topup: string };
 export type Step = {
   name: string;
   part: Part;
@@ -53,6 +54,8 @@ export type Scenario = {
   roles: { a?: string; b?: string };
   /** Who starts without having signed in. */
   signedOut?: ("a" | "b")[];
+  /** The testnet it runs on; Amoy, unless it says so. */
+  on?: Place;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
   /** What it waits for. Its steps go as far as they can without it. */
@@ -73,8 +76,8 @@ export type Scenario = {
    * before it left on. Without it, either will do.
    */
   permissions?: "none" | "given";
-  /** Why it can't run on this site yet, or null. */
-  pending?(sites: string): Promise<string | null>;
+  /** Why it can't run on this site yet, or null. `run`: whether it sends, and whose wallets it has. */
+  pending?(sites: string, run: { gas: boolean; a: Hex; b: Hex }): Promise<string | null>;
   steps(c: Context): Step[];
 };
 
@@ -86,7 +89,7 @@ export async function purchase(c: Context, s: StepTools, count: number, buy: () 
   const sent = sentFromNow(who);
   await buy();
   const minted = await s.wait("the mint's receipt", async () => {
-    const found = mintsIn(await succeeded(c.amoy, sent()), contract, who.address);
+    const found = mintsIn(await succeeded(c.chain, sent()), contract, who.address);
     return found.length ? found : undefined;
   }, CHAIN_MS);
   if (minted.length !== count) throw new Error(`the purchase minted ${minted.length} tokens to ${who.name}, not ${count}`);
@@ -94,7 +97,7 @@ export async function purchase(c: Context, s: StepTools, count: number, buy: () 
     const records = await Promise.all(minted.map((t) => tokenRecord(c.sites, t)));
     return records.every((r) => r?.owner === lower(who.address)) ? true : undefined;
   }, INDEXED_MS);
-  const { spent } = await s.wait(`${who.name}'s balance at the purchase's block`, () => manaSpentAt(c.amoy, who.address, minted[0]!.block), CHAIN_MS);
+  const { spent } = await s.wait(`${who.name}'s balance at the purchase's block`, () => manaSpentAt(c.chain, who.address, minted[0]!.block), CHAIN_MS);
   return { minted, spent };
 }
 
@@ -117,12 +120,13 @@ export function topBar(c: Context, x: Person): { during(buy: Buy): Promise<void>
       actor: x.name,
       onFailure: "aside",
       async run(s) {
-        const wanted = inBar(await c.amoy.readContract({ address: AMOY_MANA, ...balanceOf }));
+        const token = placeOf(c.chain.chain.id).mana;
+        const wanted = inBar(await c.chain.readContract({ address: token, ...balanceOf }));
         while (barAfter(bar.seen, done, wanted).ms === undefined && Date.now() < done + BAR_WATCH_MS) await x.page.waitForTimeout(500);
         bar.stop();
         rpc.stop();
         const data = lower(encodeFunctionData(balanceOf));
-        readsAfter(rpc.asked, done, (r) => r.to === AMOY_MANA && r.data === data, mana).forEach(s.note);
+        readsAfter(rpc.asked, done, (r) => r.to === token && r.data === data, mana).forEach(s.note);
         return barVerdict(barAfter(bar.seen, done, wanted), wanted, BAR_MS, Date.now() - done);
       },
     },
@@ -182,7 +186,7 @@ export type Sides = { from: Person; to: Person };
 const sides = (c: Context): Sides => ({ from: c.a, to: c.b });
 /** The sale in `sent`'s receipts: the buyer paid exactly the price, and the seller received its share of it. */
 export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to } = sides(c)): Promise<string> {
-  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.amoy, sent()), token, from.address, to.address), CHAIN_MS);
+  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana), CHAIN_MS);
   const price = parseEther(c.price);
   if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
   // The Marketplace's fee and the creator's royalty come out of the price.
@@ -198,10 +202,10 @@ export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(
     async run(s) {
       const { contract, tokenId } = token();
       await s.wait(`ownerOf to be ${to.name}`, async () => {
-        const owner = await c.amoy.readContract({ address: contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(tokenId)] }).catch(() => undefined);
+        const owner = await c.chain.readContract({ address: contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(tokenId)] }).catch(() => undefined);
         return owner && lower(owner) === lower(to.address) ? true : undefined;
       }, CHAIN_MS);
-      return `ownerOf token ${issued(token())} is ${to.name}`;
+      return `ownerOf ${named(token())} is ${to.name}`;
     },
   },
   {
@@ -213,7 +217,8 @@ export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(
         return now?.owner === lower(to.address) && now.order === null ? true : undefined;
       }, INDEXED_MS);
       await Promise.all([c.a, c.b].map((x) => x.page.goto(tokenUrl(c.sites, token()))));
-      await Promise.all([to.page.getByTestId("owner-resell").waitFor({ timeout: PAGE_MS }), notForSale(from)]);
+      const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((a) => a === lower(token().contract));
+      await Promise.all([to.page.getByTestId(land ? "land-manage" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
     },
   },
   {
@@ -229,10 +234,17 @@ export async function notForSale(x: Person): Promise<void> {
   if (await buyButton(x.page).isVisible()) throw new Error(`the token's page still offers ${x.name} to buy it`);
 }
 
+export async function landNotForSale(x: Person): Promise<void> {
+  await x.page.getByTestId("land-not-for-sale").waitFor({ timeout: PAGE_MS });
+  if (await x.page.getByTestId("land-buy").isVisible()) throw new Error(`the LAND's page still offers ${x.name} to buy it`);
+}
+
+/** The shelf of My items for what isn't an item's copy. */
+const shelfOf = ({ contract }: Token) => ([SEPOLIA_LAND, SEPOLIA_ESTATES].some((a) => a === lower(contract)) ? "?section=land" : lower(contract) === SEPOLIA_NAMES ? "?section=names" : "");
 export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
-    await x.page.goto(`${c.sites}/shop/my-items`);
+    await x.page.goto(`${c.sites}/shop/my-items${shelfOf(tokens[0]!)}`);
     return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
   }, INDEXED_MS);
   await tiles[0]!.scrollIntoViewIfNeeded();
@@ -293,7 +305,7 @@ export const nothingElse = (c: Context): Step => ({
   },
 });
 
-export const givenBy = (c: Context, x: Person) => permissionsOn(c.amoy, x.address, c.item.contract as Hex);
+export const givenBy = (c: Context, x: Person) => permissionsOn(c.chain, x.address, c.item.contract as Hex);
 
 /** Turns off in the Shop's Settings every permission `x` gave, until the chain holds none. `stuck`: the ones the page went on showing. */
 export async function turnOff(c: Context, s: StepTools, x: Person): Promise<{ told: string; stuck: string[] }> {
@@ -524,7 +536,7 @@ const offerCancelled: Scenario = {
           await c.a.page.goto(`${tokenUrl(c.sites, token)}/bids`);
           await c.a.page.getByTestId("shop-empty").waitFor({ timeout: PAGE_MS });
           if (await c.a.page.getByRole("button", { name: /^Accept$/ }).count()) throw new Error("the token's offers still let A accept one");
-          const owner = await c.amoy.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
+          const owner = await c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
           if (lower(owner) !== lower(c.a.address)) throw new Error("A no longer owns the token");
           return `ownerOf token ${issued(token)} is A`;
         },

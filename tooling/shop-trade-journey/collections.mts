@@ -18,8 +18,9 @@ import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
 import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
-import { amoyClient, amountFrom, fundsOf, planTopUps, readFees, relayBalance, topUp, type AmoyClient } from "./lib/funding.mts";
+import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
+import { AMOY } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, spendOf, type Part, type RunRecord } from "./lib/report.mts";
 import { seesMana } from "./lib/stage.mts";
 import { either, letsSpendMana, opensSales, publishes, sellsNew } from "./lib/stops.mts";
@@ -40,7 +41,7 @@ const RELAY_POL = 0.6;
 const CREATOR = "Creator";
 const MODEL = new URL("../creators-e2e/fixtures/files/hat.glb", import.meta.url);
 
-type Setup = { site: Site; amoy: AmoyClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string };
+type Setup = { site: Site; amoy: ChainClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string };
 type Next = { name: string; part: Part; actor?: string; run: (s: StepTools) => Promise<string>; /** In order; without gas, the first of them ends the run. */ asks?: Stops[]; maybe?: Stops };
 
 async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
@@ -183,17 +184,17 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
 const funds = (o: Setup, address: Hex, needs: bigint): Next => ({
   name: "The creator can pay the fee", part: "given", actor: "Treasury",
   async run(s) {
-    const plan = planTopUps([{ to: address, name: "The creator", funds: await fundsOf(o.amoy, address), needs }], { pol: 0n, mana: 0n });
+    const plan = planTopUps([{ to: address, name: "The creator", funds: await fundsOf(o.amoy, address), needs }], { gas: 0n, mana: 0n });
     if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
     return `It holds ${formatEther((await fundsOf(o.amoy, address)).mana)} MANA`;
   },
 });
 
 /** What is left of the permission to take the fee, in MANA. */
-const stillTakes = async (amoy: AmoyClient, creator: Hex) => formatEther(await amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "allowance", args: [creator, AMOY_COLLECTION_MANAGER] }));
+const stillTakes = async (amoy: ChainClient, creator: Hex) => formatEther(await amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "allowance", args: [creator, AMOY_COLLECTION_MANAGER] }));
 
 const COLLECTION = parseAbi(["function isApproved() view returns (bool)", "function creator() view returns (address)"]);
-async function isApproved(amoy: AmoyClient, contract: string | undefined, creator: Hex): Promise<string> {
+async function isApproved(amoy: ChainClient, contract: string | undefined, creator: Hex): Promise<string> {
   if (!contract) throw new Error("the site doesn't say which contract it has");
   const at = { address: contract as Hex, abi: COLLECTION };
   const [approved, owner] = await Promise.all([amoy.readContract({ ...at, functionName: "isApproved" }), amoy.readContract({ ...at, functionName: "creator" })]);
@@ -214,7 +215,7 @@ async function main(): Promise<boolean> {
   const o: Setup = {
     keys, gas,
     email: taggedInbox(env.E2E_INBOX_ADDRESS, "creator"),
-    amoy: amoyClient(env.E2E_RPC_AMOY),
+    amoy: clientAt(AMOY, env.E2E_RPC_AMOY),
     ...(env.E2E_RPC_AMOY ? { rpc: env.E2E_RPC_AMOY } : {}),
     maxPol: Number(formatEther(amountFrom(env, "E2E_MAX_POL", "0.5", 2))),
     runs: env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)),

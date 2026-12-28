@@ -193,7 +193,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
           name: "An item costs more MANA than A holds", part: "given",
           actor: "A",
           async run() {
-            const { mana } = await fundsOf(c.amoy, c.a.address);
+            const { mana } = await fundsOf(c.chain, c.a.address);
             row = await pick(c.sites, "item that A can't afford", "isOnSale=true&first=200", (r) => fromStore(r) && BigInt(r.price) > mana && BigInt(r.price) < parseEther("100"));
             return `“${row.name}” costs ${formatEther(BigInt(row.price))} MANA, and A holds ${Number(formatEther(mana)).toFixed(3)}`;
           },

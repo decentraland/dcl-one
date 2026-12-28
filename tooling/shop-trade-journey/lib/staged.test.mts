@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { polygonAmoy, sepolia } from "viem/chains";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
 import { fakeRelay, realRelay, restage, stage } from "./stage.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
 import { showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
 
 const key = generatePrivateKey();
 const x = { name: "B", key, address: privateKeyToAccount(key).address } as Person;
-const c = { amoy: { readContract: async ({ functionName }: { functionName: string }) => (functionName === "contractSignatureIndex" ? 3n : 5n) } } as unknown as Context;
+const c = { chain: { chain: polygonAmoy, readContract: async ({ functionName }: { functionName: string }) => (functionName === "contractSignatureIndex" ? 3n : 5n) } } as unknown as Context;
 const token = { contract: `0x${"Ab".repeat(20)}`, tokenId: String((7n << 216n) + 12n) };
 
 type Handler = (route: unknown) => Promise<unknown>;
@@ -64,6 +65,25 @@ describe("a listing that only the run's windows see", () => {
     assert.ok(checks.expiration > Date.now() && checks.expiration - Date.now() <= 3_600_000);
     assert.equal(s.price, "1500000000000000000");
     assert.equal(s.by, x.address.toLowerCase());
+  });
+  it("is Sepolia's own there, and names a LAND as the site does", async () => {
+    const land = { contract: SEPOLIA_LAND, tokenId: String((2n ** 128n - 5n << 128n) | 12n) };
+    const s = await stagedTrade({ chain: { ...c.chain, chain: sepolia } } as unknown as Context, "listing", x, land, "1.5");
+    const { checks, signature } = s.trade as { signature: Hex; checks: { salt: Hex; expiration: number; effective: number } };
+    const signed = (name: string) => verifyTypedData({
+      address: x.address, signature, types: TYPES, primaryType: "Trade",
+      domain: { name, version: "1.0.0", verifyingContract: SEPOLIA_MARKETPLACES[0], salt: `0x${sepolia.id.toString(16).padStart(64, "0")}` },
+      message: {
+        checks: { uses: 1n, expiration: BigInt(checks.expiration / 1000), effective: BigInt(checks.effective / 1000), salt: checks.salt, contractSignatureIndex: 3n, signerSignatureIndex: 5n, allowedRoot: `0x${"00".repeat(32)}`, externalChecks: [] },
+        sent: [{ assetType: 3n, contractAddress: SEPOLIA_LAND, value: BigInt(land.tokenId), extra: "0x" }],
+        received: [{ assetType: 1n, contractAddress: SEPOLIA_MANA, value: 1500000000000000000n, extra: "0x", beneficiary: x.address.toLowerCase() as Hex }],
+      },
+    });
+    assert.deepEqual([await signed("DecentralandMarketplaceEthereum"), await signed("DecentralandMarketplacePolygon")], [true, false]);
+    const { page, ask } = fakePage(() => ({ data: [], total: "0" }));
+    await showStaged(page, s);
+    const [order] = (await ask(`/shop-api/v1/orders?contractAddress=${land.contract}&tokenId=${land.tokenId}&status=open`)).data;
+    assert.deepEqual([order.network, order.chainId, order.marketplaceAddress, order.issuedId], ["ETHEREUM", sepolia.id, SEPOLIA_MARKETPLACES[0], land.tokenId]);
   });
   it("is refused where the wallets send for real", async () => {
     await assert.rejects(stagedTrade({ ...c, a: { ...x, wallet: { holds: false } } as never }, "listing", x, token, "1"), /sends nothing/);

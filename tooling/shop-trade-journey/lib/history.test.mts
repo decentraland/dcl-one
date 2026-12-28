@@ -160,3 +160,20 @@ describe("batchesIn", () => {
     }
   });
 });
+
+describe("a run from when all of them were on Amoy", () => {
+  it("still says what it cost, under the name it kept that", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "history-")));
+    try {
+      const old = { ...run(3), spend: [{ payer: "the relay", pol: 0.05, transactions: 2 }], unsent: { moved: null, balances: [{ who: "A", pol: ["1", "1"], mana: ["2", "2"] }] } };
+      mkdirSync(join(root, "old"));
+      writeFileSync(join(root, "old", "run.json"), JSON.stringify(old));
+      const [batch] = batchesIn(root);
+      const { run: read } = batch!.rows[0] as { run: RunRecord };
+      assert.deepEqual([read.spend, read.unsent!.balances], [[{ payer: "the relay", pol: 0.05, gas: 0.05, transactions: 2 }], [{ who: "A", pol: ["1", "1"], gas: ["1", "1"], mana: ["2", "2"] }]]);
+      assert.match(renderHistory([batch!]), /0 POL spent/);
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
+});

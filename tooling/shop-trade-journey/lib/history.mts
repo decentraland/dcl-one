@@ -15,18 +15,25 @@ export const batchRecord = (batch: { site: string; commit: string; startedAt: st
   rows: batch.rows.map((r) => ("run" in r ? { folder: basename(dirname(r.report)) } : r)),
 });
 
+/** A run from when they were all on Amoy, which called its gas `pol`. */
+const withGas = (run: RunRecord): RunRecord => {
+  const gas = <T extends { gas: unknown }>(row: T): T => ("pol" in row ? { ...row, gas: row.pol } : row);
+  return { ...run, ...(run.spend ? { spend: run.spend.map(gas) } : {}), ...(run.unsent ? { unsent: { ...run.unsent, balances: run.unsent.balances.map(gas) } } : {}) };
+};
+
 /** The batches in a folder of runs, newest first. A run started on its own is a batch of one. */
 export function batchesIn(runs: string): Batch[] {
   const read = <T,>(path: string) => JSON.parse(readFileSync(join(runs, path), "utf8")) as T;
+  const runIn = (folder: string) => withGas(read<RunRecord>(`${folder}/run.json`));
   const folders = readdirSync(runs);
   const has = (name: string) => folders.filter((f) => existsSync(join(runs, f, name)));
   const batches = has("batch.json").map((id): Batch => {
     const kept = read<ReturnType<typeof batchRecord>>(`${id}/batch.json`);
-    return { ...kept, id, rows: kept.rows.map((r) => ("folder" in r ? { folder: r.folder, run: read<RunRecord>(`${r.folder}/run.json`) } : r)) };
+    return { ...kept, id, rows: kept.rows.map((r) => ("folder" in r ? { folder: r.folder, run: runIn(r.folder) } : r)) };
   });
   const taken = new Set(batches.flatMap((b) => b.rows.flatMap((r) => ("folder" in r ? [r.folder] : []))));
   const alone = has("run.json").filter((f) => !taken.has(f)).map((folder): Batch => {
-    const run = read<RunRecord>(`${folder}/run.json`);
+    const run = runIn(folder);
     return { id: folder, site: run.site, commit: run.commit, startedAt: run.startedAt, rows: [{ run, folder }] };
   });
   return [...batches, ...alone].sort((a, b) => b.startedAt.localeCompare(a.startedAt));

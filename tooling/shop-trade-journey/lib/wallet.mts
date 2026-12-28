@@ -51,7 +51,7 @@ export type TestnetWallet = {
   /** `stranger`: where the request comes from, when that isn't the Shop's page. It is refused, and written down like any other. */
   request: (req: Request, stranger?: string) => Promise<unknown>;
   /** Sends a transaction of the harness's own, which no page asked for: no step has to expect it, and nothing is pictured. */
-  sendOwn: (tx: { to: string; data: Hex }) => Promise<Hex>;
+  sendOwn: (tx: { to: string; data: Hex }, chainId?: number) => Promise<Hex>;
   /** Hashes of the transactions this wallet broadcast, in order. */
   sent: Hex[];
   /** Told what the wallet is asked, before it answers: where a person's wallet opens its window. */
@@ -62,6 +62,8 @@ export type TestnetWallet = {
   bound: Asked[];
   /** The listings and offers among those, which stay open until something closes them. */
   signed: SignedTrade[];
+  /** The rental listings it signed. `index`: the count that the Rentals contract keeps of the LAND, which ends them as it grows. */
+  rentals: { what: string; contract: Hex; tokenId: string; index: string }[];
   /** Whether it declines whatever binds: see `testnetWallet`. */
   holds: boolean;
   /** The person says no to whatever it is asked, or to what this one says: set by a step about that. */
@@ -74,6 +76,8 @@ export type TestnetWallet = {
   /** The relay is a stand-in, so a call signed for it reaches nobody: a wallet that `holds` signs those. The signatures,
    * and the data of the calls that the stand-in got: a signature in none of them went somewhere else. */
   standIn?: { signed: Hex[]; got: string[] };
+  /** What a call on a chain reads through it instead of what the chain holds, or null: staged, for one that `holds`. */
+  reads: ((chainId: number, to: string, data: Hex) => Hex | null)[];
   /** Called after wallet_switchEthereumChain, so the page can be told. */
   onChainChanged?: (chainId: number) => void;
 };
@@ -109,15 +113,16 @@ export function testnetWallet(opts: {
   key: Hex;
   chainId?: number;
   transport?: (chainId: number) => Transport;
-  /** The contracts transactions may go to (any case); unset, any. */
-  allowedTo?: string[];
+  /** The contracts transactions may go to (any case) on the chain it starts on, or on each; unset, any. */
+  allowedTo?: string[] | Record<number, string[]>;
   /** It signs in, and declines anything that would send a transaction or leave a listing, an offer or a permission. */
   holds?: boolean;
 }): TestnetWallet {
-  const allowedTo = opts.allowedTo && new Set(opts.allowedTo.map((a) => a.toLowerCase()));
   const account = privateKeyToAccount(opts.key);
   const transport = opts.transport ?? ((id: number) => http(DEFAULT_RPC[id]));
   let current = testnet(opts.chainId ?? polygonAmoy.id).id;
+  const allowed = Array.isArray(opts.allowedTo) ? { [current]: opts.allowedTo } : opts.allowedTo;
+  const mayGoTo = (to: string, on: number) => !allowed || (allowed[on] ?? []).some((a) => a.toLowerCase() === to.toLowerCase());
   const clients = new Map<number, { pub: ReturnType<typeof createPublicClient>; wallet: ReturnType<typeof createWalletClient> }>();
   const client = (id: number) => {
     let c = clients.get(id);
@@ -162,11 +167,11 @@ export function testnetWallet(opts: {
   };
 
   type Tx = { from?: string; to?: Hex; data?: Hex; value?: Hex; gas?: Hex; chainId?: Hex };
-  const check = (tx: Tx) => {
-    if (allowedTo && !(tx.to && allowedTo.has(tx.to.toLowerCase()))) throw new WalletRefusal(`refused: a transaction to ${tx.to ?? "no contract"}, which is not one the journey trades with`);
-    if (tx.chainId != null && Number(tx.chainId) !== current) {
+  const check = (tx: Tx, on = current) => {
+    if (allowed && !(tx.to && mayGoTo(tx.to, on))) throw new WalletRefusal(`refused: a transaction to ${tx.to ?? "no contract"}, which is not one the journey trades with`);
+    if (tx.chainId != null && Number(tx.chainId) !== on) {
       testnet(Number(tx.chainId));
-      throw new WalletRefusal(`refused: a transaction for chain ${Number(tx.chainId)} while the wallet is on ${current}`);
+      throw new WalletRefusal(`refused: a transaction for chain ${Number(tx.chainId)} while the wallet is on ${on}`);
     }
   };
   const broadcast = async (tx: Tx, on: number): Promise<Hex> => {
@@ -191,12 +196,15 @@ export function testnetWallet(opts: {
     wanted: [],
     bound: [],
     signed: [],
+    rentals: [],
+    reads: [],
     holds: opts.holds ?? false,
-    async sendOwn({ to, data }) {
+    async sendOwn({ to, data }, chainId = polygonAmoy.id) {
       if (wallet.holds) throw new WalletRefusal("refused: this wallet sends nothing in this run");
-      const tx: Tx = { to: to as Hex, data, chainId: `0x${polygonAmoy.id.toString(16)}` };
-      check(tx);
-      return broadcast(tx, polygonAmoy.id);
+      const on = testnet(chainId).id;
+      const tx: Tx = { to: to as Hex, data, chainId: `0x${on.toString(16)}` };
+      check(tx, on);
+      return broadcast(tx, on);
     },
     request({ method, params = [] }, stranger) {
       const respond = async (one?: Wanted) => {
@@ -265,6 +273,7 @@ export function testnetWallet(opts: {
         const signature = await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never);
         toStandIn?.signed.push(signature);
         if (asked.trade) wallet.signed.push({ what: asked.what, contract: data.domain.verifyingContract as Hex, signature, message: data.message });
+        if (asked.rental) wallet.rentals.push({ what: asked.what, contract: asked.rental.contract as Hex, tokenId: asked.rental.tokenId, index: String((data.message.indexes as unknown[])[2]) });
         return signature;
       }
       case "eth_sendTransaction": {
@@ -278,6 +287,11 @@ export function testnetWallet(opts: {
       }
       default:
         if (SIGNS.includes(method)) throw new WalletRefusal(`refused: ${method} is not something the Shop should ask for`, 4200);
+        if (method === "eth_call" && wallet.holds) {
+          const [{ to, data }] = params as [{ to?: string; data?: Hex }];
+          const staged = to && data ? wallet.reads.map((reads) => reads(current, to.toLowerCase(), data)).find((r) => r !== null) : undefined;
+          if (staged) return staged;
+        }
         return client(current).pub.request({ method, params } as never);
     }
   }

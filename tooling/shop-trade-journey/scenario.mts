@@ -1,4 +1,4 @@
-// Shop scenarios on a deployed testnet site, with real wallets on Amoy and evidence a person can review.
+// Shop scenarios on a deployed testnet site, with real wallets on Amoy and Sepolia and evidence a person can review.
 //
 // It sends nothing unless it is told to: the wallets sign in, and decline whatever would cost gas or leave something open
 // on the Shop. Each run ends there, and fails if any balance moved.
@@ -15,15 +15,15 @@ import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
-import { AMOY_CREDITS_MANAGER, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
-import { amoyClient, amountFrom, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type AmoyClient, type Funds } from "./lib/funding.mts";
+import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
 import { cancelLeftOpen, permissionsNow } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
-import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalPol, type BatchRow, type RunRecord } from "./lib/report.mts";
+import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
+import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
 import { nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { modeOf, whyStop, type Mode } from "./lib/mode.mts";
@@ -33,19 +33,18 @@ import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 const IDLE_MS = 5_000;
 const PREFLIGHT: Scenario = { id: "preflight", uc: "Preflight", title: "Site, sign-ins and balances", roles: { a: "seller", b: "buyer" }, steps: () => [] };
 
+/** What the runs on one testnet work with. `maxGas`, `maxBatchGas`: the gas past which a run starts no further step, and a
+ * batch no further run there. */
+type There = { chain: ChainClient; rpc: string | undefined; target: Funds; maxGas: number; maxBatchGas: number };
 type Setup = Pick<Context, "item" | "price" | "topup"> & {
   site: Site;
-  amoy: AmoyClient;
-  rpc?: string;
+  at: Record<Place["name"], There>;
   keys: { treasury: Hex; a: Hex; b: Hex };
-  target: Funds;
-  /** The gas past which a run starts no further step, and a batch no further run. */
-  maxPol: number;
-  maxBatchPol: number;
   runs: string;
 } & Pick<Mode, "gas" | "holds">;
+const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
-const holding = (f: Funds) => `${Number(formatEther(f.pol)).toFixed(3)} POL and ${Number(formatEther(f.mana)).toFixed(2)} MANA`;
+const amount = (f: Partial<Funds>, { coin }: Place) => [f.gas && `${Number(formatEther(f.gas)).toFixed(3)} ${coin}`, f.mana && `${Number(formatEther(f.mana)).toFixed(2)} MANA`].filter(Boolean).join(" and ") || "nothing";
 
 const signsIn = (o: Setup, x: Person): Step => ({ name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) });
 
@@ -53,37 +52,35 @@ const signsIn = (o: Setup, x: Person): Step => ({ name: `${x.name} signs in`, pa
 const TWO_OF_EACH = (price: bigint) => ({ a: price * 2n, b: price * 2n });
 
 function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] {
-  const funds = () => Promise.all([fundsOf(o.amoy, a.address), fundsOf(o.amoy, b.address)]);
-  return [
-    {
-      name: "Both wallets have funds",
+  return (scenario === PREFLIGHT ? [AMOY, SEPOLIA] : [placeFor(scenario)]).map((on) => {
+    const { chain, target, rpc } = o.at[on.name];
+    const funds = () => Promise.all([fundsOf(chain, a.address), fundsOf(chain, b.address)]);
+    return {
+      name: `Both wallets have funds${scenario === PREFLIGHT ? ` on ${on.name}` : ""}`,
       part: "given",
       actor: "Treasury",
       async run(s) {
         const [fa, fb] = await funds();
         const needs = (scenario.needs ?? (isJourney(scenario) || scenario === PREFLIGHT ? undefined : TWO_OF_EACH))?.(parseEther(o.price));
-        const plan = planTopUps([{ to: a.address, name: "A", funds: fa, needs: needs?.a }, { to: b.address, name: "B", funds: fb, needs: needs?.b }], o.target);
-        if (!plan.length) return `A holds ${holding(fa)}; B holds ${holding(fb)}`;
-        for (const t of plan) {
-          const parts = [t.pol > 0n && `${Number(formatEther(t.pol)).toFixed(3)} POL`, t.mana > 0n && `${Number(formatEther(t.mana)).toFixed(2)} MANA`];
-          s.note(`${t.name} ${scenario === PREFLIGHT ? "would get" : "gets"} ${parts.filter(Boolean).join(" and ")}`);
-        }
+        const plan = planTopUps([{ to: a.address, name: "A", funds: fa, needs: needs?.a }, { to: b.address, name: "B", funds: fb, needs: needs?.b }], target);
+        if (!plan.length) return `A holds ${amount(fa, on)}; B holds ${amount(fb, on)}`;
+        for (const t of plan) s.note(`${t.name} ${scenario === PREFLIGHT ? "would get" : "gets"} ${amount(t, on)}`);
         if (scenario === PREFLIGHT) {
-          const short = treasuryShortfall(await fundsOf(o.amoy, privateKeyToAccount(o.keys.treasury).address), plan);
-          if (short) throw new Error(`the treasury is short of ${short} on Amoy`);
-          return `A holds ${holding(fa)}; B holds ${holding(fb)}; the treasury covers the rest`;
+          const short = treasuryShortfall(await fundsOf(chain, privateKeyToAccount(o.keys.treasury).address), plan, on.coin);
+          if (short) throw new Error(`the treasury is short of ${short} on ${on.name}`);
+          return `A holds ${amount(fa, on)}; B holds ${amount(fb, on)}; the treasury covers the rest`;
         }
-        await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
+        await topUp(chain, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), rpc);
         await Promise.all([a, b].map((x) => x.page?.reload()));
         const [na, nb] = await funds();
-        return `A holds ${holding(na)}; B holds ${holding(nb)}`;
+        return `A holds ${amount(na, on)}; B holds ${amount(nb, on)}`;
       },
-    },
-  ];
+    };
+  });
 }
 
-/** The contracts the wallets may send transactions to. */
-const allowedTo = (o: Setup) => [...AMOY_TRADE_CONTRACTS, AMOY_CREDITS_MANAGER, o.item.contract];
+/** The contracts the wallets may send transactions to, on each testnet. */
+const allowedTo = (o: Setup) => ({ [AMOY.chain.id]: contractsAt(AMOY, [o.item.contract]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA) });
 const isJourney = (scenario: Scenario) => SCENARIOS.includes(scenario);
 /** The last step of a use case that sends, which runs even when another one failed. */
 const tidies = (c: Context, people: Person[]): Step => ({
@@ -95,7 +92,7 @@ const tidies = (c: Context, people: Person[]): Step => ({
     const open: string[] = [];
     for (const x of people) {
       const { cancelled, left } = await cancelLeftOpen(c, x);
-      if (cancelled) did.push(`${x.name} cancels ${cancelled === 1 ? "the listing or offer it left" : `the ${cancelled} listings and offers it left`}`);
+      if (cancelled) did.push(`${x.name} cancels ${cancelled === 1 ? "the one listing or offer it left" : `the ${cancelled} listings and offers it left`}`);
       open.push(...left);
     }
     if (open.length) throw new Error([...did, ...open].join("; "));
@@ -106,6 +103,10 @@ const tidies = (c: Context, people: Person[]): Step => ({
 /** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends by turning the permissions off. */
 async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
+  const on = placeFor(scenario);
+  const { chain, maxGas } = o.at[on.name];
+  // Nothing is relayed on Sepolia.
+  const relay = on === AMOY ? o.site.payTo : null;
   const started = new Date();
   const dir = newFolder(join(o.runs, runFolder(scenario.id, started)));
   const roles = o.gas && scenario.sends === "both" ? { a: "is on the other side of it", b: "is on the other side of it", ...scenario.roles } : scenario.roles;
@@ -116,21 +117,21 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
     { who: "The treasury", address: address(o.keys.treasury) },
     { who: "A", address: address(keys.a) },
     { who: "B", address: address(keys.b) },
-    ...(o.site.payTo ? [{ who: "The relay", address: o.site.payTo, shared: true }] : []),
+    ...(relay ? [{ who: "The relay", address: relay, shared: true }] : []),
   ];
-  const [relayAround, balances] = await Promise.all([relayBalance(o.amoy, o.site.payTo), o.gas ? null : ledger(o.amoy, accounts)]);
+  const [relayAround, balances] = await Promise.all([relayBalance(chain, relay), o.gas ? null : ledger(chain, accounts)]);
   const browser = await launchWithGraphics();
   try {
     const open = async (x: "a" | "b"): Promise<Person> => {
       const [name, key] = [x.toUpperCase(), keys[x]];
       const person = { name, key, address: address(key) };
       if (!names.includes(x)) return person as Person;
-      return { ...(await openActor(browser, { name, key, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
+      return { ...(await openActor(browser, { name, key, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
     };
     const [a, b] = await Promise.all([open("a"), open("b")]);
     const people = [a, b].filter((x) => names.includes(x.name.toLowerCase() as "a"));
     const known = new Set(o.gas ? (await Promise.all([a, b].map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
-    const context: Context = { gas: o.gas, a, b, known, sites: origin, amoy: o.amoy, item: o.item, price: o.price, topup: o.topup };
+    const context: Context = { gas: o.gas, a, b, known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     const signIns = people.filter((x) => !scenario.signedOut?.includes(x.name.toLowerCase() as "a")).map((x) => signsIn(o, x));
     const before = o.gas || scenario === PREFLIGHT ? [...signIns, ...setupSteps(o, scenario, a, b), ...permissionsAtStart(context, scenario.permissions)] : signIns;
     // The page asks for what a journey does as it goes.
@@ -143,6 +144,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
     const note = [scenario.note, !o.gas && scenario.staged].filter(Boolean).join(" ");
     const run: RunRecord = {
       scenario: scenario.id,
+      ...(on === AMOY ? {} : { on: on.name }),
       uc: scenario.uc,
       title: scenario.title,
       ...(scenario.missing ? { missing: scenario.missing } : {}),
@@ -157,7 +159,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
       windows: people.map((x) => ({ name: x.name, role: roles[x.name.toLowerCase() as "a"]!, address: x.address })),
       steps: [],
     };
-    const evidence = new Evidence(dir, run, (txs) => readFees(o.amoy, txs), o.maxPol);
+    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
     await evidence.film(people);
     try {
       // Every window on the Shop before the first step, so its pictures show them all.
@@ -178,7 +180,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
       await evidence.close(async (r) => {
         // Read once the windows are closed, when no page can send anything any more.
         if (balances) r.unsent = await nothingSent(balances, leaked(people));
-        if (o.gas) r.spend = spendOf(r, ["the relay", "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
+        if (o.gas) r.spend = spendOf(r, [...(on === AMOY ? ["the relay"] : []), "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
       });
       console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}${run.late ? `, asked once it was over: ${maskAddresses(run.late)}` : ""}: ${join(dir, "report.html")}`);
     }
@@ -215,52 +217,57 @@ async function main(): Promise<boolean> {
   const env = journeyEnv();
   const keys = { treasury: keyFrom(env, "E2E_TREASURY_KEY"), a: keyFrom(env, "E2E_SELLER_KEY"), b: keyFrom(env, "E2E_BUYER_KEY") };
   if (new Set(Object.values(keys).map((key) => privateKeyToAccount(key).address)).size !== 3) throw new Error("the treasury, A and B must be three different wallets");
+  const there = (place: Place, rpc: string | undefined) => ({ chain: clientAt(place, rpc), rpc, target: targetFunds(env, place) });
+  const gasLimit = (name: string, fallback: string, most: number) => Number(formatEther(amountFrom(env, name, fallback, most)));
   const setup: Setup = {
     keys,
     item: parseItem(env.E2E_ITEM),
     price: formatEther(amountFrom(env, "E2E_PRICE", "1", 10)),
     topup: parseTopup(env.E2E_TOPUP),
-    target: targetFunds(env),
-    maxPol: Number(formatEther(amountFrom(env, "E2E_MAX_POL", "0.2", 2))),
-    maxBatchPol: Number(formatEther(amountFrom(env, "E2E_MAX_BATCH_POL", "1.5", 5))),
-    amoy: amoyClient(env.E2E_RPC_AMOY),
-    rpc: env.E2E_RPC_AMOY,
+    at: {
+      Amoy: { ...there(AMOY, env.E2E_RPC_AMOY), maxGas: gasLimit("E2E_MAX_POL", "0.2", 2), maxBatchGas: gasLimit("E2E_MAX_BATCH_POL", "1.5", 5) },
+      Sepolia: { ...there(SEPOLIA, env.E2E_RPC_SEPOLIA), maxGas: gasLimit("E2E_MAX_ETH", "0.01", 0.1), maxBatchGas: gasLimit("E2E_MAX_BATCH_ETH", "0.05", 0.2) },
+    },
     gas,
     holds,
     runs: env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)),
     site: await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN)),
   };
   const { origin, commit } = setup.site;
-  console.log(`${origin} at ${commit.slice(0, 10)}, settling on Amoy. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
+  console.log(`${origin} at ${commit.slice(0, 10)}, settling on Amoy and Sepolia. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
 
   const started = new Date();
   const rows: (BatchRow | undefined)[] = scenarios.map(() => undefined);
   const index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(names.includes("all") ? "all" : "some", started))) : null;
   // One that breaks before its first step has no report; the others still run.
   const brokeRow = (scenario: Scenario, e: unknown): BatchRow => ({ of: useCaseOf(scenario, gas), broke: maskAddresses(plainError(e)) });
-  const asked = await Promise.all(
-    scenarios.map(async (scenario): Promise<BatchRow | null> => {
-      try {
-        const why = startsBlocked(scenario, gas) ? scenario.blocked : await scenario.pending?.(origin);
-        return why ? { of: useCaseOf(scenario, gas), pending: why } : null;
-      } catch (e) {
-        return brokeRow(scenario, e);
-      }
-    }),
-  );
+  const waits = async (scenario: Scenario): Promise<BatchRow | null> => {
+    try {
+      const why = startsBlocked(scenario, gas) ? scenario.blocked : await scenario.pending?.(origin, { gas, a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address });
+      return why ? { of: useCaseOf(scenario, gas), pending: why } : null;
+    } catch (e) {
+      return brokeRow(scenario, e);
+    }
+  };
+  const asked = await Promise.all(scenarios.map(waits));
   // What sends gives and takes permissions as it needs them: they all go back at the end, whatever happened, and wherever the
   // batch stopped.
   const people = gas && scenarios.some((s) => s !== PREFLIGHT) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
-  const putBack = await Promise.all(people.map(([name, key]) => permissionsNow(setup, name, testnetWallet({ key, allowedTo: allowedTo(setup) }))));
-  let spent = 0;
+  const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
+  const putBack = await Promise.all(used.flatMap((p) => people.map(([name, key]) => permissionsNow({ chain: setup.at[p.name].chain, item: setup.item }, name, testnetWallet({ key, allowedTo: allowedTo(setup) })))));
+  const spent = { Amoy: 0, Sepolia: 0 };
   let full: string | null = null;
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
   const all = eachOf(scenarios, atOnce, async (scenario, n) => {
     const next = scenarios.find((_, m) => m > n && !asked[m]);
-    const stop = asked[n] || !gas ? null : full ?? whyStop(spent, setup.maxBatchPol, setup.site.payTo && (await setup.amoy.getBalance({ address: setup.site.payTo }).catch(() => null)));
+    const on = placeFor(scenario);
+    const { chain, maxBatchGas } = setup.at[on.name];
+    const relayHolds = async () => (on === AMOY && setup.site.payTo ? chain.getBalance({ address: setup.site.payTo }).catch(() => null) : null);
+    const stop = asked[n] || !gas ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin);
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
-    const row = asked[n] ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
-    if ("run" in row) spent += totalPol(row.run.spend ?? []);
+    // One that sends may have used up what the next one waits for.
+    const row = asked[n] ?? (gas && !stop ? await waits(scenario) : null) ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
     rows[n] = row;

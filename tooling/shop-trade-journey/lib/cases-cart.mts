@@ -127,7 +127,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
           asks: inAnyOrder(fromStore!, permission!, listing!).flatMap((one) => [one, { maybe: byItself }]),
           async run(s) {
             sent = sentFromNow(c.a);
-            had = (await fundsOf(c.amoy, c.a.address)).mana;
+            had = (await fundsOf(c.chain, c.a.address)).mana;
             await pays(c.a, s);
           },
         },
@@ -135,7 +135,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
           name: "A owns one of each and paid for them once, and the cart is empty", part: "then",
           actor: "A",
           async run(s) {
-            const receipts = await succeeded(c.amoy, sent());
+            const receipts = await succeeded(c.chain, sent());
             const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
             if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
             await c.a.page.goto(`${c.sites}/shop/cart`);
@@ -143,7 +143,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
             // The relay can send a payment and lose its answer: only the balance tells of that one.
             const total = 2n * parseEther(c.price);
             const spent = await s.wait("A's balance after both payments", async () => {
-              const now = had - (await fundsOf(c.amoy, c.a.address)).mana;
+              const now = had - (await fundsOf(c.chain, c.a.address)).mana;
               return now >= total ? now : undefined;
             }, CHAIN_MS);
             if (spent !== total) throw new Error(`A paid ${formatEther(spent)} MANA, not ${formatEther(total)}`);
@@ -362,7 +362,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           async run(s) {
             await c.a.page.getByTestId("resume-checkout").click();
             await followPurchase(c.a.page, s, "success-done");
-            const receipts = await succeeded(c.amoy, sent());
+            const receipts = await succeeded(c.chain, sent());
             const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
             if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
             return "A has one of each";
