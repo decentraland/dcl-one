@@ -144,6 +144,16 @@ export function makeObservations({ cdp, evaluate }, signal, evidence) {
       type: down ? 'rawKeyDown' : 'keyUp', code, key, windowsVirtualKeyCode,
     }).then(() => { row.ackNodeMs = performance.now() })
   }
+  // The keyboard repeats a key that stays down. It changes no key state.
+  function repeat(code, trial) {
+    const [key, windowsVirtualKeyCode] = KEY[code]
+    if (!held.has(code)) throw Error(`Cannot repeat ${code}: it is not held`)
+    const row = { trial, code, type: 'keydown', repeat: true, sentNodeMs: performance.now(), ackNodeMs: null }
+    evidence.sends.push(row)
+    return cdp.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown', code, key, windowsVirtualKeyCode, autoRepeat: true,
+    }).then(() => { row.ackNodeMs = performance.now() })
+  }
   async function releaseAll() {
     // After an interrupted/erroring transport, a pending keyDown may have reached Chrome.
     for (const code of held) {
@@ -217,6 +227,6 @@ export function makeObservations({ cdp, evaluate }, signal, evidence) {
       },
     }
   }
-  return { wait, rpc, command, focus, requireFocus, startCapture, readCapture, dispatch,
+  return { wait, rpc, command, focus, requireFocus, startCapture, readCapture, dispatch, repeat, pointers,
     releaseAll, readyWorld, movement, world, state, makePointerWindow, evaluate }
 }

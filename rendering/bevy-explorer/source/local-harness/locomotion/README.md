@@ -63,4 +63,22 @@ Each invocation exports one SDK7 track and serves the same scene to both clients
 3. Review the [keyboard tape, thresholds and clock boundaries](web/browser.md). Compare both denominators and outcomes for short presses. Same published tick numbers do not prove one controller read. No physical key-to-photon timing is reported.
 4. Check `web.comparison` and each arm's `report.json`. Exit 0 means the candidate passed with comparable, decisive checks. Exit 2 indicates a candidate failure, 3 insufficient or mismatched evidence, 1 a technical error. A passing baseline is possible. Only the deterministic tests require red before green.
 
+### Does the avatar stop while the key is held?
+
+`--tape held` answers one question about two extracted Web builds: a movement key is physically down, so does the avatar keep walking? Both builds get the same key timing.
+
+```sh
+uv run --no-project --python 3.11 python -I <harness>/run.py --repo <dcl-one checkout> --tape held --web-base <base-dir> --web-fixed <fixed-dir> --out <new-directory>
+```
+
+| Case | Input | Counted when |
+|---|---|---|
+| `notch` W, D, then Forward rebound to G | Release and press 0, ¼ or ½ of a nominal frame apart, at a different point of the frame each time | Both scene rows carry one tick, and the scene ticked once per engine frame during the hold |
+| `focus` W | A HUD button takes the focus while the key repeats | The keyboard stays unclaimed and repeats arrive after the focus change |
+| `ordinary` W, D | A plain hold and a plain release | The scene received exactly one press and one release |
+
+An attempt is **stopped** when, at the end of the hold, the requested and the actual speed are both under 0.5 m/s. **Dipped** means the requested speed fell below 85% and came back. Attempts that miss their condition are listed under `excluded`, never as passes. The runner reads speed, position and frame times once per engine frame through the console. It repeats the cases at caps of 60, 30 and 10 FPS (`--fps`) and prints the frame intervals it observed. `--attempts` sets the count per key and cap, and `--rounds 2` repeats both builds in reverse order. With `--web-base` alone it checks one build.
+
+Exit 0 means the base build stopped, the fixed build never did, and ordinary holds and releases match. Exit 2 means the fixed build stopped. Exit 3 means missing or mismatched evidence, or a base build that never stopped. `summary.json` has every attempt, and each run's `input-evidence.json` has its keys, scene rows and frames.
+
 [Future work](FUTURE_WORK.md) lists the separate investigations and the evidence each would need.

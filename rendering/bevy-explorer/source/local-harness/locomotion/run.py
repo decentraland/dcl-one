@@ -10,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 
+# `python -I` leaves this folder off the path. Use it whenever the Web exports are downloads.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sources import CASES, HERE, PINS, SOURCE, cache, checkout, prepare_web
-from web_pair import compare, pair
+from web_pair import compare, compare_held, pair, pair_held
 
 READY = "avatar_movement::ready_replay_test::captured_stop_is_selected_before_the_first_kcc_step"
 KEYS = {"KeyW", "KeyA", "KeyS", "KeyD", "KeyG", "cross-action"}
@@ -131,18 +133,28 @@ def main():
     modes.add_argument("--web-base", type=Path, help="Path to base dist/web")
     parser.add_argument("--web-fixed", type=Path, help="Path to fixed dist/web")
     parser.add_argument("--layers", type=int, default=0, help="Transparent planes (0 to 4096)")
-    parser.add_argument("--fps", type=int, choices=(30, 60), default=60, help="Requested in-game cap")
+    parser.add_argument("--fps", help="Requested in-game cap: 30 or 60. The held tape takes a list (default 60,30,10)")
+    parser.add_argument("--tape", choices=("smoke", "held"), default="smoke",
+                        help="held: does the avatar stop while a movement key is physically held?")
+    parser.add_argument("--attempts", type=int, default=12, help="Held tape: release-press attempts per key and cap")
+    parser.add_argument("--rounds", type=int, default=1, help="Held tape: passes over both builds, order reversed each time")
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--headed", action="store_true")
     args = parser.parse_args()
-    if bool(args.web_base) != bool(args.web_fixed):
-        parser.error("--web-base and --web-fixed must be used together")
+    held = args.tape == "held"
+    if args.web_fixed and not args.web_base or args.web_base and not args.web_fixed and not held:
+        parser.error("--web-base and --web-fixed must be used together. Only the held tape can check one build")
     if args.web_sources:
         args.web_base = args.web_sources / "base/apps/bevy-explorer/dist/web"
         args.web_fixed = args.web_sources / "fixed/apps/bevy-explorer/dist/web"
     if not 0 <= args.layers <= 4096:
         parser.error("Use 0–4096 layers")
-    if not args.web_base and (args.layers or args.headed or args.chrome or args.fps != 60):
+    args.fps = args.fps or ("60,30,10" if held else "60")
+    if not re.fullmatch(r"[1-9]\d{0,2}(,[1-9]\d{0,2})*" if held else "30|60", args.fps):
+        parser.error("--fps is 30 or 60, or a comma-separated list with --tape held")
+    if not (1 <= args.attempts <= 99 and 1 <= args.rounds <= 9):
+        parser.error("Use 1–99 attempts and 1–9 rounds")
+    if not args.web_base and (args.layers or args.headed or args.chrome or args.fps != "60"):
         parser.error("Browser options require both Web exports")
     repo = args.repo.resolve(strict=True)
     if not (repo / ".git").exists() or not (repo / SOURCE).is_dir():
@@ -165,7 +177,12 @@ def main():
         if args.prepare_web:
             report["webSources"] = prepare_web(store, out)
             return 0
+        if args.web_base and held:
+            web = report["web"] = {}
+            pair_held(args, store, out, executable("pnpm"), executable("node"), web, save)
+            return compare_held(web)
         if args.web_base:
+            args.fps = int(args.fps)
             web = report["web"] = pair(args, store, out, executable("pnpm"), executable("node"))
             return compare(web)
         report["cases"] = {}

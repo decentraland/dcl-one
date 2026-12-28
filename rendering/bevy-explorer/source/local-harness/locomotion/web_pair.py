@@ -5,6 +5,8 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
+import shutil
+from statistics import median
 import subprocess
 import sys
 import threading
@@ -153,21 +155,137 @@ def pair(args, store, out, pnpm, node):
               "provenance": "verified trees" if args.web_sources else "caller-supplied exports"}
     with realm(export, cid, entity, args.layers) as url:
         for arm, app in apps.items():
-            dest = out / arm
-            command = [node, HERE / "web/browser.mjs", "--app", app, "--realm", url, "--arm", arm,
-                       "--out", dest, "--fps", str(args.fps)]
-            if args.chrome:
-                command.extend(["--chrome", args.chrome.resolve(strict=True)])
-            if args.headed:
-                command.append("--headed")
-            code = subprocess.run(command, cwd=out).returncode
-            report = json.loads((dest / "report.json").read_bytes())
-            if report["arm"] != arm or report["schemaVersion"] != 1 or report["platform"] != "web":
-                raise ValueError(f"Bad browser report for {arm}")
-            if code != {"pass": 0, "fail": 2, "inconclusive": 3, "error": 1}[report["status"]]:
-                raise ValueError(f"Browser result and exit code disagree for {arm}")
-            result["arms"][arm] = report
+            result["arms"][arm] = browse(args, node, app, url, arm, out / arm)
     return result
+
+
+def browse(args, node, app, url, arm, dest, *extra):
+    command = [node, HERE / "web/browser.mjs", "--app", app, "--realm", url, "--arm", arm,
+               "--out", dest, "--fps", str(args.fps), *extra]
+    if args.chrome:
+        command.extend(["--chrome", args.chrome.resolve(strict=True)])
+    if args.headed:
+        command.append("--headed")
+    code = subprocess.run(command, cwd=dest.parent).returncode
+    report = json.loads((dest / "report.json").read_bytes())
+    if report["arm"] != arm or report["schemaVersion"] != 1 or report["platform"] != "web":
+        raise ValueError(f"Bad browser report for {arm}")
+    if code != {"pass": 0, "fail": 2, "inconclusive": 3, "error": 1}[report["status"]]:
+        raise ValueError(f"Browser result and exit code disagree for {arm}")
+    return report
+
+
+def pair_held(args, store, out, pnpm, node, web, save):
+    """Play the held-key tape on one build, or on both in alternating order."""
+    apps = {"base": args.web_base.resolve(strict=True)}
+    if args.web_fixed:
+        apps["fixed"] = args.web_fixed.resolve(strict=True)
+    builds = {}
+    for arm, app in apps.items():
+        builds[arm] = identity(app)
+        manifest = json.loads((app / "sites-play.json").read_bytes())
+        for name, digest in manifest["files"].items():
+            with (app / name).open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"{arm}: {name} differs from the build's own manifest")
+        builds[arm].update(revision=manifest.get("build_revision"), optimized=manifest.get("optimized"))
+    if len(builds) == 2:
+        if builds["base"]["engineSha256"] == builds["fixed"]["engineSha256"]:
+            raise ValueError("Both inputs have the same engine")
+        if builds["base"]["optimized"] != builds["fixed"]["optimized"]:
+            raise ValueError("Use the same optimization mode in both builds")
+    export, cid, entity = scene(store, out, args.layers, pnpm, node)
+    web.update(tape="held", builds=builds, sceneCid=cid, layers=args.layers, targetFps=args.fps, runs=[])
+    with realm(export, cid, entity, args.layers) as url:
+        for turn in range(args.rounds):
+            for arm in list(apps)[::-1 if turn % 2 else 1]:
+                dest = out / f"{arm}-{turn + 1}"
+                report = browse(args, node, apps[arm], url, arm, dest, "--tape", "held", "--attempts", str(args.attempts))
+                # Chrome has exited. Its profile is half a gigabyte of downloaded content.
+                shutil.rmtree(dest / "chrome-profile", ignore_errors=True)
+                web["runs"].append({"arm": arm, "round": turn + 1, "report": report})
+                save()
+
+
+def compare_held(web):
+    """The answer per key and frame rate: attempts where the avatar stopped while the key was held."""
+    runs = web["runs"]
+    if any(run["report"]["status"] == "error" for run in runs):
+        web["comparison"] = {"status": "error", "reason": "See per-run errors"}
+        return 1
+    environments = {json.dumps([run["report"]["environment"][key] for key in
+                    ("adapter", "viewport", "headed", "chromeVersion", "sceneCid", "targetFps")]) for run in runs}
+    rows = [{**row, "arm": run["arm"], "round": run["round"]} for run in runs for row in run["report"]["metrics"]["held"]]
+    table = {}
+    for row in rows:
+        cell = table.setdefault(f"{row['kind']}-{row['code']}-{row['fps']}fps", {}).setdefault(
+            row["arm"], {"attempts": 0, "valid": 0, "stopped": 0, "dipped": 0, "kept": 0, "excluded": {},
+                         "moved": [], "speed": [], "standing": [], "stopMs": [], "orders": {}})
+        cell["attempts"] += 1
+        if row["validity"] not in ("one-frame", "valid"):
+            cell["excluded"][row["validity"]] = cell["excluded"].get(row["validity"], 0) + 1
+            continue
+        cell["valid"] += 1
+        cell[row["outcome"]] += 1
+        cell["moved"].append(row["movedM"] / row["expectedM"])
+        cell["speed"].append(row["endRequestedMps"])
+        cell["standing"].append(row["standingMs"])
+        if row.get("order"):
+            cell["orders"][row["order"]] = cell["orders"].get(row["order"], 0) + 1
+        if row["kind"] == "ordinary":
+            cell["stopMs"].append(row["stopAfterMs"])
+    for cells in table.values():
+        for cell in cells.values():
+            stops = cell.pop("stopMs")
+            cell["movedShare"] = median(cell.pop("moved")) if cell["valid"] else None
+            cell["endRequestedMps"] = median(cell.pop("speed")) if cell["valid"] else None
+            cell["standingMs"] = median(cell.pop("standing")) if cell["valid"] else None
+            if stops:
+                cell["stopAfterMs"] = None if None in stops else median(stops)
+    frames = {f"{run['arm']}-{run['round']}": run["report"]["metrics"]["frames"] for run in runs}
+    totals = {arm: {key: sum(cells[arm][key] for name, cells in table.items() if name.startswith("notch") and arm in cells)
+                    for key in ("attempts", "valid", "stopped", "dipped")} for arm in web["builds"]}
+    issues = ["The runs used different browsers, devices or scenes"] if len(environments) > 1 else []
+    for name, cells in table.items():
+        for arm, cell in cells.items():
+            if cell["valid"] < max(1, cell["attempts"] / 3):
+                issues.append(f"{name} {arm}: only {cell['valid']} of {cell['attempts']} attempts were valid")
+        if name.startswith("ordinary") and len(cells) == 2 and all(cell["valid"] for cell in cells.values()):
+            before, after = cells["base"], cells["fixed"]
+            frame = 1000 / int(re.search(r"(\d+)fps", name)[1])
+            if (after["stopAfterMs"] is None or before["stopAfterMs"] is None
+                    or abs(after["stopAfterMs"] - before["stopAfterMs"]) > max(50, 1.5 * frame)
+                    or abs(after["endRequestedMps"] / before["endRequestedMps"] - 1) > 0.05):
+                issues.append(f"{name}: an ordinary hold or release behaves differently in the two builds")
+    print(f"\n{'case':24}{'build':8}{'valid':>9}{'stopped':>9}{'dipped':>8}{'moved':>8}{'stood ms':>10}  excluded")
+    for name, cells in table.items():
+        for arm, cell in cells.items():
+            share = "-" if cell["movedShare"] is None else f"{cell['movedShare']:.0%}"
+            print(f"{name:24}{arm:8}{cell['valid']:>4}/{cell['attempts']:<4}{cell['stopped']:>9}{cell['dipped']:>8}{share:>8}"
+                  f"{'-' if cell['standingMs'] is None else format(cell['standingMs'], '.0f'):>10}  "
+                  f"{cell['excluded'] or ''} {cell['orders'] or ''} "
+                  f"{'stops in %.0f ms' % cell['stopAfterMs'] if cell.get('stopAfterMs') is not None else ''}")
+    for run, by_fps in frames.items():
+        print(f"{run} frame intervals (ms):", {fps: {key: round(value, 1) for key, value in row.items()}
+                                              for fps, row in by_fps.items()})
+    for arm, total in totals.items():
+        focus = [cells[arm] for name, cells in table.items() if name.startswith("focus") and arm in cells]
+        print(f"{arm}: with the key held the avatar stopped in {total['stopped']} of {total['valid']} valid release-press attempts"
+              f" and in {sum(cell['stopped'] for cell in focus)} of {sum(cell['valid'] for cell in focus)} focus changes")
+    for issue in issues:
+        print("Issue:", issue)
+    if len(web["builds"]) == 1:
+        status = "single build"
+    elif totals["fixed"]["stopped"] or any(cells["fixed"]["stopped"] for cells in table.values()):
+        status = "fail"
+    elif issues or not totals["base"]["stopped"]:
+        status = "inconclusive"
+    else:
+        status = "pass"
+    web["comparison"] = {"status": status, "stoppedWhileHeld": totals, "table": table, "frameIntervalMs": frames,
+                         "issues": issues}
+    print("Result:", status)
+    return {"pass": 0, "single build": 0, "fail": 2, "inconclusive": 3}[status]
 
 
 def compare(web):

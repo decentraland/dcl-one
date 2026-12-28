@@ -150,6 +150,8 @@ const chromeFlags = [
   '--disable-gpu-vsync', '--disable-frame-rate-limit', '--log-level=3',
 ]
 
+const CHROME_EXIT_MS = 15000
+
 export async function startChrome(options, address) {
   const executable = await chromePath(options.chrome)
   const profile = join(options.out, 'chrome-profile')
@@ -165,6 +167,12 @@ export async function startChrome(options, address) {
     child.once('exit', (code, signal) => resolve({ code, signal }))
   })
   await log.close()
+  const exitedWithin = async ms => {
+    const timer = new AbortController()
+    try {
+      return await Promise.race([exited.then(() => true), sleep(ms, false, { signal: timer.signal })])
+    } finally { timer.abort() }
+  }
   const marker = join(profile, 'DevToolsActivePort')
   let endpoint
   const endpointReady = async () => {
@@ -188,7 +196,11 @@ export async function startChrome(options, address) {
       exited.then(result => { throw Error(`Owned Chrome exited during boot: ${result.code ?? result.message ?? result.signal}`) }),
     ]),
     async close() {
-      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return
+      if (!child.pid) return { how: 'never started', ms: 0 }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        return { how: `exited before shutdown (${child.exitCode ?? child.signalCode})`, ms: 0 }
+      }
+      const began = performance.now()
       if (endpoint) {
         let cdp
         try {
@@ -197,11 +209,11 @@ export async function startChrome(options, address) {
         } catch { /* Chrome may disconnect before acknowledging close. */ }
         finally { cdp?.close() }
       }
-      if (await Promise.race([exited.then(() => true), sleep(2500, false)])) return
+      // Chrome flushes its profile and frees the GPU process before it exits, which can take seconds.
+      if (await exitedWithin(CHROME_EXIT_MS)) return { how: 'closed', ms: performance.now() - began }
       child.kill()
-      if (!await Promise.race([exited.then(() => true), sleep(2500, false)])) {
-        throw Error('Owned Chrome did not exit after shutdown')
-      }
+      if (await exitedWithin(CHROME_EXIT_MS)) return { how: 'terminated', ms: performance.now() - began }
+      throw Error(`Owned Chrome (pid ${child.pid}) is still running ${2 * CHROME_EXIT_MS / 1000} s after shutdown`)
     },
   }
 }
@@ -273,6 +285,7 @@ export async function attachApp(endpoint, origin, signal) {
   const cdp = await openCdp(game.webSocketDebuggerUrl)
   const sessions = new Map()
   const contexts = new Map()
+  const panics = []
   async function enable(sessionId) {
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId)
     await cdp.send('Runtime.enable', {}, sessionId)
@@ -290,6 +303,14 @@ export async function attachApp(endpoint, origin, signal) {
       if (context.origin === origin && context.auxData?.isDefault) {
         contexts.set(context.uniqueId, { uniqueContextId: context.uniqueId, sessionId })
       }
+    } else if (method === 'Runtime.exceptionThrown') {
+      const { exceptionDetails: details } = params
+      const text = details.exception?.description ?? details.text
+      // The engine never answers again after a wasm trap.
+      if (/^RuntimeError\b/.test(text)) panics.push(text.split('\n', 1)[0])
+    } else if (method === 'Runtime.consoleAPICalled') {
+      const text = params.args.map(arg => arg.value ?? '').join(' ')
+      if (/\bpanicked at /.test(text)) panics.push(text.split('\n', 2).join(' ').slice(0, 300))
     } else if (method === 'Runtime.executionContextDestroyed') contexts.delete(params.executionContextUniqueId)
     else if (method === 'Runtime.executionContextsCleared') {
       for (const [id, context] of contexts) if (context.sessionId === sessionId) contexts.delete(id)
@@ -316,7 +337,7 @@ export async function attachApp(endpoint, origin, signal) {
         try {
           if (await evaluate(context, 'typeof window !== "undefined" && typeof window.engine_console_command === "function" && !!document.getElementById("mygame-canvas")')) {
             if (context.sessionId) await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, context.sessionId)
-            return { cdp, sessions, evaluate: expression => evaluate(context, expression) }
+            return { cdp, sessions, panics, evaluate: expression => evaluate(context, expression) }
           }
         } catch (error) {
           if (!/context|session/i.test(error.message)) throw error

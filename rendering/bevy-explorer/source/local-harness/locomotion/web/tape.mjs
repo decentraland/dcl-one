@@ -29,7 +29,7 @@ function poseCoverage(poses, start, end, maximumGap) {
     maxGapUpperMs, samples: poses.length }
 }
 
-async function rebindForward(evaluate) {
+export async function rebindForward(evaluate) {
   return await evaluate(`(async () => {
     if (!document.hasFocus() || !self.crossOriginIsolated || typeof window.__bridgeSession !== 'string')
       return { supported: false, reason: 'The stock HUD bindings bridge is unavailable' };

@@ -7,8 +7,9 @@ import { parseArgs } from 'node:util'
 import { attachApp, inspectRenderWorkers, serveApp, startChrome } from './chrome.mjs'
 import { canvasReady, isAtCentre, makeObservations } from './observations.mjs'
 import { playTape } from './tape.mjs'
+import { playHeld, verifyHeldInput } from './held.mjs'
 
-const USAGE = 'node web/browser.mjs --app <absolute dist/web> --realm <local URL> --out <new directory> --fps 30 --arm base|fixed [--chrome <absolute executable>] [--headed]'
+const USAGE = 'node web/browser.mjs --app <absolute dist/web> --realm <local URL> --out <new directory> --fps 30 --arm base|fixed [--tape held --attempts <n>] [--chrome <absolute executable>] [--headed]'
 const CID = /^baf[a-z2-7]+$/
 const CONTROLLER_ABOUT = 'movement-scene/static/MovementScene/about'
 const WARMUP_MS = 85000
@@ -17,11 +18,13 @@ function argumentsFromCli(signal) {
   const { values } = parseArgs({ options: {
     app: { type: 'string' }, realm: { type: 'string' }, out: { type: 'string' },
     fps: { type: 'string' }, arm: { type: 'string' }, chrome: { type: 'string' },
+    tape: { type: 'string', default: 'smoke' }, attempts: { type: 'string', default: '12' },
     headed: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h' },
   } })
   if (values.help) return null
   if (!values.app || !isAbsolute(values.app) || !values.realm || !values.out ||
-      !['30', '60'].includes(values.fps) || !['base', 'fixed'].includes(values.arm)) throw Error(USAGE)
+      !['smoke', 'held'].includes(values.tape) || !/^[1-9]\d?$/.test(values.attempts) ||
+      !(values.tape === 'held' ? /^\d{1,3}(,\d{1,3})*$/ : /^(30|60)$/).test(values.fps) || !['base', 'fixed'].includes(values.arm)) throw Error(USAGE)
   const realm = new URL(values.realm)
   if (!['http:', 'https:'].includes(realm.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(realm.hostname) ||
       realm.username || realm.password || realm.search || realm.hash ||
@@ -29,7 +32,9 @@ function argumentsFromCli(signal) {
     throw Error('--realm must be a loopback /quiet or /pressure-<N> URL')
   }
   realm.pathname = realm.pathname.replace(/\/$/, '')
-  return { ...values, realm, out: resolve(values.out), fps: Number(values.fps), signal }
+  const fpsList = values.fps.split(',').map(Number)
+  if (fpsList.includes(0)) throw Error(USAGE)
+  return { ...values, realm, out: resolve(values.out), fps: fpsList[0], fpsList, attempts: Number(values.attempts), signal }
 }
 
 function entityCid(about, name) {
@@ -86,10 +91,11 @@ async function requireScenes(probe, track, controller) {
   return scenes
 }
 
-async function waitForWorld(probe, realm, track, controller) {
+async function waitForWorld(probe, realm, track, controller, panics) {
   const until = performance.now() + 150000
   let issue = 'no reply'
   while (performance.now() < until) {
+    if (panics.length) throw Error(`The engine panicked during startup: ${panics.join(' | ')}`)
     try {
       const world = await probe.readyWorld(realm.origin)
       const scenes = await requireScenes(probe, track, controller)
@@ -175,6 +181,9 @@ function verifyInput(evidence) {
   }
 }
 
+const verdict = checks => checks.some(row => row.status === 'fail') ? 'fail'
+  : checks.some(row => row.status === 'inconclusive') ? 'inconclusive' : 'pass'
+
 async function main() {
   const abort = new AbortController()
   const stop = () => abort.abort(Error('Interrupted by operator'))
@@ -188,7 +197,7 @@ async function main() {
   const report = {
     schemaVersion: 1, platform: 'web', arm: options.arm, transport: 'cdp', status: 'error',
     checks: [], metrics: { frameTimeMs: null, shortJump: null, releaseRepress: null },
-    environment: { targetFps: options.fps, engineVersion: null, sceneCid: null, controllerCid: null,
+    environment: { targetFps: options.tape === 'held' ? options.fpsList : options.fps, tape: options.tape, engineVersion: null, sceneCid: null, controllerCid: null,
       adapter: null, viewport: null, headed: options.headed, realmProfile: options.realm.pathname.slice(1) },
     errors: [], evidence: { input: 'input-evidence.json', environment: 'environment-evidence.json', browserLog: 'chrome.log' },
   }
@@ -213,7 +222,7 @@ async function main() {
     report.environment.chromeVersion = setup.chromeVersion.product
     probe = makeObservations(app, options.signal, evidence)
     stage = 'world'
-    setup.ready = await waitForWorld(probe, options.realm, track, bundle.controllerCid)
+    setup.ready = await waitForWorld(probe, options.realm, track, bundle.controllerCid, app.panics)
     setup.centre = await centrePlayer(probe, options.realm)
     const selected = setup.selected = await probe.command(`/set_scene ${bundle.controllerCid}`)
     if (typeof selected !== 'string' || !selected.includes("active scene set to 'Movement Controller'")) {
@@ -242,38 +251,52 @@ async function main() {
       throw Error('The configured render-worker WebGPU device is not verified hardware')
     }
     await snapshot(app.cdp, options.out, 'before.png', setup)
-    stage = 'frames'
-    report.metrics.frameTimeMs = await sampleFrameWindows(probe, options.fps, setup.frameWindows)
-    report.environment.engineVersion = setup.frameWindows.measured.version ?? null
-    setup.measuredWorld = await probe.readyWorld(options.realm.origin)
-    if (!isAtCentre(setup.measuredWorld.value.position)) throw Error('Player left track-centre during the frame window')
-    await requireScenes(probe, track, bundle.controllerCid)
-    stage = 'input'
-    await playTape(probe, { fps: options.fps, realmOrigin: options.realm.origin }, evidence, report.checks, report.metrics)
-    evidence.page = await probe.readCapture()
-    verifyInput(evidence)
-    evidence.trustedTape = true
-    report.metrics.inputTape = { sent: evidence.sends.length, matchedTrusted: evidence.page.dom.length }
-    stage = 'postflight'
-    await probe.requireFocus()
-    setup.finalWorld = await probe.readyWorld(options.realm.origin)
-    setup.finalScenes = await requireScenes(probe, track, bundle.controllerCid)
-    setup.finalPerformance = await probe.command('/performance_state')
-    if (setup.finalPerformance.targetFps !== options.fps || setup.finalPerformance.sampling?.status !== 'sampling') {
-      throw Error('The session FPS cap or engine sampling state changed')
+    if (options.tape === 'held') {
+      stage = 'input'
+      setup.engine = await probe.command('/performance_state')
+      report.environment.engineVersion = setup.engine.version ?? null
+      await playHeld(probe, { ...options, realmOrigin: options.realm.origin }, evidence, report.checks, report.metrics)
+      evidence.page = await probe.readCapture()
+      verifyHeldInput(evidence)
+      evidence.trustedTape = true
+      stage = 'postflight'
+      setup.finalWorld = await probe.readyWorld(options.realm.origin)
+      setup.finalScenes = await requireScenes(probe, track, bundle.controllerCid)
+      if (app.panics.length) throw Error(`The engine panicked: ${app.panics.join(' | ')}`)
+      await snapshot(app.cdp, options.out, 'after.png', setup)
+    } else {
+      stage = 'frames'
+      report.metrics.frameTimeMs = await sampleFrameWindows(probe, options.fps, setup.frameWindows)
+      report.environment.engineVersion = setup.frameWindows.measured.version ?? null
+      setup.measuredWorld = await probe.readyWorld(options.realm.origin)
+      if (!isAtCentre(setup.measuredWorld.value.position)) throw Error('Player left track-centre during the frame window')
+      await requireScenes(probe, track, bundle.controllerCid)
+      stage = 'input'
+      await playTape(probe, { fps: options.fps, realmOrigin: options.realm.origin }, evidence, report.checks, report.metrics)
+      evidence.page = await probe.readCapture()
+      verifyInput(evidence)
+      evidence.trustedTape = true
+      report.metrics.inputTape = { sent: evidence.sends.length, matchedTrusted: evidence.page.dom.length }
+      stage = 'postflight'
+      await probe.requireFocus()
+      setup.finalWorld = await probe.readyWorld(options.realm.origin)
+      setup.finalScenes = await requireScenes(probe, track, bundle.controllerCid)
+      setup.finalPerformance = await probe.command('/performance_state')
+      if (setup.finalPerformance.targetFps !== options.fps || setup.finalPerformance.sampling?.status !== 'sampling') {
+        throw Error('The session FPS cap or engine sampling state changed')
+      }
+      setup.finalViewport = await probe.focus()
+      if (JSON.stringify(setup.finalViewport) !== JSON.stringify(viewport)) throw Error('The game viewport or focus changed')
+      await snapshot(app.cdp, options.out, 'after.png', setup)
     }
-    setup.finalViewport = await probe.focus()
-    if (JSON.stringify(setup.finalViewport) !== JSON.stringify(viewport)) throw Error('The game viewport or focus changed')
-    await snapshot(app.cdp, options.out, 'after.png', setup)
-    report.status = report.checks.some(row => row.status === 'fail') ? 'fail'
-      : report.checks.some(row => row.status === 'inconclusive') ? 'inconclusive' : 'pass'
+    report.status = verdict(report.checks)
   } catch (error) {
     report.errors.push({ stage, message: error.message })
   } finally {
     if (probe && !evidence.page) evidence.page = await probe.readCapture().catch(() => null)
     await probe?.releaseAll()
     app?.cdp.close()
-    try { await chrome?.close() } catch (error) { report.errors.push({ stage: 'chrome-shutdown', message: error.message }) }
+    try { setup.chromeShutdown = await chrome?.close() } catch (error) { report.errors.push({ stage: 'chrome-shutdown', message: error.message }) }
     await server?.close()
     if (report.errors.length) report.status = 'error'
     report.evidence.screenshots = setup.screenshots
