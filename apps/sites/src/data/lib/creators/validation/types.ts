@@ -14,6 +14,8 @@ export type ValidationIssue = {
   code: string
   severity: ValidationSeverity
   message: string
+  /** Set when `message` is our own copy, not the rule book's: its id in the creators messages. */
+  messageId?: string
   /** The rule book's name for the check, e.g. "Triangle count". */
   title?: string
   /** File, mesh or bone the issue points at. */

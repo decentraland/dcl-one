@@ -525,7 +525,9 @@ async fn ranked_profiles_count_an_exhausted_pool_as_pool() {
 }
 
 /// A pool that gives up before the seek's deadline (its own acquire timeout)
-/// fails the seek as `pool` too.
+/// fails the seek as `pool` too. Its connections never become ready, so the
+/// test opens none under that short timeout either: on a slow runner,
+/// opening one can take longer.
 #[tokio::test]
 async fn ranked_profiles_count_a_pool_timeout_as_pool() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
@@ -535,14 +537,12 @@ async fn ranked_profiles_count_a_pool_timeout_as_pool() {
     let short = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_millis(100))
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
+        .after_connect(|_, _| Box::pin(std::future::pending()))
+        .connect_lazy_with((*pool.connect_options()).clone());
     let recorder = profile_series();
     let series = recorder.handle();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let state = state_with_empty_readers(Some(short.clone())).await;
-    let only = short.acquire().await.unwrap();
     let started = tokio::time::Instant::now();
     assert!(
         ranked_profiles(&state, Caller::Creators, "mirror", &["missing".to_string()])
@@ -553,7 +553,6 @@ async fn ranked_profiles_count_a_pool_timeout_as_pool() {
         started.elapsed() < DIRECTORY_WAIT,
         "the pool, not the seek's deadline, gave up"
     );
-    drop(only);
     assert_rendered(
         &series,
         &[

@@ -22,6 +22,8 @@ export const BROWSERS = [
 type PageOptions = {
   /** The folder Vite serves the entry from: Sites unless another package runs the test. */
   root?: string;
+  /** Serve fixture assets directly when they are normally copied by the app build. */
+  publicDir?: string;
   /** The Vitest config whose aliases `aliases` applies: Sites' unless `root` names another package. */
   config?: string;
   /** Resolve the aliases of `config` (@shop and the like), as that Vitest config does. */
@@ -41,6 +43,7 @@ export function browserPage(
   {
     root = fileURLToPath(new URL("../../../..", import.meta.url)),
     config = fileURLToPath(new URL("../../../../vitest.config.ts", import.meta.url)),
+    publicDir,
     aliases = false,
     dedupe = [],
     prebundle = [],
@@ -61,8 +64,19 @@ export function browserPage(
 
   return {
     evaluate,
+    get runtimeErrors() {
+      return session!.runtimeErrors;
+    },
     send: (method: string, params?: Record<string, unknown>) => session!.send(method, params),
-    load: () => session!.navigate(server!.resolvedUrls!.local[0]!),
+    /**
+     * Loads the page anew, at `hash` (`#closed`) when given, and waits for it. A reload from inside the page can start
+     * after its command was answered, and then ends the next command.
+     */
+    async load(hash = "") {
+      // From the page itself, a URL that differs only in its hash loads nothing.
+      if (hash) await session!.navigate("about:blank");
+      await session!.navigate(server!.resolvedUrls!.local[0]! + hash);
+    },
     /** Waits until the expression is true in the page, then for two more frames. */
     until: (expression: string) => evaluate(
       `(async()=>{for(let n=0;n<100&&!(${expression});n++)await new Promise(r=>setTimeout(r,50));if(!(${expression}))throw new Error(${JSON.stringify(expression)});` +
@@ -86,18 +100,38 @@ export function browserPage(
         cacheDir,
         configFile: false,
         root,
+        publicDir,
         appType: "custom",
         logLevel: "error",
+        // Shared libraries also need the host's scoped Noble resolver. Global
+        // dedupe would override the versions used by third-party dependencies.
+        plugins: host?.config.plugins?.filter(plugin => plugin && "name" in plugin && plugin.name === "library-noble"),
         resolve: { alias: host?.config.resolve?.alias, dedupe: ["react", "react-dom", ...dedupe] },
         optimizeDeps: { noDiscovery: true, include: ["react", "react-dom", "react-dom/client", "react/jsx-dev-runtime", ...prebundle] },
-        server: { host: "127.0.0.1", port: 0, fs: host?.config.server?.fs },
+        server: {
+          host: "127.0.0.1",
+          port: 0,
+          fs: host?.config.server?.fs,
+          // Each fixture gets a fresh Chrome profile and reuses module bytes across documents.
+          // In watch mode a reload can reuse stale modules after an edit. Rerun the test file to start a fresh fixture.
+          headers: { "Cache-Control": "private, max-age=3600" },
+        },
       });
       server.middlewares.use(async (request, response, next) => {
         if (request.url !== "/") return next();
+        response.setHeader("Cache-Control", "no-store");
         response.setHeader("Content-Type", "text/html");
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });
-      await server.listen();
+      // Vite frees the port it found before it listens on it, so another server can take it.
+      for (let tries = 1; ; tries++) {
+        try {
+          await server.listen();
+          break;
+        } catch (error) {
+          if (tries === 3 || !/already in use/.test(String(error))) throw error;
+        }
+      }
       session = await openSession(await findBrowser());
       await session.send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     },

@@ -1,10 +1,10 @@
 // from: shop@3a322cf9:app/src/pages/Cart.tsx (the cart line card: the rarity tile with its category flap, name,
 //       the creator, the Creator tag, quantity stepper, live price with the old one struck through,
 //       availability, favourite + remove) and Cart.styles.ts (Card, Thumb, Info, Desc, Foot, Stepper, Price)
-import { ShopManaAmount } from "@dcl/one-ui";
+import { Alert, Button, MarkAsFavorite, QuantityStepper, ShopManaAmount, ShopManaText } from "@dcl/one-ui";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
-import { needsMarketplace, useMarketplaceAccess } from "../../market/access";
+import { useMarketplaceAccess } from "../../market/access";
 import Icon from "../../discovery/components/Icon";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
 import { CreditsAmount } from "../../discovery/components/PriceTag";
@@ -18,14 +18,13 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { LineChange } from "@shop/cart/revalidate";
 import type { LineRefusal } from "@shop/cart/partition";
 import { lineUnits } from "@shop/cart/partition";
-import { creditsCeil, creditsFloor, formatMana, mulCents, mulMana, type ManaWei } from "@shop/model/money";
+import { chainLabel, isPolygon } from "@shop/model/chain";
+import { creditsCeil, creditsFloor, formatMana, mulCents, mulMana } from "@shop/model/money";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod, Quote } from "@shop/model/settlement";
-import type { PaymentPresentation } from "@shop/payment/present";
+import type { PaymentOptionView, PaymentPresentation } from "@shop/payment/present";
 import { manaChainOf } from "@shop/payment/rule";
-import { outageText } from "@shop/payment/copy";
-import ManaGuidance, { type ManaGuidanceProps } from "../../wallet/ManaGuidance";
-import PaymentChoice from "./PaymentChoice";
+import { outageText, reasonText } from "@shop/payment/copy";
 import "./cartline.css";
 
 function quoteText(q: Quote): string {
@@ -41,7 +40,7 @@ function changeText(change: LineChange): string {
     case "quoteUnavailable":
       return outageText(change.method, change.missing);
     case "methodWithdrawn":
-      return change.allowed.length ? `Can't be paid with ${change.method === "credits" ? "Credits" : "MANA"} any more. Choose another way to pay.` : "Can't be bought right now.";
+      return change.allowed.length ? `Can't be paid with ${change.method === "credits" ? "Credits" : "MANA"} any more.` : "Can't be bought right now.";
     case "insufficientStock":
       return `Only ${change.available} left: lower the quantity to continue.`;
   }
@@ -50,7 +49,7 @@ function changeText(change: LineChange): string {
 function refusalText(refusal: LineRefusal): string {
   switch (refusal.code) {
     case "methodNotAllowed":
-      return refusal.allowed.length ? "This item can't be paid the way it's set. Choose how to pay." : "This item can't be bought right now.";
+      return refusal.allowed.length ? "This item can't be paid the way it's set." : "This item can't be bought right now.";
     case "quoteUnavailable":
       return outageText(refusal.method ?? "credits", refusal.missing ?? null);
     case "insufficientStock":
@@ -64,6 +63,48 @@ function refusalText(refusal: LineRefusal): string {
   }
 }
 
+/** A resale saved in the cart before: it is bought on its own page, where the line leads. Without the Marketplace, nowhere. */
+function OffMarketNote({ href, rollout }: { href?: string; rollout: boolean }) {
+  if (!rollout) return <>Resales can&apos;t be bought in the Shop right now. Remove it to continue.</>;
+  return (
+    <>
+      This is bought on its own page, not in the cart. {href ? <><a href={href}>Go to its page</a>, or remove it to continue.</> : "Remove it to continue."}
+    </>
+  );
+}
+
+/**
+ * What a line has to say about how it is paid: a line sold in MANA only (an item minted on Ethereum, a bundle) says so
+ * and why, then what the buyer lacks for it; a method whose price is out says that, with the check again.
+ */
+function PaymentNote({ view, option, chainId, disabled, onRetry }: { view: PaymentPresentation; option: PaymentOptionView | null; chainId: number; disabled: boolean; onRetry(): void }) {
+  const state = option?.state.kind;
+  const lacks =
+    option && option.state.kind === "unavailable"
+      ? outageText(option.method, option.state.missing, option.state.withheld)
+      : view.manaOnly && state === "walletRequired"
+        ? "Paying for it needs a web3 wallet."
+        : view.manaOnly && state === "insufficientMana"
+          ? "Your balance doesn't cover it."
+          : null;
+  if (!view.manaOnly && !lacks) return null;
+  return (
+    <p className="shop-cartline__change" data-kind="payment" data-testid="cart-line-payment" role="status">
+      {view.manaOnly ? (
+        <>
+          Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. {view.reasons.map(reasonText).join(" ")}{" "}
+        </>
+      ) : null}
+      {lacks}
+      {state === "unavailable" ? (
+        <Button variant="text" size="sm" className="shop-cartline__retry" onClick={onRetry} disabled={disabled}>
+          Check the price again
+        </Button>
+      ) : null}
+    </p>
+  );
+}
+
 export type CartLineRowProps = {
   line: CartLine;
   offer: PurchaseOffer | null;
@@ -75,22 +116,11 @@ export type CartLineRowProps = {
   onQuantity(quantity: number): void;
   onRemove(): void;
   onRetry(): void;
-  guidance?: Omit<ManaGuidanceProps, "guidance" | "required" | "reasons" | "item">;
+  /** The cart doesn't sell this line (`CheckoutView.offMarket`): never priced, only removable. */
+  offMarket?: boolean;
   /** A line on the first screen: its picture loads at once, ahead of the other images. */
   priority?: boolean;
 };
-
-const Minus = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-    <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-  </svg>
-);
-
-const Plus = () => (
-  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-    <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-  </svg>
-);
 
 const CreatorLeaf = () => (
   <svg className="shop-cartline__tag-ico" viewBox="0 0 12 11" aria-hidden="true">
@@ -102,54 +132,50 @@ function favoriteKeyOf(line: CartLine): string | null {
   return line.asset.token.kind === "item" ? `${line.asset.contract.toLowerCase()}-${line.asset.token.itemId}` : null;
 }
 
-function FavoriteToggle({ favKey, name, disabled }: { favKey: string; name: string; disabled: boolean }) {
+/** A line's heart: whether it is saved, and the last press that didn't save or remove it, for the account that made it. */
+function useLineFavorite(favKey: string | null) {
   const { account } = useShopWallet();
   const favorites = useFavorites();
   const [busy, setBusy] = useState(false);
-  const saved = !!favorites.items[favKey];
+  const [failure, setFailure] = useState<{ account: string | null; wanted: boolean; text: string }>();
+  const saved = !!favKey && !!favorites.items[favKey];
   useEffect(() => {
-    shopFavorites.reloadFor(account);
-  }, [account]);
+    if (favKey) shopFavorites.reloadFor(account);
+  }, [account, favKey]);
   async function toggle() {
+    if (!favKey) return;
+    // What the pressed heart offered. The saved list may arrive while the item is looked up, and already have it so.
+    const wanted = !saved;
     setBusy(true);
+    setFailure(undefined);
     try {
       const owner = shopFavorites.getState().account;
       const item = shopFavorites.getState().items[favKey] ?? (await fetchCatalogByIds([favKey], shopClient()))[0];
-      if (item && shopFavorites.getState().account === owner) await shopFavorites.toggle(item);
+      if (!item) {
+        // Pressing again would find it missing again.
+        setFailure({ account, wanted, text: "This item can't be added to your favorites right now." });
+        return;
+      }
+      if (shopFavorites.getState().account !== owner || shopFavorites.isFavorite(favKey) === wanted) return;
+      if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
     } catch {
+      setFailure({ account, wanted, text: "We couldn't update your favorites. Press the heart to try again." });
     } finally {
       setBusy(false);
     }
   }
-  return (
-    <button
-      type="button"
-      className="shop-cartline__icon-btn shop-cartline__fav"
-      data-on={saved || undefined}
-      onClick={() => void toggle()}
-      disabled={disabled || busy}
-      aria-label={saved ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
-      title={saved ? "Remove from favorites" : "Add to favorites"}
-    >
-      <Icon name={saved ? "heart-solid" : "heart"} size={24} />
-    </button>
-  );
+  // Only while it still stands: a list read since may have the item as the press wanted it.
+  return { saved, busy, failure: failure && failure.account === account && failure.wanted !== saved ? failure.text : undefined, toggle };
 }
 
-export default function CartLineRow({ line, offer, view, changes, refusal, disabled = false, onMethod, onQuantity, onRemove, onRetry, guidance, priority = false }: CartLineRowProps) {
-  const [showGuidance, setShowGuidance] = useState(false);
+export default function CartLineRow({ line, offer, view, changes, refusal, disabled = false, onMethod, onQuantity, onRemove, onRetry, offMarket = false, priority = false }: CartLineRowProps) {
   const quantity = lineUnits(line);
   const isMint = line.asset.token.kind === "item";
   const max = offer?.available ?? null;
   // The Creator tag tells a creator's sale from a resale: only drawn where resales show (market/access.tsx).
-  const access = useMarketplaceAccess();
-  const marketplace = access === "on";
-  // A resale saved before, while the Marketplace is off for this visitor: never priced, only removable (useCheckout).
-  // While access is pending the line waits, as "Checking the price…".
-  const offMarket = access === "off" && needsMarketplace(line);
+  const marketplace = useMarketplaceAccess("resales") === "on";
+  const rollout = useMarketplaceAccess("everyone") !== "off";
   const manaChain = offer ? manaChainOf(offer) : line.asset.chainId;
-  const manaQuote = view?.options.find((o) => o.method === "mana")?.quote;
-  const required = manaQuote?.method === "mana" ? mulMana(manaQuote.amount, quantity) : null;
   const unavailable = changes.some((c) => c.kind === "unavailable");
   const soldOut = changes.some((c) => c.kind === "insufficientStock" && c.available === 0);
   const namedOutage = (method: PaymentMethod | null) => !!view?.options.some((o) => o.method === (method ?? "credits") && o.state.kind === "unavailable");
@@ -167,20 +193,17 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
     const total = mulCents(option.charge, quantity);
     if (total !== null) {
       const credits = creditsFloor(total);
-      price = <CreditsAmount credits={credits} className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
+      price = <CreditsAmount credits={credits} colour className="shop-cartline__amount" coinClassName="shop-cartline__coin" />;
     }
   } else if (option?.method === "mana" && option.quote?.method === "mana") {
     const total = mulMana(option.quote.amount, quantity);
     if (total !== null) price = <ShopManaAmount className="shop-cartline__mana" wei={total} chainId={manaChain} size={24} />;
   }
-  // One ready way to pay needs no chooser (upstream shows none). It stays for MANA-only lines (their reasons and
-  // guidance), for a real choice, for any option with something to say, and when the line's saved method is no
-  // longer offered (a MANA choice kept from a web3 session), so the buyer can pick again, or has no price to show.
-  // Upstream's cart line has no chooser: the summary's rail buttons pay the whole cart. A line the rule
-  // restricts to MANA keeps it, for its reasons and wallet guidance, as does a line with no price to show.
-  const showChoice = !!view && (view.manaOnly || !option || !price);
-  const choicePriced = !!view && view.options.length > 1;
+  // The cart has no chooser: the summary's buttons pay the whole cart one way. A line whose saved method isn't offered any
+  // more (a MANA choice kept from another session) goes back to the one it is.
+  const fallback = view && refusal?.code === "methodNotAllowed" && line.method && line.method !== view.primary ? view.primary : null;
   const favKey = favoriteKeyOf(line);
+  const favorite = useLineFavorite(favKey);
   // As upstream's rarityTileStyle: a line without a rarity gets the neutral tile and its grey outline.
   const palette = rarityCardPalette(line.display.rarity);
   // The flap names a wearable's or an emote's category; LAND, names and older saved lines have none to show.
@@ -222,23 +245,28 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
           ) : null}
         </div>
         <div className="shop-cartline__foot">
-          {unavailable || soldOut || offMarket ? (
-            <span className="shop-cartline__unavailable" data-kind={offMarket ? "off-market" : undefined}>
+          {offMarket ? (
+            <Alert tone="info" className="shop-cartline__off-market">
+              <OffMarketNote href={href} rollout={rollout} />
+            </Alert>
+          ) : unavailable || soldOut ? (
+            <span className="shop-cartline__unavailable">
               <Icon name="warning-fill" size={24} className="shop-cartline__warn" />
-              {offMarket ? "Resales can't be bought in the Shop right now. Remove it to continue." : gone ? changeText(gone) : "Out of stock"}
+              {gone ? changeText(gone) : "Out of stock"}
             </span>
           ) : (
             <>
               {isMint ? (
-                <div className="shop-cartline__qty" role="group" aria-label={`Quantity of ${line.display.name}`}>
-                  <button type="button" onClick={() => onQuantity(quantity - 1)} disabled={disabled || quantity <= 1} aria-label={`Fewer ${line.display.name}`}>
-                    <Minus />
-                  </button>
-                  <output aria-live="polite">{quantity}</output>
-                  <button type="button" onClick={() => onQuantity(quantity + 1)} disabled={disabled || (max !== null && quantity >= max)} aria-label={`More ${line.display.name}`}>
-                    <Plus />
-                  </button>
-                </div>
+                <QuantityStepper
+                  size="sm"
+                  value={quantity}
+                  onChange={onQuantity}
+                  max={max ?? undefined}
+                  disabled={disabled}
+                  label={`Quantity of ${line.display.name}`}
+                  decreaseLabel={`Fewer ${line.display.name}`}
+                  increaseLabel={`More ${line.display.name}`}
+                />
               ) : null}
               {price ? (
                 <div className="shop-cartline__price">
@@ -253,43 +281,43 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             </>
           )}
         </div>
-        {showChoice && view && !unavailable ? (
-          <PaymentChoice view={view} selected={line.method} onSelect={onMethod} quantity={quantity} manaChainId={manaChain} disabled={disabled} onRetry={onRetry} label={line.display.name} hidePrice={!!price && !choicePriced} />
-        ) : null}
+        {view && !unavailable && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
         {max !== null && isMint && !unavailable && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
         {shownChanges.map((c, i) => (
           <p key={`${c.kind}-${i}`} className="shop-cartline__change" data-kind={c.kind} role="status">
             {changeText(c)}
           </p>
         ))}
+        {favorite.failure ? (
+          <p className="shop-cartline__change" data-kind="favorite" role="alert">
+            {favorite.failure}
+          </p>
+        ) : null}
         {shownRefusal ? (
           <p className="shop-cartline__change" data-kind="refused" role="status">
             {refusalText(shownRefusal)}
           </p>
         ) : null}
-        {view?.guidance && guidance ? (
-          <div className="shop-cartline__guidance">
-            <button type="button" className="shop-cartline__toggle" aria-expanded={showGuidance} onClick={() => setShowGuidance((v) => !v)}>
-              {showGuidance ? "Hide how to pay with MANA" : "How to pay with MANA"}
-            </button>
-            {showGuidance ? (
-              <ManaGuidance
-                {...guidance}
-                guidance={view.guidance}
-                required={required as ManaWei | null}
-                reasons={view.reasons}
-                item={{ name: line.display.name, href: line.display.href ?? "/shop/cart" }}
-                carry={{ asset: line.asset, listing: line.listing, display: line.display, provenance: line.provenance, quantity: line.quantity }}
-              />
-            ) : null}
-          </div>
+        {fallback && !unavailable ? (
+          <Button variant="text" size="sm" className="shop-cartline__toggle" onClick={() => onMethod(fallback)} disabled={disabled}>
+            {fallback === "credits" ? "Pay with Credits" : "Pay with MANA"}
+          </Button>
         ) : null}
       </div>
       <div className="shop-cartline__actions">
-        {favKey ? <FavoriteToggle favKey={favKey} name={line.display.name} disabled={disabled} /> : null}
-        <button type="button" className="shop-cartline__icon-btn shop-cartline__remove" onClick={onRemove} disabled={disabled} aria-label={`Remove ${line.display.name}`} title="Remove">
-          <Icon name="trash" size={24} />
-        </button>
+        {favKey ? (
+          <MarkAsFavorite
+            size="md"
+            selected={favorite.saved}
+            busy={favorite.busy}
+            aria-disabled={disabled}
+            onClick={() => void favorite.toggle()}
+            aria-label={favorite.saved ? `Remove ${line.display.name} from favorites` : `Add ${line.display.name} to favorites`}
+          />
+        ) : null}
+        <Button variant="text" iconOnly round={28} iconSize={20} onClick={onRemove} disabled={disabled} aria-label={`Remove ${line.display.name}`}>
+          <Icon name="trash" size={20} />
+        </Button>
       </div>
     </article>
   );

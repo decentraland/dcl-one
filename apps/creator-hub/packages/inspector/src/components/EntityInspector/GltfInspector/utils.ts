@@ -31,9 +31,14 @@ export const toGltf = (value: GltfContainerInput): PBGltfContainer => {
   };
 };
 
-export function isValidInput({ assets }: AssetCatalogResponse, src: string): boolean {
+/** Whether `src` names a model of the scene: one the catalog lists, or any file of the scene folder. */
+export function isValidInput(
+  { assets }: AssetCatalogResponse,
+  src: string,
+  projectPaths: readonly string[] = [],
+): boolean {
   if (!src) return true;
-  return !!assets.find($ => src === $.path);
+  return !!assets.find($ => src === $.path) || (isAsset(src) && projectPaths.includes(src));
 }
 
 export const isAsset = (value: string): boolean =>

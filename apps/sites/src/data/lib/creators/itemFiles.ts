@@ -314,6 +314,7 @@ export type WearableManifest = {
     replaces?: string[]
     tags?: string[]
     blockVrmExport?: boolean
+    useVertexColor?: boolean | null
     representations: Array<{
       bodyShapes: string[]
       mainFile: string
@@ -390,7 +391,8 @@ const validateWearableManifest = generateLazyValidator<WearableManifest>({
         representations: { type: 'array', items: REPRESENTATION_SCHEMA, minItems: 1 },
         category: WearableCategory.schema,
         removesDefaultHiding: { type: 'array', nullable: true, items: HideableWearableCategory.schema },
-        blockVrmExport: { type: 'boolean', nullable: true }
+        blockVrmExport: { type: 'boolean', nullable: true },
+        useVertexColor: { type: 'boolean', nullable: true }
       },
       required: ['replaces', 'hides', 'tags', 'representations', 'category']
     },

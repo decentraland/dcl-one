@@ -6,10 +6,7 @@
     reason = "test fixtures use small literal values"
 )]
 use super::*;
-use crate::protocol::bus::statistics::{
-    Assembler, Event, OBSERVATIONS_SUBJECT, Observation, PRODUCER_SUBJECT, ProducerGrant,
-    ProducerReply, ProducerRequest, SNAPSHOTS_SUBJECT, Snapshot,
-};
+use crate::protocol::bus::statistics::{Assembler, SNAPSHOTS_SUBJECT, Snapshot};
 use std::io::BufRead;
 
 #[tokio::test(start_paused = true)]
@@ -27,20 +24,6 @@ async fn continuous_publication(backlog: bool) {
     use crate::protocol::bus::statistics::{Change, Update};
     use crate::stats::Reader;
     let shared = super::tests::feed_shared(1);
-    let grant = {
-        let mut stats = shared.statistics.lock();
-        let ProducerReply::Grant(grant) = stats.control(ProducerRequest::Begin {
-            incarnation: shared.statistics_epoch,
-            producer: uuid::Uuid::nil(),
-        }) else {
-            panic!("grant")
-        };
-        assert_eq!(
-            stats.control(ProducerRequest::Confirm(grant.clone())),
-            ProducerReply::Active(grant.clone())
-        );
-        grant
-    };
     let healthy_bus = InProcessBus::new();
     let gap_bus = InProcessBus::new();
     let cold_bus = InProcessBus::new();
@@ -94,9 +77,14 @@ async fn continuous_publication(backlog: bool) {
                         if backlog && recovered == 1 {
                             assert_eq!(*revision, 4, "new arrivals cannot move the checkpoint");
                             assert_eq!(updates.len(), 5, "all four preceding changes must be sent");
-                            assert_eq!(state.peers[0].address, "a");
-                            assert_eq!(state.peers[1].address, "B");
-                            assert_eq!(state.peers[1].time, -17);
+                            // Members are keyed by wallet; their order in a snapshot is not.
+                            let mut members: Vec<_> = state
+                                .members
+                                .iter()
+                                .map(|m| (m.wallet.to_string(), m.updated_ms))
+                                .collect();
+                            members.sort();
+                            assert_eq!(members, [(wallet(1), 2), (wallet(2), -17)]);
                         } else if !backlog && recovered == 1 {
                             assert_eq!(*revision, 5);
                             assert_eq!(
@@ -107,15 +95,16 @@ async fn continuous_publication(backlog: bool) {
                         }
                     }
                 }
-                if matches!(
-                    &update,
-                    Update::Change {
-                        change: Change::Remove(_),
-                        ..
-                    }
-                ) {
-                    assert_eq!(healthy.snapshot().peers.len(), 1);
-                    assert_eq!(healthy.snapshot().peers[0].address, "a");
+                if let Update::Change {
+                    change: Change::Members { removes, .. },
+                    ..
+                } = &update
+                    && !removes.is_empty()
+                {
+                    // The reader applied the removal: one member is left, not a removed one.
+                    let view = healthy.snapshot();
+                    assert_eq!(view.members.len(), 1);
+                    assert!(!removes.contains(&view.members[0].wallet.to_string()));
                 }
                 updates.push(update);
                 if updates.len() == 24 {
@@ -127,27 +116,24 @@ async fn continuous_publication(backlog: bool) {
                 let count = if backlog && sequence == 0 { 4 } else { 1 };
                 for _ in 0..count {
                     sequence += 1;
-                    let event = if backlog && sequence == 3 {
-                        Event::Disconnect {
-                            address: "B".into(),
-                        }
-                    } else {
-                        Event::Heartbeat {
-                            address: if backlog && sequence == 2 { "a" } else { "B" }.into(),
-                            position: [sequence as f64, -0.0, 16.0],
+                    // One member pass per refill, each recording one change: a wallet that
+                    // moves to a new parcel, joins or leaves.
+                    let at = |number: usize, x: i32, updated_ms: i64| {
+                        crate::protocol::bus::statistics::Member {
+                            wallet: wallet(number).into(),
+                            realm: Some("main".into()),
+                            position: [f64::from(x) * 16.0, -0.0, 16.0],
+                            parcel: Some((x, 1)),
+                            updated_ms,
                         }
                     };
-                    assert!(stats.observe(
-                        Observation {
-                            version: 2,
-                            incarnation: grant.incarnation,
-                            generation: grant.generation,
-                            producer: uuid::Uuid::nil(),
-                            sequence,
-                            event,
-                        },
-                        if sequence == 4 { -17 } else { sequence as i64 }
-                    ));
+                    let current = match (backlog, sequence) {
+                        (true, 2) => vec![at(1, 2, 2), at(2, 1, 1)],
+                        (true, 3) => vec![at(1, 2, 2)],
+                        (true, 4) => vec![at(1, 2, 2), at(2, 4, -17)],
+                        _ => vec![at(2, sequence, i64::from(sequence))],
+                    };
+                    stats.members(i64::from(sequence), current);
                 }
                 drop(stats);
                 shared.statistics_pending.notify_one();
@@ -257,7 +243,7 @@ async fn complete(
                 continue;
             }
             if let Some(snapshot) = assembler.receive(&message.payload)
-                && snapshot.peers.len() == count
+                && snapshot.members.len() == count
             {
                 return snapshot;
             }
@@ -266,38 +252,20 @@ async fn complete(
     .await
     .expect("complete statistics snapshot")
 }
-async fn producer_control(client: &async_nats::Client, request: ProducerRequest) -> ProducerReply {
-    let reply = tokio::time::timeout(
-        crate::protocol::bus::REQUEST_DEADLINE,
-        client.request(PRODUCER_SUBJECT, request.encode().unwrap().into()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    ProducerReply::decode(&reply.payload).unwrap()
+fn wallet(number: usize) -> String {
+    format!("0x{number:040x}")
 }
-async fn register_producer(client: &async_nats::Client, producer: uuid::Uuid) -> ProducerGrant {
-    let ProducerReply::Status { incarnation } =
-        producer_control(client, ProducerRequest::Status).await
-    else {
-        panic!("status")
-    };
-    let ProducerReply::Grant(grant) = producer_control(
-        client,
-        ProducerRequest::Begin {
-            incarnation,
-            producer,
-        },
-    )
-    .await
-    else {
-        panic!("grant")
-    };
-    assert_eq!(
-        producer_control(client, ProducerRequest::Confirm(grant.clone())).await,
-        ProducerReply::Active(grant.clone())
-    );
-    grant
+/// Hands Pulse's statistics one member pass and wakes its publisher.
+fn pass(feed: &NatsClusterFeed, numbers: impl IntoIterator<Item = usize>) {
+    let members = numbers
+        .into_iter()
+        .map(|number| member(number, Some("main")))
+        .collect();
+    feed.shared
+        .statistics
+        .lock()
+        .members(chrono::Utc::now().timestamp_millis(), members);
+    feed.shared.statistics_pending.notify_one();
 }
 #[tokio::test]
 #[ignore = "requires PULSE_NATS_SERVER_BIN; starts and restarts an isolated broker"]
@@ -317,42 +285,23 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     assert!(
         complete(&mut sub, &mut assembler, 0, None)
             .await
-            .peers
+            .members
             .is_empty()
     );
-    let epoch = uuid::Uuid::new_v4();
-    let grant = register_producer(&client, epoch).await;
-    for sequence in 1..=100 {
-        let observation = Observation {
-            version: 2,
-            incarnation: grant.incarnation,
-            generation: grant.generation,
-            producer: epoch,
-            sequence,
-            event: Event::Heartbeat {
-                address: format!("MixedCase{sequence}"),
-                position: [sequence as f64, -0.0, 0.1],
-            },
-        };
-        client
-            .publish(OBSERVATIONS_SUBJECT, observation.encode().unwrap().into())
-            .await
-            .unwrap();
-    }
-    client.flush().await.unwrap();
+    pass(&feed, 1..=100);
     let full = complete(&mut sub, &mut assembler, 100, None).await;
-    assert_eq!(full.peers[0].address, "MixedCase1");
-    assert_eq!(full.peers[99].address, "MixedCase100");
-    assert!(full.peers[0].time > 0);
+    assert_eq!(&*full.members[0].wallet, wallet(1));
+    assert_eq!(&*full.members[99].wallet, wallet(100));
+    assert!(full.taken_at_ms > 0);
     assert!(!full.discovery.is_empty());
-    // A fresh reader needs no new heartbeat or topology to obtain all retained peers.
+    // A fresh reader needs no new member pass or topology to obtain every member.
     let mut late = client.subscribe(SNAPSHOTS_SUBJECT).await.unwrap();
     let mut late_assembler = Assembler::default();
     assert_eq!(
         complete(&mut late, &mut late_assembler, 100, None)
             .await
-            .peers,
-        full.peers
+            .members,
+        full.members
     );
     let port = broker.port;
     drop(broker);
@@ -370,55 +319,22 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     })
     .await
     .unwrap();
-    assert_eq!(recovered.peers, full.peers);
-    // Disconnecting any socket removes the wallet; later heartbeat appends it.
-    for (sequence, event) in [
-        (
-            101,
-            Event::Disconnect {
-                address: "MixedCase1".into(),
-            },
-        ),
-        (
-            102,
-            Event::Heartbeat {
-                address: "MixedCase1".into(),
-                position: [0.0; 3],
-            },
-        ),
-    ] {
-        client
-            .publish(
-                OBSERVATIONS_SUBJECT,
-                Observation {
-                    version: 2,
-                    incarnation: grant.incarnation,
-                    generation: grant.generation,
-                    producer: epoch,
-                    sequence,
-                    event,
-                }
-                .encode()
-                .unwrap()
-                .into(),
-            )
-            .await
-            .unwrap();
-    }
-    client.flush().await.unwrap();
-    let reordered = tokio::time::timeout(Duration::from_secs(15), async {
+    assert_eq!(recovered.members, full.members);
+    // A member that leaves is gone and one that joins is listed, in wallet order.
+    pass(&feed, 2..=101);
+    let moved = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let view = complete(&mut sub, &mut assembler, 100, None).await;
-            if view.peers[99].address == "MixedCase1" {
+            if *view.members[99].wallet == wallet(101) {
                 break view;
             }
         }
     })
     .await
     .unwrap();
-    assert_eq!(reordered.peers[0].address, "MixedCase2");
+    assert_eq!(&*moved.members[0].wallet, wallet(2));
     drop(feed);
-    // Pulse restart fences old controls/events, independently of broker reconnect.
+    // A Pulse restart is a new producer that starts with no members.
     let feed = NatsClusterFeed::spawn(NatsFeedOptions {
         url: _restarted.url(),
         discovery_interval_ms: 100,
@@ -428,44 +344,13 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     let mut fresh_assembler = Assembler::default();
     let source = Some(feed.shared.statistics_epoch);
     complete(&mut fresh, &mut fresh_assembler, 0, source).await;
-    assert!(matches!(
-        producer_control(&client, ProducerRequest::Confirm(grant.clone())).await,
-        ProducerReply::Rejected { .. }
-    ));
-    let replacement = register_producer(&client, epoch).await;
-    assert_ne!(replacement.incarnation, grant.incarnation);
-    for (incarnation, generation, sequence, address) in [
-        (grant.incarnation, grant.generation, 103, "stale"),
-        (replacement.incarnation, replacement.generation, 1, "fresh"),
-    ] {
-        client
-            .publish(
-                OBSERVATIONS_SUBJECT,
-                Observation {
-                    version: 2,
-                    incarnation,
-                    generation,
-                    producer: epoch,
-                    sequence,
-                    event: Event::Heartbeat {
-                        address: address.into(),
-                        position: [0.; 3],
-                    },
-                }
-                .encode()
-                .unwrap()
-                .into(),
-            )
-            .await
-            .unwrap();
-    }
-    client.flush().await.unwrap();
+    pass(&feed, [7]);
     assert_eq!(
-        complete(&mut fresh, &mut fresh_assembler, 1, source)
+        &*complete(&mut fresh, &mut fresh_assembler, 1, source)
             .await
-            .peers[0]
-            .address,
-        "fresh"
+            .members[0]
+            .wallet,
+        wallet(7)
     );
     drop(feed);
 }
@@ -506,7 +391,189 @@ async fn statistics_topology_is_retained_even_above_the_old_single_frame_cap() {
     assert_eq!(islands.data[0].max_peers, 0);
     assert_eq!(islands.data[0].radius, 1.25);
     assert!(
-        view.peers.is_empty(),
-        "native topology never adds statistical membership"
+        view.members.is_empty(),
+        "topology never adds members: only a member pass does"
+    );
+}
+
+fn member(number: usize, realm: Option<&str>) -> crate::protocol::bus::statistics::Member {
+    crate::protocol::bus::statistics::Member {
+        wallet: format!("0x{number:040x}").into(),
+        realm: realm.map(Into::into),
+        position: [1.0, 0.0, 2.0],
+        parcel: Some((0, 0)),
+        updated_ms: 7,
+    }
+}
+
+/// A feed whose broker is never reachable: it holds the statistics state a publisher reads.
+fn unreachable_feed(statistics_only: bool) -> NatsClusterFeed {
+    NatsClusterFeed::spawn(NatsFeedOptions {
+        url: "nats://127.0.0.1:1".into(),
+        statistics_only,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn a_statistics_only_feed_carries_the_members_and_each_start_is_a_new_producer() {
+    let first = unreachable_feed(true);
+    first.publish_members(5, vec![member(2, None), member(1, Some("realm"))]);
+    let view = first.shared.statistics.lock().snapshot();
+    assert_eq!(view.taken_at_ms, 5);
+    assert_eq!(
+        view.members
+            .iter()
+            .map(|m| (&*m.wallet, m.realm.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("0x0000000000000000000000000000000000000001", Some("realm")),
+            ("0x0000000000000000000000000000000000000002", None),
+        ]
+    );
+    assert!(
+        view.islands.is_empty() && view.discovery.is_empty(),
+        "clustering off: no topology or discovery in the stream"
+    );
+    // A Pulse restart is a new feed: a new producer, so a reader replaces its view.
+    let restarted = unreachable_feed(true);
+    assert_ne!(
+        first.shared.statistics_epoch,
+        restarted.shared.statistics_epoch
+    );
+    assert!(
+        restarted
+            .shared
+            .statistics
+            .lock()
+            .snapshot()
+            .members
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn members_reach_a_reader_through_the_publisher_without_clustering() {
+    use crate::gatekeeper::bus::InProcessBus;
+    use crate::stats::Reader;
+    let feed = unreachable_feed(true);
+    let shared = feed.shared.clone();
+    let bus = InProcessBus::new();
+    let reader = Arc::new(Reader::default());
+    let _subscription = reader.subscribe(&bus);
+    feed.publish_members(1, vec![member(1, Some("a")), member(2, Some("a"))]);
+    let publish = publish_statistics_with(
+        &shared,
+        || Some(65_536),
+        |parts| {
+            for part in parts {
+                bus.inject(SNAPSHOTS_SUBJECT, &part);
+            }
+            std::future::ready(true)
+        },
+    );
+    let observed = async {
+        wait_members(&reader, 2).await;
+        // A leave and a realm change travel as one change.
+        feed.publish_members(2, vec![member(1, Some("b"))]);
+        wait_members(&reader, 1).await;
+        let view = reader.snapshot();
+        assert_eq!(view.members[0].realm.as_deref(), Some("b"));
+        assert_eq!(view.taken_at_ms, 2);
+    };
+    tokio::select! {
+        _ = publish => panic!("the publisher stopped"),
+        _ = observed => {}
+    }
+}
+
+async fn wait_members(reader: &crate::stats::Reader, count: usize) {
+    for _ in 0..500 {
+        if reader.snapshot().members.len() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "the reader never saw {count} members: {:?}",
+        reader.snapshot().members
+    );
+}
+
+/// Drives the real publisher loop without a broker: one completed checkpoint, one members
+/// change whose send fails, then the recovery snapshot. The loop is started twice on the same
+/// state, as a reconnect does.
+#[test]
+fn transfer_recoveries_and_sizes_count_only_what_the_link_carried() {
+    use std::cell::Cell;
+    let rendered = crate::pulse::metrics::render_recorded(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let shared = super::tests::feed_shared(1);
+            let sends = Cell::new(0_u32);
+            let done = Notify::new();
+            let publish = publish_statistics_with(
+                &shared,
+                || Some(100),
+                |parts| {
+                    let call = sends.get() + 1;
+                    sends.set(call);
+                    drop(parts);
+                    if call == 1 {
+                        // The cold start finished; a member joins next.
+                        shared
+                            .statistics
+                            .lock()
+                            .members(1, vec![member(1, Some("a"))]);
+                        shared.statistics_pending.notify_one();
+                    }
+                    if call == 3 {
+                        done.notify_one();
+                    }
+                    // The second transfer, the members change, is interrupted.
+                    std::future::ready(call != 2)
+                },
+            );
+            tokio::pin!(publish);
+            tokio::select! {
+                _ = &mut publish => panic!("publisher unexpectedly stopped"),
+                _ = done.notified() => {}
+            }
+            assert_eq!(sends.get(), 3);
+            // A new loop over the same state is not a cold start: its first snapshot, forced
+            // by the link coming back, counts as a recovery just as in the first loop.
+            let sends = Cell::new(0_u32);
+            let publish = publish_statistics_with(
+                &shared,
+                || Some(100),
+                |parts| {
+                    sends.set(sends.get() + 1);
+                    drop(parts);
+                    done.notify_one();
+                    std::future::ready(true)
+                },
+            );
+            tokio::pin!(publish);
+            tokio::select! {
+                _ = &mut publish => panic!("publisher unexpectedly stopped"),
+                _ = done.notified() => {}
+            }
+        });
+    });
+    assert!(
+        rendered.contains("pulse_statistics_forced_recoveries_total{reason=\"transfer\"} 2"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("pulse_statistics_checkpoint_bytes_count 3"),
+        "cold start, recovery and the restarted loop's snapshot: {rendered}"
+    );
+    assert!(
+        !rendered.contains("pulse_statistics_members_change_bytes_count"),
+        "the interrupted change is not counted: {rendered}"
     );
 }

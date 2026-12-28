@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { ButtonDownload } from '../../../components/ButtonDownload/ButtonDownload'
-import { GeneralApple, GeneralWindows } from '../../../foundations/icons'
+import { GeneralApple, GeneralCheckCircle, GeneralWindows } from '../../../foundations/icons'
 import googlePlayIcon from '../assets/google_play_icon.svg'
 import iosIcon from '../assets/ios-logo.svg'
 import styles from './DownloadActions.module.css'
@@ -170,15 +170,31 @@ function DownloadActions({
   )
 }
 
+function MobileDownloadCount({ downloads }: Pick<DownloadActionsProps, 'downloads'>) {
+  return downloads ? (
+    <p className={`${styles.downloads} ${styles.mobileDownloads}`}>
+      <GeneralCheckCircle size={16} aria-hidden="true" />
+      {downloads}
+    </p>
+  ) : null
+}
+
 type StoreBadgeProps = {
   appearance?: DownloadAppearance
   badge: 'app_store' | 'google_play'
+  label?: string
   href: string
   onClick?: Click
 }
 
 /** The phone's store download, as a new-tab link across its column: "Download on" and the store's mark. */
-function StoreBadge({ badge, href, onClick, appearance = 'default' }: StoreBadgeProps) {
+function StoreBadge({
+  badge,
+  href,
+  onClick,
+  appearance = 'default',
+  label = 'Download on'
+}: StoreBadgeProps) {
   const googlePlay = badge === 'google_play'
   return (
     <ButtonDownload
@@ -189,11 +205,11 @@ function StoreBadge({ badge, href, onClick, appearance = 'default' }: StoreBadge
       target="_blank"
       onClick={onClick}
       platform={googlePlay ? 'google-play' : 'apple'}
-      label="Download on"
+      label={label}
       platformLabel={googlePlay ? 'Google Play' : 'App Store'}
     />
   )
 }
 
-export { DownloadActions, StoreBadge }
+export { DownloadActions, MobileDownloadCount, StoreBadge }
 export type { DownloadActionsProps, DownloadAlternative, StoreBadgeProps }

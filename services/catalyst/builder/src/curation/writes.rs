@@ -20,6 +20,7 @@ use crate::SharedState;
 use crate::access::{self, Curator, Operator};
 use crate::chain_state;
 use crate::http::ApiError;
+use crate::items::sent;
 use crate::shared::audit;
 use crate::validator;
 
@@ -389,13 +390,15 @@ async fn classify(
 }
 
 /// Sets each smart wearable's kept video of the collection to the
-/// `video.mp4` its contents name, as an approval pins it.
+/// `video.mp4` its contents name, as an approval pins it, unless nobody sent
+/// that file to review.
 async fn pin_videos(conn: &mut PgConnection, collection: Uuid) -> Result<(), ApiError> {
     let replaced: Vec<Option<String>> = sqlx::query_scalar(
         "WITH named AS ( \
            SELECT i.id, v.hash, v.named_by, i.video AS before FROM builder.items i \
            JOIN builder.item_contents v ON v.item_id = i.id AND v.file = 'video.mp4' \
            WHERE i.collection_id = $1 AND i.type = 'wearable' AND i.video IS DISTINCT FROM v.hash \
+             AND (i.sent_files IS NULL OR v.hash = ANY(i.sent_files)) \
              AND EXISTS (SELECT 1 FROM builder.item_contents s WHERE s.item_id = i.id AND s.file LIKE '%.js') \
              AND EXISTS (SELECT 1 FROM builder.uploaded_contents u \
                WHERE u.hash = v.hash AND u.uploaded_by = v.named_by AND u.video)) \
@@ -465,6 +468,9 @@ pub async fn update_collection(
     };
     if update.status == Some(Status::Approved) {
         pin_videos(&mut tx, id).await?;
+    }
+    if curated.role && update.status == Some(Status::Pending) {
+        sent::collection_sent(&mut tx, id).await?;
     }
     let updated: CollectionCurationOut = sqlx::query_as(
         "UPDATE builder.collection_curations SET \
@@ -542,6 +548,10 @@ pub async fn update_collection(
     }
     tx.commit().await?;
     let notices = &state.notices;
+    // A curation set back to pending sends no notice, and the queue lists the collection again.
+    if reassigned.is_none() && !matches!(decision, Some((_, Decision::New))) {
+        notices.sync(&state.guarded, id);
+    }
     if let Some(assignee) = reassigned {
         notices.send(
             &state.guarded,
@@ -642,7 +652,11 @@ pub async fn open_collection(
                 .await?
                 {
                     crate::review::Submitted::Answered(existing) => {
-                        tx.rollback().await?;
+                        // The creator asked to send them, and what they hold was already judged.
+                        if curated.role {
+                            sent::collection_sent(&mut tx, id).await?;
+                        }
+                        tx.commit().await?;
                         return Ok(CollectionCurationOpened {
                             id: existing.id,
                             status: existing.status,
@@ -667,6 +681,9 @@ pub async fn open_collection(
         open.assignee.as_deref(),
     )
     .await?;
+    if curated.role {
+        sent::collection_sent(&mut tx, id).await?;
+    }
     let (created_at, updated_at): (chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT created_at, updated_at FROM builder.collection_curations WHERE id = $1",
     )
@@ -683,7 +700,12 @@ pub async fn open_collection(
         .await?;
     }
     tx.commit().await?;
-    for notice in notice.into_iter().chain(validation) {
+    let notices: Vec<Notice> = notice.into_iter().chain(validation).collect();
+    // A first request posts no notice of its own: the thread's root learns here that it waits for a curator.
+    if notices.is_empty() {
+        state.notices.sync(&state.guarded, id);
+    }
+    for notice in notices {
         state
             .notices
             .send(&state.guarded, id, &curated.name, curator.signer(), notice);
@@ -748,7 +770,7 @@ pub async fn update_item(
     let previous = rows::newest_of_item(&mut tx, item).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
     let curator = admitted(&mut tx, state, curator, Curation::Item, from, request).await?;
-    access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let Change::Update { status, .. } =
         transitions::decide(Curation::Item, from, request, actor(&curator))
             .map_err(|r| refused(r, item))?
@@ -769,6 +791,9 @@ pub async fn update_item(
         approves,
     )
     .await?;
+    if curated.role && curated.third_party && status == Some(Status::Pending) {
+        sent::items_sent(&mut tx, &[item]).await?;
+    }
     if curator.committee() {
         audited(
             &mut tx,
@@ -779,6 +804,7 @@ pub async fn update_item(
         .await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, curator.collection());
     Ok(updated)
 }
 
@@ -791,6 +817,9 @@ async fn set_item_curation(
     approves: Option<&str>,
 ) -> Result<(ItemCurationOut, String), ApiError> {
     let (hash, mapped) = submitted(&mut *conn, item).await?;
+    if status == Some(Status::Approved) {
+        sent::all_sent(&mut *conn, &[item]).await?;
+    }
     if approves.is_some_and(|approved| approved != hash) {
         return Err(content_changed(item, &hash));
     }
@@ -852,6 +881,10 @@ pub async fn operate_items(
     let newest = rows::newest_of_each_item(&mut tx, &members).await?;
     let submitted = submitted_of_each(&mut tx, &members).await?;
     let approves = status == Status::Approved;
+    if approves {
+        let curated: Vec<Uuid> = newest.keys().copied().collect();
+        sent::all_sent(&mut tx, &curated).await?;
+    }
     let mut moves: Vec<(Uuid, Option<&'static str>, String, bool)> = Vec::new();
     let mut details: Vec<(String, Value)> = Vec::new();
     for item in &members {
@@ -922,6 +955,7 @@ pub async fn operate_items(
         audit::record_all(&mut *tx, &entries).await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, collection);
     Ok(set)
 }
 
@@ -960,7 +994,7 @@ pub async fn open_item(
     let view =
         chain_state::for_decision(&mut tx, &state.items.clock, state.settings.network.chain_id)
             .await?;
-    access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let previous = rows::newest_of_item(&mut tx, item).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
     transitions::decide(Curation::Item, from, request, actor(&curator))
@@ -968,6 +1002,9 @@ pub async fn open_item(
     let (hash, mapped) = submitted(&mut tx, item).await?;
     let opened =
         super::record_item_curation(&mut tx, item, Status::Pending.as_str(), &hash, mapped).await?;
+    if curated.role && curated.third_party {
+        sent::items_sent(&mut tx, &[item]).await?;
+    }
     let (created_at, updated_at): (chrono::NaiveDateTime, chrono::NaiveDateTime) =
         sqlx::query_as("SELECT created_at, updated_at FROM builder.item_curations WHERE id = $1")
             .bind(opened)
@@ -983,6 +1020,7 @@ pub async fn open_item(
         .await?;
     }
     tx.commit().await?;
+    state.notices.sync(&state.guarded, curator.collection());
     Ok(ItemCurationOpened {
         id: opened,
         status: Status::Pending.as_str().to_string(),

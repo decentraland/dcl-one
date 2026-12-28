@@ -6,6 +6,7 @@
 mod audio;
 mod effect;
 mod host;
+mod spring_bones;
 mod stage;
 
 use assets::EmbedAssetsPlugin;
@@ -46,13 +47,14 @@ pub fn start(
     run(&canvas, base_domain.as_deref(), &flags.unwrap_or_default());
 }
 
-/// Diagnostic switches (`flags`, comma-separated) for the camera pipeline.
+/// Diagnostic switches (`flags`, comma-separated) for the camera pipeline and loading.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct StageFlags {
     pub no_bloom: bool,
     pub no_msaa: bool,
     pub sdr: bool,
     pub clear_surface: bool,
+    pub timings: bool,
 }
 
 pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
@@ -61,6 +63,7 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         no_msaa: flags.split(',').any(|f| f == "nomsaa"),
         sdr: flags.split(',').any(|f| f == "sdr"),
         clear_surface: flags.split(',').any(|f| f == "clearsurface"),
+        timings: flags.split(',').any(|f| f == "timings"),
     };
     info!("{stage:?}");
     if let Some(domain) = base_domain {
@@ -134,7 +137,10 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         effect::EffectPlugin,
         audio::PreviewAudioPlugin,
     ));
-    app.insert_resource(AppConfig::default())
+    // the Explorer's settings, with spring bones on: the subjects' hair, tails and capes swing
+    let mut config = AppConfig::default();
+    config.graphics.spring_bones = true;
+    app.insert_resource(config)
         .insert_resource(ShowOutOfBounds(false))
         .insert_resource(AmbientLight {
             color: Color::srgb(0.85, 0.85, 1.0),
@@ -184,7 +190,12 @@ fn setup_stage(mut commands: Commands, orbit: Res<OrbitCamera>, flags: Res<Stage
         },
         host::projection_for(&orbit),
         Transform::from_xyz(0.0, 1.0, 6.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        // the subject and the stage (its floors and boundaries)
+        stage::live_layers(),
         PreviewCamera,
+        // the simulation ranks avatars from this camera: the preview's camera is no
+        // `PrimaryCamera`, which would bring in the Explorer's highlight pass
+        avatar::spring_bones::SpringBonesCamera,
     ));
     dress_camera(&mut camera, &flags);
 }

@@ -24,10 +24,12 @@ const CONVERSATIONS = { name: 'Conversations', role: 'navigation' } as const
 const OPTIONS = { name: 'Conversation options', role: 'button' } as const
 const INPUT_FOCUSED = { name: 'Write a message', role: 'textbox' } as const
 const INPUT_IDLE = { name: 'Press Enter to chat', role: 'textbox' } as const
-/** The left column's toggle between the browse grid and My Communities, shown once the user is a
- *  member of one: My Communities lists only the user's own, wherever the browse order puts them. */
+/** The left column's way into My Communities, shown once the user is a member of one: My
+ *  Communities lists only the user's own, wherever the browse order puts them. */
 const VIEW_ALL = { name: 'VIEW ALL ›', role: 'button' } as const
-const BACK_TO_BROWSE = { name: '‹ BACK', role: 'button' } as const
+/** The left column's title, pressed only while the grid shows My Communities. */
+const MY_COMMUNITIES = { name: 'My Communities', role: 'button' } as const
+const BACK_TO_BROWSE = { name: 'Back to Browse Communities', role: 'button' } as const
 const CARD_PREFIX = 'Open community: '
 const JOIN_PREFIX = 'Join community: '
 const MORE = { name: 'More', role: 'button' } as const
@@ -49,6 +51,8 @@ async function myCommunities(explorer: Explorer): Promise<string[]> {
   if (!(await explorer.hud.isVisible(VIEW_ALL))) return []
   await explorer.hud.click(VIEW_ALL)
   await explorer.hud.wait(BACK_TO_BROWSE, { timeoutMs: TEXT_TIMEOUT_MS })
+  // Back also shows over a search: the pressed title says the grid is My Communities
+  await until(() => explorer.hud.find(MY_COMMUNITIES), (title) => title?.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'the grid to show My Communities' })
   return memberCards(explorer)
 }
 

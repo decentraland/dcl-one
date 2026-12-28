@@ -32,6 +32,9 @@ const renderWithUpdater = async () => {
   return { emit };
 };
 
+const downloadProgress = () =>
+  screen.getByRole('progressbar', { name: en.modal.app_settings.update.downloading_title });
+
 const progressEvent = (percent: number): Partial<DownloadProgress> => ({
   percent,
   finished: false,
@@ -62,16 +65,12 @@ describe('UpdateSettings', () => {
         new Promise((_, reject) => (failDownload = reject)) as never,
       );
       fireEvent.click(updateNow);
-      expect(screen.getByRole('button', { name: /Downloading\.\.\. 0%/ })).toHaveProperty(
-        'disabled',
-        true,
-      );
+      expect(downloadProgress().getAttribute('aria-valuenow')).toBe('0');
+      expect(screen.queryByRole('button', { name: 'Update now' })).toBeNull();
 
       emit(progressEvent(42));
-      expect(screen.getByRole('button', { name: /Downloading\.\.\. 42%/ })).toHaveProperty(
-        'disabled',
-        true,
-      );
+      expect(downloadProgress().getAttribute('aria-valuenow')).toBe('42');
+      expect(screen.getByText('42%')).toBeTruthy();
 
       await act(async () => failDownload(new Error('network down')));
 
@@ -83,15 +82,29 @@ describe('UpdateSettings', () => {
     });
   });
 
+  describe('when the check is running', () => {
+    it('should keep the button named while it shows only a spinner', async () => {
+      let finishCheck!: (result: unknown) => void;
+      vi.mocked(settingsPreload.checkForUpdates).mockReturnValueOnce(
+        new Promise(resolve => (finishCheck = resolve)) as never,
+      );
+      await renderWithUpdater();
+      fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+
+      expect(
+        screen.getByRole('button', { name: en.modal.app_settings.update.checking }),
+      ).toHaveProperty('disabled', true);
+
+      await act(async () => finishCheck({ updateAvailable: false }));
+    });
+  });
+
   describe('when the startup download fails with an updater error', () => {
     it('should make the button clickable again', async () => {
       const { emit } = await renderWithUpdater();
 
       emit(progressEvent(0));
-      expect(screen.getByRole('button', { name: /Downloading\.\.\. 0%/ })).toHaveProperty(
-        'disabled',
-        true,
-      );
+      expect(downloadProgress().getAttribute('aria-valuenow')).toBe('0');
 
       emit({ error: 'network down' });
 

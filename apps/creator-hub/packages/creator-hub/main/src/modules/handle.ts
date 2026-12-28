@@ -21,14 +21,16 @@ const CONTENT_CHANNELS = new Set<keyof Ipc>([
   'electron.fetchAuthIdentity',
 ]);
 
-function shortenDataUrl(value: unknown) {
+/** Data URLs and binary values (an imported texture's bytes) are logged as their size alone. */
+function shortenData(value: unknown) {
+  if (ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
   if (typeof value !== 'string' || !value.startsWith('data:')) return value;
   return `[data:${value.slice(5, value.search(/[;,]|$/))}, ${value.length} bytes]`;
 }
 
 /**
  * Renders IPC arguments for the log. Credential-shaped values and contact details are
- * masked and data URLs shortened, because these lines land in the electron log on disk,
+ * masked and data URLs and binary values shortened, because these lines land in the electron log on disk,
  * which issue reports attach.
  */
 export function formatArgs(args: unknown[]): string {
@@ -36,7 +38,7 @@ export function formatArgs(args: unknown[]): string {
     .map(
       (arg, idx) =>
         `args[${idx}]=${JSON.stringify(arg, (key, value) =>
-          SENSITIVE_KEY.test(key) ? '[redacted]' : shortenDataUrl(value),
+          SENSITIVE_KEY.test(key) ? '[redacted]' : shortenData(value),
         )}`,
     )
     .join(' ');

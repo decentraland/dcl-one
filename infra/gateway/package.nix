@@ -15,6 +15,7 @@ in stdenvNoCC.mkDerivation {
   installPhase = ''
     mkdir -p "$out/bin" "$out/share/gateway"
     cp ${./gateway.py} "$out/share/gateway/gateway.py"
+    cp ${./readiness.py} "$out/share/gateway/readiness.py"
     cp ${builtins.toFile "gateway-routes.json" table} "$out/share/gateway/routes.json"
     makeWrapper ${python3}/bin/python3 "$out/bin/gateway" \
       --add-flags "$out/share/gateway/gateway.py" \

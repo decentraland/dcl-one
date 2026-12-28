@@ -13,6 +13,7 @@ import dataclasses
 import datetime
 import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -80,9 +81,12 @@ CREATE TABLE IF NOT EXISTS dcl_migration.blob_inventory (
     content_type text,
     PRIMARY KEY (source, object_key)
 );
+-- Column checks read pg_catalog: information_schema hides a table the role holds no privilege on.
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'blob_inventory' AND column_name = 'content_type') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'blob_inventory' AND a.attname = 'content_type'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.blob_inventory ADD COLUMN content_type text;
   END IF;
 END $ddl$;
@@ -94,18 +98,34 @@ CREATE TABLE IF NOT EXISTS dcl_migration.blob_missing (
     reason text NOT NULL,
     PRIMARY KEY (source, object_key)
 );
+-- `adopted`: a row of the node's own that a `run builder-server --keep-node-rows` recorded, not one
+-- the import wrote.
 CREATE TABLE IF NOT EXISTS dcl_migration.builder_imported (
     step text NOT NULL,
     id text NOT NULL,
     fingerprint text,
+    adopted boolean NOT NULL DEFAULT false,
     PRIMARY KEY (step, id)
 );
+DO $ddl$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'builder_imported' AND a.attname = 'adopted'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
+    ALTER TABLE dcl_migration.builder_imported ADD COLUMN adopted boolean NOT NULL DEFAULT false;
+  END IF;
+END $ddl$;
 -- The worlds.world_limit_overrides values `worlds-limits` last wrote; a row that no longer
 -- matches them was changed on the node and is left alone.
 CREATE TABLE IF NOT EXISTS dcl_migration.world_limit_seeded (
     world_name text PRIMARY KEY,
     max_parcels integer,
     max_size_bytes bigint
+);
+-- Fingerprints avoid copying browser endpoints and push secrets into checkpoints.
+CREATE TABLE IF NOT EXISTS dcl_migration.event_subscription_loaded (
+    endpoint_hash bytea PRIMARY KEY,
+    row_hash bytea NOT NULL
 );
 -- Exact attendance rows written by the import; later local changes retain ownership.
 CREATE TABLE IF NOT EXISTS dcl_migration.event_attendance_loaded (
@@ -186,6 +206,12 @@ CREATE TABLE IF NOT EXISTS dcl_migration.badge_catalog_loaded (
     id text PRIMARY KEY,
     fingerprint text NOT NULL
 );
+-- The last upstream spawn seen by the world step, even when a local edit won.
+CREATE TABLE IF NOT EXISTS dcl_migration.world_spawn_loaded (
+    world_name text PRIMARY KEY,
+    created_at timestamp NOT NULL,
+    spawn_coordinates text
+);
 -- What world_permission wrote per grant; a grant revoked upstream is deleted only while the node
 -- row still holds these timestamps and parcels (sorted; NULL: recorded before parcels were).
 CREATE TABLE IF NOT EXISTS dcl_migration.world_permission_loaded (
@@ -198,8 +224,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.world_permission_loaded (
     PRIMARY KEY (world_name, permission, address)
 );
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'world_permission_loaded' AND column_name = 'parcels') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'world_permission_loaded' AND a.attname = 'parcels'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.world_permission_loaded ADD COLUMN parcels text[];
   END IF;
 END $ddl$;
@@ -240,8 +268,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.social_community_ban_loaded (
     PRIMARY KEY (community_id, banned_address)
 );
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'social_community_ban_loaded' AND column_name = 'banned_at') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'social_community_ban_loaded' AND a.attname = 'banned_at'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.social_community_ban_loaded ADD COLUMN banned_at timestamp;
   END IF;
 END $ddl$;
@@ -261,8 +291,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.social_community_ranking_loaded (
     ranking_score real NOT NULL
 );
 DO $ddl$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-             AND table_name = 'social_community_ranking_loaded' AND column_name = 'written_photos_count') THEN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'dcl_migration' AND c.relname = 'social_community_ranking_loaded' AND a.attname = 'written_photos_count'
+             AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.social_community_ranking_loaded
         DROP COLUMN written_photos_count, DROP COLUMN written_streams_count,
         DROP COLUMN written_streams_total_participants;
@@ -307,6 +339,8 @@ class Step:
     requires: str | None = None
     preserve_worlds: tuple[str, ...] = ()
     community_ids: tuple[str, ...] = ()
+    keep_node_rows: bool = False
+    credit_expiry_chain: int | None = None
 
     @property
     def cursor(self):
@@ -330,6 +364,7 @@ class Source:
     after: list
     steps: list
     notes: str = ''
+    shared_window: bool = False
 
 
 def load_source(directory):
@@ -361,6 +396,10 @@ def load_source(directory):
     if not isinstance(after, list) or not all(isinstance(a, str) for a in after):
         problems.append(f'{path}: `after` must be a list of source names')
         after = []
+    shared_window = data.get('shared_window', False)
+    if not isinstance(shared_window, bool):
+        problems.append(f'{path}: `shared_window` must be a boolean')
+        shared_window = False
     steps = []
     seen = set()
     raw_steps = data.get('step', [])
@@ -426,7 +465,7 @@ def load_source(directory):
     if problems:
         raise MigrationError('\n'.join(problems))
     source = Source(name, directory, data.get('repository', ''), data.get('revision', ''), database_env,
-                    after, steps, data.get('notes', ''))
+                    after, steps, data.get('notes', ''), shared_window)
     for step in source.steps:
         problems.extend(lint_sql(step))
     if problems:
@@ -715,8 +754,12 @@ class Walk:
     reason: str
 
 
-def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
+def plan_walk(step, checkpoint, *, since, since_last, overlap, restart, floor=None):
     """The walk a run takes for `step`, given its stored checkpoint (or None).
+
+    `floor` (a source with `shared_window`) is the earliest last walk start of the source's watermark
+    steps: a catch-up re-reads from it too, so a row stamped while an earlier step of the last run was
+    walking is read by every later step.
 
     A completed watermark step is never continued from its bare cursor: a row stamped before the
     last read but committed after it (or stamped by a lagging app clock) sorts below that cursor.
@@ -746,6 +789,8 @@ def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
     # From the earlier of the last walk's start and the highest watermark it read, so a row
     # stamped below either (a slow commit, a lagging app clock) is read again within `overlap`.
     starts = [parse_timestamp(checkpoint.last_completed_walk_started_at or checkpoint.walk_started_at)]
+    if floor is not None:
+        starts.append(parse_timestamp(floor))
     if checkpoint.cursor:
         mark = str(checkpoint.cursor[0])
         try:
@@ -792,6 +837,41 @@ SCOPED_COMMUNITY_COLUMNS = {
 }
 
 
+def credit_guard_sql(guard, chain_id):
+    """Obtain fresh evidence immediately before the source COPY, including on resume."""
+    proof = load_helper('credit_expiries')
+
+    def query(url, sql):
+        # Database diagnostics can include connection details. Only surface fixed messages.
+        with contextlib.redirect_stderr(io.StringIO()):
+            text = psql(url, f"""
+                BEGIN READ ONLY;
+                SET LOCAL search_path = pg_catalog, public;
+                SET LOCAL row_security = off;
+                {sql};
+                ROLLBACK;
+            """, read_only=True, extra=('-q', '-w'),
+                        options=('-c lock_timeout=5000', '-c statement_timeout=120000'))
+        return json.loads(text)
+
+    live = database_url('CREDITS_LIVE_DATABASE_URL')
+    if live == database_url('CREDITS_SERVER_DATABASE_URL'):
+        raise MigrationError('use separate snapshot and live Credits database URLs')
+    if not os.environ.get('CREDITS_RPC_URL'):
+        raise MigrationError('unset: CREDITS_RPC_URL')
+    try:
+        return proof.verified_guard(query, live, os.environ['CREDITS_RPC_URL'], chain_id, guard, print)
+    except proof.Inconclusive as error:
+        raise MigrationError(f'Credits expiry check: {error}') from None
+    except Exception:
+        raise MigrationError('Credits expiry check failed; verify the databases, index and RPC') from None
+
+
+def display_cursor(step, cursor):
+    # Credits checkpoints can contain wallets or payment identifiers.
+    return '[redacted]' if step.source == 'credits-server' and cursor else json.dumps(cursor)
+
+
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
     format keeps one row per line (newlines in values are escaped), so batches split on lines.
@@ -801,6 +881,10 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     `cursor` with no flag column.
     """
     extract = extract_text(step)
+    if step.credit_expiry_chain is not None:
+        if (step.source, step.name) != ('credits-server', 'cutover_guard') or cursor is not None:
+            raise MigrationError('Credits expiry verification requires the complete cutover guard')
+        extract = credit_guard_sql(extract, step.credit_expiry_chain)
     cols = ', '.join(f'e.{ident(c)}' for c, _ in step.columns)
     conditions = []
     if step.preserve_worlds:
@@ -816,7 +900,7 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     at_cursor = 'false'
     if cursor is not None:
         if len(cursor) != len(step.cursor):
-            raise MigrationError(f'{step.source}/{step.name}: stored cursor {cursor} does not match {step.cursor};'
+            raise MigrationError(f'{step.source}/{step.name}: stored cursor {display_cursor(step, cursor)} does not match {step.cursor};'
                                  ' rerun with --restart')
         right = ', '.join(literal(v) for v in cursor)
         right = f'ROW({right})' if len(cursor) > 1 else right
@@ -1158,6 +1242,12 @@ def step_vars(step, dry_run):
         variables.append(f'\\set camera_api_url {literal(camera_api_url())}')
     if step.source == 'builder-server' and step.name == 'collection':
         variables.append(f'\\set forum_url {literal(forum_url())}')
+    if step.source == 'builder-server':
+        variables.append(f"SELECT set_config('dcl_migration.keep_node_rows', '{'on' if step.keep_node_rows else 'off'}',"
+                         " false) \\g /dev/null")
+        if step.keep_node_rows:
+            # A dry run's DDL raises the level to warning; a rehearsal shows what it would keep and delete.
+            variables.append('SET client_min_messages = notice;')
     if (step.source, step.name) == ('worlds-content-server', 'world_permission'):
         value = literal(json.dumps(step.preserve_worlds))
         variables.append(f"SELECT set_config('dcl_migration.preserve_worlds', {value}, false) \\g /dev/null")
@@ -1339,17 +1429,133 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
             if not dry:
                 expected = (cursor, started_at)
             log(f'    batch {batch_no}: {rows} rows ({summarize_tags(tags)})'
-                + (f', cursor {json.dumps(cursor)}' if cursor else ''))
+                + (f', cursor {display_cursor(step, cursor)}' if cursor else ''))
             if batch_size is None or rows < batch_size:
                 return rows_total, summarize_tags(tag_totals)
 
 
-def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
+# The import records that make a load skip a row the node no longer holds, by the table they
+# record. `--compare` forgets those whose row is gone (`t` is that table), so the load reports it.
+SKIP_RECORDS = {
+    'builder.collections': ('builder_imported', "l.step = 'collection'", 't.id::text = l.id'),
+    'builder.items': ('builder_imported', "l.step = 'item'", 't.id::text = l.id'),
+    'builder.collection_curations': ('builder_imported', "l.step = 'collection_curation'", 't.id::text = l.id'),
+    'builder.item_curations': ('builder_imported', "l.step = 'item_curation'", 't.id::text = l.id'),
+    'builder.virtual_third_parties': ('builder_imported', "l.step = 'virtual_third_party'", 't.id = l.id'),
+    'credits.studio_operators': ('credit_studio_operator_loaded', 'true',
+                                 '(t.studio_id, t.address) = (l.studio_id, l.address)'),
+    'explore.event_profile_subscriptions': ('event_subscription_loaded', 'true',
+                                            "sha256(convert_to(t.endpoint, 'UTF8')) = l.endpoint_hash"),
+    'social.blocks': ('social_block_loaded', 'true',
+                      '(t.blocker_address, t.blocked_address) = (l.blocker_address, l.blocked_address)'),
+    'social.community_members': ('social_community_member_loaded', 'true',
+                                 '(t.community_id, t.member_address) = (l.community_id, l.member_address)'),
+    'social.community_posts': ('social_community_post_loaded', 'true', 't.id = l.id'),
+    'social.user_mutes': ('social_user_mute_loaded', 'true',
+                          '(t.muter_address, t.muted_address) = (l.muter_address, l.muted_address)'),
+    'social.user_settings': ('social_user_settings_loaded', 'true', 't.address = l.address'),
+    'worlds.world_permissions': ('world_permission_loaded', 'true',
+                                 '(t.world_name, t.permission, t.address) = (l.world_name, l.permission, l.address)'),
+}
+
+# Rows of every table the loads wrote, keyed by primary key (or the whole row without one). A row
+# with no key names a table, so one left empty is still compared. `json` columns are read as text,
+# which keeps their key order.
+COMPARE_COLLECT = """DO $compare$
+DECLARE t record; pk text; cols text;
+BEGIN
+  FOR t IN {tables} LOOP
+    SELECT string_agg(format('r.%I', a.attname), ', ' ORDER BY array_position(i.indkey::int2[], a.attnum)) INTO pk
+    FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+    WHERE i.indrelid = t.tbl::regclass AND i.indisprimary;
+    SELECT string_agg(format(CASE WHEN atttypid = 'json'::regtype THEN '%1$I::text AS %1$I' ELSE '%1$I' END, attname),
+                      ', ' ORDER BY attnum) INTO cols
+    FROM pg_attribute WHERE attrelid = t.tbl::regclass AND attnum > 0 AND NOT attisdropped;
+    EXECUTE format('INSERT INTO pg_temp.compare_{side} SELECT %L, NULL, NULL UNION ALL'
+                   ' SELECT %L, (%s)::text, to_jsonb(r) FROM (SELECT %s FROM %s) r', t.tbl, t.tbl,
+                   coalesce('jsonb_build_array(' || pk || ')', 'to_jsonb(r)'), cols, t.tbl);
+  END LOOP;
+END $compare$;"""
+
+COMPARE_REPORT = """SELECT '@@compare', a.tbl, d.missing, d.changed, d.removed, coalesce(c.names, '')
+FROM (SELECT DISTINCT tbl FROM compare_after) a
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE b.pk IS NULL) AS missing,
+         count(*) FILTER (WHERE n.row <> b.row) AS changed,
+         count(*) FILTER (WHERE n.pk IS NULL) AS removed
+  FROM (SELECT * FROM compare_after WHERE tbl = a.tbl AND pk IS NOT NULL) n
+  FULL JOIN (SELECT * FROM compare_before WHERE tbl = a.tbl AND pk IS NOT NULL) b USING (pk)) d
+LEFT JOIN LATERAL (
+  SELECT string_agg(DISTINCT e.key, ', ' ORDER BY e.key) AS names
+  FROM compare_after n JOIN compare_before b USING (tbl, pk) CROSS JOIN LATERAL jsonb_each(n.row) e
+  WHERE n.tbl = a.tbl AND n.row <> b.row AND e.value IS DISTINCT FROM b.row -> e.key) c ON true
+ORDER BY 2;"""
+
+
+def forget_missing_rows(targets):
+    """Statements that drop the import record of each row `targets` no longer hold."""
+    return [f'DELETE FROM dcl_migration.{record} l WHERE {of}'
+            f' AND NOT EXISTS (SELECT 1 FROM {target} t WHERE {same});'
+            for target, (record, of, same) in SKIP_RECORDS.items() if target in targets]
+
+
+def compare_script(rows, targets):
+    """Compares the target before the loads (savepoint `loads`) with what they leave; `rows` is a
+    scratch file. Counts the rows of each of `targets` that no load wrote."""
+    touched = ("SELECT format('%I.%I', schemaname, relname) AS tbl FROM pg_stat_xact_user_tables"
+               " WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 AND schemaname <> 'dcl_migration'"
+               " AND schemaname !~ '^pg_temp'")
+    return ['CREATE TEMP TABLE compare_after (tbl text, pk text, "row" jsonb);',
+            COMPARE_COLLECT.format(tables=touched, side='after'),
+            f'\\copy compare_after TO {psql_path(rows)}',
+            'ROLLBACK TO SAVEPOINT loads;',
+            'CREATE TEMP TABLE compare_after (tbl text, pk text, "row" jsonb);',
+            'CREATE TEMP TABLE compare_before (tbl text, pk text, "row" jsonb);',
+            f'\\copy compare_after FROM {psql_path(rows)}',
+            COMPARE_COLLECT.format(tables='SELECT DISTINCT tbl FROM pg_temp.compare_after', side='before'),
+            'ANALYZE compare_after;', 'ANALYZE compare_before;',
+            COMPARE_REPORT,
+            *(f"SELECT '@@unwritten', {literal(t)}, (SELECT count(*) FROM {t})"
+              f' WHERE NOT EXISTS (SELECT 1 FROM compare_after WHERE tbl = {literal(t)});' for t in targets)]
+
+
+def report_comparison(out, log, read):
+    """Logs each table; `read` lists (step, its targets, the rows it read). Fails if a table differs,
+    if a step read rows and its targets hold none, or if no step read any."""
+    differing, held = 0, {}
+    log('compared with the target:')
+    for line in out.splitlines():
+        if line.startswith('@@unwritten\t'):
+            _, table, held[table] = line.split('\t')
+            log(f'  {table}: no load wrote to it, not compared (holds {held[table]} rows)')
+        if not line.startswith('@@compare\t'):
+            continue
+        _, table, missing, changed, removed, names = line.split('\t')
+        if missing == changed == removed == '0':
+            log(f'  {table}: equal')
+            continue
+        differing += 1
+        log(f'  {table}: {missing} missing, {changed} changed{f" ({names})" if names else ""},'
+            f' {removed} the load would remove')
+    problems = [f'{differing} table(s) do not hold what the sources load'] if differing else []
+    problems += [f'{step} read {rows} rows, but the target holds none and the load wrote none'
+                 for step, targets, rows in read if rows and targets and all(held.get(t) == '0' for t in targets)]
+    if not any(rows for _, _, rows in read):
+        problems.append('no step read a row, so nothing was compared')
+    if problems:
+        raise MigrationError('; '.join(problems))
+
+
+def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts(), compare=False):
     """Loads every planned step in one target transaction and rolls it back, so a step (or a source
     named in `after`) sees the rows the steps before it would have written. Extracts are whole
-    walks, staged on disk first; `--batch-size` does not apply."""
+    walks, staged on disk first; `--batch-size` does not apply. With `compare`, fails if a
+    table the loads wrote held other rows than they leave."""
     with tempfile.TemporaryDirectory(prefix='dcl-migration-dry-', dir=work_dir) as tmp:
         lines = ['\\set ON_ERROR_STOP 1', 'BEGIN;', CHECKPOINT_DDL.strip()]
+        if compare:
+            targets = sorted({t for step, _, _ in plans for t in step.targets})
+            lines += ['SAVEPOINT loads;', *forget_missing_rows(targets)]
         for index, (step, source_url, walk) in enumerate(plans):
             step = without_missing_source(step, source_url)
             data = Path(tmp) / f'{index}.tsv'
@@ -1371,11 +1577,13 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
                 "\\echo '@@loaded'",
                 'DROP TABLE stage;',
             ]
+        if compare:
+            lines += compare_script(Path(tmp) / 'compare.tsv', targets)
         lines.append('ROLLBACK;')
         script = Path(tmp) / 'dry-run.sql'
         script.write_text('\n'.join(lines) + '\n')
         out = psql(target_url, None, stdin=subprocess.DEVNULL, extra=['-f', str(script)], options=timeouts.target)
-    segments, current = {}, None
+    segments, current, read = {}, None, []
     for line in out.splitlines():
         if line.startswith('@@step '):
             current = line.split(' ', 1)[1]
@@ -1385,7 +1593,10 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
     for step, _, walk in plans:
         key = f'{step.source}/{step.name}'
         rows, _, tags = parse_batch_output('\n'.join(segments.get(key, [])))
+        read.append((key, step.targets, rows))
         log(f'  {key}: {walk.reason}: {rows} rows ({summarize_tags(tags)}, rolled back)')
+    if compare:
+        report_comparison(out, log, read)
 
 
 # Financial state is imported only by explicitly naming its source. The
@@ -1531,8 +1742,47 @@ def allow_empty_steps(selected, names):
             for src in selected]
 
 
+def cmd_fingerprint(args, sources):
+    """One digest per step of what its extract reads, to compare two moments of a source."""
+    selected = run_sources(sources, args.sources, args.step)
+    missing = [s.database_env for s in selected if not os.environ.get(s.database_env)]
+    if missing:
+        raise MigrationError(f'unset: {", ".join(missing)}')
+    if args.sources == ['all']:
+        print(f'not included, name them: {", ".join(sorted(EXCLUDED_FROM_ALL))}', file=sys.stderr)
+    for source in selected:
+        url = database_url(source.database_env)
+        for step in source.steps:
+            step = without_missing_source(step, url)
+            digest = Digest()
+            with ExtractStream(step, url, extract_sql(step, None, None), Timeouts().source) as stream:
+                rows = stream.take(digest, None)
+            print(f'{source.name}/{step.name}\t{rows}\t{digest.hash.hexdigest()}', flush=True)
+    return 0
+
+
+class Digest:
+    """A write-only file that keeps the SHA-256 of what it is given."""
+
+    def __init__(self):
+        self.hash = hashlib.sha256()
+
+    def write(self, data):
+        self.hash.update(data)
+
+
 def cmd_run(args, sources):
     selected = allow_empty_steps(run_sources(sources, args.sources, args.step), args.allow_empty)
+    if args.compare:
+        if not args.dry_run or args.since:
+            raise MigrationError('--compare requires --dry-run and reads every row (no --since)')
+        if any(source.name == CAMERA for source in selected):
+            raise MigrationError(f'--compare does not cover {CAMERA}; name the other sources')
+        args.restart = True
+    if args.verify_credit_expiries is not None:
+        if args.sources != ['credits-server'] or args.skip_unconfigured or not any(
+                step.name == 'cutover_guard' for source in selected for step in source.steps):
+            raise MigrationError('--verify-credit-expiries requires an explicit credits-server run with its guard')
     if args.sources == ['all']:
         print('run all: excluding credits-server, shop-server and both marketplace sources; explicitly name the source at cutover',
               flush=True)
@@ -1549,6 +1799,8 @@ def cmd_run(args, sources):
         if social is None or any(step.name not in SCOPED_COMMUNITY_COLUMNS for step in social.steps):
             raise MigrationError('--community-ids requires explicit community steps from social-service-ea')
         community_ids = read_community_ids(args.community_ids)
+    if args.keep_node_rows and not any(source.name == 'builder-server' for source in selected):
+        raise MigrationError('--keep-node-rows applies only to a run of builder-server')
     timeouts = Timeouts(int(args.lock_timeout.total_seconds() * 1000),
                         int(args.statement_timeout.total_seconds() * 1000))
     for source in selected:
@@ -1585,13 +1837,25 @@ def cmd_run(args, sources):
                                  ' run it first or in the same run')
         running.add(source.name)
         source_url = database_url(source.database_env)
+        floor = None
+        if source.shared_window:
+            # every step of the manifest, also those --step leaves out
+            watermarked = {st.checkpoint_name for st in sources[source.name].steps if st.watermark}
+            marks = [cp.last_completed_walk_started_at for (src, name), cp in checkpoints.items()
+                     if src == source.name and name in watermarked and cp.last_completed_walk_started_at]
+            floor = min(marks, key=parse_timestamp) if marks else None
         for step in source.steps:
+            if (step.source, step.name) == ('credits-server', 'cutover_guard'):
+                step = dataclasses.replace(step, credit_expiry_chain=args.verify_credit_expiries)
             if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
                 step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
             if community_ids and source.name == 'social-service-ea':
                 step = dataclasses.replace(step, community_ids=community_ids)
+            if args.keep_node_rows and source.name == 'builder-server':
+                step = dataclasses.replace(step, keep_node_rows=True)
             walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
-                             since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
+                             since_last=args.since == 'last', overlap=args.overlap, restart=args.restart,
+                             floor=floor)
             plans.append((step, source_url, walk))
     # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
     # into the wrong root since `blobs` fails the run instead of serving missing files.
@@ -1613,7 +1877,7 @@ def cmd_run(args, sources):
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
             log('dry run (one transaction, rolled back):')
-            dry_run(other, target_url, log, args.work_dir, timeouts)
+            dry_run(other, target_url, log, args.work_dir, timeouts, args.compare)
     else:
         current = None
         for step, source_url, walk in plans:
@@ -1653,23 +1917,28 @@ def cmd_status(args, sources):
                 since = f', since {cp.since}' if cp.since else ''
                 print(f'{source.name}/{name}: {state}; walk started {cp.walk_started_at}{since},'
                       f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
-                      f' cursor {json.dumps(cp.cursor)}')
+                      f' cursor {display_cursor(step, cp.cursor)}')
     return 0
 
 
 # ── blobs ───────────────────────────────────────────────────────────────────
 
 def load_blobs_module():
+    return load_helper('blobs')
+
+
+def load_helper(name):
     # Cached, so every caller sees one module and one set of its classes.
-    module = sys.modules.get('dcl_migration_blobs')
+    key = 'dcl_migration_' + name
+    module = sys.modules.get(key)
     if module is None:
-        spec = importlib.util.spec_from_file_location('dcl_migration_blobs', HERE / 'blobs.py')
+        spec = importlib.util.spec_from_file_location(key, HERE / f'{name}.py')
         module = importlib.util.module_from_spec(spec)
-        sys.modules['dcl_migration_blobs'] = module
+        sys.modules[key] = module
         try:
             spec.loader.exec_module(module)
         except BaseException:
-            del sys.modules['dcl_migration_blobs']
+            del sys.modules[key]
             raise
     return module
 
@@ -1734,15 +2003,23 @@ SELECT encode(convert_to(k, 'UTF8'), 'hex') FROM (
         SELECT NULLIF(video, 'video.mp4') FROM items
     ) x WHERE coalesce(k, '') <> ''
 ) y ORDER BY k""",
+        # A node that keeps its own rows (`run --keep-node-rows`) names files uploaded on it too: only
+        # the rows the ledger records as the import's are checked there.
         'target': """
+WITH node AS (SELECT EXISTS (SELECT 1 FROM dcl_migration.builder_imported WHERE adopted) AS kept)
 SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex') FROM (
-    SELECT item_id || '/' || file AS o, hash AS k FROM builder.item_contents
+    SELECT c.item_id || '/' || c.file AS o, c.hash AS k FROM builder.item_contents c
+    WHERE NOT (SELECT kept FROM node) OR EXISTS (SELECT 1 FROM dcl_migration.builder_imported m
+        WHERE m.step = 'item_content' AND m.id = c.item_id || ':' || c.file AND NOT m.adopted)
     UNION ALL
-    SELECT id || ' (video)', video FROM builder.items WHERE coalesce(video, '') <> ''
+    SELECT i.id || ' (video)', i.video FROM builder.items i
+    WHERE coalesce(i.video, '') <> '' AND (NOT (SELECT kept FROM node) OR EXISTS (
+        SELECT 1 FROM dcl_migration.builder_imported m WHERE m.step = 'item' AND m.id = i.id::text AND NOT m.adopted))
 ) x ORDER BY o, k""",
         'steps': {'item_content'},
         'tree': 'item-files',
         's3_prefix': 'contents/',
+        'from_url': True,
         'verify_bytes': True,
         'corrupt_named_by': """
 SELECT encode(convert_to(k, 'UTF8'), 'hex'), encode(convert_to(id::text, 'UTF8'), 'hex') FROM (
@@ -2243,21 +2520,37 @@ def cmd_blobs(args, sources):
         return cmd_event_posters(args)
     if args.source not in BLOB_SETS:
         raise MigrationError(f'no blob set for {args.source!r}; known: {", ".join(sorted(BLOB_SETS))}')
-    if args.from_url or args.refresh:
-        raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
+    by_url = BLOB_SETS[args.source].get('from_url', False)
+    if args.from_url and not by_url:
+        takers = sorted({'badges', SOCIAL, EVENTS, *(s for s, v in BLOB_SETS.items() if v.get('from_url'))})
+        raise MigrationError(f'--from-url applies to {", ".join(f"`blobs {s}`" for s in takers)} only')
+    if args.refresh:
+        raise MigrationError('--refresh applies to `blobs badges` and `blobs shop-server` only')
+    if args.verify and (args.from_dir or args.from_s3 or args.from_url or args.s3_prefix is not None):
+        raise MigrationError('--verify reads only the node; it takes no --from-dir, --from-s3, --from-url or --s3-prefix')
     blobs = load_blobs_module()
     store = blob_store(args.source, args, blobs)
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
+        if args.source == 'builder-server':
+            ensure_checkpoint_table(target_url)  # the ledger, which names the rows the import wrote
         return verify_blobs(args.source, store, target_url, log,
                             rehash=BLOB_SETS[args.source].get('verify_bytes', False))
-    if bool(args.from_dir) == bool(args.from_s3):
+    if by_url:
+        if sum(map(bool, (args.from_dir, args.from_s3, args.from_url))) != 1:
+            raise MigrationError('pass exactly one of --from-dir DIR, --from-s3 BUCKET or --from-url BASE')
+        if args.from_url and args.s3_prefix is not None:
+            raise MigrationError('--s3-prefix applies to --from-s3; --from-url BASE already ends at the prefix')
+    elif bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
     prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
     try:
-        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
-    except (OSError, RuntimeError) as e:
+        if args.from_url:
+            upstream = blobs.HttpSource(args.from_url)
+        else:
+            upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
+    except (OSError, RuntimeError, ValueError) as e:
         raise MigrationError(str(e)) from e
     source_url = database_url(sources[args.source].database_env)
     keys = [k for (k,) in hex_rows(psql(source_url, BLOB_SETS[args.source]['source'] + ';\n', read_only=True), 1)]
@@ -2676,6 +2969,9 @@ def parser():
     check.add_argument('sources', nargs='*')
     status = sub.add_parser('status', help='checkpoints in the target')
     status.add_argument('sources', nargs='*')
+    fingerprint = sub.add_parser('fingerprint', help='row count and digest of each extract, to prove a source is frozen')
+    fingerprint.add_argument('sources', nargs='+')
+    fingerprint.add_argument('--step', action='append', help='only this step (repeatable)')
     run = sub.add_parser('run', help='migrate sources (`all` excludes credits, shop and marketplace)')
     run.add_argument('sources', nargs='+')
     run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of the source BLOCKED_WORLD_NAMES')
@@ -2686,11 +2982,19 @@ def parser():
     run.add_argument('--community-ids', type=Path,
                      help='JSON array of community UUIDs for selected communities, community_bans, community_members and community_places steps')
     run.add_argument('--dry-run', action='store_true', help='load every batch, then roll it back')
+    run.add_argument('--compare', action='store_true',
+                     help='with --dry-run: load everything again and fail if any table would change')
     run.add_argument('--step', action='append', help='only this step (repeatable)')
     run.add_argument('--since', help="ISO 8601 timestamp, or 'last'")
     run.add_argument('--overlap', type=parse_duration, default=datetime.timedelta(minutes=10),
                      help="margin subtracted for --since last (default 10m)")
     run.add_argument('--restart', action='store_true', help='ignore stored checkpoints')
+    run.add_argument('--verify-credit-expiries', type=int, choices=(137, 80002), metavar='CHAIN_ID',
+                     help='credits-server: verify expired intents against the live Credits index and finalized '
+                          'blocks on Polygon (137) or Amoy (80002)')
+    run.add_argument('--keep-node-rows', action='store_true',
+                     help='builder-server: import into a node that took builder writes, keeping its own rows;'
+                          ' upstream wins on a shared id or key (MAPPING.md, "Keeping the node\'s rows")')
     run.add_argument('--allow-empty', action='append', metavar='SOURCE/STEP',
                      help='let this step apply an empty upstream set, deleting every row it imported'
                           ' (repeatable; only when upstream really is empty)')
@@ -2727,7 +3031,9 @@ def parser():
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'
-                                          ' (default: its production one)')
+                                          ' (default: its production one); builder-server: the base URL that serves'
+                                          ' each file publicly at <BASE>/<hash>, such as the bucket\'s contents/'
+                                          ' prefix, in place of --from-s3 or --from-dir')
     blobs.add_argument('--refresh', action='store_true',
                        help='badges: copy every texture again; shop-server: recheck every source picture, including confirmed ones')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')
@@ -2780,7 +3086,8 @@ def main(argv=None):
         if args.command == 'worlds-unban-quota-blocks':
             selected = ['worlds-content-server']
         sources = discover(args.sources_dir, selected or ['all'])
-        return {'list': cmd_list, 'check': cmd_check, 'run': cmd_run, 'status': cmd_status, 'blobs': cmd_blobs,
+        return {'list': cmd_list, 'check': cmd_check, 'run': cmd_run, 'fingerprint': cmd_fingerprint,
+                'status': cmd_status, 'blobs': cmd_blobs,
                 'worlds-limits': cmd_worlds_limits,
                 'worlds-unban-quota-blocks': cmd_worlds_unban_quota_blocks}[args.command](args, sources)
     except MigrationError as e:

@@ -57,6 +57,22 @@ describe('Tag', () => {
     })
   })
 
+  describe('when a privacy tag is large', () => {
+    it.each(['public', 'private'] as const)('marks a large %s tag and draws its mark at 14px', (variant) => {
+      render(<Tag variant={variant} size="lg" data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).toHaveAttribute('data-size', 'lg')
+      expect(marks(tag)[0]).toHaveAttribute('width', '14')
+    })
+
+    it.each(['public', 'private'] as const)('keeps a %s tag at Figma’s size by default', (variant) => {
+      render(<Tag variant={variant} data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).not.toHaveAttribute('data-size')
+      expect(marks(tag)[0]).toHaveAttribute('width', '10')
+    })
+  })
+
   describe('when it has a count', () => {
     it.each(['online', 'streaming', 'voiceStream', 'realm'] as const)('shows the count of a %s tag', (variant) => {
       render(<Tag variant={variant} count={24} data-testid="tag" />)
@@ -231,5 +247,52 @@ describe('when it is a generic label', () => {
     const tag = screen.getByText('Pending').closest('[data-variant="label"]')
     expect(tag).toHaveAttribute('data-container', 'dark')
     expect(tag).toHaveAttribute('data-emphasis', 'secondary')
+  })
+
+  it('takes the small size and the secondary text of a brand surface', () => {
+    render(
+      <Tag variant="label" emphasis="secondaryOnBrand" size="sm">
+        Owner
+      </Tag>
+    )
+    const tag = screen.getByText('Owner').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondaryOnBrand')
+    expect(tag).toHaveAttribute('data-size', 'sm')
+  })
+
+  it('carries no size unless one is given', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    expect(screen.getByText('Processing').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
+  })
+
+  it('draws its icon before the text, hidden from assistive technology', () => {
+    render(
+      <Tag variant="label" icon={<svg data-testid="clock" />}>
+        Ends in 2d
+      </Tag>
+    )
+    const tag = screen.getByText('Ends in 2d').closest('[data-variant="label"]')!
+    const icon = screen.getByTestId('clock').parentElement!
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(tag.firstElementChild).toBe(icon)
+  })
+
+  it('marks the xs size, and no size otherwise', () => {
+    render(
+      <>
+        <Tag variant="label" container="none" emphasis="secondary" size="xs">
+          Private
+        </Tag>
+        <Tag variant="label">Processing</Tag>
+      </>
+    )
+    expect(screen.getByText('Private').closest('[data-variant="label"]')).toHaveAttribute('data-size', 'xs')
+    expect(screen.getByText('Processing').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
+  })
+
+  it('draws no icon slot without one', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    const tag = screen.getByText('Processing').closest('[data-variant="label"]')!
+    expect(tag.querySelector('[aria-hidden="true"]')).toBeNull()
   })
 })

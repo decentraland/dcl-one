@@ -45,6 +45,8 @@ export function PlaceCard(props: Props) {
   const nameId = useId();
   const domain = props.place.kind === 'world' ? props.place.domain : undefined;
   const isNameHidden = !!domain && props.status === 'unpublished';
+  // Figma shows the menu of an unpublished LAND at rest; every other card shows it on hover.
+  const isKebabPinned = !domain && props.status === 'unpublished';
   const linkTo = (label: string) => (props.to ? <Link to={props.to}>{label}</Link> : label);
 
   return (
@@ -66,10 +68,14 @@ export function PlaceCard(props: Props) {
           {isNameHidden ? props.name : linkTo(props.name)}
         </h2>
       </div>
-      <div className={styles.kebab}>
+      <div
+        className={styles.kebab}
+        data-pinned={isKebabPinned || undefined}
+      >
         <Dropdown
           label={t('menu.options_for', { name: domain ?? props.name })}
           options={props.menuOptions}
+          variant="filled"
         />
       </div>
       <div className={styles.thumbnail}>

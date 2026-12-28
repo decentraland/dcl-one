@@ -11,8 +11,9 @@
 //! `cpu_p99_ms cpu_frames_over_hiccup_threshold_count cpu_hiccup_threshold_ms gpu_p99_ms
 //! gpu_frames_over_hiccup_threshold_count used_peak_mib js_heap_used_mib entity_count
 //! sample_count snapshot_duration_seconds`, then `<kind>_load_count <kind>_variant_load_count`
-//! for `scene`, `wearable` and `emote`: the session's texture and `.glb` reads of that content
-//! type and those a Bevy variant answered. A GPU value is `n/a` without timestamp queries, the
+//! for `scene`, `wearable` and `emote`: the session's texture and `.glb` reads (on web, audio
+//! clip reads too) of that content type and those a Bevy variant answered. A GPU value is `n/a`
+//! without timestamp queries, the
 //! peak `n/a` without a memory reading during the phase, the heap `n/a` without a reporting
 //! scene, the entity count and the load counts `n/a` without their diagnostics.
 //! Line 2: `top_scopes=<name>:<self ms>,...`, up to 30, highest self time first, empty without

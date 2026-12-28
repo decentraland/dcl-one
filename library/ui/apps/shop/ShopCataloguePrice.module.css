@@ -26,6 +26,15 @@
     gap: 4px;
     white-space: nowrap;
   }
+  /* A figure that may outgrow its column breaks between any two characters (a wei price has no spaces), beside its mark. */
+  .mana[data-wrap] {
+    min-width: 0;
+    white-space: normal;
+  }
+  .mana[data-wrap] > :not(.mark) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .credits {
     gap: 6px;
     font-weight: 700;

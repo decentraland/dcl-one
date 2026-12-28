@@ -1,23 +1,5 @@
-.ExperimentalTab {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.ExperimentalField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ExperimentalHint {
-  margin-left: 44px;
-  max-width: 480px;
-}
-
 .ExperimentalRestart {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 4px;
 }

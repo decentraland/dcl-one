@@ -1,4 +1,4 @@
-"""Plan the standard CI target selection before linking integration test executables."""
+"""Plan the standard CI target selection before linking test executables."""
 import json
 import os
 from pathlib import Path
@@ -51,6 +51,49 @@ def candidates(arguments):
     return rows
 
 
+def exclusions(arguments, needed):
+    # Keep the root, binary packages and shared library workspaces as feature
+    # roots. Only prune Catalyst libraries whose tests all belong elsewhere.
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+    feature_owners = {feature.split("/", 1)[0]
+                      for flag, value in zip(arguments, arguments[1:]) if flag == "--features"
+                      for feature in value.replace(",", " ").split() if "/" in feature}
+    omitted = []
+    for package in metadata["packages"]:
+        name = package["name"]
+        # Every shard checks the comms inventory. Keeping its proptest
+        # dependency also preserves the target-side tempfile feature set.
+        if not name.startswith("catalyst-") or name == "catalyst-comms" or name in arguments or name in feature_owners:
+            continue
+        targets = package["targets"]
+        if any(kind == "bin" or f"{kind}/{target['name']}" in needed
+               for target in targets for kind in target["kind"]):
+            continue
+        omitted.extend(["--exclude", name])
+
+    def features(extra):
+        tree = subprocess.check_output(
+            ["cargo", "tree", "--locked", *arguments, *extra, "--prefix", "none",
+             "--color", "never", "--format", "{p}|{f}"], text=True)
+        result = {}
+        for line in tree.splitlines():
+            if "|" in line:
+                package, enabled = line.removesuffix(" (*)").rsplit("|", 1)
+                result.setdefault(package, set()).add(enabled)
+        return result
+
+    # Dropping a dev-dependency can change feature unification even for
+    # retained packages. Only allow complete package removals.
+    if not omitted:
+        return []
+    original = features([])
+    if any(original.get(package) != enabled for package, enabled in features(omitted).items()):
+        print("catalyst-test: retaining workspace packages to preserve features", file=sys.stderr)
+        return []
+    return omitted
+
+
 def resolve(plan, inventory, artifacts):
     def entries(filename):
         return [line.split("\t") for line in Path(filename).read_text().splitlines()]
@@ -64,11 +107,25 @@ def resolve(plan, inventory, artifacts):
         print(f"{resolved}\t{suffix[0]}" if suffix else resolved)
 
 
+def probe(function, *args):
+    # Empty stdout selects the ordinary Cargo build for plan and no extra
+    # exclusions for exclude. The build and artifact checks still have to pass.
+    try:
+        return function(*args) or []
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        print(f"catalyst-test: Cargo probe failed, retaining workspace packages: {error}", file=sys.stderr)
+        return []
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "plan":
-        for row in candidates(sys.argv[2:]) or ():
+        for row in probe(candidates, sys.argv[2:]):
             print(*row, sep="\t")
+    elif sys.argv[1] == "exclude":
+        separator = sys.argv.index("--", 2)
+        for argument in probe(exclusions, sys.argv[2:separator], set(sys.argv[separator + 1:])):
+            print(argument)
     elif sys.argv[1] == "resolve":
         resolve(*sys.argv[2:])
     else:
-        sys.exit("expected plan or resolve")
+        sys.exit("expected plan, exclude or resolve")

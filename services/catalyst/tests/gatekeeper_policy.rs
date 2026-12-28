@@ -34,7 +34,7 @@ mod tests {
         CommsState, Moderation, Settings, SharedState, admission, moderation,
     };
     use catalyst::http::Outbound;
-    use catalyst::shared::test_keys::{KEY, address_of, signed};
+    use catalyst::shared::test_keys::{KEY, OUTSIDER_KEY, address_of, signed};
     use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
     use catalyst::worlds::rooms::SceneResolver;
 
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(
             state
                 .moderation
-                .remove_admin(&place_id, &admin, None)
+                .remove_admin(&place_id, &admin, None, None)
                 .await
                 .unwrap(),
             1
@@ -451,51 +451,45 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, &world)
-                .await
-                .unwrap(),
-            "bafkreinewest12"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, "bafkreiolder")
-                .await
-                .unwrap(),
-            "bafkreiolder",
-            "an explicit deployed scene keeps its own room"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, "bafkreiexplicit")
-                .await
-                .unwrap_err()
-                .code,
-            404,
-            "a scene not deployed in the world has no room"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, "main", "bafkreiexplicit")
-                .await
-                .unwrap(),
-            "bafkreiexplicit",
-            "a shared realm's id is taken as given"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, "nobody.dcl.eth", "nobody.dcl.eth")
-                .await
-                .unwrap_err()
-                .code,
-            400
-        );
-        assert_eq!(
-            scene::resolve_listing_place_id(
-                &state,
-                None,
-                &serde_json::json!({ "realmName": world })
+        // The older scene keeps its own room, and a scene that is not in the world has none.
+        // Another wallet asks: one wallet waits for one room of a world at a time.
+        for (realm, scene_id, code) in [
+            (world.as_str(), "bafkreiolder", None),
+            (world.as_str(), "bafkreiexplicit", Some(404)),
+            ("nobody.dcl.eth", "nobody.dcl.eth", Some(400)),
+        ] {
+            let answer = admission::handlers::get_scene_adapter(
+                State(state.clone()),
+                at("/get-scene-adapter"),
+                signed(
+                    OUTSIDER_KEY,
+                    "post",
+                    "/get-scene-adapter",
+                    &meta(realm, scene_id, None),
+                )
+                .await,
+                writes_on(),
+                axum::body::Bytes::new(),
             )
-            .await
-            .unwrap(),
-            "bafkreinewest12"
-        );
+            .await;
+            assert_eq!(
+                answer.as_ref().err().map(|error| error.code),
+                code,
+                "{realm} {scene_id}"
+            );
+            if let Ok(Json(resp)) = answer {
+                let claims = catalyst::shared::livekit::decode_jwt_payload(
+                    resp.adapter.split("access_token=").nth(1).unwrap(),
+                );
+                assert_eq!(
+                    claims["video"]["room"],
+                    catalyst::comms::rooms::worlds_service_scene_room(
+                        &catalyst::comms::world_identity::WorldName::parse(realm).unwrap(),
+                        &catalyst::comms::world_identity::SceneId::parse(scene_id).unwrap()
+                    )
+                );
+            }
+        }
 
         // World access is the permission core's answer (the old HTTP hop to the
         // worlds service is gone): an unrestricted world admits, an allow-list
@@ -839,7 +833,6 @@ mod tests {
                 parcels: &parcels,
                 size: 1,
                 replacement: &Deploy::Owner,
-                forward_to: None,
                 quota: None,
                 name_check: None,
             },
@@ -1805,7 +1798,6 @@ mod stream_access {
                 parcels: &parcels,
                 size: 1,
                 replacement: &Deploy::Owner,
-                forward_to: None,
                 quota: None,
                 name_check: None,
             },
@@ -1987,7 +1979,6 @@ mod stream_access {
                     parcels: &side_parcels,
                     size: 1,
                     replacement: &Deploy::Owner,
-                    forward_to: None,
                     quota: None,
                     name_check: None,
                 },
@@ -2442,7 +2433,6 @@ mod stream_access {
                 parcels: &parcels,
                 size: 1,
                 replacement: &catalyst::worlds::policy::Deploy::Owner,
-                forward_to: None,
                 quota: None,
                 name_check: None,
             };
@@ -2946,6 +2936,59 @@ mod world_mint {
         let wrong_handshake =
             r#"{"signer":"dcl:explorer","intent":"dcl:explorer:comms-handshake","secret":"wrong"}"#;
         let right_handshake = r#"{"signer":"dcl:explorer","intent":"dcl:explorer:comms-handshake","secret":"open sesame"}"#;
+        // A signed login without the secret, or with a wrong one, gets no token on any world
+        // mint route. Each caller is new, so no refusal here is the throttle's.
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ($1, 'bafysecret', '[]'::json, '{}'::jsonb, $2, ARRAY['0,0'], 1)",
+        )
+        .bind(secret.key())
+        .bind(catalyst::shared::identity::ZERO_ADDRESS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let scene_path = format!("/worlds/{}/scenes/bafysecret/comms", secret.display());
+        for (route, body, expected) in [
+            (path.clone(), "{}", StatusCode::FORBIDDEN),
+            (path.clone(), r#"{"secret":""}"#, StatusCode::FORBIDDEN),
+            (
+                format!("/worlds-content-server{path}"),
+                "{}",
+                StatusCode::FORBIDDEN,
+            ),
+            (scene_path.clone(), "{}", StatusCode::FORBIDDEN),
+            (
+                scene_path.clone(),
+                r#"{"secret":"wrong"}"#,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                format!("/worlds-content-server{scene_path}"),
+                "{}",
+                StatusCode::FORBIDDEN,
+            ),
+            (adapter.clone(), handshake, StatusCode::UNAUTHORIZED),
+            (adapter.clone(), wrong_handshake, StatusCode::UNAUTHORIZED),
+            (
+                format!("/worlds-content-server{adapter}"),
+                handshake,
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            state.presence.complete_empty_fixture();
+            let (status, body, _) = post(&app, &random_key(), &route, body).await;
+            assert_eq!(status, expected, "{route}: {body}");
+            assert!(body.get("fixedAdapter").is_none(), "{route}: {body}");
+        }
+        state.presence.complete_empty_fixture();
+        let (status, body, _) = post(
+            &app,
+            &random_key(),
+            &scene_path,
+            r#"{"secret":"open sesame"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the scene with the secret: {body}");
         let clearing = random_key();
         for _ in 0..2 {
             let (status, body, _) = post(&app, &clearing, &adapter, wrong_handshake).await;

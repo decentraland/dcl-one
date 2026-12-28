@@ -51,6 +51,7 @@ export const ENDPOINTS = {
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
   topOwners: mk("GET", "/v1/owners/top"),
+  reportedToken: e("GET", "/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}", null),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
   salesRoyalties: mk("GET", "/v1/sales/royalties"),
@@ -80,7 +81,6 @@ export const ENDPOINTS = {
   deleteListPick: mk("DELETE", "/v1/lists/{id}/picks/{itemId}", "signed"),
   grantListAccess: mk("POST", "/v1/lists/{id}/access", "signed"),
   revokeListAccess: mk("DELETE", "/v1/lists/{id}/access", "signed"),
-  itemPicks: mk("GET", "/v1/picks/{itemId}", "optional"),
   itemPickStats: mk("GET", "/v1/picks/{itemId}/stats", "optional"),
   picksStats: mk("GET", "/v1/picks/stats"),
   pickUnpick: mk("POST", "/v1/picks/{itemId}", "signed"),
@@ -121,11 +121,6 @@ export const ENDPOINTS = {
   creditAuthorizationCharge: e("GET", "/v1/credit-authorizations/{salt}", "/credits/credits/authorize/{salt}", "signed"),
   authorizePublication: e("POST", "/v1/credit-authorizations/publication", "/credits/credits/authorize-publication", "signed"),
 
-  manaTopup: e("POST", "/v1/credit-topups/mana", "/credits/topup/mana", "signed"),
-  manaTopupQuote: e("GET", "/v1/credit-topups/mana/quote", "/credits/topup/mana/quote"),
-  manaTopupConfig: e("GET", "/v1/credit-topups/mana/config", "/transactions-api/v1/payments/config"),
-  manaTopupNonce: e("GET", "/v1/credit-topups/mana/nonce/{address}", "/transactions-api/v1/payments/nonce/{address}"),
-  manaTopupBalance: e("GET", "/v1/credit-topups/mana/balance/{address}", "/transactions-api/v1/payments/balance/{address}"),
 
   iapQuote: e("POST", "/v1/iap/quote", "/credits/credits/iap/quote", "signed"),
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),
@@ -149,6 +144,7 @@ export const ENDPOINTS = {
   deleteNotifyRequest: e("DELETE", "/v1/notify-requests", null, "signed"),
 
   rentalListings: e("GET", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings"),
+  walletRentals: e("GET", "/v1/rentals/{address}", "/signatures-api/v1/rentals/{address}"),
   createRentalListing: e("POST", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings", "signed"),
   updateRentalListing: e("PATCH", "/v1/rentals-listings/{id}", "/signatures-api/v1/rentals-listings/{id}", "signed"),
   rentalListingPrices: e("GET", "/v1/rental-listings/prices", "/signatures-api/v1/rental-listings/prices"),

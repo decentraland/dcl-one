@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -163,7 +163,7 @@
               {
                 "type": "call_script_method",
                 "name": "Reset",
-                "jsonPayload": "{\"scriptPath\":\"assets/asset-packs/clap_meter/ClapMeter.ts\",\"methodName\":\"resetClapMeter\",\"params\":{\"newPlayer\":\"\"}}"
+                "jsonPayload": "{\"scriptPath\":\"{assetPath}/ClapMeter.ts\",\"methodName\":\"resetClapMeter\",\"params\":{\"newPlayer\":\"\"}}"
               }
             ]
           }

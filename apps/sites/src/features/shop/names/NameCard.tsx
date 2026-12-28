@@ -1,6 +1,6 @@
 import { ChromeLink, ShopCard, ShopCardPrice, ShopNameCardArt } from "@dcl/one-ui";
 import { manaText } from "../land/format";
-import "./names.css";
+import kind from "./NameKind.module.css";
 
 export type NameCardProps = {
   name: string;
@@ -20,7 +20,7 @@ export default function NameCard({ name, priceWei, price, href, onClick }: NameC
       data-testid="name-card"
       name={`${name}.dcl.eth`}
       artwork={<ShopNameCardArt name={name} />}
-      subtitle={<span className="shop-name-card__kind">Decentraland Name</span>}
+      subtitle={<span className={kind.kind}>Decentraland Name</span>}
       price={shown === null ? undefined : <ShopCardPrice kind="mana" network="ethereum" amount={shown} />}
       priceAlign="start"
       href={href}

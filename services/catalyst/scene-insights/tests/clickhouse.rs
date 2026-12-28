@@ -76,7 +76,7 @@ async fn every_query_runs_on_the_store_and_stays_in_its_scene() {
     let key = format!("world:test-{run}.dcl.eth:0,0");
     let other = format!("world:test-{run}.dcl.eth:9,9");
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let t0 = (now_ms - 120_000) * 1_000_000;
+    let t0 = (now_ms - 120_000).div_euclid(10_000) * 10_000_000_000;
 
     // Three lines of the scene (two in the same nanosecond, told apart by Seq) and one of another.
     exec(
@@ -102,10 +102,12 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
             "INSERT INTO otel_metrics_gauge (ServiceName, MetricName, MetricUnit, Attributes, TimeUnix, Value) VALUES \
 ('svc', 'dcl.scene.mem.heap_used', 'bytes', {}, fromUnixTimestamp64Nano(toInt64({t0})), 10), \
 ('svc', 'dcl.scene.mem.heap_used', 'bytes', {}, fromUnixTimestamp64Nano(toInt64({})), 30), \
+('svc', 'dcl.scene.mem.heap_used', 'bytes', {}, fromUnixTimestamp64Nano(toInt64({t0})), 60), \
 ('svc', 'dcl.scene.mem.heap_used', 'bytes', {}, fromUnixTimestamp64Nano(toInt64({t0})), 999)",
             metric_attrs(&key, "exec-1"),
             metric_attrs(&key, "exec-1"),
             t0 + 1_000_000_000,
+            metric_attrs(&key, "exec-2"),
             metric_attrs(&other, "exec-9"),
         ),
     )
@@ -115,7 +117,11 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         format!(
             "INSERT INTO otel_metrics_sum (ServiceName, MetricName, MetricUnit, Attributes, TimeUnix, Value, AggregationTemporality, IsMonotonic) VALUES \
 ('svc', 'dcl.scene.logs.lines', '1', {}, fromUnixTimestamp64Nano(toInt64({t0})), 20, 1, true), \
+('svc', 'dcl.scene.logs.lines', '1', {}, fromUnixTimestamp64Nano(toInt64({t0})), 999, 2, true), \
+('svc', 'dcl.scene.logs.cumulative', '1', {}, fromUnixTimestamp64Nano(toInt64({t0})), 999, 2, true), \
 ('svc', 'not.a.scene.metric', '1', {}, fromUnixTimestamp64Nano(toInt64({t0})), 1, 1, true)",
+            metric_attrs(&key, "exec-2"),
+            metric_attrs(&key, "exec-2"),
             metric_attrs(&key, "exec-2"),
             metric_attrs(&key, "exec-2"),
         ),
@@ -295,8 +301,36 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         ))
         .await
         .unwrap();
-    let total: f64 = gauge.iter().filter_map(|b| b.b).fold(0.0, f64::max);
-    assert_eq!(total, 30.0, "the other scene's 999 is never read");
+    assert_eq!(gauge.len(), 1);
+    assert_eq!((gauge[0].a, gauge[0].b), (Some(20.0), Some(30.0)));
+    let mut overlapping = series(MetricKind::Gauge, "dcl.scene.mem.heap_used", None);
+    let gauge: Vec<queries::BucketRow> = store
+        .rows(&queries::metric_series(Scope::all(&key), &overlapping))
+        .await
+        .unwrap();
+    assert_eq!(gauge.len(), 1);
+    // The executions average 20 and 60, regardless of their sample counts.
+    assert_eq!((gauge[0].a, gauge[0].b), (Some(40.0), Some(60.0)));
+    overlapping.range = Range {
+        from_ms: t0 / 1_000_000,
+        to_ms: t0 / 1_000_000 + 1000,
+    };
+    let clipped: Vec<queries::BucketRow> = store
+        .rows(&queries::metric_series(Scope::all(&key), &overlapping))
+        .await
+        .unwrap();
+    assert_eq!(clipped[0].a, Some(35.0), "exclude the sample exactly at to");
+    overlapping.range.to_ms = overlapping.range.from_ms;
+    let empty: Vec<queries::MetricNameRow> = store
+        .rows(&queries::metric_names(
+            Scope::all(&key),
+            overlapping.range,
+            None,
+            100,
+        ))
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
     let sum: Vec<queries::BucketRow> = store
         .rows(&queries::metric_series(
             Scope::all(&key),

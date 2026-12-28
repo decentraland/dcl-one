@@ -77,7 +77,7 @@ fn a_removed_selection_releases_the_avatars_downloads() {
 }
 
 /// The resources `file_emote_downloads` reads, with no emote pointer resolved.
-fn app_with_emote_downloads() -> App {
+pub(crate) fn app_with_emote_downloads() -> App {
     emote_downloads_app(App::new())
 }
 
@@ -85,7 +85,9 @@ fn emote_downloads_app(app: App) -> App {
     let mut app = render_avatar_app(app);
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
-        .init_resource::<Collectibles<Emote>>();
+        .init_resource::<Collectibles<Emote>>()
+        // `file_emote_downloads` reads the graphs' asset events
+        .init_asset::<AnimationGraph>();
     app
 }
 
@@ -149,7 +151,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = collectibles::BASE_MALE_BODY_SHAPE;
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -479,11 +481,26 @@ fn built_avatar(
     wearable_uses_colours: bool,
     skinned: bool,
 ) -> (App, [Handle<Mesh>; 3]) {
+    built_avatar_with_mesh_names(
+        body_uses_colours,
+        wearable_uses_colours,
+        skinned,
+        ["Body", "Hat", "Hat"],
+    )
+}
+
+fn built_avatar_with_mesh_names(
+    body_uses_colours: bool,
+    wearable_uses_colours: bool,
+    skinned: bool,
+    [body_name, hat_node, hat_name]: [&'static str; 3],
+) -> (App, [Handle<Mesh>; 3]) {
     use bevy::render::mesh::VertexAttributeValues;
 
     let mut app = app_with_avatar_scenes();
     // the scene spawner fails an instance whose component types are not registered
     app.register_type::<Mesh3d>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
         .register_type::<SkinnedMesh>()
         .register_type::<bevy::render::view::VisibilityClass>();
     let coloured_mesh = |app: &mut App| {
@@ -518,7 +535,7 @@ fn built_avatar(
     let bystander_mesh = coloured_mesh(&mut app);
     // added through the asset server: a wearable's model is instanced only once the server
     // holds it as loaded
-    let model = |app: &mut App, name: &'static str, mesh: &Handle<Mesh>| {
+    let model = |app: &mut App, name, primitive, mesh: &Handle<Mesh>| {
         let mut scene = World::new();
         let armature = scene
             .spawn((
@@ -535,12 +552,25 @@ fn built_avatar(
                 ChildOf(armature),
             ))
             .id();
-        let mesh = scene
+        let node = scene
             .spawn((
                 Name::new(name),
-                Mesh3d(mesh.clone()),
                 Transform::default(),
+                Visibility::default(),
                 ChildOf(armature),
+            ))
+            .id();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let mesh = scene
+            .spawn((
+                Name::new(primitive),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::default(),
+                ChildOf(node),
             ))
             .id();
         if skinned {
@@ -564,8 +594,8 @@ fn built_avatar(
             .resource::<AssetServer>()
             .add(gltf_with_scene(Some(scene)))
     };
-    let body_gltf = model(&mut app, "Body", &body_mesh);
-    let hat_gltf = model(&mut app, "Hat", &hat_mesh);
+    let body_gltf = model(&mut app, "Body", body_name, &body_mesh);
+    let hat_gltf = model(&mut app, hat_node, hat_name, &hat_mesh);
     app.update();
     for gltf in [&body_gltf, &hat_gltf] {
         assert!(app.world().resource::<AssetServer>().is_loaded(gltf));
@@ -648,6 +678,47 @@ fn body_and_hat(app: &mut App) -> [Entity; 2] {
 }
 
 #[test]
+fn a_wearable_mesh_named_like_a_bone_is_drawn_and_skinned() {
+    for names in [
+        ["Body", "Hat", "HatMesh"],
+        ["Avatar_Head", "Hat", "Avatar_Hat"],
+        ["Avatar_Head", "Avatar_Hat", "Avatar_Hat"],
+    ] {
+        let (mut app, [body, hat, _]) = built_avatar_with_mesh_names(false, false, true, names);
+        app.update();
+        let world = app.world_mut();
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert!(
+            meshes
+                .get(&hat)
+                .unwrap()
+                .asset_usage
+                .contains(RenderAssetUsages::RENDER_WORLD),
+            "{} was never uploaded",
+            names[2]
+        );
+
+        let mut drawn = world.query_filtered::<
+            (&Mesh3d, &SkinnedMesh, &ChildOf, Has<AnimationTarget>),
+            With<MeshMaterial3d<SceneMaterial>>,
+        >();
+        let [body_hips, hat_hips] = [body, hat].map(|handle| {
+            let (_, skin, parent, animated) = drawn
+                .iter(world)
+                .find(|(mesh, ..)| mesh.0 == handle)
+                .expect("the mesh and its scene material survive armature cleanup");
+            assert!(!animated);
+            let parent_of = |entity| world.get::<ChildOf>(entity).unwrap().parent();
+            assert_eq!(parent_of(parent.parent()), parent_of(skin.joints[0]));
+            assert_eq!(parent_of(skin.joints[1]), skin.joints[0]);
+            skin.joints[0]
+        });
+        assert_eq!(hat_hips, body_hips);
+        assert!(world.get::<AnimationTarget>(body_hips).is_some());
+    }
+}
+
+#[test]
 fn a_built_avatars_skinned_meshes_are_culled_by_their_joints() {
     use bevy::render::{
         mesh::skinning::entity_aabb_from_skinned_mesh_bounds, view::DynamicSkinnedMeshBounds,
@@ -709,6 +780,68 @@ fn a_wearable_that_asks_for_its_vertex_colours_keeps_them() {
         vertex_colours_kept_by_a_built_avatar(true, false),
         [true, false, true]
     );
+}
+
+/// The glTF loader gives every primitive weights even when only `valid` has readable targets.
+pub(super) fn add_morph_weights(app: &mut App, valid: &str) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+
+    app.register_type::<MeshMorphWeights>();
+    let world = app.world_mut();
+    let image = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .unwrap();
+    let image = world.get_resource_or_init::<Assets<Image>>().add(image.0);
+    world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+        for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
+            let scene = &mut scene.world;
+            let mut primitives = scene.query_filtered::<Entity, With<Mesh3d>>();
+            for primitive in primitives.iter(scene).collect::<Vec<_>>() {
+                let mut entity = scene.entity_mut(primitive);
+                entity.insert(MeshMorphWeights::new(vec![0.5]).unwrap());
+                if entity.get::<Name>().unwrap().as_str() == valid {
+                    let mut mesh = meshes.get(entity.get::<Mesh3d>().unwrap()).unwrap().clone();
+                    mesh.set_morph_targets(image.clone());
+                    entity.insert(Mesh3d(meshes.add(mesh)));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn rebuilt_body_and_wearable_keep_morph_weights_only_with_targets() {
+    for valid in ["Body", "Hat"] {
+        let (mut app, _) = built_avatar(false, false, true);
+        add_morph_weights(&mut app, valid);
+        // Rebuild the same outfit with its meshes already uploaded.
+        let world = app.world_mut();
+        world
+            .query::<&mut AvatarSelection>()
+            .single_mut(world)
+            .unwrap()
+            .disable_dither = true;
+        world.run_system_once(update_render_avatar).unwrap();
+        world.run_system_once(spawn_scenes).unwrap();
+        app.update();
+        app.world_mut().run_system_once(process_avatar).unwrap();
+
+        for entity in body_and_hat(&mut app) {
+            let mesh = app.world().entity(entity);
+            assert!(mesh.contains::<SkinnedMesh>());
+            assert_eq!(
+                mesh.get::<MeshMorphWeights>().map(|w| w.weights()),
+                (mesh.get::<Name>().unwrap().as_str() == valid).then_some(&[0.5][..]),
+            );
+        }
+    }
 }
 
 #[test]
@@ -1292,6 +1425,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<SceneMaterial>()
         .init_asset::<MaskMaterial>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
@@ -1906,46 +2040,6 @@ fn an_exhausted_gltf_fallback_reports_terminal_error_to_the_scene_crdt() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].asset, other_body().as_str());
     assert!(errors[0].timestamp > 0);
-}
-
-#[test]
-fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
-    let mut app = App::new();
-    app.init_resource::<AppConfig>();
-    app.world_mut().resource_mut::<AppConfig>().max_avatars = 1;
-    let world = app.world_mut();
-    world.spawn((PrimaryUser::default(), GlobalTransform::default()));
-    // a built avatar at `distance` from the player, under a player root shown or hidden
-    let mut avatar = |distance: f32, shown: InheritedVisibility| {
-        let root = world.spawn(shown).id();
-        world
-            .spawn((
-                AvatarProcessed,
-                GlobalTransform::from_translation(Vec3::X * distance),
-                Visibility::Inherited,
-                ChildOf(root),
-            ))
-            .id()
-    };
-    // the nearest is hidden for another reason, such as a block
-    let blocked = avatar(1.0, InheritedVisibility::HIDDEN);
-    let near = avatar(2.0, InheritedVisibility::VISIBLE);
-    let far = avatar(3.0, InheritedVisibility::VISIBLE);
-
-    world.run_system_once(set_avatar_visibility).unwrap();
-
-    let visibility = |entity| *world.get::<Visibility>(entity).unwrap();
-    assert_eq!(
-        visibility(near),
-        Visibility::Inherited,
-        "the one slot is its"
-    );
-    assert_eq!(visibility(far), Visibility::Hidden);
-    assert_eq!(
-        visibility(blocked),
-        Visibility::Inherited,
-        "the cap leaves it alone: its player hides it"
-    );
 }
 
 pub(crate) fn render_definition(
@@ -2578,7 +2672,12 @@ fn silent_sound() -> bevy_kira_audio::AudioSource {
 /// The play systems in their frame order, and the player with a body animation player and no
 /// emote yet.
 fn app_with_emote_player() -> (App, Entity, Entity) {
-    let mut app = app_with_avatar_scenes();
+    app_with_emote_player_and(|_| ())
+}
+
+/// `app_with_emote_player`, with `extend` run on the app before it is finished.
+fn app_with_emote_player_and(extend: impl FnOnce(&mut App)) -> (App, Entity, Entity) {
+    let mut app = app_with_avatar_scenes_and(extend);
     app.init_asset::<AnimationClip>()
         .init_asset::<bevy_kira_audio::AudioSource>()
         .init_resource::<common::structs::SceneDrivenAnimationFeedback>()
@@ -2633,7 +2732,7 @@ fn playing_props(world: &mut World, body: Entity) -> Vec<Entity> {
 }
 
 /// Whether the body runs `urn`'s clip as its main animation.
-fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
+pub(crate) fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
     let node = world
         .get::<common::structs::Clips>(body)
         .and_then(|clips| clips.named.get(urn.as_str()))
@@ -3069,6 +3168,135 @@ fn a_prop_shows_on_the_frame_its_clip_starts() {
     assert!(
         world.get_entity(wave_prop).is_err(),
         "the prop of the clip before goes"
+    );
+}
+
+/// The sound emitters under `body`: each one's sound, and the time it asks the sound to play from
+/// (`seek_time` when it `seek`s).
+fn sound_emitters(world: &mut World, body: Entity) -> Vec<SoundWrite> {
+    world
+        .query::<(Ref<common::structs::AudioEmitter>, &ChildOf)>()
+        .iter(world)
+        .filter(|(_, parent)| parent.parent() == body)
+        .map(|(emitter, _)| SoundWrite {
+            sound: emitter.handle.clone(),
+            seek: emitter.seek_time.filter(|_| emitter.seek),
+            written: emitter.last_changed(),
+        })
+        .collect()
+}
+
+/// An avatar sound emitter as `sound_emitters` reads it: its clip, the time it asks to play from
+/// when it asks for a seek, and the tick of its last write.
+#[derive(Debug)]
+struct SoundWrite {
+    sound: Handle<bevy_kira_audio::AudioSource>,
+    seek: Option<f32>,
+    written: bevy::ecs::component::Tick,
+}
+
+impl SoundWrite {
+    fn asks(&self) -> (Handle<bevy_kira_audio::AudioSource>, Option<f32>) {
+        (self.sound.clone(), self.seek)
+    }
+}
+
+/// an emote's sound fired again while the last firing may still be playing (a looping emote's next
+/// cycle, or the emote asked for again) is played again from the top, not left to the old play
+#[test]
+fn a_sound_fired_again_plays_from_the_top() {
+    let (mut app, player, body) = app_with_emote_player();
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let sound = register_emote_held_for_its_sound(app.world_mut(), &dance, false);
+    app.world_mut()
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .insert(sound.id(), silent_sound());
+
+    request_emote(&mut app, player, &dance);
+    for _ in 0..3 {
+        app.update();
+    }
+    let first = sound_emitters(app.world_mut(), body);
+    assert_eq!(first.len(), 1, "the sound plays");
+    assert_eq!(
+        first[0].asks(),
+        (sound.clone(), None),
+        "a first firing starts the sound"
+    );
+
+    request_emote(&mut app, player, &dance);
+    app.update();
+    let again = sound_emitters(app.world_mut(), body);
+    assert_eq!(again.len(), 1, "the same emitter plays it again");
+    assert_eq!(
+        again[0].asks(),
+        (sound, Some(0.0)),
+        "fired again, the sound restarts from the top"
+    );
+}
+
+/// a looping emote fires its sound again at the start of each loop, while the play from the loop
+/// before may still be running, and asks for it from the top every time
+#[test]
+fn a_looping_emote_restarts_its_sound_every_loop() {
+    // clips advance, 0.3 s a frame, so the 1 s clip loops within the 12 frames below
+    let (mut app, player, body) = app_with_emote_player_and(|app| {
+        app.add_plugins(bevy::animation::AnimationPlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(300),
+            ));
+    });
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    let sound = world
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .add(silent_sound());
+    let emote = Emote {
+        gltf,
+        default_repeat: true,
+        sound: vec![(0.0, vec![sound.clone()])],
+    };
+    register_test_emote_repr(world, dance.as_str(), emote);
+
+    let mut request = crate::animate::ActiveEmote::default();
+    request.urn = dance.clone();
+    request.restart = true;
+    request.repeat = true;
+    app.world_mut().entity_mut(player).insert(request);
+
+    // each write of the emitter, told apart by its change tick
+    let mut fired = Vec::new();
+    let mut last_write = None;
+    for _ in 0..12 {
+        app.update();
+        for write in sound_emitters(app.world_mut(), body) {
+            if last_write != Some(write.written) {
+                last_write = Some(write.written);
+                fired.push(write.asks());
+            }
+        }
+    }
+    assert!(
+        body_plays(app.world(), body, &dance),
+        "the emote still loops"
+    );
+    // the loops the clip completed, however many frames the emote took to start
+    let world = app.world();
+    let node = world.get::<common::structs::Clips>(body).unwrap().named[dance.as_str()].0;
+    let loops = world
+        .get::<AnimationPlayer>(body)
+        .and_then(|player| player.animation(node))
+        .map(|clip| clip.completions())
+        .unwrap();
+    assert!(loops >= 2, "the clip loops: {loops}");
+    // once per loop and no more: each extra firing would be a restart a player hears
+    let mut expected = vec![(sound.clone(), None)];
+    expected.extend((0..loops).map(|_| (sound.clone(), Some(0.0))));
+    assert_eq!(
+        fired, expected,
+        "the first play starts the sound, and each loop after restarts it from the top"
     );
 }
 

@@ -1,4 +1,4 @@
-import { DAY_7_RETENTION_BENCHMARK } from '/shared/types/place-analytics';
+import { DAY_7_RETENTION_BENCHMARK, SortBy } from '/shared/types/place-analytics';
 
 import { t } from '/@/modules/store/translation/utils';
 
@@ -74,4 +74,20 @@ export function getDeltaDirection(value: number | null): 'up' | 'down' | 'flat' 
 export function getRetentionColor(value: number | null) {
   if (value === null) return undefined;
   return value >= DAY_7_RETENTION_BENCHMARK ? 'success.main' : 'primary.main';
+}
+
+export type SortedColumn = {
+  column: 'place' | 'total_visits';
+  direction: 'ascending' | 'descending';
+};
+
+const SORTED_COLUMNS: Record<SortBy, SortedColumn> = {
+  [SortBy.NAME_ASC]: { column: 'place', direction: 'ascending' },
+  [SortBy.NAME_DESC]: { column: 'place', direction: 'descending' },
+  [SortBy.MOST_VISITS]: { column: 'total_visits', direction: 'descending' },
+};
+
+/** The list column the bar's sort orders by, which its header marks. */
+export function getSortedColumn(sortBy: SortBy): SortedColumn {
+  return SORTED_COLUMNS[sortBy];
 }

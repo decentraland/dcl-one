@@ -24,12 +24,13 @@
 //! per account, live uploads per parcel (and per account on a parcel), staged
 //! bytes per account and per server, batch bytes per account per minute, the
 //! scene size cap. An upload lives `PENDING_DEPLOYMENT_TTL` from its first
-//! batch; the leased `content-partial-uploads-cleanup` job deletes expired
+//! batch; the leased `content-partial-uploads-cleanup` operation deletes expired
 //! uploads and, as upstream, unlinks the staged blobs they wrote themselves
 //! (a receipt's `written`) that no domain names: no deployment, snapshot,
 //! other pending upload or fixed reference of the collector
-//! ([`gc::unlink_orphans_on`], under the exclusive store lock, held once
-//! for up to [`RECLAIM_BATCH`] uploads; the race reasoning is on
+//! ([`gc::unlink_orphans_on`], under the exclusive store lock, for up to
+//! [`RECLAIM_BATCH`] uploads a hold and in further holds for the files one
+//! did not reach, within [`CLEANUP_BUDGET`]; the race reasoning is on
 //! `reclaim_uploads`). A store lock still busy after its wait ends the run:
 //! the next one retries, and so does any other failure. An overtaken upload
 //! that wrote no blob is deleted within its request; one that did is marked
@@ -40,8 +41,11 @@
 //! The entity's lock is PostgreSQL's, so it holds across replicas: a
 //! session advisory lock on a connection of its own, held from a batch's
 //! accounting through its publication (or its release of an overtaken
-//! upload). Cleanup takes it without waiting and skips an upload whose lock
-//! is held, so it never drops an upload a batch is committing.
+//! upload). The batches of a process hold at most a quarter of its pool
+//! this way ([`WriteDeployer::partial_sessions`]), since each needs further
+//! connections for its statements; the others wait their turn. Cleanup takes
+//! the lock without waiting and skips an upload whose lock is held, so it
+//! never drops an upload a batch is committing.
 //!
 //! The quota 429s' Retry-After counts from the last cleanup run, which
 //! every replica reads from `content.system_properties`
@@ -65,9 +69,9 @@
 //! keeps the in-memory upload budget; a declared batch from a source that
 //! spent its daily quota, or from an account over its byte rate, is turned
 //! away before its files are buffered ([`admit_before_files`]), on the
-//! claimed signer and entity (authentication follows). Batches take no
-//! store lock against the collector: the receipts are written before the
-//! blobs, and the collector reads them.
+//! claimed signer and entity (authentication follows). The collector reads
+//! receipts written before the blobs. With read views, the first receipt for
+//! cached content also rechecks its presence under the shared store lock.
 
 use crate::shared::casts::{ApproxF64, f64_to_i64, f64_to_u64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet};
@@ -78,12 +82,15 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::pool::PoolConnection;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use super::entity::{Entity, EntityType, is_ipfs_v2};
+use super::entity_limits::{self, MAX_ENTITY_FILE_BYTES};
+use super::upload_admission::{BUDGET_EXHAUSTED_MESSAGE, Reservation};
 use super::validator::types::UploadedFile;
 use super::write_deployer::{
     DeployFailure, REQUEST_TTL_FORWARDS_MS, RejectionKind, UPLOAD_HASH_JOBS, Upload, WriteDeployer,
@@ -91,22 +98,23 @@ use super::write_deployer::{
 };
 use crate::auth::{AuthChain, AuthLinkType, hash_bytes_v1};
 use crate::config::Config;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::storage::{Storage, gc};
-
-/// The entity file cap on both paths: a resume reads it back from the store.
-pub const MAX_ENTITY_FILE_SIZE_BYTES: usize = 10 * 1024 * 1024;
 
 pub const JOB_NAME: &str = "content-partial-uploads-cleanup";
 
 /// A failed publication is retried by resending the last batch.
 const INTERNAL_ERROR_RETRY_AFTER_SECS: u64 = 5;
 const EXPIRED_UPLOADS_PER_PAGE: i64 = 100;
-/// Expired uploads reclaimed under one hold of the exclusive store lock.
+/// Expired uploads reclaimed together, in as many holds of the exclusive
+/// store lock as their files take.
 const RECLAIM_BATCH: usize = 20;
-const STORE_CONCURRENCY: usize = 8;
+/// How long a cleanup run goes on taking further holds. Past it a batch gets
+/// one, and the uploads it leaves wait for the next run.
+const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 /// How long a batch waits for its entity's lock (another batch of the
-/// upload publishing it) before answering 503.
+/// upload publishing it) before answering 503, and, apart from that, for one
+/// of the process's sessions.
 const ENTITY_LOCK_WAIT: Duration = Duration::from_secs(30);
 /// Upstream's waits for pointers another deploy holds when publishing.
 const FINALIZE_POINTER_CONFLICT_RETRIES: u32 = 3;
@@ -139,6 +147,10 @@ pub struct Limits {
     /// How long a reclaim waits for the exclusive store lock before deferring
     /// ([`gc::STORE_LOCK_TIMEOUT`]).
     pub store_lock_wait: Duration,
+    /// How long a cleanup run goes on taking further holds ([`CLEANUP_BUDGET`]).
+    pub cleanup_budget: Duration,
+    /// How long a run pauses before a batch's next hold ([`gc::HOLD_GAP`]).
+    pub hold_gap: Duration,
 }
 
 impl Default for Limits {
@@ -153,6 +165,8 @@ impl Default for Limits {
             bytes_per_minute: 512 * 1024 * 1024,
             global_scenes_urn: Vec::new(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            cleanup_budget: CLEANUP_BUDGET,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 }
@@ -178,6 +192,8 @@ impl Limits {
                 .map(str::to_string)
                 .collect(),
             store_lock_wait: gc::STORE_LOCK_TIMEOUT,
+            cleanup_budget: CLEANUP_BUDGET,
+            hold_gap: gc::HOLD_GAP,
         }
     }
 }
@@ -568,6 +584,8 @@ async fn pending(
 struct EntityLock {
     conn: Option<PoolConnection<sqlx::Postgres>>,
     entity_ids: Vec<String>,
+    /// A batch's place among the process's sessions; after `conn`, so it is given up last.
+    session: Option<OwnedSemaphorePermit>,
 }
 
 impl EntityLock {
@@ -584,6 +602,7 @@ impl EntityLock {
         let mut lock = Self {
             conn: Some(pool.acquire().await?),
             entity_ids: Vec::new(),
+            session: None,
         };
         let conn = lock.conn.as_mut().expect("set above");
         lock.entity_ids = sqlx::query_scalar(
@@ -600,15 +619,33 @@ impl EntityLock {
         Ok(lock)
     }
 
-    /// Waits up to [`ENTITY_LOCK_WAIT`], polling without holding a
-    /// connection meanwhile, so waiting batches never drain the pool.
-    async fn acquire(pool: &PgPool, entity_id: &str) -> sqlx::Result<Option<Self>> {
-        let deadline = tokio::time::Instant::now() + ENTITY_LOCK_WAIT;
+    /// Waits up to `wait` for the lock, polling without holding a
+    /// connection or a session meanwhile, so waiting batches never drain the
+    /// pool. The wait for one of `sessions` does not count, and has a `wait`
+    /// of its own: a queued batch keeps its memory and disk reserved.
+    async fn acquire(
+        pool: &PgPool,
+        sessions: &Arc<Semaphore>,
+        entity_id: &str,
+        wait: Duration,
+    ) -> sqlx::Result<Option<Self>> {
+        let mut deadline = tokio::time::Instant::now() + wait;
+        let mut queue_left = wait;
         let mut pause = Duration::from_millis(20);
         loop {
-            if let Some(lock) = Self::try_acquire(pool, entity_id).await? {
+            let queued = tokio::time::Instant::now();
+            let turn = Arc::clone(sessions).acquire_owned();
+            let Ok(session) = tokio::time::timeout(queue_left, turn).await else {
+                return Ok(None);
+            };
+            let session = session.expect("the sessions are never closed");
+            queue_left = queue_left.saturating_sub(queued.elapsed());
+            deadline += queued.elapsed();
+            if let Some(mut lock) = Self::try_acquire(pool, entity_id).await? {
+                lock.session = Some(session);
                 return Ok(Some(lock));
             }
+            drop(session);
             if tokio::time::Instant::now() + pause > deadline {
                 return Ok(None);
             }
@@ -647,16 +684,18 @@ impl Drop for EntityLock {
 /// batch. `quota_exhausted` is the daily quota's Retry-After when the
 /// client's source has spent it: only a resume of the signer's own live
 /// upload, or a replay of a deployed entity not signed by a contract wallet,
-/// may then proceed. `admission` tells the caller what to count.
+/// may then proceed. `admission` tells the caller what to count; `memory`,
+/// the request's reservation, grows by an entity file read back from the store.
 pub async fn handle(
     deployer: &WriteDeployer,
     limits: &Limits,
     batch: Batch,
     quota_exhausted: Option<u64>,
     admission: &mut Admission,
+    memory: &mut Reservation<'_>,
 ) -> Response {
     let entity_id = batch.entity_id.clone();
-    let staged = stage(deployer, limits, batch, quota_exhausted, admission).await;
+    let staged = stage(deployer, limits, batch, quota_exhausted, admission, memory).await;
     match &staged {
         Ok(Outcome::Published(_)) => crate::series::partial_answered("finalized", None),
         Ok(Outcome::Replayed(_)) => crate::series::partial_answered("replayed", None),
@@ -689,6 +728,7 @@ async fn stage(
     batch: Batch,
     quota_exhausted: Option<u64>,
     admission: &mut Admission,
+    memory: &mut Reservation<'_>,
 ) -> Result<Outcome, Refusal> {
     let pool = deployer.pool();
     let entity_id = batch.entity_id.as_str();
@@ -758,14 +798,13 @@ async fn stage(
         .find(|(name, _)| name == entity_id)
         .and_then(|(_, upload)| match upload {
             Upload::Bytes(bytes) => Some(bytes.clone()),
-            // `POST /entities` reads the part hashing to the id; this one does not.
+            // `POST /entities` reads the part hashing to the id, up to the largest entity file.
             Upload::Spooled(_) => None,
         });
     let signed_at = uploaded_entity
         .as_ref()
-        .filter(|bytes| bytes.len() <= MAX_ENTITY_FILE_SIZE_BYTES)
         .filter(|bytes| hash_bytes_v1(bytes) == entity_id)
-        .and_then(|bytes| serde_json::from_slice::<Entity>(bytes).ok())
+        .and_then(|bytes| entity_limits::read_new_entity(bytes).ok())
         .map(|entity| entity.timestamp);
     match signed_at {
         Some(signed_at) => {
@@ -788,20 +827,27 @@ async fn stage(
         &auth_chain,
         &deployer_address,
         uploaded_entity,
+        memory,
     )
     .await?;
-    let lock_started = Instant::now();
-    let lock = EntityLock::acquire(pool, entity_id).await;
-    crate::series::partial_stage("lock_wait", lock_started);
-    let Some(lock) = lock? else {
-        // A concurrent batch may have held it while publishing the entity.
+    let lock_timer = crate::series::StageTimer::start("lock_wait");
+    let lock = EntityLock::acquire(
+        pool,
+        deployer.partial_sessions(),
+        entity_id,
+        ENTITY_LOCK_WAIT,
+    )
+    .await;
+    drop(lock_timer);
+    let Some(mut lock) = lock? else {
+        // A concurrent batch may have published the entity meanwhile.
         // This batch's chain was checked against the id above.
         if let Some(ts) = deployer.deployed_timestamp(entity_id).await? {
             return Ok(Outcome::Replayed(ts));
         }
         return Err(Refusal::LockBusy(entity_id.to_string()));
     };
-    let outcome = commit(deployer, limits, &batch, prepared, admission).await;
+    let outcome = commit(deployer, &mut lock, limits, &batch, prepared, admission).await;
     lock.release().await;
     outcome
 }
@@ -827,6 +873,7 @@ async fn prepare(
     auth_chain: &AuthChain,
     deployer_address: &str,
     uploaded_entity: Option<Bytes>,
+    memory: &mut Reservation<'_>,
 ) -> Result<Prepared, Refusal> {
     let pool = deployer.pool();
     let entity_id = batch.entity_id.as_str();
@@ -872,25 +919,34 @@ async fn prepare(
         files.insert(key, file);
     }
 
+    if let Some(len) = files.get(entity_id).map(UploadedFile::len)
+        && len > MAX_ENTITY_FILE_BYTES as u64
+    {
+        return Err(Refusal::invalid(format!(
+            "The entity file '{entity_id}' is too large ({len} bytes, max {MAX_ENTITY_FILE_BYTES})."
+        )));
+    }
     let entity_bytes = match uploaded_entity {
-        Some(bytes) => {
-            if bytes.len() > MAX_ENTITY_FILE_SIZE_BYTES {
-                return Err(Refusal::invalid(format!(
-                    "The entity file '{entity_id}' is too large ({} bytes, max {MAX_ENTITY_FILE_SIZE_BYTES}).",
-                    bytes.len()
-                )));
+        Some(bytes) => bytes,
+        None => {
+            let bytes =
+                read_back_entity_file(deployer, limits, entity_id, auth_chain, deployer_address)
+                    .await?;
+            // One the request carries was reserved when it was read.
+            let parsed = entity_limits::parsed_within_limits(&bytes).unwrap_or(0);
+            let heap = entity_limits::deploy_heap(bytes.len() as u64, parsed);
+            if !memory.grow(memory.bytes() + heap) {
+                return Err(Refusal::Unavailable {
+                    errors: vec![BUDGET_EXHAUSTED_MESSAGE.to_string()],
+                    retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
+                });
             }
             bytes
         }
-        None => {
-            read_back_entity_file(deployer, limits, entity_id, auth_chain, deployer_address).await?
-        }
     };
 
-    let mut entity: Entity = serde_json::from_slice(&entity_bytes).map_err(|e| {
-        tracing::info!(entity_id, error = %e, "partial upload refused: unparsable entity file");
-        Refusal::invalid("There was a problem parsing the entity")
-    })?;
+    let mut entity = entity_limits::read_new_entity(&entity_bytes)
+        .map_err(|e| Refusal::invalid(e.answer(entity_id)))?;
     entity.id = entity_id.to_string();
     for pointer in &mut entity.pointers {
         *pointer = pointer.to_lowercase();
@@ -1011,7 +1067,7 @@ fn newer_entity(entity: &Entity) -> Refusal {
     Refusal::invalid(super::write_deployer::newer_entity_message(entity))
 }
 
-/// `created_at` (ms) of an overtaken upload [`release_upload`] left to the cleanup job.
+/// `created_at` (ms) of an overtaken upload [`release_upload`] left to the cleanup operation.
 const RELEASED_AT: i64 = 0;
 
 /// The refusal for an upload past its lifetime: one released as overtaken is
@@ -1053,9 +1109,9 @@ async fn read_back_entity_file(
         .await
         .map_err(|e| store_unreadable(entity_id, &e))?
         .ok_or_else(|| Refusal::must_include(entity_id))?;
-    if stored.len() > MAX_ENTITY_FILE_SIZE_BYTES {
+    if stored.len() > MAX_ENTITY_FILE_BYTES {
         return Err(Refusal::invalid(format!(
-            "The stored entity file is too large (over {MAX_ENTITY_FILE_SIZE_BYTES} bytes)."
+            "The stored entity file is too large (over {MAX_ENTITY_FILE_BYTES} bytes)."
         )));
     }
     if hash_bytes_v1(&stored) != entity_id {
@@ -1096,6 +1152,7 @@ struct Receipt {
 /// missing, publication; or the release of an overtaken upload.
 async fn commit(
     deployer: &WriteDeployer,
+    lock: &mut EntityLock,
     limits: &Limits,
     batch: &Batch,
     prepared: Prepared,
@@ -1135,19 +1192,18 @@ async fn commit(
     // One inventory of the content already in the store per upload; later
     // batches rely on the receipts.
     if !current.as_ref().is_some_and(|p| p.initialized) {
-        let mut sizes: Vec<(String, i64)> = Vec::new();
         crate::series::partial_metadata_checks(content_hashes.len());
         let inventory_started = Instant::now();
-        for hash in &content_hashes {
-            let info = storage.file_info(hash).await.map_err(|e| {
-                crate::series::partial_stage("inventory", inventory_started);
-                store_unreadable(entity_id, &e)
-            })?;
-            if let Some(info) = info {
-                sizes.push((hash.clone(), saturating_i64(info.size)));
-            }
-        }
+        let hashes: Vec<&str> = content_hashes.iter().map(String::as_str).collect();
+        let stored = storage
+            .stored_sizes_using(lock.conn.as_deref_mut(), &hashes)
+            .await;
         crate::series::partial_stage("inventory", inventory_started);
+        let sizes: Vec<(String, i64)> = content_hashes
+            .iter()
+            .zip(stored.map_err(|e| store_unreadable(entity_id, &e))?)
+            .filter_map(|(hash, size)| Some((hash.clone(), saturating_i64(size?))))
+            .collect();
         // Only published content is free; content just pending uploads hold
         // is charged as if received.
         let keys: Vec<String> = sizes.iter().map(|(h, _)| h.clone()).collect();
@@ -1225,6 +1281,7 @@ async fn commit(
     let receipts: Vec<Receipt> = receipts.into_values().collect();
     if let Err(refusal) = reserve(
         pool,
+        storage,
         limits,
         entity_id,
         &deployer_address,
@@ -1317,14 +1374,19 @@ async fn commit(
         return incomplete_until(now_missing, expires_at);
     }
     let deploy_started = Instant::now();
+    // This batch just compared every cached receipt and every new store.
+    // Earlier batches still require a fresh comparison at publication.
+    let verified = storage
+        .has_read_views()
+        .then(|| receipts.iter().map(|r| r.hash.as_str()).collect());
     let published = finalize(
         deployer,
         &entity,
         entity_bytes,
         batch.auth_chain.clone(),
         &content_hashes,
-        (created_at, expires_at),
-        batches,
+        (created_at, expires_at, batches),
+        verified.as_ref(),
     )
     .await;
     crate::series::partial_stage("finalize_deploy", deploy_started);
@@ -1362,19 +1424,17 @@ fn store_unreadable(entity_id: &str, e: &dyn std::fmt::Display) -> Refusal {
 
 /// A store failure is logged; the client sees upstream's fixed sentence.
 async fn store_files(storage: &Storage, files: Vec<(String, UploadedFile)>) -> Result<(), Refusal> {
-    let mut writes = stream::iter(files.into_iter().map(|(hash, file)| async move {
-        store_uploaded(storage, &hash, file).await.map_err(|e| {
-            tracing::error!(hash, error = %e, "failed to store a partial upload's content file");
+    use crate::storage::upload_spool::{UploadMode, store_uploads};
+    let writes = files.into_iter().map(|file| store_uploaded(storage, file));
+    store_uploads(writes, UploadMode::Concurrent)
+        .await
+        .map_err(|(hash, error)| {
+            tracing::error!(hash, %error, "failed to store a partial upload's content file");
+            Refusal::Unavailable {
+                errors: vec![super::write_deployer::DEPLOY_ERROR_MESSAGE.to_string()],
+                retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
+            }
         })
-    }))
-    .buffer_unordered(STORE_CONCURRENCY);
-    while let Some(result) = writes.next().await {
-        result.map_err(|()| Refusal::Unavailable {
-            errors: vec![super::write_deployer::DEPLOY_ERROR_MESSAGE.to_string()],
-            retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
-        })?;
-    }
-    Ok(())
 }
 
 /// Creates the upload unless it exists, and returns when it was created
@@ -1529,6 +1589,7 @@ struct Totals {
 )]
 async fn reserve(
     pool: &PgPool,
+    storage: &Storage,
     limits: &Limits,
     entity_id: &str,
     deployer_address: &str,
@@ -1579,7 +1640,34 @@ async fn reserve(
         ));
     }
 
+    let cached: Vec<_> = receipts
+        .iter()
+        .filter(|r| storage.has_read_views() && r.stored)
+        .map(|r| &r.hash)
+        .collect();
+    if !cached.is_empty() {
+        let verified = storage
+            .published_multiple(&cached)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        if verified.values().any(|present| !present) {
+            return Err(store_unreadable(entity_id, &"cached content was collected"));
+        }
+    }
     let mut tx = pool.begin().await?;
+    if !cached.is_empty() {
+        // Keep collectors out between the presence check and the first receipt.
+        gc::lock_store_shared_within(&mut tx, gc::SHARED_LOCK_WAIT)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        let visible = storage
+            .present_on_views_multiple(&cached)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        if visible.values().any(|present| !present) {
+            return Err(store_unreadable(entity_id, &"cached content was collected"));
+        }
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('partial-upload-budget', 0))")
         .execute(&mut *tx)
         .await?;
@@ -1686,8 +1774,8 @@ async fn finalize(
     entity_bytes: Bytes,
     auth_chain: Value,
     content_hashes: &[String],
-    (created_at, expires_at): (i64, i64),
-    batches: i32,
+    (created_at, expires_at, batches): (i64, i64, i32),
+    verified: Option<&HashSet<&str>>,
 ) -> Result<Outcome, Refusal> {
     if now_ms() > expires_at {
         return Err(Refusal::expired());
@@ -1705,6 +1793,7 @@ async fn finalize(
                 auth_chain.clone(),
                 "LOCAL",
                 Some(created_at),
+                verified,
             )
             .await;
         match &result {
@@ -1786,7 +1875,7 @@ async fn finalize(
 }
 
 /// Deletes a published upload's row (its receipts by cascade); a failure
-/// leaves it to the cleanup job.
+/// leaves it to the cleanup operation.
 async fn delete_pending(pool: &PgPool, entity_id: &str) {
     if let Err(e) = sqlx::query("DELETE FROM content.pending_deployments WHERE entity_id = $1")
         .bind(entity_id)
@@ -1800,7 +1889,7 @@ async fn delete_pending(pool: &PgPool, entity_id: &str) {
 /// Drops an upload that can never be published. Runs under the entity's
 /// lock, after the deploy's transaction ended. An upload that wrote no blob
 /// goes with its accounting; one that did is marked released ([`RELEASED_AT`])
-/// and the cleanup job's next run reclaims it with its blobs, so the request
+/// and the cleanup operation's next run reclaims it with its blobs, so the request
 /// reads no content list and never takes the store lock.
 async fn release_upload(pool: &PgPool, entity_id: &str) {
     let released = sqlx::query_scalar::<_, bool>(
@@ -1832,12 +1921,21 @@ async fn release_upload(pool: &PgPool, entity_id: &str) {
     }
 }
 
-/// What one [`reclaim_uploads`] did: uploads deleted, and uploads kept
-/// because a blob of theirs could not be unlinked.
+/// What one [`reclaim_uploads`] did: uploads deleted, uploads kept because a
+/// blob of theirs could not be unlinked, uploads left because a sync download
+/// holds the entity, and the uploads another hold finishes.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Reclaimed {
     removed: usize,
     failed: usize,
+    buffered: usize,
+    unsettled: Vec<String>,
+}
+
+/// A batch's last read of the world scenes' content lists, and the keys it looked for.
+struct Scenes {
+    keys: HashSet<String>,
+    scan: gc::SceneScan,
 }
 
 /// Deletes those of the uploads `entity_ids` created before `expired_before`
@@ -1848,9 +1946,10 @@ struct Reclaimed {
 ///
 /// Uploads that wrote no blob are deleted without the store lock. Otherwise
 /// the world scenes' content lists, which no index serves, are read first
-/// without the store lock ([`gc::scan_scenes`]). Then, in one transaction
+/// without the store lock ([`gc::scan_scenes`]) and kept in `scenes` for the
+/// batch's later holds. Then, in one transaction
 /// holding the exclusive store lock (the collector's; waited for at most
-/// `wait`), the rows go, and
+/// [`Limits::store_lock_wait`]), the rows go, and
 /// the other references (the indexed sources, the fixed ones and the scenes
 /// written since the scan) are read and the blobs unlinked
 /// ([`gc::unlink_orphans_on`]).
@@ -1869,9 +1968,10 @@ struct Reclaimed {
 /// cleanup); one it found stored may go between its existence check and its
 /// receipt, and its completing batch's re-check reports it missing again.
 /// An upload a blob of which could not be unlinked keeps its row, so does one
-/// with a blob the store lock's hold did not reach ([`gc::hold_spent`]), and a
-/// busy store lock ([`gc::GcError::LockTimeout`]) or a failed reference read
-/// keeps every row: the next run retries them, as upstream releases the
+/// with a blob the store lock's hold did not reach ([`gc::hold_spent`],
+/// [`Reclaimed::unsettled`]), and a busy store lock
+/// ([`gc::GcError::LockTimeout`]) or a failed reference read
+/// keeps every row: another hold or run retries them, as upstream releases the
 /// accounting only once every unlink succeeded. An upload whose entity a
 /// sync or read-through download of this process holds is skipped (checked
 /// under the lock), so that download is not sent to the retry worker. The
@@ -1888,18 +1988,20 @@ async fn reclaim_uploads(
     limits: &Limits,
     entity_ids: &[String],
     expired_before: i64,
-    wait: Duration,
+    scenes: &mut Option<Scenes>,
 ) -> Result<Reclaimed, gc::GcError> {
     let written: Vec<(String, String)> = sqlx::query_as(
         "SELECT entity_id, hash FROM content.pending_deployment_files
-         WHERE entity_id = ANY($1) AND written",
+         WHERE entity_id = ANY($1) AND written
+         ORDER BY array_position($1, entity_id), hash",
     )
     .bind(entity_ids)
     .fetch_all(pool)
     .await?;
+    // Upload by upload, so a hold that ends early has finished the first ones.
+    let mut seen = HashSet::new();
     let mut keys: Vec<String> = written.iter().map(|(_, k)| k.clone()).collect();
-    keys.sort();
-    keys.dedup();
+    keys.retain(|k| seen.insert(k.clone()));
     let delete = |ids: Vec<&String>| {
         sqlx::query_scalar::<_, String>(
             "DELETE FROM content.pending_deployments WHERE entity_id = ANY($1)
@@ -1916,13 +2018,31 @@ async fn reclaim_uploads(
             .collect::<Vec<&String>>()
     };
     if keys.is_empty() {
-        let removed = delete(unbuffered()).fetch_all(pool).await?.len();
-        return Ok(Reclaimed { removed, failed: 0 });
+        let ids = unbuffered();
+        let buffered = entity_ids.len() - ids.len();
+        let removed = delete(ids).fetch_all(pool).await?.len();
+        return Ok(Reclaimed {
+            removed,
+            buffered,
+            ..Reclaimed::default()
+        });
     }
-    let scan = gc::scan_scenes(pool, &keys).await?;
-    let mut lock = gc::lock_store_exclusive_within(pool, wait).await?;
+    let scan = match scenes {
+        Some(read) if keys.iter().all(|k| read.keys.contains(k)) => &read.scan,
+        // A file recorded since is not in the last read, whatever scene names it.
+        _ => {
+            let scan = gc::scan_scenes(pool, &keys).await?;
+            let keys = keys.iter().cloned().collect();
+            &scenes.insert(Scenes { keys, scan }).scan
+        }
+    };
+    let batch = gc::Pins::new(storage, &limits.global_scenes_urn)
+        .admit_unlink()
+        .await?;
+    let mut lock = gc::lock_store_exclusive_within(pool, limits.store_lock_wait).await?;
     // Checked once the lock is held: a download that began while it was awaited counts.
     let ids = unbuffered();
+    let buffered = entity_ids.len() - ids.len();
     sqlx::query("SAVEPOINT reclaim").execute(&mut *lock).await?;
     let gone: HashSet<String> = delete(ids)
         .fetch_all(&mut *lock)
@@ -1930,24 +2050,23 @@ async fn reclaim_uploads(
         .into_iter()
         .collect();
     // Their receipts went with the rows (cascade), so only other references count.
-    let mut keys: Vec<String> = written
+    let live: HashSet<&String> = written
         .iter()
         .filter(|(id, _)| gone.contains(id))
-        .map(|(_, k)| k.clone())
+        .map(|(_, k)| k)
         .collect();
-    keys.sort();
-    keys.dedup();
-    let pins = gc::Pins::new(storage, &limits.global_scenes_urn);
-    let unlinked = gc::unlink_orphans_on(&mut lock, pins, &keys, &scan).await?;
+    keys.retain(|k| live.contains(k));
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, scan).await?;
+    let unreached: HashSet<&String> = unlinked.unsettled.iter().collect();
     let broken: HashSet<&String> = written
         .iter()
         .filter(|(id, k)| gone.contains(id) && unlinked.failed.contains(k))
         .map(|(id, _)| id)
         .collect();
-    // A key the hold did not reach keeps its uploads for the next run.
+    // A key the hold did not reach keeps its uploads for another one.
     let unsettled: HashSet<&String> = written
         .iter()
-        .filter(|(id, k)| gone.contains(id) && unlinked.unsettled.contains(k))
+        .filter(|(id, k)| gone.contains(id) && unreached.contains(k))
         .map(|(id, _)| id)
         .filter(|id| !broken.contains(id))
         .collect();
@@ -1961,10 +2080,10 @@ async fn reclaim_uploads(
             .filter(|id| !broken.contains(id) && !unsettled.contains(id))
             .collect();
         delete(kept).fetch_all(&mut *lock).await?;
-        // The keys this hold settled are done: the next run starts from the ones it did not reach.
+        // The keys this hold settled are done: the next one starts from those it did not reach.
         let settled: Vec<&String> = keys
             .iter()
-            .filter(|k| !unlinked.unsettled.contains(*k) && !unlinked.failed.contains(*k))
+            .filter(|k| !unreached.contains(k) && !unlinked.failed.contains(*k))
             .collect();
         let left: Vec<&String> = broken.iter().chain(&unsettled).copied().collect();
         sqlx::query(
@@ -1980,20 +2099,28 @@ async fn reclaim_uploads(
     Ok(Reclaimed {
         removed: gone.len() - broken.len() - unsettled.len(),
         failed: broken.len(),
+        buffered,
+        unsettled: entity_ids
+            .iter()
+            .filter(|id| unsettled.contains(id))
+            .cloned()
+            .collect(),
     })
 }
 
 /// One cleanup run: every expired upload whose lock is free (keyset pages
 /// by `created_at, entity_id`) is deleted and its orphaned staged blobs
 /// unlinked; then the elapsed rate windows go, and the run's end is
-/// recorded for every replica. Answers the uploads removed.
+/// recorded for every replica. Answers the uploads removed. `cancel` leaves
+/// the rest to the next run.
 pub async fn cleanup_expired(
     pool: &PgPool,
     storage: &Storage,
     limits: &Limits,
+    cancel: CancellationToken,
 ) -> anyhow::Result<usize> {
     let mut run = Reclaim::default();
-    let reclaimed = reclaim_expired(pool, storage, limits, &mut run).await;
+    let reclaimed = reclaim_expired(pool, storage, limits, &cancel, &mut run).await;
     let recorded = record_run(pool).await;
     record_totals(pool, limits).await;
     let outcome = match (&reclaimed, &recorded) {
@@ -2012,7 +2139,7 @@ pub async fn cleanup_expired(
 struct Reclaim {
     removed: usize,
     failed: usize,
-    /// The store lock stayed busy: the rest waits for the next run.
+    /// An upload was in use, the store lock stayed busy, the job stops or its time ran out: the rest waits for the next run.
     deferred: bool,
 }
 
@@ -2059,8 +2186,10 @@ async fn reclaim_expired(
     pool: &PgPool,
     storage: &Storage,
     limits: &Limits,
+    cancel: &CancellationToken,
     run: &mut Reclaim,
 ) -> anyhow::Result<()> {
+    let started = Instant::now();
     let cutoff = now_ms() - limits.ttl_ms;
     let mut after: Option<(f64, String)> = None;
     loop {
@@ -2078,49 +2207,67 @@ async fn reclaim_expired(
         .fetch_all(pool)
         .await?;
         for batch in page.chunks(RECLAIM_BATCH) {
-            let ids: Vec<String> = batch.iter().map(|(_, id)| id.clone()).collect();
-            // A batch holding an entity's lock may be publishing the upload: the next run retries it.
-            let lock = EntityLock::try_acquire_free(pool, &ids).await?;
-            if lock.entity_ids.is_empty() {
-                continue;
-            }
-            let reclaimed = reclaim_uploads(
-                pool,
-                storage,
-                limits,
-                &lock.entity_ids,
-                cutoff,
-                limits.store_lock_wait,
-            )
-            .await;
-            let held = lock.entity_ids.len();
-            lock.release().await;
-            match reclaimed {
-                Ok(done) => {
-                    run.removed += done.removed;
-                    run.failed += done.failed;
-                    if done.failed > 0 {
-                        crate::series::partial_cleanup_failures("storage", done.failed);
-                    }
-                }
-                // Deploys kept the store lock busy past the wait: the run stops and the next
-                // one retries, the expired uploads' quotas taken until then.
-                Err(gc::GcError::LockTimeout) => {
-                    tracing::info!(
-                        uploads = held,
-                        "expired partial upload cleanup deferred: the store lock is busy"
-                    );
+            let mut ids: Vec<String> = batch.iter().map(|(_, id)| id.clone()).collect();
+            let mut scenes = None;
+            loop {
+                if cancel.is_cancelled() {
                     run.deferred = true;
                     return Ok(());
                 }
-                // A failed reference read (an unreadable content list included) fails
-                // every batch alike: the run stops with it and the next one retries. Until
-                // it clears no expired upload is reclaimed and their quotas stay taken, so
-                // it is logged as an error.
-                Err(e) => {
-                    crate::series::partial_cleanup_failures("database", held);
-                    tracing::error!(entity_ids = ?ids, error = %e, "expired partial uploads cannot be reclaimed until this clears");
-                    return Err(e.into());
+                // A batch holding an entity's lock may be publishing the upload: the next run retries it.
+                let lock = EntityLock::try_acquire_free(pool, &ids).await?;
+                run.deferred |= lock.entity_ids.len() < ids.len();
+                if lock.entity_ids.is_empty() {
+                    break;
+                }
+                let reclaimed =
+                    reclaim_uploads(pool, storage, limits, &lock.entity_ids, cutoff, &mut scenes)
+                        .await;
+                let held = lock.entity_ids.len();
+                lock.release().await;
+                match reclaimed {
+                    Ok(done) => {
+                        run.removed += done.removed;
+                        run.failed += done.failed;
+                        run.deferred |= done.buffered > 0;
+                        if done.failed > 0 {
+                            crate::series::partial_cleanup_failures("storage", done.failed);
+                        }
+                        ids = done.unsettled;
+                    }
+                    // Deploys kept the store lock busy past the wait: the run stops and the next
+                    // one retries, the expired uploads' quotas taken until then.
+                    Err(gc::GcError::LockTimeout) => {
+                        tracing::info!(
+                            uploads = held,
+                            "expired partial upload cleanup deferred: the store lock is busy"
+                        );
+                        run.deferred = true;
+                        return Ok(());
+                    }
+                    // A failed reference read (an unreadable content list included) fails
+                    // every batch alike: the run stops with it and the next one retries. Until
+                    // it clears no expired upload is reclaimed and their quotas stay taken, so
+                    // it is logged as an error.
+                    Err(e) => {
+                        crate::series::partial_cleanup_failures("database", held);
+                        tracing::error!(entity_ids = ?ids, error = %e, "expired partial uploads cannot be reclaimed until this clears");
+                        return Err(e.into());
+                    }
+                }
+                if ids.is_empty() {
+                    break;
+                }
+                if started.elapsed() >= limits.cleanup_budget {
+                    run.deferred = true;
+                    break;
+                }
+                if (cancel.run_until_cancelled(tokio::time::sleep(limits.hold_gap)))
+                    .await
+                    .is_none()
+                {
+                    run.deferred = true;
+                    return Ok(());
                 }
             }
         }
@@ -2140,18 +2287,22 @@ fn run_result(removed: usize, failed: usize) -> anyhow::Result<usize> {
     Ok(removed)
 }
 
-/// The leased cleanup job, on a node taking local writes.
+/// Register the leased cleanup operation before file maintenance starts.
 pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, limits: Limits) {
     // `Limits::from_config` keeps it positive.
     let interval = Duration::from_millis(limits.cleanup_interval_ms.unsigned_abs());
-    jobs.spawn_periodic_leased(JOB_NAME, PeriodicCfg::every(interval), move |ctx| {
-        let (pool, storage, limits) = (pool.clone(), storage.clone(), limits.clone());
-        async move {
-            let removed = cleanup_expired(&pool, &storage, &limits).await?;
-            ctx.progress(format!("{removed} expired partial uploads reclaimed"));
-            Ok(())
-        }
-    });
+    jobs.register_file_sweep(
+        JOB_NAME,
+        crate::jobs::file_maintenance::partial_upload_schedule(interval),
+        move |ctx| {
+            let (pool, storage, limits) = (pool.clone(), storage.clone(), limits.clone());
+            async move {
+                let removed = cleanup_expired(&pool, &storage, &limits, ctx.cancel.clone()).await?;
+                ctx.progress(format!("{removed} expired partial uploads reclaimed"));
+                Ok(())
+            }
+        },
+    );
 }
 
 #[cfg(test)]

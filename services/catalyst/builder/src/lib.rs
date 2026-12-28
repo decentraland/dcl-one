@@ -17,9 +17,9 @@
 //! its contract ([`collections::deployment`]); the ONE blob store
 //! (`storage`) for uploaded item files, by hash (an item's video streams
 //! there, [`items::video`]), which it serves itself (who may read a file is
-//! [`access::read_file`]); signed fetch through `src/auth` and the shared
-//! verifier the explore and social routes use (`shared::signed_fetch`,
-//! [`auth`]); the shop's Polygon collections
+//! [`access::read_file`], also for a [`preview_grant`]); signed fetch
+//! through `src/auth` and the shared verifier the explore and social routes
+//! use (`shared::signed_fetch`, [`auth`]); the shop's Polygon collections
 //! catalogue, read by shared SQL, for a collection's published
 //! and approved state ([`chain_state`]: 503 while the copy can't tell), the
 //! chain facts a collection's body and listings merge ([`collections`]) and
@@ -76,6 +76,7 @@ pub mod limits;
 pub mod network;
 pub mod newsletter;
 pub mod onchain;
+pub mod preview_grant;
 pub mod publication;
 pub mod publication_chain;
 pub mod publication_fee;
@@ -529,9 +530,9 @@ pub struct State {
     pub file_deadline: std::time::Duration,
     /// The request budgets per source, signer and route ([`limits`]).
     pub limits: limits::Limits,
-    /// The write switch the `builder-terms-forward` job last saw.
+    /// The write switch the terms delivery handler last saw.
     pub(crate) terms_forward_gate: PassGate,
-    /// The write switch the `builder-validation-requests` job last saw.
+    /// The write switch the `builder-validation-requests` handler last saw.
     pub(crate) validation_sweep_gate: PassGate,
 }
 
@@ -565,11 +566,18 @@ impl State {
         content_sync: Arc<crate::content::SyncStatus>,
         settings: Settings,
     ) -> anyhow::Result<Self> {
-        let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
+        let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
             .context("the builder keeps its files in the blob store's item-files tree")?;
+        let notices = curation::slack::Notices::new(
+            settings.slack.clone(),
+            settings.links.clone(),
+            pool.clone(),
+            blobs.clone(),
+            settings.validator_secret.is_some(),
+        );
         let mut limits = limits::Limits::default();
         limits.node_bytes = settings.unpublished_max_bytes.unwrap_or(limits.node_bytes);
         limits.node_files = settings.unpublished_max_files.unwrap_or(limits.node_files);
@@ -584,6 +592,7 @@ impl State {
         }
         Ok(Self {
             items: ItemsComponent::new(pool.clone(), blobs)
+                .with_content(content)
                 .with_denylist(denylist.clone())
                 .with_network(settings.network),
             market,
@@ -609,31 +618,31 @@ impl State {
             ),
             file_deadline: items::upload::DEADLINE,
             limits,
-            terms_forward_gate: PassGate::new("builder-terms-forward"),
+            terms_forward_gate: PassGate::new(terms::FORWARD),
             validation_sweep_gate: PassGate::new("builder-validation-requests"),
         })
     }
 
-    /// Registers the builder's leased jobs: the terms forward every minute
-    /// ([`terms::forward_due`]) and the validation requests' sweep every ten
-    /// minutes ([`validator::sweep`]).
+    /// Register warehouse retries with the delivery dispatcher and run
+    /// the validation request sweep through expiry dispatch every ten minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+        // Do not hold either lease on a read-only replica.
+        if !self.settings.writes_enabled {
+            return;
+        }
+        if self.settings.warehouse.is_some() {
             let state = self.clone();
-            jobs.spawn_periodic_leased(
-                "builder-terms-forward",
-                PeriodicCfg::every(Duration::from_secs(60)),
-                move |_ctx| {
+            jobs.register_delivery_with_delay(
+                terms::FORWARD,
+                PeriodicCfg::every(terms::ACTIVE_INTERVAL).with_wake(terms::FORWARD),
+                move |ctx| {
                     let state = state.clone();
-                    async move {
-                        terms::forward_due(&state).await?;
-                        Ok(())
-                    }
+                    async move { terms::dispatch(&state, || ctx.is_cancelled()).await }
                 },
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "builder-validation-requests",
             PeriodicCfg::every(Duration::from_secs(600)),
             move |_ctx| {
@@ -703,6 +712,10 @@ fn api_routes() -> Router<SharedState> {
         .route(
             "/v1/collections/{id}/items",
             get(handlers::collections::get_collection_items),
+        )
+        .route(
+            "/v1/collections/{id}/preview-access",
+            get(handlers::collections::get_preview_access),
         )
         .route(
             "/v1/collections/{id}",
@@ -781,6 +794,16 @@ fn api_routes() -> Router<SharedState> {
                 .layer(DefaultBodyLimit::max(handlers::validator::SMALL_BODY)),
         )
         .route(
+            "/v1/validator/claims/{id}/pictures",
+            post(handlers::validator::picture)
+                .layer(DefaultBodyLimit::max(handlers::validator::PICTURE_BODY)),
+        )
+        .route(
+            "/v1/collections/{id}/pictures/{hash}",
+            get(handlers::storage::get_validation_picture)
+                .head(handlers::storage::get_validation_picture),
+        )
+        .route(
             "/v1/collections/{id}/validations",
             post(handlers::review::validations),
         )
@@ -840,6 +863,25 @@ fn api_routes() -> Router<SharedState> {
             get(handlers::storage::get_storage_content_exists),
         )
         .route(
+            "/v1/storage/preview/{grant}/contents/{hash}",
+            get(handlers::storage::get_granted_content)
+                .head(handlers::storage::get_granted_content),
+        )
+        // A malformed granted path would otherwise fall to the content
+        // router's 404, outside this router's private headers.
+        .route(
+            "/v1/storage/preview/{grant}/",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
+            "/v1/storage/preview/{grant}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
+            "/v1/storage/preview/{grant}/{*rest}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
             "/v1/newsletter",
             post(handlers::newsletter::post_newsletter),
         )
@@ -856,7 +898,13 @@ fn finish(routes: Router<SharedState>, state: SharedState) -> Router {
             limits::per_source,
         ))
         .with_state(state);
-    writes::guard(router, writes_enabled).layer(cors)
+    // Outermost, so the writes guard's and the CORS layer's own answers keep
+    // the granted route's private headers too.
+    writes::guard(router, writes_enabled)
+        .layer(cors)
+        .layer(axum::middleware::from_fn(
+            handlers::storage::granted_headers,
+        ))
 }
 
 /// The whole builder surface, for the `/builder-api` nest: the API routes

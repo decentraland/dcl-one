@@ -1,7 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "../auth/types";
-import { fetchCreditsStatus } from "./credits";
 import { fetchSubscription } from "./notifications";
 import {
   fetchManaBalance,
@@ -19,8 +18,6 @@ export const accountKeys = {
   all: (account: string) => ["private", account.toLowerCase(), "account"] as const,
   subscription: (account: string) =>
     ["private", account.toLowerCase(), "account", "subscription"] as const,
-  creditsStatus: (account: string) =>
-    ["private", account.toLowerCase(), "account", "credits-status"] as const,
   manaBalance: (account: string, network: WalletNetwork) =>
     ["private", account.toLowerCase(), "account", "mana-balance", network] as const,
   manaTransfers: (account: string, network: WalletNetwork) =>
@@ -33,13 +30,6 @@ export const subscriptionQuery = (identity: AuthIdentity) =>
     queryKey: accountKeys.subscription(identity.signer),
     staleTime: ACCOUNT_STALE_MS,
     queryFn: ({ signal }) => fetchSubscription(identity, { signal }),
-  });
-
-export const creditsStatusQuery = (identity: AuthIdentity) =>
-  queryOptions({
-    queryKey: accountKeys.creditsStatus(identity.signer),
-    staleTime: ACCOUNT_STALE_MS,
-    queryFn: ({ signal }) => fetchCreditsStatus(identity, { signal }),
   });
 
 /** The member's wallet is looked up at read time and never cached: only the amount enters the cache. */

@@ -116,28 +116,44 @@ export function ShopCreatorBadge({
   )
 }
 
+/** A mosaic cell whose picture the host draws, such as a resized thumbnail with its own fallback. */
+export type ShopCollectionMosaicCell = { id: string; rarity?: string | null; picture: ReactNode }
+
+/**
+ * Up to four pictures over their rarity's background, in the collection layouts: one fills it, two side by side,
+ * three with the first across the top, four two by two. `items` draws each item's thumbnail; `cells` draws pictures
+ * the host made, so it keeps their sources and fallbacks.
+ */
 export function ShopCollectionMosaic({
   items,
+  cells: pictures,
   className
-}: {
-  items: readonly CollectionMosaicItem[]
-  className?: string
-}) {
-  const cells = items.slice(0, 4)
+}: { className?: string } & (
+  | { items: readonly CollectionMosaicItem[]; cells?: never }
+  | { cells: readonly ShopCollectionMosaicCell[]; items?: never }
+)) {
+  const cells: readonly ShopCollectionMosaicCell[] = (
+    pictures ??
+    (items ?? []).map((item) => ({
+      id: item.id,
+      rarity: item.rarity,
+      picture: item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : null
+    }))
+  ).slice(0, 4)
   return (
     <span
       className={[styles.mosaic, className].filter(Boolean).join(' ')}
       data-count={cells.length}
       aria-hidden
     >
-      {cells.map((item) => (
+      {cells.map((cell) => (
         <span
-          key={item.id}
+          key={cell.id}
           className={styles.cell}
           data-testid="coll-thumb-cell"
-          style={{ backgroundImage: rarityMedia(item.rarity) }}
+          style={{ backgroundImage: rarityMedia(cell.rarity) }}
         >
-          {item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : null}
+          {cell.picture}
         </span>
       ))}
     </span>
@@ -214,7 +230,8 @@ export function ShopCollectionBadge({
   name,
   image,
   rarity,
-  label
+  label,
+  wrap = false
 }: {
   href: string
   linkComponent: ShopCardLinkComponent
@@ -223,6 +240,8 @@ export function ShopCollectionBadge({
   image?: string | null
   rarity?: RarityTagRarity
   label?: (name: ReactNode) => ReactNode
+  /** The whole line on as many lines as it takes, where the name must be read in full; one line cut short otherwise. */
+  wrap?: boolean
 }) {
   if (!name) return null
   const display = (
@@ -231,7 +250,7 @@ export function ShopCollectionBadge({
     </span>
   )
   return (
-    <Anchor className={detail.root} href={href} data-testid="creator" data-kind="collection">
+    <Anchor className={detail.root} href={href} data-testid="creator" data-kind="collection" data-wrap={wrap || undefined}>
       <ItemThumb image={image} rarity={rarity} size={32} className={detail.thumb} />
       <span className={detail.name} data-testid="creator-name">
         {label ? label(display) : display}

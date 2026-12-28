@@ -114,11 +114,11 @@ cap frame time did not change. With the feature on, macOS rendering is broken wh
 table records, as it is in a `tracy` build. Turn it on with
 `--features performance-profiler` natively (`tracy` turns it on too), `python3
 apps/bevy-explorer/build-web.py --performance-profiler` or
-`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web
-Bevy's `tracing-wasm` layer, which writes the engine's log to the browser console, also marks and
-measures every span on the page's performance timeline, entries nothing clears: in a web build
-with the feature, the page's memory and main-thread time grow over the session, and the table's
-times include that cost. With the feature, a native session-log line
+`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web, the
+console layer sends log events to the browser console. It skips span callbacks and disables
+event timings so the browser does not retain a mark and a measure for each span and event.
+The in-app profiler records scopes independently of this layer.
+With the feature, a native session-log line
 logged inside a system carries its spans (`schedule{name=Update}:system{name=...}:`).
 
 A row is one scope since the last reset: its kind (`ecs_system`, `schedule`, `render_graph_node`,
@@ -162,11 +162,14 @@ to the same spans the in-app profiler reads:
 just native-tracy --realm <realm>
 ```
 
+The runtime log filter (`/log_filter`) filters Tracy and the scope profiler too: keep `bevy`
+and `webgpu_build` at their startup levels or above while profiling, or the frame marks and
+spans disappear.
+
 Tracy shows the main thread's schedules and systems, the task pool's systems, the render world's
 nodes and, on Vulkan and DX12, GPU zones per pass (`bevy_render`'s `tracy_gpu`); each frame ends
 at Bevy's frame mark after present. `trace_tracy_memory` (a Bevy feature, add it to the `tracy`
-feature list to use it) attributes allocations. For a Chrome-format trace instead, build with
-Bevy's `trace_chrome` and set `TRACE_CHROME=<file>`; open it in `chrome://tracing`.
+feature list to use it) attributes allocations.
 
 ## The benchmark's numbers
 

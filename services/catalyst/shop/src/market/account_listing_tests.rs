@@ -233,6 +233,11 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     // A repeatable-read writer whose snapshot predates the build start fails
     // to serialize on its first captured write.
     let mut stale = connect(pool).await;
+    // It stays open however long the build takes.
+    stale
+        .execute("SET idle_in_transaction_session_timeout = 0")
+        .await
+        .unwrap();
     stale
         .execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await
@@ -256,6 +261,22 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     ));
     activate(pool, epoch).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    // A partial restore can leave a clean surviving network.
+    exec(
+        &mut *conn,
+        "BEGIN; DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "DELETE FROM shop.account_listing_network").await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "ROLLBACK").await;
     // Constants that are not this binary's turn the reader off.
     exec(
         &mut *conn,
@@ -654,9 +675,10 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
 
 /// The fast reader takes the default Account page (an owner, on sale, 24
 /// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
-/// social emotes not excluded, on a mainnet catalogue. Any other filter,
-/// page or catalogue goes to the exact reader. Every page of those filters,
-/// in or past the window, keeps the account order.
+/// of every category or of the wearables or the emotes, social emotes not
+/// excluded, on a mainnet catalogue. Any other filter, page or catalogue
+/// goes to the exact reader. Every page of those filters, in or past the
+/// window, keeps the account order.
 #[test]
 fn only_the_account_pages_take_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
@@ -707,6 +729,8 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=100&skip=900",
         "isOnSale=true&first=500&skip=900",
         "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+        "isOnSale=true&first=24&skip=0&category=wearable",
+        "isOnSale=true&first=24&skip=976&category=emote&sortBy=newest",
     ] {
         assert!(gate(query, None), "{query}");
         assert!(gate(query, Some(LAND_MAINNET)), "{query}");
@@ -716,7 +740,9 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=0&skip=0",
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=100&skip=901",
+        "isOnSale=true&first=100&skip=901&category=wearable",
         "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0&category=emote",
         "first=24&skip=0",
     ] {
         assert!(!gate(query, None), "{query}");
@@ -726,6 +752,8 @@ fn only_the_account_pages_take_the_rows() {
     for query in [
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=24&skip=5000",
+        "isOnSale=true&first=24&skip=5000&category=wearable",
+        "isOnSale=true&first=24&skip=1000&category=emote",
         "isOnSale=true&first=0&skip=0",
         &format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         &format!("owner={SELLER}&isOnSale=true"),
@@ -746,8 +774,12 @@ fn only_the_account_pages_take_the_rows() {
         "sortBy=cheapest",
         "sortBy=name",
         "sortBy=recently_sold",
-        "category=wearable",
+        "category=wearable&sortBy=cheapest",
+        "category=wearable&network=MATIC",
+        "category=emote&emotePlayMode=loop",
         "category=parcel",
+        "category=estate",
+        "category=ens",
         "network=MATIC",
         "network=ETHEREUM",
         "contractAddress=0x00000000000000000000000000000000000000c1",
@@ -789,6 +821,11 @@ fn only_the_account_pages_take_the_rows() {
             !ordered(&format!("isOnSale=true&first=24&skip=1000&{extra}")),
             "{extra}"
         );
+    }
+    // An owner's page names no category.
+    for category in ["wearable", "emote"] {
+        assert!(!gate(&format!("{base}&category={category}"), None));
+        assert!(!ordered(&format!("{base}&category={category}")));
     }
 }
 
@@ -1748,6 +1785,73 @@ async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_wri
     db.drop().await;
 }
 
+#[tokio::test]
+async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_drained() {
+    let Some(db) = OwnDb::create("listing_expiry_conflict").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    // No capture yet. The scheduled prune must leave the watermark alone.
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
+    build(pool).await.unwrap();
+    exec(pool, "
+        INSERT INTO shop.account_listing_missing VALUES ('matic:0x0000000000000000000000000000000000000001:9');
+        CREATE SEQUENCE shop.expiry_attempts;
+        CREATE FUNCTION shop.retry_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF nextval('shop.expiry_attempts') NOT IN (10, 12) THEN
+              RAISE EXCEPTION 'identity ordering' USING ERRCODE = '40001';
+            END IF;
+            RETURN NEW;
+          END $$;
+        CREATE CONSTRAINT TRIGGER retry_expiry_prune AFTER INSERT OR UPDATE ON shop.account_listing_pruned
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry();
+        CREATE CONSTRAINT TRIGGER retry_expiry_missing AFTER INSERT ON shop.account_listing_commit_marker
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry()").await;
+    // Sequences survive rollback. Each handler first exhausts the initial
+    // attempt and all three retries. The next pass succeeds on its first retry.
+    for error in [
+        scheduled_prune(pool).await.unwrap_err(),
+        scheduled_missing(pool).await.unwrap_err(),
+    ] {
+        assert_eq!(
+            sql_code(error.downcast_ref::<sqlx::Error>().unwrap()).as_deref(),
+            Some("40001")
+        );
+    }
+    let attempts = || {
+        sqlx::query_scalar::<_, i64>("SELECT last_value FROM shop.expiry_attempts").fetch_one(pool)
+    };
+    assert_eq!(attempts().await.unwrap(), 8);
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(MISSING_INTERVAL)
+    );
+    assert_eq!(attempts().await.unwrap(), 12);
+    let mut calls = 0;
+    assert!(
+        listing_batch_schedule(
+            || {
+                calls += 1;
+                std::future::ready(Err(sqlx::Error::PoolClosed))
+            },
+            MISSING_INTERVAL
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 1);
+    db.drop().await;
+}
+
 /// Prune and the missing-set sweep cut each batch at the collection bound,
 /// mark no network dirty, and drop everything over their batches: 300
 /// collections, each with a token on an expired order and an unreferenced
@@ -1777,15 +1881,10 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     build(pool).await.unwrap();
     assert_eq!(rows(pool).await.0.len(), 300);
     let before = Utc::now().naive_utc();
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, 512)")
-            .bind(before)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(first, (256, true));
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
     assert_eq!(prune(pool, before).await.unwrap(), 44);
     assert_eq!(rows(pool).await.0.len(), 0);
 
@@ -1795,15 +1894,19 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
          SELECT 'matic:0x' || lpad(to_hex(8192 + g), 40, '0') || ':9' FROM generate_series(1, 300) g",
     )
     .await;
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(first, (256, true));
-    recompute_missing(pool).await.unwrap();
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
+    // The scheduled prune leaves missing entries to the separate handler.
+    assert_eq!(prune_batch(pool, before).await.unwrap(), (0, false));
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 44);
+    // Manual prune still drains both queues, even with no expired listings.
+    assert_eq!(prune(pool, before).await.unwrap(), 0);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
         .fetch_one(pool)
         .await
@@ -2038,6 +2141,7 @@ async fn listed_run(
     pool: &PgPool,
     wide: bool,
     joined: bool,
+    category: Option<NftCategory>,
     settings: &str,
     scalars: &str,
 ) -> (serde_json::Value, i64) {
@@ -2047,7 +2151,7 @@ async fn listed_run(
         "{settings}
          PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
         types.join(", "),
-        listed_page_sql(wide, TOTAL_CAP, joined)
+        listed_page_sql(wide, TOTAL_CAP, joined, category)
     )))
     .execute(&mut *tx)
     .await
@@ -2087,6 +2191,7 @@ async fn listed_run(
 async fn listed_plans(
     pool: &PgPool,
     joined: bool,
+    category: Option<NftCategory>,
     signers: usize,
 ) -> Vec<(String, serde_json::Value, i64)> {
     let synthetic: Vec<(String, i16)> = (1..=signers).map(|g| (format!("ff{g:038x}"), 1)).collect();
@@ -2098,7 +2203,8 @@ async fn listed_plans(
                 let settings = format!(
                     "SET LOCAL plan_cache_mode = {mode}; SET LOCAL random_page_cost = {page_cost};"
                 );
-                let (plan, total) = listed_run(pool, wide, joined, &settings, &scalars).await;
+                let (plan, total) =
+                    listed_run(pool, wide, joined, category, &settings, &scalars).await;
                 plans.push((
                     format!("wide={wide} {mode} random_page_cost={page_cost}"),
                     plan,
@@ -2130,10 +2236,22 @@ fn token_reads(plan: &serde_json::Value) -> String {
 /// Each function scan under the CTE `listed` of `plan`, by alias, with the
 /// node type of the join nearest above it, sorted.
 fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
-    fn walk(node: &serde_json::Value, under: bool, join: &str, out: &mut Vec<(String, String)>) {
+    joins_above(plan, "Function Scan")
+}
+
+/// Each node of type `below` under the CTE `listed` of `plan`, by alias,
+/// with the node type of the join nearest above it, sorted.
+fn joins_above(plan: &serde_json::Value, below: &str) -> Vec<(String, String)> {
+    fn walk(
+        node: &serde_json::Value,
+        below: &str,
+        under: bool,
+        join: &str,
+        out: &mut Vec<(String, String)>,
+    ) {
         let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
         let kind = node["Node Type"].as_str().unwrap_or_default();
-        if under && kind == "Function Scan" {
+        if under && kind == below {
             let alias = node["Alias"].as_str().unwrap_or_default().to_owned();
             out.push((alias, join.to_owned()));
         }
@@ -2142,11 +2260,11 @@ fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
             _ => join,
         };
         for child in node["Plans"].as_array().into_iter().flatten() {
-            walk(child, under, join, out);
+            walk(child, below, under, join, out);
         }
     }
     let mut scans = Vec::new();
-    walk(plan, false, "none", &mut scans);
+    walk(plan, below, false, "none", &mut scans);
     scans.sort();
     scans
 }
@@ -2201,7 +2319,7 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     };
     let pool = &db.pool;
     seed_listed_plan_rows(pool).await;
-    let reads: Vec<_> = listed_plans(pool, false, 0)
+    let reads: Vec<_> = listed_plans(pool, false, None, 0)
         .await
         .into_iter()
         .map(|(label, plan, total)| (label, token_reads(&plan), total))
@@ -2211,6 +2329,55 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
         .filter(|(_, nodes, total)| nodes != "Seq Scan" || *total != 30_000)
         .collect();
     assert!(wrong.is_empty(), "{reads:#?}");
+    db.drop().await;
+}
+
+/// The page of a category reads the table by the same one sequential scan
+/// and meets the emotes' keys (the plan's one `Append`) in one hash or
+/// merge join, never by a nested loop, in both shapes, the narrow and wide
+/// statements, and both plan cache modes. A third of the 300 contracts sell
+/// an emote.
+#[tokio::test]
+async fn every_sellers_category_page_hashes_the_emotes() {
+    let Some(db) = OwnDb::create("account_listed_category_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    exec(
+        pool,
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         SELECT 'matic', c.address, i, 137, CASE WHEN g % 3 = 0 THEN 'emote_v1' ELSE 'wearable_v2' END,
+             'urn:decentraland:matic:collections-v2:' || c.address || ':' || i, c.address, 'rare', 1, 1, 0, 0, 'n', 'hat',
+             1, 1, 1, now()
+         FROM generate_series(0, 299) g
+         CROSS JOIN LATERAL (SELECT '0x' || lpad(to_hex(g), 40, '0') AS address) c, generate_series(0, 9) i",
+    )
+    .await;
+    exec(pool, "VACUUM ANALYZE shop.items").await;
+    let mut plans = Vec::new();
+    for (category, rows) in [
+        (NftCategory::Emote, 10_000),
+        (NftCategory::Wearable, 20_000),
+    ] {
+        for (joined, signers) in [(false, 0), (true, LISTED_SIGNER_LOOKUP + 1)] {
+            for (label, plan, total) in listed_plans(pool, joined, Some(category), signers).await {
+                let label = format!("{category:?} joined={joined} {label}");
+                let emotes = joins_above(&plan, "Append");
+                plans.push((label, token_reads(&plan), emotes, total == rows));
+            }
+        }
+    }
+    assert_eq!(plans.len(), 32);
+    let wrong: Vec<_> = plans
+        .iter()
+        .filter(|(_, reads, emotes, counted)| {
+            let hashed = |(_, join): &(String, String)| join == "Hash Join" || join == "Merge Join";
+            reads != "Seq Scan" || emotes.len() != 1 || !emotes.iter().all(hashed) || !counted
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{plans:#?}");
     db.drop().await;
 }
 
@@ -2232,7 +2399,7 @@ async fn every_sellers_joined_page_hashes_each_networks_signers() {
     seed_listed_plan_rows(pool).await;
     let mut plans = Vec::new();
     for signers in [LISTED_SIGNER_LOOKUP + 1, LISTED_SIGNER_CAP] {
-        for (label, plan, total) in listed_plans(pool, true, signers).await {
+        for (label, plan, total) in listed_plans(pool, true, None, signers).await {
             let reads = token_reads(&plan);
             plans.push((signers, label, reads, function_scan_joins(&plan), total));
         }
@@ -2307,17 +2474,17 @@ async fn every_sellers_joined_page_decides_as_the_lookup_at_the_cap() {
             .collect()
     };
     let scalars = listed_scalars(&eth, &matic, false);
-    let (_, lookup) = listed_run(pool, false, false, custom, &scalars).await;
+    let (_, lookup) = listed_run(pool, false, false, None, custom, &scalars).await;
     assert_eq!(lookup, 30_000 - dropped(&|s| s % 3 == 0));
-    let (plan, total) = listed_run(pool, false, true, &merged, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &merged, &scalars).await;
     assert_eq!(joins(&plan), ["Merge Join", "Merge Join"]);
     assert_eq!(total, lookup, "merged");
-    let (plan, total) = listed_run(pool, false, true, &hashed, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &hashed, &scalars).await;
     assert_eq!(joins(&plan), ["Hash Join", "Hash Join"]);
     assert_eq!(total, lookup, "hashed");
     let swapped = listed_scalars(&matic, &eth, false);
     for settings in [&merged, &hashed] {
-        let (_, total) = listed_run(pool, false, true, settings, &swapped).await;
+        let (_, total) = listed_run(pool, false, true, None, settings, &swapped).await;
         assert_eq!(
             total,
             30_000 - dropped(&|s| s % 5 == 0),
@@ -2896,14 +3063,17 @@ async fn each_read_column_of_a_token_right_still_captures() {
     db.drop().await;
 }
 
-/// The guard's columns are the columns of land_authz.token_right the rows
-/// read: the schema names the table only as `tr` in
-/// `account_listing_identities` and in its two install rows (the capture and
-/// the truncate guard), and the `tr.` columns read there are exactly the four
-/// the guard compares.
-#[test]
-fn the_token_right_guard_compares_every_column_the_rows_read() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+/// Compare the identity reads and both sides of the NULL-safe update guard.
+fn capture_columns(
+    table: &str,
+    alias: &str,
+    expected_reads: usize,
+    capture_name: &str,
+) -> std::collections::BTreeSet<String> {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
+    ));
     let function = |name: &str| {
         let start = SCHEMA
             .find(&format!("CREATE FUNCTION {name}("))
@@ -2912,54 +3082,84 @@ fn the_token_right_guard_compares_every_column_the_rows_read() {
         (start, &SCHEMA[start..start + len])
     };
     let (at, identities) = function("shop.account_listing_identities");
-    let table = "land_authz.token_right";
+    let prefix = format!("{alias}.");
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    // Each install row names the table as its relation and in its trigger's
-    // DDL; account_listing_identities reads it twice, as `tr`.
-    let (mut rows, mut triggers, mut reads) = (0, 0, 0);
+    let columns = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(prefix)
+            .filter(|(i, _)| !text[..*i].ends_with(word))
+            .map(|(i, _)| {
+                let rest = &text[i + prefix.len()..];
+                rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())].to_owned()
+            })
+            .collect()
+    };
+    let (mut rows, mut triggers) = (0, 0);
+    let mut read = std::collections::BTreeSet::new();
+    let mut subqueries = 0;
     for (i, _) in SCHEMA.match_indices(table) {
         let after = &SCHEMA[i + table.len()..];
-        let as_tr = after
-            .strip_prefix(" tr")
-            .is_some_and(|rest| !rest.starts_with(word));
         if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
             rows += 1;
         } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
             triggers += 1;
-        } else if (at..at + identities.len()).contains(&i) && as_tr {
-            reads += 1;
+        } else if (at..at + identities.len()).contains(&i)
+            && after
+                .strip_prefix(&format!(" {alias}"))
+                .is_some_and(|rest| !rest.starts_with(word))
+        {
+            if alias == "tr" {
+                // Only token_right uses this alias throughout the function.
+                read.extend(columns(identities, &prefix));
+                subqueries += 1;
+                continue;
+            }
+            // Other tables also use e. Scope this read from (SELECT to
+            // the parenthesis that closes it.
+            let start = SCHEMA[..i].rfind("(SELECT").expect("a subquery");
+            let mut depth = 0;
+            let end = SCHEMA[start..]
+                .char_indices()
+                .find_map(|(j, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(start + j)
+                })
+                .expect("the subquery closes");
+            let subquery = &SCHEMA[start..end];
+            assert!(
+                !subquery.contains("e.*"),
+                "an `e.*` read takes every column"
+            );
+            read.extend(columns(subquery, &prefix));
+            subqueries += 1;
         } else {
             panic!(
-                "{table} named outside its install rows and account_listing_identities' `tr`: {}",
+                "{table} named outside its install rows and account_listing_identities' `{alias}`: {}",
                 &SCHEMA[i.saturating_sub(80)..i + table.len()]
             );
         }
     }
     assert_eq!(
-        (rows, triggers, reads),
-        (2, 2, 2),
+        (rows, triggers, subqueries),
+        (2, 2, expected_reads),
         "a new reference to {table}: check the columns the guard compares"
     );
-    let read: std::collections::BTreeSet<&str> = identities
-        .match_indices("tr.")
-        .filter(|(i, _)| !identities[..*i].ends_with(word))
-        .map(|(i, _)| {
-            let rest = &identities[i + 3..];
-            &rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())]
-        })
-        .collect();
-    assert!(!read.contains(""), "a `tr.*` read takes every column");
-    let (_, capture) = function("shop.account_listing_capture_token_right");
+    assert!(!read.contains(""), "a wildcard reads every column");
+    let (_, capture) = function(capture_name);
     let compared = capture
         .split_once("IF (NEW.")
         .and_then(|(_, rest)| rest.split_once(')'))
         .map(|(list, _)| format!("NEW.{list}"))
         .expect("the guard compares NEW's columns");
-    let guard: std::collections::BTreeSet<&str> = compared
+    let guard: std::collections::BTreeSet<String> = compared
         .split(", ")
-        .map(|c| c.trim_start_matches("NEW."))
+        .map(|c| c.trim_start_matches("NEW.").to_owned())
         .collect();
     assert_eq!(read, guard);
+
     assert!(
         capture.contains(&format!(
             "IS NOT DISTINCT FROM ({})",
@@ -2967,33 +3167,48 @@ fn the_token_right_guard_compares_every_column_the_rows_read() {
         )),
         "the guard compares OLD's same columns, NULL as a value"
     );
+    let own: std::collections::BTreeSet<String> = columns(capture, "OLD.")
+        .union(&columns(capture, "NEW."))
+        .cloned()
+        .collect();
+    assert!(
+        own.is_subset(&guard),
+        "the capture reads {own:?}, the guard compares {guard:?}"
+    );
+    guard
 }
 
-/// The guard's step replaces the capture function with exactly the
-/// definition a fresh database is bootstrapped with: its language,
-/// volatility, security, settings and body.
 #[test]
-fn the_token_right_guard_step_carries_the_bootstrap_definition() {
-    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
-    const STEP: &str = include_str!(concat!(
-        "../../../../../schemas/migrations/",
-        guard_step!(),
-        ".sql"
+fn the_token_right_guard_compares_every_column_the_rows_read() {
+    capture_columns(
+        "land_authz.token_right",
+        "tr",
+        2,
+        "shop.account_listing_capture_token_right",
+    );
+}
+
+/// A capture migration replaces exactly one function with the full fresh
+/// definition, including its language, volatility and security settings.
+fn assert_capture_definition(function: &str, name: &str, step: &str) {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
     ));
-    let head = "CREATE FUNCTION shop.account_listing_capture_token_right()";
-    let start = SCHEMA.find(head).expect("the bootstrap creates it");
+    let head = format!("CREATE FUNCTION {function}");
+    let start = SCHEMA.find(&head).expect("the bootstrap creates it");
     let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
     let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
     assert!(
-        STEP.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
+        step.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
         "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
-        guard_step!()
+        name
     );
-    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 1);
+    assert_eq!(step.matches("CREATE OR REPLACE FUNCTION").count(), 1);
     assert!(
-        !STEP.contains("CREATE FUNCTION "),
+        !step.contains("CREATE FUNCTION "),
         "{} creates nothing",
-        guard_step!()
+        name
     );
 }
 
@@ -3001,31 +3216,29 @@ fn the_token_right_guard_step_carries_the_bootstrap_definition() {
 /// guard's step unrecorded, ends with the definition a fresh one has, as
 /// PostgreSQL prints it whole (language, volatility, security, settings and
 /// body).
-#[tokio::test]
-async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
-    let Some(db) = OwnDb::create("account_token_right_step").await else {
+async fn assert_capture_upgrade(label: &'static str, function: &str, step: &str) {
+    let Some(db) = OwnDb::create(label).await else {
         return;
     };
     let pool = &db.pool;
     let definition = || async {
-        sqlx::query_scalar::<_, String>(
-            "SELECT pg_get_functiondef('shop.account_listing_capture_token_right()'::regprocedure)",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, String>("SELECT pg_get_functiondef($1::text::regprocedure)")
+            .bind(function)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     };
     let fresh = definition().await;
     let guard = fresh
-        .find("    -- The rows read only")
-        .expect("the guard's comment");
+        .find("    IF TG_OP = 'UPDATE' THEN")
+        .expect("the update guard");
     let after = fresh
         .find("    IF shop.account_listing_overflowed('ethereum')")
         .expect("the body after the guard");
     let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
     exec(pool, &older).await;
     sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
-        .bind(guard_step!())
+        .bind(step)
         .execute(pool)
         .await
         .unwrap();
@@ -3034,7 +3247,459 @@ async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap(
         crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
             .await
             .unwrap();
-    assert_eq!(done.steps, [guard_step!()]);
+    assert_eq!(done.steps, [step]);
     assert_eq!(definition().await, fresh);
+    db.drop().await;
+}
+
+#[test]
+fn the_token_right_guard_step_carries_the_bootstrap_definition() {
+    assert_capture_definition(
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            guard_step!(),
+            ".sql"
+        )),
+    );
+}
+
+#[tokio::test]
+async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    assert_capture_upgrade(
+        "account_token_right_step",
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+    )
+    .await;
+}
+
+/// Transfers of RIGHTS tokens 1..=5,000 in land_authz.authz_event at blocks
+/// 101..=5,100, indexed without their sender and transaction (as rows indexed
+/// before step 0073 are), and an approval of token 1 at block 99, written
+/// before the build turns capture on; the rows are built and served.
+async fn seed_transfers_and_serve(pool: &PgPool) -> i64 {
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             SELECT 100 + g, 0, 1700000000 + g, '{RIGHTS}', 'transfer', g, '{OTHER}' FROM generate_series(1, 5000) g;
+             INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             VALUES (99, 0, 1700000000, '{RIGHTS}', 'approval', 1, '{OTHER}')"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    epoch
+}
+
+/// An update of land_authz.authz_event that leaves the six columns the rows
+/// read (token_address, token_id, kind, block_number, log_index, block_time)
+/// as they were captures nothing: one of any other column, alone; the
+/// transfer-parties repair's sender and transaction together; the six set to
+/// their own values; on a transfer and on an approval. The repair of every
+/// transfer in one transaction, past the capture bound, leaves both networks
+/// clean and the rows served.
+#[tokio::test]
+async fn an_authz_event_update_that_keeps_the_read_columns_captures_nothing() {
+    let Some(db) = OwnDb::create("account_authz_event_guard").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let epoch = seed_transfers_and_serve(pool).await;
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    for set in [
+        format!("from_address = '{SELLER}'"),
+        "tx_hash = '0x01'".to_owned(),
+        format!("from_address = '{SELLER}', tx_hash = '0x01'"),
+        format!("account = '{SELLER}'"),
+        "operator = '0x00000000000000000000000000000000000000c3'".to_owned(),
+        "approved = true".to_owned(),
+        "token_address = token_address, token_id = token_id, kind = kind, block_number = block_number, \
+         log_index = log_index, block_time = block_time"
+            .to_owned(),
+    ] {
+        for block in [101, 99] {
+            assert_eq!(
+                token_right_captures(pool, &row(&set, block)).await,
+                [],
+                "{set} on {block}"
+            );
+        }
+    }
+    // The transfer-parties repair of all 5,000 transfers in one transaction,
+    // as `repair_transfer_parties` writes them: two captures each would be
+    // past the bound.
+    exec(
+        pool,
+        "UPDATE land_authz.authz_event e SET from_address = '0x0000000000000000000000000000000000000000',
+             tx_hash = '0x' || lpad(to_hex(e.block_number), 64, '0')
+         WHERE e.kind = 'transfer' AND (e.from_address IS NULL OR e.tx_hash IS NULL)",
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let overflows: i64 = sqlx::query_scalar(
+        "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// Each of the six columns the rows read, set to a new value, still captures
+/// as before: the block time (the block-time repair), the position and the
+/// token capture the transfer's key twice (old and new), a kind change only
+/// the side that is a transfer, a new key both keys; an insert and a delete
+/// of a transfer capture its key.
+#[tokio::test]
+async fn each_read_column_of_an_authz_event_still_captures() {
+    let Some(db) = OwnDb::create("account_authz_event_reads").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_transfers_and_serve(pool).await;
+    let key = |contract: &str, token: u32| format!("ethereum:{contract}:{token}");
+    let token = |key: &str| ("token".to_owned(), key.to_owned(), None::<String>);
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    let elsewhere = "0x00000000000000000000000000000000000001a2";
+    let (k1, k2) = (key(RIGHTS, 1), key(RIGHTS, 2));
+    for (sql, want) in [
+        (row("block_time = block_time + 1", 101), vec![token(&k1), token(&k1)]),
+        (row("block_number = 90000", 101), vec![token(&k1), token(&k1)]),
+        (row("log_index = 7", 101), vec![token(&k1), token(&k1)]),
+        (row("kind = 'approval'", 101), vec![token(&k1)]),
+        (row("kind = 'transfer'", 99), vec![token(&k1)]),
+        (row("token_id = 9999", 101), vec![token(&k1), token(&key(RIGHTS, 9999))]),
+        (
+            row(&format!("token_address = '{elsewhere}'"), 101),
+            vec![token(&k1), token(&key(elsewhere, 1))],
+        ),
+        (
+            format!(
+                "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+                 VALUES (90000, 0, 1800000000, '{RIGHTS}', 'transfer', 9999, '{SELLER}')"
+            ),
+            vec![token(&key(RIGHTS, 9999))],
+        ),
+        (
+            "DELETE FROM land_authz.authz_event WHERE block_number = 102 AND log_index = 0".to_owned(),
+            vec![token(&k2)],
+        ),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(token_right_captures(pool, &sql).await, want, "{sql}");
+    }
+    db.drop().await;
+}
+
+#[test]
+fn the_authz_event_guard_compares_every_column_the_rows_read() {
+    let guard = capture_columns(
+        "land_authz.authz_event",
+        "e",
+        3,
+        "shop.account_listing_capture_authz_event",
+    );
+    assert!(
+        guard.contains("block_time"),
+        "the block-time repair is a change"
+    );
+}
+
+/// The step that puts the guard on the authz_event capture function.
+macro_rules! authz_event_guard_step {
+    () => {
+        "0136_shop_account_listing_authz_event_guard"
+    };
+}
+
+#[test]
+fn the_authz_event_guard_step_carries_the_bootstrap_definition() {
+    assert_capture_definition(
+        "shop.account_listing_capture_authz_event()",
+        authz_event_guard_step!(),
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            authz_event_guard_step!(),
+            ".sql"
+        )),
+    );
+}
+
+#[tokio::test]
+async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    assert_capture_upgrade(
+        "account_authz_event_step",
+        "shop.account_listing_capture_authz_event()",
+        authz_event_guard_step!(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn recompute_snapshot_requires_complete_active_state() {
+    let Some(db) = OwnDb::create("account_snapshot").await else {
+        return;
+    };
+    let pool = &db.pool;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='matic'",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=false",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=true",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
+    recompute(pool).await.unwrap();
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='ethereum'",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    exec(pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_missing_network_prevents_activation() {
+    let Some(db) = OwnDb::create("account_activation").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET serving=false, held=false;
+                DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    let serving: bool =
+        sqlx::query_scalar("SELECT serving FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!serving);
+    db.drop().await;
+}
+
+/// Whether the build lock is free, asked on `conn` and given back at once.
+async fn build_lock_free(conn: &mut PgConnection) -> bool {
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    if free {
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    free
+}
+
+#[tokio::test]
+async fn a_build_and_a_reshape_free_the_build_lock_before_they_return() {
+    const ROUNDS: usize = 5;
+    let Some(db) = OwnDb::create("account_lock_release").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    let mut other = connect(pool).await;
+    // A dropped connection's lock goes only once the server sees it close, a
+    // moment later, so one round alone could miss a lock left held: each
+    // round asks at once.
+    for round in 0..ROUNDS {
+        let epoch = build(pool).await.unwrap();
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the build returned holding its lock"
+        );
+        activate(pool, epoch).await.unwrap();
+        unshape(pool).await;
+        assert!(
+            reshape(pool, epoch).await.unwrap().is_some(),
+            "round {round}: the reshape ran"
+        );
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the reshape returned holding its lock"
+        );
+    }
+    db.drop().await;
+}
+
+/// A run whose work fails frees the lock before it returns too. The lock's
+/// connection passes through a proxy held silent from the work's failure for
+/// a moment, so a dropped connection's close couldn't reach the server
+/// before the lock is asked for: only an explicit unlock frees it in time.
+#[tokio::test]
+async fn a_failed_run_frees_the_build_lock_too() {
+    let Some(db) = OwnDb::create("account_lock_release_failed").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let mut other = connect(&db.pool).await;
+    for round in 0..3 {
+        // The proxy resumes 300 ms after the work has stalled it, however long
+        // the lock's connection took to open.
+        let (stalled, on_stall) = tokio::sync::oneshot::channel::<()>();
+        let proxy = &proxy;
+        let (failed, ()) = tokio::join!(
+            async {
+                let ran = with_build_lock(&through, move || async move {
+                    proxy.stall();
+                    let _ = stalled.send(());
+                    Err::<(), _>(anyhow::anyhow!("refused"))
+                })
+                .await;
+                (ran, build_lock_free(&mut other).await)
+            },
+            async {
+                let _ = on_stall.await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                proxy.resume();
+            },
+        );
+        let (ran, free) = failed;
+        assert_eq!(
+            ran.unwrap_err().to_string(),
+            "refused",
+            "round {round}: the work's error is returned"
+        );
+        assert!(
+            free,
+            "round {round}: a failed run returned holding the lock"
+        );
+    }
+    db.drop().await;
+}
+
+/// The lock's connection goes half-open while the work runs (its socket stays
+/// open and nothing answers): freeing the lock gives up after
+/// `BUILD_LOCK_RELEASE_TIMEOUT` and the run returns what its work did. The
+/// server keeps the lock while that session lives, and frees it once the
+/// connection closes.
+#[tokio::test]
+async fn a_run_whose_lock_connection_stalls_returns_once_freeing_it_times_out() {
+    let Some(db) = OwnDb::create("account_lock_release_stall").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let ran = tokio::time::timeout(
+        BUILD_LOCK_RELEASE_TIMEOUT * 3,
+        with_build_lock(&through, || async {
+            proxy.stall();
+            Ok::<_, anyhow::Error>(7)
+        }),
+    )
+    .await
+    .expect("the run returns though its lock connection stalled")
+    .unwrap();
+    assert_eq!(ran, Some(7));
+    let waited = started.elapsed();
+    assert!(
+        waited >= BUILD_LOCK_RELEASE_TIMEOUT,
+        "returned after {waited:?}"
+    );
+    let mut other = connect(&db.pool).await;
+    assert!(
+        !build_lock_free(&mut other).await,
+        "the stalled session still holds the lock"
+    );
+    proxy.release();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !build_lock_free(&mut other).await {
+        assert!(
+            Instant::now() < deadline,
+            "the lock is freed once its connection closes"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     db.drop().await;
 }

@@ -9,7 +9,9 @@ const friends = Array.from({ length: 41 }, (_, index) => {
     key: address,
     href: '/profile/' + address,
     name: 'Fixture friend ' + (index + 1),
-    addressLabel: address.slice(0, 6) + '...' + address.slice(-4)
+    addressLabel: address.slice(0, 6) + '...' + address.slice(-4),
+    nameColor: index % 3 ? undefined : '#caff73',
+    verified: index % 2 === 0
   }
 })
 
@@ -25,7 +27,12 @@ function Fixture() {
 
   return (
     <main>
-      <ProfileFriendsButton count={friends.length} mutual={mutual} onOpen={() => setOpen(true)} />
+      <ProfileFriendsButton
+        count={friends.length}
+        mutual={mutual}
+        avatars={mutual ? friends.slice(0, 3).map(({ key }) => ({ key, name: '' })) : undefined}
+        onOpen={() => setOpen(true)}
+      />
       {open ? (
         <ProfileFriendsDialog
           mutual={mutual}

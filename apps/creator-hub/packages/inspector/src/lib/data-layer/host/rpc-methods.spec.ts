@@ -125,6 +125,93 @@ describe('Init RPC Methods', () => {
     });
   });
 
+  describe('importAsset', () => {
+    // file undo entries are committed after a short window (undo-redo-provider deferred mode)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 150));
+    const A = 'assets/Batch/a.glb';
+    const B = 'assets/Batch/b.glb';
+    const toContent = (value: number) =>
+      new Map([
+        ['Batch/a.glb', new Uint8Array([value])],
+        ['Batch/b.glb', new Uint8Array([value])],
+      ]);
+    const setup = async () => {
+      const { fs, engine, addEngineListener } = await mockedRpcInit();
+      const methods = await initRpcMethods(fs, engine, addEngineListener);
+      const read = async (path: string) =>
+        (await fs.existFile(path)) ? [...(await fs.readFile(path))] : null;
+      const importBoth = (value: number) =>
+        methods.importAsset({
+          content: toContent(value),
+          basePath: 'assets',
+          assetPackageName: '',
+        });
+      return { fs, methods, read, importBoth, writeFile: fs.writeFile };
+    };
+
+    it('should leave every file as it was, with nothing to undo, when one of them fails', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      fs.writeFile = async (path, content) => {
+        if (path === B && content[0] === 2) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+
+      await expect(importBoth(2)).rejects.toThrow('disk full');
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
+
+      await settle();
+      await methods.undo({});
+      expect([await read(A), await read(B)]).toEqual([null, null]);
+    });
+
+    it('should remove the new files it wrote before one of them failed', async () => {
+      const { fs, read, importBoth, writeFile } = await setup();
+      fs.writeFile = async (path, content) => {
+        if (path === B) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+
+      await expect(importBoth(1)).rejects.toThrow('disk full');
+      expect([await read(A), await read(B)]).toEqual([null, null]);
+    });
+
+    it('should leave to undo the file that can not be put back', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      fs.writeFile = async (path, content) => {
+        if (path === B || content[0] === 1) throw new Error('disk full');
+        return writeFile(path, content);
+      };
+      await expect(importBoth(2)).rejects.toThrow('disk full');
+      expect(await read(A)).toEqual([2]);
+
+      fs.writeFile = writeFile;
+      await settle();
+      await methods.undo({});
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
+    });
+
+    it('should join a slow write to the one just before it into one undo step', async () => {
+      const { fs, methods, read, importBoth, writeFile } = await setup();
+      await importBoth(1);
+      await settle();
+      await importBoth(2);
+      fs.writeFile = async (path, content) => {
+        await settle();
+        return writeFile(path, content);
+      };
+      await importBoth(3);
+      fs.writeFile = writeFile;
+      await settle();
+      await methods.undo({});
+
+      expect([await read(A), await read(B)]).toEqual([[1], [1]]);
+    });
+  });
+
   describe('removeAssets', () => {
     // file undo entries are committed after a short window (undo-redo-provider deferred mode)
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));
@@ -194,6 +281,32 @@ describe('Init RPC Methods', () => {
       expect(await mocked.fs.existFile('assets/Batch/a.glb')).toBe(true);
     });
 
+    it('should undo and redo an import and the removal of one file as a single step', async () => {
+      const mocked = await mockedRpcInit();
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      await importBatch(methods);
+      await settle();
+
+      const content = new Map<string, Uint8Array>([['Batch/a.glb', new Uint8Array([9])]]);
+      await methods.importAsset({ content, basePath: 'assets', assetPackageName: '' });
+      await methods.removeAsset({ path: 'assets/Batch/sub/b.glb' });
+      await settle();
+      const state = async () => ({
+        a: [...(await mocked.fs.readFile('assets/Batch/a.glb'))],
+        hasB: await mocked.fs.existFile('assets/Batch/sub/b.glb'),
+      });
+      const updated = await state();
+      expect(updated).toEqual({ a: [9], hasB: false });
+
+      await methods.undo({});
+      const undone = await state();
+      expect(undone.a).not.toEqual([9]);
+      expect(undone.hasB).toBe(true);
+
+      await methods.redo({});
+      expect(await state()).toEqual(updated);
+    });
+
     it('should undo a move (import followed by removal) as a single step', async () => {
       const mocked = await mockedRpcInit();
       const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
@@ -212,6 +325,95 @@ describe('Init RPC Methods', () => {
       expect(await mocked.fs.existFile('assets/Moved/a.glb')).toBe(false);
       expect(await mocked.fs.existFile('assets/Batch/a.glb')).toBe(true);
       expect(await mocked.fs.existFile('assets/Batch/sub/b.glb')).toBe(true);
+    });
+  });
+
+  describe('createCustomAsset', () => {
+    const composite = Buffer.from(JSON.stringify({ version: 1, components: [] }));
+    const request = (resources: string[]) => ({ name: 'Tree', composite, resources });
+
+    const customItemWrites = (writeFile: { mock: { calls: [string, ...unknown[]][] } }) =>
+      writeFile.mock.calls.map(([path]) => path).filter(path => path.startsWith('custom/'));
+
+    async function setup() {
+      const mocked = await mockedRpcInit();
+      await mocked.fs.writeFile('assets/models/tree.glb', Buffer.from([1]));
+      await mocked.fs.writeFile('assets/models/textures/bark.png', Buffer.from([2]));
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      return { ...mocked, methods };
+    }
+
+    describe('when every resource path is relative', () => {
+      it('should copy each resource into the item folder and write its data and composite', async () => {
+        const { fs, methods } = await setup();
+
+        await methods.createCustomAsset(
+          request(['assets/models/tree.glb', 'assets/models/textures/bark.png']),
+        );
+
+        expect(await fs.existFile('custom/tree/tree.glb')).toBe(true);
+        expect(await fs.existFile('custom/tree/textures/bark.png')).toBe(true);
+        expect(await fs.existFile('custom/tree/composite.json')).toBe(true);
+        expect(await fs.existFile('custom/tree/data.json')).toBe(true);
+      });
+    });
+
+    describe('when a resource path is unsafe', () => {
+      it.each([
+        ['an encoded-backslash traversal, decoded', 'custom/foo/..\\other_item\\tex.png'],
+        ['a backslash path', 'assets\\models\\textures\\bark.png'],
+        ['an absolute path', '/assets/models/textures/bark.png'],
+        ['a drive-letter path', 'C:/assets/models/textures/bark.png'],
+        ['a ".." segment', 'assets/models/../../custom/other_item/bark.png'],
+      ])('should refuse %s and write nothing', async (_case, unsafePath) => {
+        const { fs, methods } = await setup();
+        const writeFile = vi.spyOn(fs, 'writeFile');
+        const readFile = vi.spyOn(fs, 'readFile');
+
+        await expect(
+          methods.createCustomAsset(request(['assets/models/tree.glb', unsafePath])),
+        ).rejects.toThrow(`Invalid custom item resource path "${unsafePath}"`);
+
+        expect(readFile).not.toHaveBeenCalledWith('assets/models/tree.glb');
+        expect(customItemWrites(writeFile)).toEqual([]);
+      });
+    });
+
+    describe('when a resource cannot be read', () => {
+      it('should write nothing', async () => {
+        const { fs, methods } = await setup();
+        const writeFile = vi.spyOn(fs, 'writeFile');
+
+        await expect(
+          methods.createCustomAsset(
+            request(['assets/models/tree.glb', 'assets/models/textures/missing.png']),
+          ),
+        ).rejects.toThrow();
+
+        expect(customItemWrites(writeFile)).toEqual([]);
+      });
+    });
+
+    describe('when copying a resource fails', () => {
+      it('should remove the files it wrote and leave no item in the library', async () => {
+        const { fs, methods } = await setup();
+        const writeFile = fs.writeFile;
+        fs.writeFile = async (path, content) =>
+          path.endsWith('custom/tree/textures/bark.png')
+            ? Promise.reject(new Error('ENOSPC'))
+            : writeFile(path, content);
+
+        await expect(
+          methods.createCustomAsset(
+            request(['assets/models/tree.glb', 'assets/models/textures/bark.png']),
+          ),
+        ).rejects.toThrow('ENOSPC');
+
+        expect(await fs.existFile('custom/tree/tree.glb')).toBe(false);
+        expect(await fs.existFile('custom/tree/composite.json')).toBe(false);
+        expect(await fs.existFile('custom/tree/data.json')).toBe(false);
+        expect((await methods.getCustomAssets({})).assets).toEqual([]);
+      });
     });
   });
 });

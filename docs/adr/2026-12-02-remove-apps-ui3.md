@@ -26,7 +26,7 @@
 | Browser test harness | `apps/sites/src/features/test-utils/browser/harness.ts`, used by Sites' and `/play`'s `*.browser.test.ts` |
 
 - The `/play` web host runs the `library/shop` and `library/web-core` tests as its `shop-core` and `web-core` Vitest projects. The `shop-core` project also runs the purchase engine tests in `library/ui/apps/shop/checkout`. The host’s `typecheck` script checks both libraries' own compile profiles. Their `tsconfig.json` files resolve packages from `apps/bevy-explorer/src/play/node_modules`.
-- The web CI job has two legs, `sites` and `play`. The Sites leg also runs Sites' browser tests, and saves the pnpm store.
+- When web tests run, the `sites` and `play` jobs run in parallel. Each runs its own unit tests and type checks. The `play` job runs both browser suites. When only web contracts are selected, a single `contracts` job checks both apps' types and Sites' generated artifacts. Only `sites` saves the pnpm store on `main`.
 - The web host imports Sites' Shop reads and market transaction helpers. Sites uses the host's Shop API across checkout, market and discovery. Testing the host requires the Sites dependencies to be installed too.
 - The `@ui` alias is gone from Sites and from the `/play` web host.
 

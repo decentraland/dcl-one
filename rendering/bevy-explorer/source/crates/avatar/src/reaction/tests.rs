@@ -16,7 +16,6 @@ use common::{
 };
 use scene_runner::update_world::text_shape::{GlyphAtlases, Page};
 
-use crate::BeyondMaxAvatars;
 use comms::{chat_reaction::emoji_to_atlas_index, NetworkMessage, TransportType};
 use tokio::sync::mpsc;
 
@@ -1088,20 +1087,6 @@ fn a_particle_shows_where_its_players_nametag_would() {
         harness.drawn(particle)
     };
 
-    // an avatar past the limit of avatars drawn
-    harness
-        .app
-        .world_mut()
-        .entity_mut(peer)
-        .insert(BeyondMaxAvatars);
-    assert!(!shows_again(&mut harness));
-    harness
-        .app
-        .world_mut()
-        .entity_mut(peer)
-        .remove::<BeyondMaxAvatars>();
-    assert!(shows_again(&mut harness));
-
     // a scene's area hiding avatars
     harness
         .app
@@ -1314,7 +1299,10 @@ fn reaction_shader_compiles() {
         },
         render::camera::RenderTarget,
     };
-    use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        render_target,
+    };
     use scene_runner::update_world::text_shape::TextQuad;
 
     let mut app = headless_app();
@@ -1366,6 +1354,7 @@ fn reaction_shader_compiles() {
     ));
 
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<ReactionMaterial>(&app);
     assert!(
         fragment_pipelines(&app, "embedded://shaders/reaction.wgsl") >= 1,
         "the reaction was not drawn"

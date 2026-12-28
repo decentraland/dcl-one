@@ -21,7 +21,13 @@ export type FriendEntryProps = Identity &
         appearance: 'web'
         href: string
         linkComponent: ProfileLink
-        onOpen?: () => void
+        onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
+        /**
+         * Drawn at the row's end while the row is hovered or its link focused (always with a pointer that cannot
+         * hover), such as Figma's VIEW PROFILE. The row's link takes its press, so it is hidden from assistive
+         * technology and takes no focus: pass a look, not a second control.
+         */
+        cta?: ReactNode
       }
     | {
         appearance: 'hud'
@@ -52,10 +58,17 @@ export function FriendEntry(props: FriendEntryProps) {
   if (props.appearance === 'web') {
     const Link = props.linkComponent
     return (
-      <Link to={props.href} className={styles.web} onClick={props.onOpen}>
-        {props.avatar}
-        {identity}
-      </Link>
+      <div className={styles.webRow}>
+        <Link to={props.href} className={styles.web} onClick={props.onOpen}>
+          {props.avatar}
+          {identity}
+        </Link>
+        {props.cta != null ? (
+          <div className={styles.cta} aria-hidden="true" inert>
+            {props.cta}
+          </div>
+        ) : null}
+      </div>
     )
   }
 

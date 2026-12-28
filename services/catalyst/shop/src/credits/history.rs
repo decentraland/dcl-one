@@ -111,7 +111,11 @@ impl Credits {
                     (SELECT SUM(s.value_wei)::text FROM credits.usage_settlements s WHERE s.authorization_id = a.id) AS settled_wei, \
                     (SELECT u.tx_hash FROM credits.usage_settlements s JOIN credits.usages u \
                         ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
-                     WHERE s.authorization_id = a.id ORDER BY s.block_number, s.log_index LIMIT 1) AS tx_hash \
+                     WHERE s.authorization_id = a.id ORDER BY (s.kind = 'spent_elsewhere'), s.block_number, s.log_index LIMIT 1) AS tx_hash, \
+                    (SELECT s.kind FROM credits.usage_settlements s \
+                     WHERE s.authorization_id = a.id ORDER BY (s.kind = 'spent_elsewhere'), s.block_number, s.log_index LIMIT 1) AS settled_kind, \
+                    (SELECT s.route_name FROM credits.usage_settlements s \
+                     WHERE s.authorization_id = a.id ORDER BY (s.kind = 'spent_elsewhere'), s.block_number, s.log_index LIMIT 1) AS route_name \
              FROM credits.authorization_lines l JOIN credits.authorizations a ON a.id = l.authorization_id \
              WHERE a.address = $1 AND a.status = ANY($2) \
              ORDER BY a.created_at DESC, a.id, l.position \
@@ -131,12 +135,36 @@ impl Credits {
                 let position: i32 = r.get("position");
                 let charged: i64 = r.get("charged_cents");
                 let status: String = r.get("status");
+                // A credit reads as its first settlement that bought
+                // something: one spent elsewhere first and then through its
+                // own route did register its NAME.
+                let settled: Option<String> = r.get("settled_kind");
+                // Spent through a NAME route issued for another credit
+                // (`settlement::NAME_ROUTE_OTHER_CREDIT`): the line's item was
+                // never bought, so it reads as what the credit paid, a NAME
+                // registration, named when this node issued the route.
+                let route_spend =
+                    settled.as_deref() == Some(super::settlement::NAME_ROUTE_OTHER_CREDIT);
+                // Never spent on its line at all: it names nothing, since what
+                // it paid is not known.
+                let elsewhere = settled.as_deref() == Some(super::settlement::SPENT_ELSEWHERE);
+                let item = |column: &str| -> Option<String> {
+                    if route_spend || elsewhere {
+                        None
+                    } else {
+                        r.get(column)
+                    }
+                };
                 PurchaseOut {
                     id: format!("{salt}:{position}"),
-                    trade_id: r.get("trade_id"),
-                    contract_address: r.get("contract_address"),
-                    item_id: r.get("item_id"),
-                    registered_name: r.get("registered_name"),
+                    trade_id: item("trade_id"),
+                    contract_address: item("contract_address"),
+                    item_id: item("item_id"),
+                    registered_name: if route_spend {
+                        r.get("route_name")
+                    } else {
+                        item("registered_name")
+                    },
                     usd_cents: charged,
                     credits: UsdCents::new(charged).credits_ceil(),
                     status: intent_status(&status),
@@ -151,8 +179,9 @@ impl Credits {
         Ok(PurchasesOut { total, purchases })
     }
 
-    /// The wallet's pack orders newest first: one row per `credits.purchases`
-    /// row of the card flows (a Checkout Session order or a PaymentIntent).
+    /// The wallet's credit orders newest first: one row per `credits.purchases`
+    /// row of the card flows (a Checkout Session order or a PaymentIntent)
+    /// and one per App Store purchase credited to it here or upstream (`credits.iap_transactions`).
     pub async fn credit_orders_history(
         &self,
         address: &str,
@@ -163,14 +192,25 @@ impl Credits {
     ) -> Result<CreditOrdersOut, ApiError> {
         let mut tx = self.read_snapshot().await?;
         let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM credits.purchases WHERE address = $1 AND method = 'card'",
+            "SELECT (SELECT count(*) FROM credits.purchases WHERE address = $1 AND method = 'card') \
+                  + (SELECT count(*) FROM credits.iap_transactions WHERE address = $1 AND (credited_by IS NOT NULL OR status = 'imported'))",
         )
         .bind(address)
         .fetch_one(&mut *tx)
         .await?;
         let rows = sqlx::query(
-            "SELECT id, order_id, stripe_payment_intent, sku, floor(credits)::bigint AS credits, amount_cents, refunded_cents, status, created_at \
-             FROM credits.purchases WHERE address = $1 AND method = 'card' ORDER BY id DESC LIMIT $2 OFFSET $3",
+            "SELECT * FROM ( \
+                 SELECT 'stripe' AS provider, id, order_id, stripe_payment_intent, NULL::text AS transaction_id, sku, \
+                        floor(credits)::bigint AS credits, amount_cents, refunded_cents, status, created_at \
+                 FROM credits.purchases WHERE address = $1 AND method = 'card' \
+                 UNION ALL \
+                 SELECT 'apple', NULL, NULL, NULL, transaction_id, product_id, \
+                        floor(credits)::bigint, amount_cents, \
+                        refunded_cents, CASE WHEN status <> 'imported' THEN status
+                                             WHEN refunded_at IS NULL THEN 'paid'
+                                             ELSE 'refunded' END, created_at
+                 FROM credits.iap_transactions WHERE address = $1 AND (credited_by IS NOT NULL OR status = 'imported') \
+             ) o ORDER BY created_at DESC, id DESC NULLS LAST, transaction_id DESC LIMIT $2 OFFSET $3",
         )
         .bind(address)
         .bind(limit)
@@ -181,17 +221,26 @@ impl Credits {
         let orders = rows
             .into_iter()
             .map(|r| {
+                let provider: String = r.get("provider");
                 let order_id: Option<String> = r.get("order_id");
                 let pi: Option<String> = r.get("stripe_payment_intent");
-                let row_id: i64 = r.get("id");
+                let transaction_id: Option<String> = r.get("transaction_id");
+                let row_id: Option<i64> = r.get("id");
                 let status: String = r.get("status");
                 let amount_cents: i64 = r.get("amount_cents");
                 let refunded: i64 = r.get("refunded_cents");
+                let (provider, id) = match transaction_id {
+                    Some(t) if provider == "apple" => ("apple", format!("apple:{t}")),
+                    _ => (
+                        "stripe",
+                        order_id
+                            .or(pi.map(|p| format!("pi:{p}")))
+                            .unwrap_or_else(|| format!("purchase:{}", row_id.unwrap_or_default())),
+                    ),
+                };
                 CreditOrderOut {
-                    id: order_id
-                        .or(pi.map(|p| format!("pi:{p}")))
-                        .unwrap_or_else(|| format!("purchase:{row_id}")),
-                    provider: "stripe",
+                    id,
+                    provider,
                     status: order_status(&status, amount_cents, refunded),
                     credits: r.get("credits"),
                     usd_cents: amount_cents,

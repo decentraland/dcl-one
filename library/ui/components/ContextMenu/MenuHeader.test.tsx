@@ -139,3 +139,75 @@ describe('the panel surface and its footer', () => {
     expect(screen.getByRole('menu', { name: 'Plain' }).style.getPropertyValue('--menu-width')).toBe('270px')
   })
 })
+
+describe("the Explorer's header on another player", () => {
+  let write: Mock<(value: string) => Promise<void>>
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    write = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText: write } })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  const menu = (action?: React.ReactNode) =>
+    render(
+      <ContextMenu
+        aria-label="Player menu"
+        items={[
+          { kind: 'header', type: 'profile', name: 'Mojito', tag: '#a7a9', address: WALLET, copyName: 'Mojito#a7a9', addressLook: 'line', action },
+          { kind: 'separator' },
+          { label: 'View Profile' }
+        ]}
+      />
+    )
+
+  it('copies the name and the wallet, each from its own line, and says so in its place', async () => {
+    menu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy name' }))
+    await act(async () => {})
+    expect(write).toHaveBeenLastCalledWith('Mojito#a7a9')
+    expect(screen.getByRole('menuitem', { name: 'Copy name' })).toHaveTextContent('Name copied!')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy wallet address' }))
+    await act(async () => {})
+    expect(write).toHaveBeenLastCalledWith(WALLET)
+    expect(screen.getByRole('menuitem', { name: 'Copy wallet address' })).toHaveTextContent('Wallet copied!')
+  })
+
+  it("draws the host's action under the wallet", () => {
+    menu(<button type="button">Remove Friend</button>)
+    expect(screen.getByRole('button', { name: 'Remove Friend' })).toBeInTheDocument()
+  })
+
+  it("draws the player's picture before the name, and none without one", () => {
+    const head = (avatar?: React.ReactNode) => (
+      <ContextMenu
+        aria-label="Player menu"
+        items={[{ kind: 'header', type: 'profile', name: 'Mojito', address: WALLET, copyName: 'Mojito', addressLook: 'line', avatar }]}
+      />
+    )
+    const view = render(head())
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    view.rerender(head(<img alt="Mojito's picture" src="mojito.png" />))
+    const picture = screen.getByRole('img', { name: "Mojito's picture" })
+    const name = screen.getByRole('menuitem', { name: 'Copy name' })
+    expect(picture.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps the name, its tag and its badge together, apart from the copy icon', () => {
+    render(
+      <ContextMenu
+        aria-label="Player menu"
+        items={[{ kind: 'header', type: 'profile', name: 'Mojito', tag: '#a7a9', verified: true, copyName: 'Mojito#a7a9', addressLook: 'line' }]}
+      />
+    )
+    const run = screen.getByText('Mojito').parentElement as HTMLElement
+    expect(run).toHaveTextContent('Mojito#a7a9')
+    expect(run).toContainElement(screen.getByRole('img', { name: 'Verified' }))
+    expect(run.parentElement).toBe(screen.getByRole('menuitem', { name: 'Copy name' }))
+  })
+})

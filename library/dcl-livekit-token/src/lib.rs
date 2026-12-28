@@ -154,6 +154,15 @@ impl AccessToken {
 
     /// The token as minted at `now` (unix seconds).
     pub fn to_jwt_at(&self, now: u64) -> Result<String, LivekitError> {
+        self.sign_join(now, false)
+    }
+
+    /// A room-scoped token for participants hidden from the client roster.
+    pub fn to_hidden_jwt(&self) -> Result<String, LivekitError> {
+        self.sign_join(unix_now()?, true)
+    }
+
+    fn sign_join(&self, now: u64, hidden: bool) -> Result<String, LivekitError> {
         let mut payload = serde_json::Map::new();
         payload.insert("exp".into(), serde_json::json!(now + self.ttl.as_secs()));
         payload.insert("iss".into(), serde_json::json!(self.api_key));
@@ -171,7 +180,11 @@ impl AccessToken {
         if !self.attributes.is_empty() {
             payload.insert("attributes".into(), serde_json::json!(self.attributes));
         }
-        payload.insert("video".into(), serde_json::to_value(&self.grants)?);
+        let mut video = serde_json::to_value(&self.grants)?;
+        if hidden {
+            video["hidden"] = serde_json::Value::Bool(true);
+        }
+        payload.insert("video".into(), video);
         sign_hs256(
             &self.api_secret,
             &serde_json::to_vec(&jwt_header())?,
@@ -281,6 +294,18 @@ mod tests {
         assert!(payload["video"].get("roomList").is_none());
         assert!(payload["video"].get("canPublishSources").is_none());
         assert!(payload.get("metadata").is_none());
+    }
+
+    #[test]
+    fn hidden_is_opt_in_and_does_not_change_room_or_grants() {
+        let token = AccessToken::new("k", "s", "reader", grants("room"));
+        let mut expected = decode_jwt_payload(&token.to_jwt().unwrap())["video"].clone();
+        assert!(expected.get("hidden").is_none());
+        expected["hidden"] = true.into();
+        assert_eq!(
+            decode_jwt_payload(&token.to_hidden_jwt().unwrap())["video"],
+            expected
+        );
     }
 
     #[test]

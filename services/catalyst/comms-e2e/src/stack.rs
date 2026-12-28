@@ -32,6 +32,11 @@ pub struct Stack {
     /// The environment variable that holds the moderator token.
     #[serde(default)]
     pub moderator_token_env: Option<String>,
+    /// The environment variable that holds the address of the message broker the stack's servers
+    /// publish their statistics on (it may carry credentials). The people of a run in a realm of
+    /// its own are in no public route, so the scenarios that look for them read this stream.
+    #[serde(default)]
+    pub statistics_bus_env: Option<String>,
     #[serde(default)]
     pub explorer: Option<ExplorerTarget>,
     /// The environment variable that holds the private key of the wallet Pulse admits as a scene
@@ -239,7 +244,7 @@ impl Default for Limits {
             discrete_rate_per_sec: hardening::DEFAULT_DISCRETE_RATE_PER_SEC,
             discrete_burst: hardening::DEFAULT_DISCRETE_BURST,
             max_emote_duration_ms: hardening::DEFAULT_MAX_EMOTE_DURATION_MS,
-            max_realm_length: hardening::DEFAULT_MAX_REALM_LENGTH,
+            max_realm_length: catalyst_comms::protocol::realm::DEFAULT_MAX_REALM_LENGTH,
             max_handshake_attempts: hardening::DEFAULT_MAX_HANDSHAKE_ATTEMPTS,
             max_concurrent_pre_auth_per_ip: hardening::DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
             max_sockets_per_ip: DEFAULT_MAX_SOCKETS_PER_IP,
@@ -271,6 +276,7 @@ impl Stack {
             serve_metrics: None,
             livekit: None,
             moderator_token_env: None,
+            statistics_bus_env: None,
             explorer: None,
             scene_listener_key_env: None,
             restart_command: None,
@@ -362,11 +368,12 @@ impl Stack {
     }
 
     /// The names of the environment variables the stack file says hold secrets: the moderator
-    /// token, the LiveKit key and secret and the scene listener key. A child process that has no
+    /// token, the statistics broker address, the LiveKit key and secret and the scene listener key. A child process that has no
     /// use for them is started without them.
     pub fn secret_variables(&self) -> Vec<&str> {
         [
             self.moderator_token_env.as_deref(),
+            self.statistics_bus_env.as_deref(),
             self.scene_listener_key_env.as_deref(),
             self.livekit.as_ref().map(|target| target.key_env.as_str()),
             self.livekit
@@ -627,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ban_sweep_is_the_servers_unless_the_stack_file_says_otherwise() {
+    fn ban_recovery_uses_the_server_default_unless_overridden() {
         let default = stack_at("http://127.0.0.1:1");
         assert_eq!(
             default.limits.ban_sweep_interval_ms,

@@ -18,6 +18,9 @@ message PlayerProfileVersionsAnnounced {
   int32 version = 2;
 }
 
+// One subject's state change since `baseline_seq`, at any interest tier. The velocity and
+// movement_blend are sent at every tier whenever they change, so a velocity or movement_blend
+// field left out is unchanged. slide_blend, head_yaw and head_pitch are sent at tier 0 only.
 message PlayerStateDeltaTier0 {
   uint32 subject_id = 1;
 
@@ -26,6 +29,13 @@ message PlayerStateDeltaTier0 {
   // Without the "BaselineSeq" the client has no way to detect the package loss
   uint32 baseline_seq = 2;
   uint32 new_seq = 3;
+  // The time of the state `new_seq` names, in milliseconds on the server's clock: when the subject
+  // sampled the state (PlayerStateInput.sample_ms, mapped onto the server's clock).
+  // The times of one subject's states never go back. PlayerStateFull, PlayerJoined,
+  // TeleportPerformed, EmoteStopped and, with the sample-tick batch feature, a batch's
+  // per-subject age use this same timeline.
+  // A time can lie up to 250 ms behind the time of another subject's state that arrived at the
+  // same moment.
   uint32 server_tick = 4;
 
   // While the player doesn't cross the parcel, this field is omitted from diff
@@ -72,6 +82,35 @@ message PlayerStateDeltaTier0 {
   optional uint32 point_at_x = 20 [(decentraland.common.quantized) = { min: -3000.0, max: 3000.0, bits: 17 }];
   optional uint32 point_at_y = 21 [(decentraland.common.quantized) = { min:     0.0, max:  200.0, bits:  7 }];
   optional uint32 point_at_z = 22 [(decentraland.common.quantized) = { min: -3000.0, max: 3000.0, bits: 17 }];
+
+  // Every change of the subject's scene-driven animation since the baseline, oldest first. Empty:
+  // nothing changed. Sent only to an observer that set the scene-animation bit of
+  // `protocol_features` (1 << 5). Not carried by PlayerStateDeltaBatch. At most 8, in at most 900
+  // bytes: past that the oldest are left out. A receiver holds a change whose SceneContentKey it has
+  // not been sent yet, and may drop it once a later change of the subject can play.
+  repeated SceneAnimationChange scene_animation_changes = 23;
+}
+
+// One change of a subject's scene-driven animation, with when and where the subject made it.
+message SceneAnimationChange {
+  // How long before the delta's `server_tick` the subject made the change, in milliseconds.
+  uint32 age_ms = 1;
+
+  // What changed since the previous change of the list (since the baseline, for the first):
+  // see SceneAnimation.
+  SceneAnimation animation = 2;
+
+  // The subject's pose at the change, quantized as in PlayerStateDeltaTier0. All absent when the
+  // change came with the state this delta leads to: its pose is the delta's. A change that
+  // waited for the registration of a file it names has the age and pose of the input that waited.
+  optional int32 parcel_index = 3;
+  optional uint32 position_x = 4 [(decentraland.common.quantized) = { min:  0,  max:   16, bits: 8 }];
+  optional uint32 position_y = 5 [(decentraland.common.quantized) = { min:  0,  max:   200, bits: 13 }];
+  optional uint32 position_z = 6 [(decentraland.common.quantized) = { min:  0,  max:   16, bits: 8 }];
+  optional uint32 velocity_x = 7 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
+  optional uint32 velocity_y = 8 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
+  optional uint32 velocity_z = 9 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
+  optional uint32 rotation_y = 10 [(decentraland.common.quantized) = { min:  0,  max:   360.0, bits: 7 }];
 }
 
 // Full State is sent to the client when it is out of sync, and can't recover with a diff only
@@ -112,7 +151,8 @@ enum EmoteStopReason {
 
 // Server → All Observers
 // Full player state is piggybacked to ensure the emote is played in the right place.
-// Observers use server_tick to scrub animation forward by transit latency.
+// Observers use server_tick to scrub animation forward by transit latency. It is the emote's
+// start on the subject's timeline (see PlayerStateDeltaTier0.server_tick).
 message EmoteStarted {
   uint32 subject_id = 1;
   uint32 sequence = 2;
@@ -164,7 +204,22 @@ message ServerMessage {
       ApplicationPeerLeft application_peer_left = 14;
       ApplicationData application_data = 15;
       ApplicationSendFailed application_send_failed = 16;
+      SceneContentKey scene_content_key = 17;
   }
+}
+
+// Names the file of a scene, a clip or a sound, that the server's states refer to by `id`
+// (SceneAnimation). Sent reliably to an observer that set the scene-animation bit of
+// `protocol_features`, before the first state that uses it. An id names the same file for as
+// long as the server runs. The server counts an observer as holding the last 1024 keys it sent
+// it, in the order sent, and sends an older one again before the next state that names it; so an
+// observer may forget a key older than those once no player it holds plays or waits for its file.
+// It sends an observer one player's keys no faster than a player may register files: a key past
+// that budget is not sent with the state that names it, and goes out on a later sweep.
+message SceneContentKey {
+  uint32 id = 1;
+  string scene_hash = 2;
+  string content_hash = 3;
 }
 
 message ApplicationPeer {

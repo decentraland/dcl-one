@@ -36,10 +36,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/credit-authorizations/{}", ["GET /credits/credits/authorize/{}"]],
   ["GET /shop-api/v1/credit-program/season", ["GET /credits/season"]],
   ["GET /shop-api/v1/credit-program/seasons", ["GET /credits/seasons"]],
-  ["GET /shop-api/v1/credit-topups/mana/balance/{}", ["GET /transactions-api/v1/payments/balance/{}", "GET /v1/payments/balance/{}"]],
-  ["GET /shop-api/v1/credit-topups/mana/config", ["GET /transactions-api/v1/payments/config", "GET /v1/payments/config"]],
-  ["GET /shop-api/v1/credit-topups/mana/nonce/{}", ["GET /transactions-api/v1/payments/nonce/{}", "GET /v1/payments/nonce/{}"]],
-  ["GET /shop-api/v1/credit-topups/mana/quote", ["GET /credits/topup/mana/quote"]],
   ["GET /shop-api/v1/items", ["GET /marketplace-api/v1/items"]],
   ["GET /shop-api/v1/lists", ["GET /marketplace-api/v1/lists"]],
   ["GET /shop-api/v1/lists/{}", ["GET /marketplace-api/v1/lists/{}"]],
@@ -59,12 +55,12 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/pack-orders/{}/cancel-return", ["GET /credits/credits/orders/{}/cancel-return"]],
   ["GET /shop-api/v1/packs", ["GET /credits/credits/packs", "GET /credits/packs"]],
   ["GET /shop-api/v1/picks/stats", ["GET /marketplace-api/v1/picks/stats"]],
-  ["GET /shop-api/v1/picks/{}", ["GET /marketplace-api/v1/picks/{}"]],
   ["GET /shop-api/v1/picks/{}/stats", ["GET /marketplace-api/v1/picks/{}/stats"]],
   ["GET /shop-api/v1/prices", ["GET /marketplace-api/v1/prices"]],
   ["GET /shop-api/v1/rankings/{}/{}", ["GET /marketplace-api/v1/rankings/{}/{}"]],
   ["GET /shop-api/v1/rental-listings/prices", ["GET /signatures-api/v1/rental-listings/prices", "GET /v1/rental-listings/prices"]],
   ["GET /shop-api/v1/rentals-listings", ["GET /signatures-api/v1/rentals-listings", "GET /v1/rentals-listings"]],
+  ["GET /shop-api/v1/rentals/{}", ["GET /signatures-api/v1/rentals/{}", "GET /v1/rentals/{}"]],
   ["GET /shop-api/v1/sales", ["GET /marketplace-api/v1/sales"]],
   ["GET /shop-api/v1/sales/summary", ["GET /marketplace-api/v1/sales/summary"]],
   ["GET /shop-api/v1/sales/royalties", ["GET /marketplace-api/v1/sales/royalties"]],
@@ -113,7 +109,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["POST /shop-api/v1/credit-authorizations/publication", ["POST /credits/credits/authorize-publication"]],
   ["POST /shop-api/v1/credit-authorizations/submitted", ["POST /credits/credits/authorize/submitted"]],
   ["POST /shop-api/v1/credit-quotes", ["POST /credits/prices/quote"]],
-  ["POST /shop-api/v1/credit-topups/mana", ["POST /credits/topup/mana"]],
   ["POST /shop-api/v1/iap/quote", ["POST /credits/credits/iap/quote"]],
   ["POST /shop-api/v1/iap/register", ["POST /credits/credits/iap/register"]],
   ["POST /shop-api/v1/iap/verify", ["POST /credits/credits/iap/verify"]],
@@ -146,6 +141,9 @@ function shopUiRoutes(): Map<string, Set<string>> {
   const quoteSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/mana/quote.rs"), "utf8");
   expect(quoteSource).toContain('pub const ROUTE: &str = "/v1/purchase-offers";');
   routes.set("POST /shop-api/v1/purchase-offers", new Set());
+  const reportedSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/reported_tokens.rs"), "utf8");
+  expect(reportedSource).toContain('pub const PATH: &str = "/v1/reported-tokens/{chain_id}/{contract}/{token_id}";');
+  routes.set(`GET ${norm("/shop-api/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}")}`, new Set());
   return routes;
 }
 

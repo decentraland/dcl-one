@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { readCopy } from "@web-core/freshness/copyAsOf";
-import { getJSON } from "./client";
+import { getJSON, getJSONWithState } from "./client";
 import { placesApiPath } from "./typed";
 import { ApiDataSchema, ApiDataTotalSchema } from "./generated-schemas/places";
 import { parsePlace, parsePlaces, parseCategory, reportSchemaDrift } from "./schema";
@@ -27,7 +27,7 @@ export const apiSource: PlacesSource = {
     const categories = Array.isArray(params.categories)
       ? params.categories.join(",")
       : params.categories;
-    const raw = await getJSON<unknown>(placesApiPath("get", "/api/places"), {
+    const { body: raw, population } = await getJSONWithState<unknown>(placesApiPath("get", "/api/places"), {
       ...opts,
       query: {
         limit: params.limit,
@@ -40,26 +40,26 @@ export const apiSource: PlacesSource = {
     const copy = readCopy(raw);
     const env = ListEnvelope.safeParse(raw);
     if (env.success) {
-      return { data: parsePlaces(env.data.data), total: env.data.total, copy };
+      return { data: parsePlaces(env.data.data, population), total: env.data.total, copy };
     }
     reportSchemaDrift("PlacesListEnvelope", env.error.issues);
     const loose = looseData(raw);
     return {
-      data: parsePlaces(Array.isArray(loose.data) ? loose.data : []),
+      data: parsePlaces(Array.isArray(loose.data) ? loose.data : [], population),
       total: loose.total,
       copy,
     };
   },
 
   async fetchPlace(id, opts = {}) {
-    const raw = await getJSON<unknown>(
+    const { body: raw, population } = await getJSONWithState<unknown>(
       placesApiPath("get", "/api/places/{place_id}", { place_id: id }),
       opts,
     );
     const env = DetailEnvelope.safeParse(raw);
-    if (env.success) return parsePlace(env.data.data);
+    if (env.success) return parsePlace(env.data.data, population);
     reportSchemaDrift("PlaceDetailEnvelope", env.error.issues);
-    return parsePlace(looseData(raw).data);
+    return parsePlace(looseData(raw).data, population);
   },
 
   async fetchCategories(opts = {}) {

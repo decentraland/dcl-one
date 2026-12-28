@@ -8,9 +8,12 @@ use std::sync::{
 use std::time::Duration;
 
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 
 pub const TIMEOUT: Duration = Duration::from_secs(3);
+/// How soon every replica that can read the database follows an edit.
+pub const PROPAGATION_TARGET_SECS: u64 = 11;
+const SWITCHES_TOPIC: &str = "content-operator-switches";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -27,28 +30,30 @@ pub enum SyncAction {
     Force,
 }
 
-/// SQL bounds also release the server if the client deadline drops its future.
-async fn read_bounded<T: Send>(
-    pool: &PgPool,
-    read: impl for<'a> FnOnce(&'a mut PgConnection) -> futures::future::BoxFuture<'a, sqlx::Result<T>>,
-) -> sqlx::Result<T> {
-    tokio::time::timeout(TIMEOUT, async {
-        let mut tx = pool.begin().await?;
-        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
-            .execute(&mut *tx).await?;
-        let value = read(&mut tx).await?;
-        tx.commit().await?;
-        Ok(value)
-    }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+/// PostgreSQL runs the local limits and the singleton read in the same
+/// implicit transaction when sent in one simple-query message. Drain the
+/// results through commit so the pool can reuse the original session settings.
+async fn read_bounded(pool: &PgPool, select: &'static str) -> sqlx::Result<PgRow> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SET LOCAL statement_timeout = '2000ms';
+         SET LOCAL lock_timeout = '1000ms';
+         SET LOCAL idle_in_transaction_session_timeout = '3000ms'; ",
+    );
+    query.push(select);
+    tokio::time::timeout(TIMEOUT, sqlx::raw_sql(query.into_sql()).fetch_all(pool))
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??
+        .pop()
+        .ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn read_sync(pool: &PgPool) -> sqlx::Result<SyncIntent> {
-    read_bounded(pool, |conn| {
-        Box::pin(sqlx::query_as(
+    let row = read_bounded(
+        pool,
         "SELECT paused, revision, force_generation FROM content.sync_control WHERE singleton",
-    ).fetch_one(conn))
-    })
-    .await
+    )
+    .await?;
+    SyncIntent::from_row(&row)
 }
 
 pub async fn edit_sync(conn: &mut PgConnection, action: SyncAction) -> sqlx::Result<SyncIntent> {
@@ -71,9 +76,28 @@ pub struct SnapshotIntent {
 }
 
 pub async fn read_snapshot(pool: &PgPool) -> sqlx::Result<SnapshotIntent> {
-    read_bounded(pool, |conn| Box::pin(sqlx::query_as(
+    let row = read_bounded(
+        pool,
         "SELECT requested_generation, completed_generation FROM content.snapshot_control WHERE singleton",
-    ).fetch_one(conn))).await
+    )
+    .await?;
+    SnapshotIntent::from_row(&row)
+}
+
+/// Between passes the generator also checks the few dozen windows a deleter
+/// may have marked. Older writers set the generation time to the epoch.
+pub(super) async fn read_snapshot_with_marks(
+    pool: &PgPool,
+) -> sqlx::Result<(SnapshotIntent, bool)> {
+    let row = read_bounded(
+        pool,
+        "SELECT requested_generation, completed_generation,
+                EXISTS (SELECT 1 FROM content.snapshots
+                        WHERE outdated OR generation_time = 'epoch'::timestamp) AS marked
+         FROM content.snapshot_control WHERE singleton",
+    )
+    .await?;
+    Ok((SnapshotIntent::from_row(&row)?, row.try_get("marked")?))
 }
 
 pub async fn request_snapshot(conn: &mut PgConnection) -> sqlx::Result<SnapshotIntent> {
@@ -99,15 +123,12 @@ pub(crate) async fn complete_snapshot(
 }
 
 pub async fn read_cache_epoch(pool: &PgPool) -> sqlx::Result<i64> {
-    read_bounded(pool, |conn| {
-        Box::pin(
-            sqlx::query_scalar(
-                "SELECT epoch FROM content.deployment_cache_control WHERE singleton",
-            )
-            .fetch_one(conn),
-        )
-    })
-    .await
+    read_bounded(
+        pool,
+        "SELECT epoch FROM content.deployment_cache_control WHERE singleton",
+    )
+    .await?
+    .try_get("epoch")
 }
 
 pub async fn flush_cache(conn: &mut PgConnection) -> sqlx::Result<i64> {
@@ -135,20 +156,89 @@ impl CacheEpoch {
     }
 }
 
-/// Every serve refreshes, including replicas with fleet work disabled. Errors
-/// retain the observation; the response memo's independent five-second TTL holds.
+/// The console's switches, one row for every replica.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Switches {
+    pub read_only: bool,
+    pub accepting_users: bool,
+    pub challenge: Option<String>,
+    pub revision: i64,
+}
+
+pub enum SwitchEdit {
+    ReadOnly(bool),
+    AcceptingUsers(bool),
+    Challenge(String),
+}
+
+pub async fn read_switches(pool: &PgPool) -> sqlx::Result<Switches> {
+    let row = read_bounded(
+        pool,
+        "SELECT read_only, accepting_users, challenge, revision
+         FROM content.operator_switches WHERE singleton",
+    )
+    .await?;
+    Switches::from_row(&row)
+}
+
+pub async fn edit_switches(conn: &mut PgConnection, edit: SwitchEdit) -> sqlx::Result<Switches> {
+    let (read_only, accepting_users, challenge) = match edit {
+        SwitchEdit::ReadOnly(on) => (Some(on), None, None),
+        SwitchEdit::AcceptingUsers(on) => (None, Some(on), None),
+        SwitchEdit::Challenge(text) => (None, None, Some(text)),
+    };
+    sqlx::query_as(
+        "UPDATE content.operator_switches SET read_only = COALESCE($1, read_only),
+         accepting_users = COALESCE($2, accepting_users), challenge = COALESCE($3, challenge),
+         revision = revision + 1, updated_at = timezone('UTC', clock_timestamp())
+         WHERE singleton RETURNING read_only, accepting_users, challenge, revision",
+    )
+    .bind(read_only)
+    .bind(accepting_users)
+    .bind(challenge)
+    .fetch_one(conn)
+    .await
+}
+
+/// Tells the other replicas to read the switches now.
+pub fn hint_switches(pool: &PgPool) {
+    crate::jobs::hint(pool, SWITCHES_TOPIC);
+}
+
+/// Every serve refreshes the cache epoch and the switches, including replicas
+/// with fleet work disabled. Errors retain the last observation; the response
+/// memo's independent five-second TTL holds.
 pub fn spawn_cache_refresh(jobs: &crate::jobs::Jobs, content: Arc<crate::ContentState>) {
-    jobs.spawn_periodic(
+    let state = content.clone();
+    jobs.watch_cache(
+        &content.pool.clone(),
+        SWITCHES_TOPIC,
+        "(SELECT revision FROM content.operator_switches WHERE singleton)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |seen: Option<i64>| {
+            let content = state.clone();
+            async move {
+                if seen.is_none() || seen != content.switches_revision() {
+                    content.load_switches().await?;
+                }
+                Ok(())
+            }
+        },
+    );
+    jobs.watch_cache(
+        &content.pool.clone(),
         "content-cache-epoch",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(1)),
-        move |_| {
+        "(SELECT epoch FROM content.deployment_cache_control WHERE singleton)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |seen| {
             let content = content.clone();
             async move {
-                content
-                    .cache_epoch
-                    .refresh(&content.pool)
-                    .await
-                    .map_err(Into::into)
+                crate::jobs::shared_cache::refresh_if_changed(seen, &content.cache_epoch.0, async {
+                    content.cache_epoch.refresh(&content.pool).await?;
+                    Ok(())
+                })
+                .await
             }
         },
     );
@@ -167,6 +257,38 @@ mod tests {
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounded_reads_restore_the_session_after_success_and_lock_timeout() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        const SETTINGS: &str = "SELECT pg_backend_pid(), current_setting('statement_timeout'),
+            current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout')";
+        type Settings = (i32, String, String, String);
+        let settings = || sqlx::query_as::<_, Settings>(SETTINGS).fetch_one(&pool);
+        let original = settings().await.unwrap();
+        let row = read_bounded(&pool, SETTINGS).await.unwrap();
+        assert_eq!(
+            Settings::from_row(&row).unwrap(),
+            (original.0, "2s".into(), "1s".into(), "3s".into())
+        );
+        assert_eq!(read_cache_epoch(&pool).await.unwrap(), 0);
+        assert_eq!(settings().await.unwrap(), original);
+        let other = other_pool(&pool).await;
+        let mut lock = other.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.deployment_cache_control IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let error = read_cache_epoch(&pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        lock.rollback().await.unwrap();
+        assert_eq!(settings().await.unwrap(), original);
     }
 
     #[tokio::test]
@@ -252,7 +374,7 @@ mod tests {
         let epoch = flush_cache(&mut pool.acquire().await.unwrap())
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(12), async {
             while node.state.cache_epoch.key("key") != format!("{epoch}:key") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -441,7 +563,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
-        sqlx::query("DROP TABLE content.sync_control, content.snapshot_control, content.deployment_cache_control")
+        sqlx::query("DROP TABLE content.sync_control, content.snapshot_control, content.deployment_cache_control, content.operator_switches")
             .execute(&pool).await.unwrap();
         crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
             .await
@@ -449,6 +571,9 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let paused = edit_sync(&mut conn, SyncAction::Pause).await.unwrap();
         let snapshot = request_snapshot(&mut conn).await.unwrap();
+        let switches = edit_switches(&mut conn, SwitchEdit::Challenge("example-challenge".into()))
+            .await
+            .unwrap();
         let epoch = flush_cache(&mut conn).await.unwrap();
         drop(conn);
         crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
@@ -457,5 +582,66 @@ mod tests {
         assert_eq!(read_sync(&pool).await.unwrap(), paused);
         assert_eq!(read_snapshot(&pool).await.unwrap(), snapshot);
         assert_eq!(read_cache_epoch(&pool).await.unwrap(), epoch);
+        assert_eq!(read_switches(&pool).await.unwrap(), switches);
+    }
+
+    /// No row or no answer changes nothing: before the first read the boot
+    /// setting holds, after it the last switches read do.
+    #[tokio::test]
+    async fn unreadable_switches_keep_the_boot_setting_then_the_last_value() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let nodes = |tag: &'static str, read_only: bool| {
+            let settings = crate::Settings {
+                read_only,
+                ..crate::Settings::for_tests()
+            };
+            crate::tests::support::TestNode::with_pool_settings(tag, pool.clone(), settings)
+        };
+        let writable = nodes("switches-writable", false).await;
+        let closed = nodes("switches-closed", true).await;
+        sqlx::query("ALTER TABLE content.operator_switches RENAME TO hidden")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (node, read_only) in [(&writable, false), (&closed, true)] {
+            node.state.load_switches().await.unwrap_err();
+            assert_eq!(node.state.is_read_only(), read_only, "the boot setting");
+            assert!(node.state.is_accepting_users());
+        }
+        sqlx::query("ALTER TABLE content.hidden RENAME TO operator_switches")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        edit_switches(&mut conn, SwitchEdit::ReadOnly(true))
+            .await
+            .unwrap();
+        writable.state.load_switches().await.unwrap();
+        assert!(writable.state.is_read_only());
+        sqlx::query("DELETE FROM content.operator_switches")
+            .execute(&pool)
+            .await
+            .unwrap();
+        writable.state.load_switches().await.unwrap_err();
+        assert!(writable.state.is_read_only(), "the last value read");
+    }
+
+    /// A slow read of older switches lands after a newer one.
+    #[tokio::test]
+    async fn an_older_read_does_not_undo_a_newer_switch() {
+        let node = crate::tests::support::TestNode::without_db("switches-order").await;
+        let switches = |read_only, revision| Switches {
+            read_only,
+            accepting_users: true,
+            challenge: None,
+            revision,
+        };
+        node.state.observe_switches(switches(true, 2));
+        node.state.observe_switches(switches(false, 1));
+        assert!(node.state.is_read_only());
+        node.state.observe_switches(switches(false, 3));
+        assert!(!node.state.is_read_only());
     }
 }

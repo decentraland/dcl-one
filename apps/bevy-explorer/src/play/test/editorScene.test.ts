@@ -48,6 +48,7 @@ describe('editor scene', () => {
       setMode: vi.fn(),
       showCreatePage: vi.fn(),
       travel: async () => {},
+      returnToLobby: () => false,
       scene
     }
     void loadEditor({ base: BASE, editorJsIntegrity: null, editorSceneEntity: pinned, services: { projects: null, worldsContent: '' } }, PAGE_DIR, deps, false).catch(() => {})

@@ -1,0 +1,59 @@
+// What this browser keeps of a purchase an email account sent on Ethereum, for a page to show before its dialog opens.
+// Apart from the hook, so that a page that only asks this loads no sender.
+import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { landChainId } from "@/data/lib/shop/land-chain";
+import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
+import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
+
+/**
+ * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
+ * after a reload, before the hook has read any receipt. Null when there are none. One with no `outcome` is still on its
+ * way; the settled ones stay for a week.
+ */
+export function persistedEthereumSend(account: string, purchase: EthereumPurchase, chainId: EthereumChainId = landChainId() as EthereumChainId, records: RecordStore = pageRecords): SendRecord[] | null {
+  const mine = recordsOf(records.show(account), purchaseKey(purchase, chainId)).filter((r) => r.outcome !== "refused");
+  return mine.length > 0 ? mine : null;
+}
+
+/**
+ * The newest purchase of a token with a step this browser hasn't seen end, from storage alone and whatever is listed now:
+ * after a reload the listing may be gone, or be another one. Null when there is none, once that step has ended, so a page
+ * that follows it keeps the answer, and once the buyer dismissed it.
+ */
+export function keptPurchase(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  item: EthereumPurchase["item"],
+  records: RecordStore = pageRecords,
+): Extract<EthereumPurchase, { kind: "kept" }> | null {
+  const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
+  const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
+  return newest && { kind: "kept", key: newest.purchase, item };
+}
+
+/**
+ * The account's transfer of a token to go on with, from storage alone: who it is for, so its dialog opens on it and not on an
+ * empty form. The newest this browser hasn't seen end, with who the `others` are for, the newest first: the network lost
+ * those, and any of them can still be the one that arrives; none once the newest was dismissed. Or else one that is
+ * `halfway`: a NAME's whose record went to them, and the NAME hasn't, unless a transfer sent since was dismissed. Null when
+ * there is neither.
+ */
+export function keptTransfer(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  records: RecordStore = pageRecords,
+): { to: string; others: readonly string[]; halfway: boolean } | null {
+  // The newest first; of two at one moment, the one written last.
+  const sent = transfersOf(records.show(account), token.chainId, token.contractAddress, token.tokenId).reverse().sort((a, b) => b.record.sentAt - a.record.sentAt);
+  const open = sent.filter(({ record }) => unresolved(record));
+  const newest = open[0];
+  if (newest && !newest.record.dismissed) return { to: newest.to, others: [...new Set(open.map(({ to }) => to))].filter((to) => to !== newest.to), halfway: false };
+  // Only the last record that went counts: it is who controls it now.
+  const given = sent.find(({ record }) => record.step === "approve" && record.outcome === "success");
+  if (!given || sent.some(({ record }) => record.step === "buy" && record.outcome === "success" && record.sentAt >= given.record.sentAt)) return null;
+  // A transfer sent since the record, which the account dismissed: it let that go, halfway or not. A send at the record's
+  // own nonce is no such send, whoever it was for (the record step tried again, or a try for somebody else in its place):
+  // only one of them could be mined, and the record was, so its recipient controls the NAME.
+  if (sent.some(({ record }) => record.nonce !== given.record.nonce && record.dismissed && record.sentAt >= given.record.sentAt)) return null;
+  return { to: given.to, others: [], halfway: true };
+}

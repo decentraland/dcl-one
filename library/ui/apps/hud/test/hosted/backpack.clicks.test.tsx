@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import type { Emote, Outfit, OutfitSlot, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
+import { clickSound } from '../../features/sound/uiSounds'
+import { receiveItemCreator, setItemCreatorRequester } from '../../features/backpack/itemCreatorStore'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
 
 const wearable = (over: Partial<Wearable> = {}): Wearable => ({
@@ -43,6 +45,36 @@ function renderBackpack(over: Partial<BackpackState> = {}, modal = false, emoteL
 }
 
 describe('backpack page clicks', () => {
+  // The HUD sits over the game: a section a pointer clicked keeps no focus for Space to press again, and a press of
+  // the section already shown keeps the search and the selection.
+  it('a pointer click on a section switches to it and leaves no focus on it', async () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    await userEvent.click(emotes)
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).not.toHaveFocus()
+  })
+
+  it('a keyboard press on a section keeps the focus on it', () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    emotes.focus()
+    // Enter and Space click the focused button with no click count (`detail` 0)
+    fireEvent.click(emotes, { detail: 0 })
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).toHaveFocus()
+  })
+
+  it('a press of the section already shown keeps the selected item', async () => {
+    renderBackpack()
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+    const wearables = screen.getByRole('button', { name: 'Wearables' })
+    wearables.focus()
+    fireEvent.click(wearables, { detail: 0 })
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+  })
+
   it('clicking a wearable card selects it (shows detail; does not equip or preview)', async () => {
     const backpack = renderBackpack()
     expect(screen.getByText('No item selected')).toBeInTheDocument()
@@ -59,6 +91,29 @@ describe('backpack page clicks', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
     expect(screen.getByText('Keeps the sun off.')).toBeInTheDocument()
     expect(screen.queryByText(/does not have a description set/)).toBeNull()
+  })
+
+  it("the detail panel counts a collectible's copy out of its rarity's supply, and names its creator once known", async () => {
+    const urn = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000aa:1'
+    const asked: string[] = []
+    setItemCreatorRequester((item) => asked.push(item))
+    renderBackpack({ list: [wearable({ urn, rarity: 'legendary', minted: 35, amount: 3 })] })
+    expect(screen.getByText('x3')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(screen.getByText('35/100')).toBeInTheDocument()
+    expect(asked).toEqual([urn])
+    expect(screen.queryByText('CREATOR')).toBeNull()
+    act(() => receiveItemCreator(urn, '0x1234567890abcdef1234567890abcdef12345678'))
+    expect(screen.getByText('CREATOR')).toBeInTheDocument()
+    expect(screen.getByText('0x1234…5678')).toBeInTheDocument()
+    setItemCreatorRequester(null)
+  })
+
+  it('the detail panel names no creator for an item the catalogue has none for', async () => {
+    renderBackpack({ list: [wearable({ urn: 'urn:hat-base' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    act(() => receiveItemCreator('urn:hat-base', null))
+    expect(screen.queryByText('CREATOR')).toBeNull()
   })
 
   it.each([undefined, '', '   '])('the detail panel says a wearable has no description when it is %j', async (description) => {
@@ -120,9 +175,9 @@ describe('backpack page clicks', () => {
       equipped: [wearable({ urn: 'urn:hat', category: 'hat' }), wearable({ urn: 'urn:shirt', category: 'upper_body' })],
       outfits: [outfitSlot(0, ['urn:hat', 'urn:shirt']), outfitSlot(1, ['urn:other'])]
     })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     // Only slot 0 (Outfit 1) equals the equipped set → exactly one equipped slot.
-    expect(document.querySelectorAll('[class*="outfitEquipped"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-state="outfit"][class*="equipped"]')).toHaveLength(1)
   })
 
   it('outfits: a click shows the outfit on the avatar without equipping it', async () => {
@@ -131,7 +186,7 @@ describe('backpack page clicks', () => {
       equipped: [],
       outfits: [outfitSlot(0, ['urn:hat', 'urn:shirt', 'urn:pants'])]
     })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.click(screen.getByRole('button', { name: 'Outfit 1' }))
     expect(vi.mocked(backpack.previewOutfit)).toHaveBeenCalledWith(0)
     expect(vi.mocked(backpack.equipOutfit)).not.toHaveBeenCalled()
@@ -139,7 +194,7 @@ describe('backpack page clicks', () => {
 
   it('outfits: double-clicking an outfit does not equip it', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(0, ['urn:hat'])] })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.dblClick(screen.getByRole('button', { name: 'Outfit 1' }))
     expect(vi.mocked(backpack.previewOutfit)).toHaveBeenCalledWith(0)
     expect(vi.mocked(backpack.equipOutfit)).not.toHaveBeenCalled()
@@ -147,7 +202,7 @@ describe('backpack page clicks', () => {
 
   it('outfits: EQUIP equips the outfit', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(1, ['urn:hat'])] })
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
     expect(vi.mocked(backpack.equipOutfit)).toHaveBeenCalledWith(1)
     expect(vi.mocked(backpack.previewOutfit)).not.toHaveBeenCalled()
@@ -156,21 +211,21 @@ describe('backpack page clicks', () => {
   it('outfits: leaving the Saved Outfits puts back the look from before a preview', async () => {
     const backpack = renderBackpack({ list: [], equipped: [], outfits: [outfitSlot(0, ['urn:hat'])] })
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).toHaveBeenCalledTimes(1)
   })
 
   it('switching to the Emotes tab shows the equipped emotes', async () => {
     renderBackpack()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('Wave')).toBeInTheDocument()
   })
 
   it("the detail panel shows an emote's description, and says so when it has none", async () => {
     renderBackpack({}, false, [WAVE, { urn: 'urn:clap', name: 'Clap', description: 'A slow, sincere clap.' }])
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     await userEvent.click(screen.getByRole('button', { name: 'Clap' }))
     expect(screen.getByText('A slow, sincere clap.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Wave' }))
@@ -217,6 +272,12 @@ describe('backpack sounds', () => {
     )
     return () => soundsPlayed(session)
   }
+
+  it('the Wearables and Emotes switch sounds as a tab: the other section selects, the shown one is silent', () => {
+    renderSounding('wearables')
+    expect(clickSound(screen.getByRole('button', { name: 'Emotes' }))).toBe('tabSelect')
+    expect(clickSound(screen.getByRole('button', { name: 'Wearables' }))).toBeNull()
+  })
 
   it('a double click that puts a wearable on sounds it; one on a worn item does not', async () => {
     const played = renderSounding('wearables')

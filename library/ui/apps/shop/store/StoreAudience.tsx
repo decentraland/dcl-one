@@ -7,7 +7,7 @@ import { GeneralDownArrow } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook } from '../../../../shop/market/manaUsd'
-import { weiOf } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf } from '../../../../shop/market/sales'
 import { royaltyOf, type RoyaltyRow, type TopOwner, type TopOwnersSort } from '../../../../shop/market/storeAudience'
 import type { Buyer, Collectors, Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
@@ -107,7 +107,7 @@ export function StoreAudienceTiles({
                     {
                       m: chunk => (
                         <>
-                          <ShopManaMark network="polygon" size={12} />
+                          <ShopManaMark network="ethereum" size={12} />
                           {chunk}
                         </>
                       )
@@ -217,12 +217,12 @@ export function StoreRoyalties({
                 </td>
                 <td data-money data-dim>
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
                 <td data-money data-testid="store-royalty-amount">
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
               </tr>
@@ -375,11 +375,12 @@ const OWNER_COLUMNS: { key: TopOwnersSort; label: string; first: SortDir }[] = [
 ]
 
 /**
- * Who holds the creator's items today, however they got them, ranked and paged on the server. Without an answer
- * (a store too large to rank) it says so; hidden by the host while the read fails for any other reason.
+ * Who holds the creator's items today, however they got them, ranked and paged on the server. Without a ranking it
+ * says whether the store is too large for one or none can be read now; the host hides it for any other failure.
  */
 export function StoreOwners({
   owners,
+  tooLarge = false,
   sort,
   onSort,
   page,
@@ -390,6 +391,7 @@ export function StoreOwners({
   onTrack = () => {}
 }: {
   owners: { data: TopOwner[]; total: number } | undefined
+  tooLarge?: boolean
   sort: ColumnSort<TopOwnersSort>
   onSort: (sort: ColumnSort<TopOwnersSort>) => void
   page: number
@@ -418,7 +420,9 @@ export function StoreOwners({
       }
     >
       {!owners ? (
-        <StoreEmpty testId="store-owners-unavailable">{t('myStore.ownersUnavailable')}</StoreEmpty>
+        <StoreEmpty testId="store-owners-unavailable">
+          {t(tooLarge ? 'myStore.ownersTooMany' : 'myStore.ownersUnavailable')}
+        </StoreEmpty>
       ) : owners.total === 0 ? (
         <StoreEmpty testId="store-owners-none">{t('myStore.noOwners')}</StoreEmpty>
       ) : (
