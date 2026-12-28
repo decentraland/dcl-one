@@ -3090,27 +3090,54 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
         "a place id in the batch is taken as given"
     );
 
-    sqlx::query("UPDATE explore.place SET disabled = true WHERE id = $1")
-        .bind(&catalogue)
+    // The scene has no `world_scene_place` binding, so only the world's own state can hide it.
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(&world)
         .execute(&pool)
         .await
         .unwrap();
-    // Another spelling of the name, so the answer is not the cached one.
-    let respelled = format!("{}.eth", world.strip_suffix(".eth").unwrap().to_uppercase());
-    let (_, _, resp) = send(
-        s.app(),
-        "GET",
-        &format!("{PREFIX}/api/places/{respelled}/images"),
-        vec![],
-        None,
-    )
-    .await;
-    let page = json_of(&resp);
-    assert_eq!(
-        (&page["maxImages"], &page["images"][0]["url"]),
-        (&json!(1), &json!(format!("{API_URL}/api/images/w1-{t}"))),
-        "a disabled world row takes the photos of the name out"
-    );
+    for (i, (case, mutation, undo)) in [
+        (
+            "disabled-catalogue",
+            "UPDATE explore.place SET disabled = true WHERE id = $1",
+            "UPDATE explore.place SET disabled = false WHERE id = $1",
+        ),
+        (
+            "disabled-by-moderation",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test')",
+            "DELETE FROM explore.place_moderation WHERE place_id = $1",
+        ),
+        (
+            "blocked",
+            "UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1",
+            "DELETE FROM worlds.worlds WHERE name = $1",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(mutation)
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Another spelling of the name each time, so the answer is not a cached one.
+        let respelled = format!("{}{}", world[..=i].to_uppercase(), &world[i + 1..]);
+        let (status, _, resp) = send(
+            s.app(),
+            "GET",
+            &format!("{PREFIX}/api/places/{respelled}/images"),
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, json_of(&resp)),
+            (StatusCode::OK, json!({ "images": [], "maxImages": 0 })),
+            "{case}"
+        );
+        sqlx::query(undo).bind(&world).execute(&pool).await.unwrap();
+    }
     let (status, _, resp) = send(
         s.app(),
         "GET",
