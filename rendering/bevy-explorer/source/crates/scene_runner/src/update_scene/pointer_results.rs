@@ -2770,7 +2770,33 @@ mod pointer_target_tests {
     use bevy::ecs::system::RunSystemOnce;
     use dcl_types::SceneId;
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
-    use scene_material::SceneBounds;
+    use scene_material::{BoundRegion, SceneBounds};
+
+    fn scene_context(
+        hash: &str,
+        parcels: &[IVec2],
+        regions: Vec<BoundRegion>,
+    ) -> RendererSceneContext {
+        RendererSceneContext::new(
+            SceneId::DUMMY,
+            hash.to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            parcels.iter().copied().collect(),
+            regions,
+            SceneBounds::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.,
+            false,
+            "sdk7",
+            false,
+            false,
+        )
+    }
 
     /// A world with the notch scene below and the player aiming along -z at the post behind it.
     fn notch_world() -> (World, Entity) {
@@ -2782,25 +2808,7 @@ mod pointer_target_tests {
         let parcels = parcels.map(|(x, y)| IVec2::new(x, y));
 
         let mut world = World::new();
-        let mut context = RendererSceneContext::new(
-            SceneId::DUMMY,
-            "scene".to_owned(),
-            "storage_root".to_owned(),
-            false,
-            0,
-            "title".to_owned(),
-            IVec2::ZERO,
-            parcels.into_iter().collect(),
-            regions.clone(),
-            SceneBounds::default(),
-            vec![],
-            Entity::PLACEHOLDER,
-            0.,
-            false,
-            "sdk7",
-            false,
-            false,
-        );
+        let mut context = scene_context("scene", &parcels, regions.clone());
         let mut colliders = SceneColliderData::for_regions(&regions, parcels.len());
 
         // two posts of the scene on the line x = 24: one over the notch, one in the row behind
@@ -2917,14 +2925,13 @@ mod pointer_target_tests {
         (world, scene, schedule)
     }
 
-    fn movement_payloads(
+    /// Runs a frame for each batch of keyboard events.
+    fn run_batches(
         world: &mut World,
-        scene: Entity,
         schedule: &mut Schedule,
         batches: &[&[(KeyCode, ButtonState, bool)]],
-    ) -> Vec<(InputAction, PointerEventType)> {
+    ) {
         use bevy::input::keyboard::Key;
-        use dcl_component::DclReader;
 
         for &batch in batches {
             for &(key_code, state, repeat) in batch {
@@ -2939,7 +2946,17 @@ mod pointer_target_tests {
             }
             schedule.run(world);
         }
+    }
 
+    fn movement_payloads(
+        world: &mut World,
+        scene: Entity,
+        schedule: &mut Schedule,
+        batches: &[&[(KeyCode, ButtonState, bool)]],
+    ) -> Vec<(InputAction, PointerEventType)> {
+        use dcl_component::DclReader;
+
+        run_batches(world, schedule, batches);
         let context = world.get::<RendererSceneContext>(scene).unwrap();
         let commands: Vec<PbPointerEventsResult> =
             context.crdt_store.go[&SceneComponentId::POINTER_RESULT].0[&SceneEntityId::ROOT]
@@ -3044,6 +3061,131 @@ mod pointer_target_tests {
                 (IaBackward, PetDown),
                 (IaBackward, PetUp),
                 (IaForward, PetUp),
+            ]
+        );
+    }
+
+    const LISTENER: SceneEntityId = SceneEntityId {
+        id: 600,
+        generation: 0,
+    };
+
+    /// Presses and releases of E in the notch scene, whose entity under the cursor listens for
+    /// `listens_for` alone, and in the scene on the player's own parcel. Each scene's results are
+    /// those of its root and its entities together, by timestamp: the newest is the button's
+    /// state in the SDK.
+    fn edges_with_a_listener(
+        listens_for: PointerEventType,
+        batches: &[&[(KeyCode, ButtonState, bool)]],
+    ) -> [Vec<(SceneEntityId, PointerEventType)>; 2] {
+        use dcl_component::{proto_components::sdk::components::PbPointerEvents, DclReader};
+
+        let (mut world, scene, mut schedule) = movement_input_rig();
+        let container = world
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: LISTENER,
+                },
+                PointerEvents::from(PbPointerEvents {
+                    pointer_events: vec![Entry {
+                        event_type: listens_for as i32,
+                        interaction_type: None,
+                        event_info: None,
+                    }],
+                }),
+            ))
+            .id();
+        world.insert_resource(PointerTarget(Some(PointerTargetInfo {
+            container,
+            mesh_name: None,
+            distance: FloatOrd(1.0),
+            camera_distance: FloatOrd(1.0),
+            in_scene: true,
+            position: None,
+            normal: None,
+            face: None,
+            ty: PointerTargetType::World,
+            screen_space: false,
+        })));
+
+        let own_parcel = IVec2::X;
+        let neighbour = world
+            .spawn((
+                scene_context("neighbour", &[own_parcel], vec![]),
+                GlobalTransform::default(),
+            ))
+            .id();
+        world.resource_mut::<ScenePointers>().insert(
+            own_parcel,
+            PointerResult::Exists {
+                hash: "neighbour".to_owned(),
+                urn: None,
+            },
+        );
+        world
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("neighbour".to_owned(), neighbour);
+
+        run_batches(&mut world, &mut schedule, batches);
+
+        [scene, neighbour].map(|scene| {
+            let context = world.get::<RendererSceneContext>(scene).unwrap();
+            let mut results: Vec<(u32, SceneEntityId, PointerEventType)> = context.crdt_store.go
+                [&SceneComponentId::POINTER_RESULT]
+                .0
+                .iter()
+                .flat_map(|(id, values)| values.iter().map(move |value| (*id, value)))
+                .map(|(id, value)| {
+                    let result: PbPointerEventsResult = DclReader::new(&value.data).read().unwrap();
+                    assert_eq!(result.button(), InputAction::IaPrimary);
+                    (result.timestamp, id, result.state())
+                })
+                .collect();
+            results.sort_by_key(|(timestamp, ..)| *timestamp);
+            assert!(
+                results.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "a scene gets each timestamp once"
+            );
+            results
+                .into_iter()
+                .map(|(_, id, state)| (id, state))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_held_key_stays_held_when_an_entity_takes_only_its_press() {
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        let down = (KeyCode::KeyE, Pressed, false);
+        let up = (KeyCode::KeyE, Released, false);
+        let root = SceneEntityId::ROOT;
+        assert_eq!(
+            edges_with_a_listener(PetDown, &[&[down], &[up, down]]),
+            [
+                vec![(LISTENER, PetDown), (root, PetUp), (LISTENER, PetDown)],
+                vec![(root, PetDown), (root, PetUp), (root, PetDown)],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tapped_key_ends_released_when_an_entity_takes_only_its_release() {
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        let down = (KeyCode::KeyE, Pressed, false);
+        let up = (KeyCode::KeyE, Released, false);
+        let root = SceneEntityId::ROOT;
+        assert_eq!(
+            edges_with_a_listener(PetUp, &[&[down, up]]),
+            [
+                vec![(root, PetDown), (LISTENER, PetUp)],
+                vec![(root, PetDown), (root, PetUp)],
             ]
         );
     }
