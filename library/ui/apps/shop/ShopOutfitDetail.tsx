@@ -3,6 +3,7 @@ import { Button } from '../../components/Button/Button'
 import { Skeleton } from '../../components/Skeleton/Skeleton'
 import type { ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
 import { GeneralWarning } from '../../foundations/icons/general'
+import { ShopCatalogueCreditsAmount } from './ShopCataloguePrice'
 import { ShopCreditsAmount } from './ShopCurrencyAmount'
 import styles from './ShopOutfitDetail.module.css'
 
@@ -123,7 +124,7 @@ export function ShopOutfitDetail({
                             : 'No longer available'}
                       {!adding && available > 0 && addCredits !== undefined && (
                         <span className={styles.ctaPrice}>
-                          <ShopCreditsAmount credits={addCredits} size={16} />
+                          <ShopCatalogueCreditsAmount credits={addCredits} full />
                         </span>
                       )}
                     </span>
