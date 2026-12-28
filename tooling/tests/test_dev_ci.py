@@ -308,7 +308,7 @@ class DevCiTest(unittest.TestCase):
         with patch.object(dev.subprocess, 'run', return_value=subprocess.CompletedProcess([], 2, '', 'fatal')):
             self.assertTrue(dev.needs_rust(['apps/sites/src/a.ts'], 'HEAD', self.dev)[0])
 
-    def test_only_a_compared_pull_request_skips_the_rust_tests(self):
+    def test_rust_requires_a_verified_comparison_to_skip(self):
         self.assertTrue(dev.plan('push', 'HEAD^1', 'HEAD')[3])
         self.assertTrue(dev.plan('pull_request', 'not-a-revision', 'HEAD')[3])
         with patch.object(dev, 'load_ci_local', side_effect=FileNotFoundError('ci-local.py')):
@@ -398,9 +398,12 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(self.notice((True, 'A Cargo manifest changed', True, False, 'No input')), [])
         self.assertEqual(self.notice((False, 'Only Linux-covered inputs changed', True, True, '')), [])
         plan = (dev.ROOT / '.github/workflows/development.yml').read_text().split('\n  rust:\n', 1)[0]
-        self.assertIn("      - name: Select the jobs\n        if: github.event_name == 'pull_request'\n        id: plan\n        env:\n"
-                      "          CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}\n"
-                      "        run: python3 tooling/dev-ci.py plan", plan)
+        step = plan.split('      - name: Select the jobs', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request' || (github.event_name == 'push' "
+                      "&& github.ref == 'refs/heads/main' && !github.event.forced)", step)
+        self.assertIn("BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}", step)
+        self.assertIn("CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}", step)
+        self.assertIn('run: python3 tooling/dev-ci.py plan --base "$BASE"', step)
         self.assertNotIn('outputs.macos', plan)
 
     def run_main(self, summary):
@@ -461,6 +464,56 @@ class FrontendSelectionTest(unittest.TestCase):
 
     def selected(self, head, base=None, event='pull_request'):
         return dev.web_plan(event, base or self.base, head)['run-web-unit-tests']
+
+    def test_repeating_the_main_plan_writes_only_the_rust_exception(self):
+        self.write('apps/sites/src/example.ts', 'new')
+        head = self.commit()
+        for attempt in (1, 2):
+            output = self.root / f'outputs-{attempt}'
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_OUTPUT=str(output),
+                            GITHUB_STEP_SUMMARY='', GITHUB_RUN_ATTEMPT=str(attempt)), \
+                    patch('sys.argv', ['dev-ci.py', 'plan', '--base', self.base, '--head', head]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                dev.main()
+            self.assertEqual(output.read_text(), 'run=true\nrust=false\n')
+
+    def test_main_skips_only_rust_for_unreferenced_web_sources(self):
+        for file in ('apps/sites/src/example.ts', 'apps/bevy-explorer/src/play/test/example.test.ts',
+                     'library/ui/example.tsx', 'library/shop/price.ts', 'library/web-core/theme.css',
+                     'library/explorer-core/data.ts', 'rendering/bevy-explorer/source/react-web/shared-inputs.json'):
+            self.write(file, 'changed')
+        head = self.commit()
+        plan = dev.plan('push', self.base, head)
+        self.assertEqual(plan[0:4:2], (True, True))
+        self.assertFalse(plan[3])
+        self.assertTrue(dev.web_plan('push', self.base, head)['run-web-unit-tests'])
+        self.assertTrue(dev.plan('workflow_dispatch', self.base, head)[3])
+        for bad in ('0' * 40, 'HEAD^1', head, 'f' * 40):
+            self.assertTrue(dev.plan('push', bad, head)[3])
+        self.assertTrue(dev.plan('push', head, self.base)[3])
+        with patch.object(dev, 'rust_source_references', side_effect=ValueError('scan failed')):
+            self.assertTrue(dev.plan('push', self.base, head)[3])
+
+    def test_main_considers_the_whole_push_and_both_sides_of_renames(self):
+        self.write(self.backend, 'changed backend')
+        previous = self.commit()
+        self.write('apps/sites/src/example.ts', 'changed frontend')
+        head = self.commit()
+        self.assertFalse(dev.plan('push', previous, head)[3])
+        self.assertTrue(dev.plan('push', self.base, head)[3])
+        (self.root / self.backend).rename(self.root / 'apps/sites/src/moved.ts')
+        self.assertTrue(dev.plan('push', head, self.commit())[3])
+
+    def test_main_keeps_rust_for_references_manifests_and_unclassified_changes(self):
+        self.write(self.backend, 'const INPUT: &str = "apps/sites/src/example.ts";')
+        previous = self.commit()
+        for path in ('apps/sites/src/example.ts', 'apps/sites/package.json', 'library/ui/Cargo.toml',
+                     'library/ui/build.rs', 'library/catalyst-api/shared.ts', 'outside/file.ts'):
+            with self.subTest(path=path):
+                self.write(path, 'different')
+                head = self.commit()
+                self.assertTrue(dev.plan('push', previous, head)[3])
+                previous = head
 
     def test_rust_sources_name_files_and_folders(self):
         self.write('services/catalyst/explore/src/posters.rs',

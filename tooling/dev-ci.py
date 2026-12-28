@@ -5,7 +5,7 @@ Whether a pull request changed anything it tests (the workflow's push.paths, so 
 and "CI gate" still reports), and whether it changed a macOS input (build, toolchain, dev stack). PRs run the
 Rust tests on Linux; a PR with a macOS input gets a notice to add the ci:macos label, and main runs macOS.
 A PR runs the Rust tests only when it changes an input of the Rust job (RUST_INPUTS) or a path that a Rust
-source names; pushes to main always run them.
+source names. Main also runs them for changes outside the frontend source list.
 
   python3 tooling/dev-ci.py plan                     in a pull_request run (compares the merge commit's parents)
   python3 tooling/dev-ci.py plan --base origin/main  locally (compares HEAD with its merge base)
@@ -136,12 +136,43 @@ def watched_changes(changed, ci):
     return ci.matching_paths(changed, triggers)
 
 
+# Main also verifies platform-specific behaviour. Narrow its exception to frontend
+# sources and the web input list. New folders and file types get the full matrix.
+WEB_SOURCE_ROOTS = ('apps/sites/src/', 'apps/bevy-explorer/src/play/', 'library/ui/', 'library/shop/',
+                    'library/web-core/', 'library/explorer-core/', 'rendering/bevy-explorer/source/react-web/')
+
+
+def web_source(path):
+    return (path == 'rendering/bevy-explorer/source/react-web/shared-inputs.json'
+            or (path.startswith(WEB_SOURCE_ROOTS) and path.endswith(('.ts', '.tsx', '.mts', '.js', '.css', '.svg'))))
+
+
+def main_rust(base, head):
+    """Compare the complete push. Leaving out an earlier commit could miss a backend change."""
+    if not base or not re.fullmatch('[0-9a-f]{40}', base) or base == '0' * 40:
+        return True, 'No previous main revision'
+    try:
+        subprocess.run(['git', 'merge-base', '--is-ancestor', base, head], cwd=ROOT, check=True,
+                       capture_output=True, timeout=60)
+        files = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', '-z', base, head],
+                                        cwd=ROOT, text=True, stderr=subprocess.PIPE, timeout=60).split('\0')
+        paths = [path for path in files if path]
+        if not paths or not all(map(web_source, paths)):
+            return True, 'Main push outside the frontend source list or empty comparison'
+        return needs_rust(paths, head, load_ci_local())
+    except Exception:
+        return True, 'Main push comparison unavailable'
+
+
 def plan(event, base, head):
     """(macOS, reason, run, Rust, Rust reason).
 
     run is False only when a comparison succeeded and found nothing the workflow tests; Rust is False only
     when it found no input of the Rust tests.
     """
+    if event == 'push':
+        rust, rust_reason = main_rust(base, head)
+        return True, 'Main keeps both platforms for selected jobs', True, rust, rust_reason
     if event not in ('pull_request', 'local'):
         return True, f'{event} event runs every platform', True, True, f'{event} event runs the Rust tests'
     try:

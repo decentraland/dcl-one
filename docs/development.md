@@ -440,18 +440,26 @@ notice to add the `ci:macos` label: Cargo manifests and lockfiles, build
 scripts, toolchain files, `.cargo`, `library/vendor/rusty_enet`, Nix,
 `infra/dev`, the Makefile, the dev tooling and
 `.github/workflows/development.yml` (`tooling/dev-ci.py`). On `main`,
-the Rust tests, smoke and the tooling tests run on macOS, and a new push does
-not cancel a running Development run: it waits, replacing any run already
-waiting, so each completed run tests every earlier commit and a macOS-only
-failure shows up there. A PR labelled `ci:macos` runs them on macOS (label,
+each push keeps its own Development run. Smoke and tooling run on Linux
+and macOS. Selected Rust tests also run on both platforms. A PR labelled `ci:macos` runs them on macOS (label,
 then push or reopen; re-running a job does not pick up a new label). A PR runs
 the Rust tests only when it changes an input of the Rust job: a file on the
 `RUST_INPUTS` list in `tooling/dev-ci.py` (the backend crates and the scene CLI
 manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
-path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+path list of `development.yml` in the change that adds it.
+
+A push to `main` can skip the Rust tests and Clippy when the entire diff
+from the previous tip consists of frontend source files listed by
+`web_source` and the Rust input check finds no dependency on them. The
+comparison includes removed paths and both names of a rename. Forced
+pushes, missing comparisons, unknown files, empty diffs and failed scans
+keep the full Rust matrix. Run Development manually to exercise the
+whole matrix on a frontend revision. Web, smoke, tooling and index
+verification keep their existing selection.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to
