@@ -22,3 +22,62 @@ it("should draw the loading text in text/primary with a soft shadow, readable ov
   })()`);
   expect(text).toEqual({ label: "Loading 3D preview…", color: "rgb(252, 252, 252)", shadow: "rgba(0, 0, 0, 0.4) 0px 1px 2px" });
 }, 30_000);
+
+it.each(["no-preference", "reduce"])("reveals Bevy over the cover and immediately conceals the old scene with motion set to %s", async (motion) => {
+  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
+  await page.load();
+  await page.until('!!document.querySelector(".shop-preview iframe")');
+  const states = await page.evaluate<string[][]>(`(async () => {
+    const frame = document.querySelector(".shop-preview iframe");
+    const cover = document.querySelector(".shop-preview img");
+    const read = () => [getComputedStyle(frame).opacity, getComputedStyle(cover).opacity, getComputedStyle(cover).visibility, getComputedStyle(cover).pointerEvents];
+    const toggle = async () => {
+      document.querySelector("button").click();
+      await Promise.resolve();
+    };
+    const loading = read();
+    await toggle();
+    for (const animation of [...frame.getAnimations(), ...cover.getAnimations()]) {
+      animation.pause();
+      animation.currentTime = 90;
+    }
+    const halfway = read();
+    await toggle();
+    return [loading, halfway, read()];
+  })()`);
+  const covered = ["0", "1", "visible", "none"];
+  expect(states[0]).toEqual(covered);
+  if (motion === "reduce") {
+    expect(states[1]).toEqual(["1", "0", "hidden", "none"]);
+  } else {
+    const [frame, cover, visibility, pointer] = states[1];
+    expect(Number(frame)).toBeCloseTo(0.5);
+    expect(Number(cover)).toBeGreaterThan(0);
+    expect(Number(cover)).toBeLessThan(Number(frame));
+    expect([visibility, pointer]).toEqual(["visible", "none"]);
+  }
+  expect(states[2]).toEqual(covered);
+}, 30_000);
+
+it("delays the visible status for 1.5 seconds when entering and re-entering the loading state", async () => {
+  await page.load();
+  await page.until('!!document.querySelector(".shop-preview iframe")');
+  const samples = await page.evaluate<string[][]>(`(async () => {
+    const initial = getComputedStyle(document.querySelector(".shop-preview [role=status]")).animationDelay;
+    const restart = async () => {
+      document.querySelector("button").click();
+      await Promise.resolve();
+      document.querySelector("button").click();
+      await Promise.resolve();
+      const status = document.querySelector(".shop-preview [role=status]");
+      const animation = status.getAnimations()[0];
+      animation.pause();
+      return [1000, 1499, 1650].map(t => {
+        animation.currentTime = t;
+        return getComputedStyle(status).opacity;
+      });
+    };
+    return [[initial], await restart(), await restart()];
+  })()`);
+  expect(samples).toEqual([["1.5s"], ["0", "0", "1"], ["0", "0", "1"]]);
+}, 30_000);
