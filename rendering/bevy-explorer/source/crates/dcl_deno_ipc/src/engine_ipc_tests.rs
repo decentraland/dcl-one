@@ -528,3 +528,26 @@ fn crdt_payloads_cross_the_ipc_as_binary_values() {
     };
     assert_eq!(decoded, data);
 }
+
+// a file a scene reads is written without a copy in a frame: the scene host reads one format
+#[tokio::test]
+async fn a_channels_messages_are_written_as_any_other_message() {
+    // `None` is the channel's end
+    let message = |len: Option<usize>| match len {
+        Some(len) => IpcMessage::Data((0..len).map(|index| index as u8).collect()),
+        None => IpcMessage::Closed,
+    };
+    let lengths = [0, 1, 255, 256, 65_535, 65_536, 65_537, 3 << 20].map(Some);
+    for len in lengths.into_iter().chain([None]) {
+        // (an id of one byte and one of nine)
+        for channel in [7, u64::MAX] {
+            let whole = EngineToScene::IpcMessage(channel, message(len));
+            let (mut expected, mut written) = (Vec::new(), Vec::new());
+            write_msg(&mut expected, &whole).await.unwrap();
+            write_ipc_msg(&mut written, channel, message(len))
+                .await
+                .unwrap();
+            assert!(written == expected, "{len:?} bytes on channel {channel}");
+        }
+    }
+}

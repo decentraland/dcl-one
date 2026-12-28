@@ -634,7 +634,7 @@ pub async fn renderer_ipc_out(
                         ctx.as_mut().unwrap().ipc_channel_registry.remove(&ipc.0)
                     });
                 }
-                write_msg(&mut stream, &EngineToScene::IpcMessage(ipc.0, ipc.1)).await?;
+                write_ipc_msg(&mut stream, ipc.0, ipc.1).await?;
             }
         }
     }
@@ -803,12 +803,40 @@ pub fn spawn_scene(
     Ok((main_sx, None))
 }
 
+/// The marker messagepack puts before binary data with a length of four bytes.
+const BIN_32: u8 = 0xc6;
+
 pub async fn write_msg<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &T,
 ) -> std::io::Result<()> {
     let bytes = rmp_encode(value).map_err(std::io::Error::other)?;
     write_frame(stream, &bytes).await
+}
+
+/// Writes a channel's message as `write_msg` does. Large data, which can be a whole file, is written
+/// from where it is instead of being copied into a frame first.
+async fn write_ipc_msg(
+    stream: &mut (impl AsyncWrite + Unpin),
+    channel: u64,
+    message: IpcMessage,
+) -> std::io::Result<()> {
+    let data = match message {
+        // (from this length on messagepack gives it in four bytes)
+        IpcMessage::Data(data) if data.len() > usize::from(u16::MAX) => data,
+        message => return write_msg(stream, &EngineToScene::IpcMessage(channel, message)).await,
+    };
+    // the data is the message's last field: no data is a marker and a length of one byte
+    let empty = EngineToScene::IpcMessage(channel, IpcMessage::Data(Vec::new()));
+    let mut head = rmp_encode(&empty).map_err(std::io::Error::other)?;
+    head.truncate(head.len() - 2);
+    head.push(BIN_32);
+    let len = u32::try_from(data.len()).map_err(std::io::Error::other)?;
+    head.extend(len.to_be_bytes());
+    let frame = (head.len() + data.len()) as u64;
+    stream.write_all(&frame.to_le_bytes()).await?;
+    stream.write_all(&head).await?;
+    stream.write_all(&data).await
 }
 
 /// Writes a frame whose body is already encoded.

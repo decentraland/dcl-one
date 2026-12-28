@@ -518,6 +518,8 @@ async fn scene_ipc_in(
                 break;
             }
         };
+        // the message has its own copy of all that is in it, and can be a whole file
+        drop(buffer);
 
         match msg {
             EngineToScene::NewScene(id, mut new_scene_info) => {
