@@ -42,7 +42,8 @@ export function ManaPaymentNote({ payment, chainId }: { payment: ManaPayment; ch
   if (payment.failed) {
     return (
       <Alert
-        tone="error"
+        tone="warning"
+        role="alert"
         data-testid="mana-unread"
         control={
           <Button size="sm" variant="secondary" type="button" onClick={payment.retry}>

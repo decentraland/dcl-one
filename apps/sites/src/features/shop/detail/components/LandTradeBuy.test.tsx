@@ -621,6 +621,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     const dialog = open({ mana: async () => { if (busy) throw new Error("The network is busy."); } });
     const unread = await screen.findByTestId("mana-unread");
     expect(unread).toHaveAttribute("role", "alert");
+    expect(unread).toHaveAttribute("data-tone", "warning");
     expect(unread).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
     // Never told as too little, nor as how it is paid.
     expect(screen.queryByTestId("mana-short")).toBeNull();
