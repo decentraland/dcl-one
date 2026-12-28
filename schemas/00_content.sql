@@ -89,6 +89,18 @@ CREATE TABLE content.deployment_cache_control (
 );
 INSERT INTO content.deployment_cache_control (singleton) VALUES (true);
 
+-- The console's switches. A NULL challenge: no operator replaced it, so each
+-- process answers its own.
+CREATE TABLE content.operator_switches (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    read_only boolean NOT NULL DEFAULT false,
+    accepting_users boolean NOT NULL DEFAULT true,
+    challenge text CHECK (length(challenge) BETWEEN 1 AND 128),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO content.operator_switches (singleton) VALUES (true);
+
 CREATE SEQUENCE content.deployments_id_seq
     AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
 

@@ -185,7 +185,12 @@ describe('local validator', () => {
     validate.mockResolvedValue({ findings: [], checks: [{ check: 'skeleton', status: 'errored', skipReason: 'boom' }] })
     const result = await getValidator().validate({ kind: 'item', item: single }, { type: ItemType.WEARABLE })
     expect(result.issues).toEqual([
-      { code: 'file-format', severity: 'warning', message: englishMessage('item_editor.validation.check_crashed') }
+      {
+        code: 'file-format',
+        severity: 'warning',
+        message: englishMessage('item_editor.validation.check_crashed'),
+        messageId: 'item_editor.validation.check_crashed'
+      }
     ])
     // The raw exception goes to Sentry, never to the creator.
     expect(captureError).toHaveBeenCalled()

@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from 'react'
+import { useEffect, useRef, type ComponentType, type ReactNode } from 'react'
 import { TabsBar, type TabsBarItem, type TabsBarLinkProps } from '../../components/TabsBar/TabsBar'
 import ChromeBody from '../../components/AppChrome/ChromeBody'
 import SiteLayout from '../../components/AppChrome/SiteLayout'
@@ -54,6 +54,19 @@ export function ShopNavigation({
   search,
   children
 }: ShopNavigationProps) {
+  const first = useRef<HTMLDivElement>(null)
+  // What stays pinned under the bar (ShopBrowseLayout's filters) reads its height: what it holds decides its rows.
+  useEffect(() => {
+    const bar = first.current?.parentElement
+    const chrome = bar?.closest<HTMLElement>('.shop-chrome')
+    if (!bar || !chrome || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => chrome.style.setProperty('--shop-tools-h', `${bar.offsetHeight}px`))
+    observer.observe(bar)
+    return () => {
+      observer.disconnect()
+      chrome.style.removeProperty('--shop-tools-h')
+    }
+  }, [])
   return (
     <SectionSubnav
       className="shop-subnav"
@@ -62,7 +75,7 @@ export function ShopNavigation({
       data-iap={iap || undefined}
       data-set={set}
     >
-      <div className="shop-subnav__tabs" data-testid="subnav-tabs">
+      <div ref={first} className="shop-subnav__tabs" data-testid="subnav-tabs">
         <TabsBar
           mode="navigation"
           page="shop"
@@ -74,8 +87,10 @@ export function ShopNavigation({
         />
       </div>
       <hr className="shop-subnav__divider" aria-hidden="true" />
-      {search}
-      {children}
+      <div className="shop-subnav__tools">
+        {search}
+        {children}
+      </div>
     </SectionSubnav>
   )
 }

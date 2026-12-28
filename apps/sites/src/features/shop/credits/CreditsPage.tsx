@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditMark, ShopCreditsCardArt, Skeleton } from "@dcl/one-ui";
+import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditMark, ShopCreditsCardArt, ShopManaLine, Skeleton } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
@@ -143,7 +143,9 @@ function Faq({ entries }: { entries: { q: string; a: string }[] }) {
               .map((line) => line.trim())
               .filter(Boolean)
               .map((line) => (
-                <p key={line}>{line}</p>
+                <p key={line}>
+                  <ShopManaLine network="ethereum">{line}</ShopManaLine>
+                </p>
               ))}
           </div>
         </details>

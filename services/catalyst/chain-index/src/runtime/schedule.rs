@@ -53,6 +53,19 @@ enum Next<B> {
     SpendingRemainder,
 }
 
+/// Why a slot cannot join a walk, the nearest to joining first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Apart {
+    /// At the walk's position, but neither due nor caught up.
+    NotDue,
+    /// Still walking or closing.
+    Busy,
+    /// Idle at another position.
+    Elsewhere,
+    /// Without a healthy lease, or walking alone next.
+    Unavailable,
+}
+
 pub struct Slot<A, C, B> {
     pub acquisition: Option<A>,
     pub phase: Phase,
@@ -117,6 +130,24 @@ impl<A, C, B> Slot<A, C, B> {
             && (self.due <= now || self.invitable)
             && self.shared_checkpoint() == Some(at)
             && self.acquisition.as_ref().is_some_and(healthy)
+    }
+
+    /// The reason [`Self::can_join`] refuses, `None` when it accepts.
+    pub fn apart(&self, at: &C, now: Instant, healthy: impl FnOnce(&A) -> bool) -> Option<Apart>
+    where
+        C: PartialEq,
+    {
+        if self.must_walk_alone() || !self.acquisition.as_ref().is_some_and(healthy) {
+            Some(Apart::Unavailable)
+        } else if self.phase != Phase::Idle {
+            Some(Apart::Busy)
+        } else if self.checkpoint.as_ref() != Some(at) {
+            Some(Apart::Elsewhere)
+        } else if self.due > now && !self.invitable {
+            Some(Apart::NotDue)
+        } else {
+            None
+        }
     }
 
     pub fn begin_attempt(&mut self, fresh: impl FnOnce() -> B) -> B {
@@ -201,6 +232,38 @@ mod tests {
         assert!(slot.can_join(&1, now, |_| true));
         assert_eq!(slot.begin_attempt(|| 10), 10);
         assert!(!slot.must_walk_alone());
+    }
+
+    #[test]
+    fn a_slot_is_apart_exactly_when_it_cannot_join() {
+        let now = Instant::now();
+        let mut reasons = std::collections::HashSet::new();
+        for case in 0..3 * 3 * 2 * 2 * 3 * 2 {
+            let mut rest = case;
+            let mut pick = |n: usize| {
+                let choice = rest % n;
+                rest /= n;
+                choice
+            };
+            let mut slot: Slot<bool, u8, ()> = Slot::new(now);
+            slot.phase = [Phase::Idle, Phase::Requesting, Phase::Running]
+                .into_iter()
+                .nth(pick(3))
+                .unwrap();
+            slot.checkpoint = [None, Some(1), Some(2)][pick(3)];
+            slot.due = [now, now + Duration::from_secs(1)][pick(2)];
+            slot.invitable = pick(2) == 1;
+            slot.acquisition = [None, Some(false), Some(true)][pick(3)];
+            slot.after_alone(pick(2) == 1);
+            let apart = slot.apart(&1, now, |healthy| *healthy);
+            assert_eq!(
+                apart.is_none(),
+                slot.can_join(&1, now, |healthy| *healthy),
+                "{case}"
+            );
+            reasons.insert(format!("{apart:?}"));
+        }
+        assert_eq!(reasons.len(), 5, "{reasons:?}");
     }
 
     #[test]

@@ -24,6 +24,14 @@ span[data-active] ~ .rental {
   opacity: 0;
 }
 
+/* The rent: the mark beside its amount as a sale's price has it, and "/day" on the same line. */
+.perDay,
+.perDay > :first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-4);
+}
+
 /* The shop-card's land type: the network in body/xs, Text/Secondary. */
 .network {
   color: var(--dcl-text-secondary);
@@ -31,35 +39,38 @@ span[data-active] ~ .rental {
   line-height: 1.5;
 }
 
-/* The coordinates or estate size: the design system's tag (light container, secondary tone), a 14px pin before a
-   parcel's coordinates. */
+/* The coordinates or estate size: the shop-card's coords tag, 22px high, a 14px pin before a parcel's coordinates. */
 .tag {
   display: inline-flex;
   box-sizing: border-box;
   align-items: center;
   gap: var(--dcl-space-4);
-  height: 26px;
+  height: 22px;
   padding: 2px var(--dcl-space-8) 2px var(--dcl-space-4);
   border-radius: var(--dcl-radius-xs);
   background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
   font-size: var(--dcl-font-size-body-xs);
   line-height: 1.5;
   white-space: nowrap;
+}
+
+.tag svg {
+  color: var(--dcl-text-primary);
 }
 
 .tag[data-kind='estate'] {
   padding-left: var(--dcl-space-8);
 }
 
-/* The LAND category chip: the shop/land icon on a 26px square at radius/xs on White/10. */
+/* The LAND category chip: the shop/land icon on White/10 at radius/xs, 23px by 22px. */
 .category {
   display: inline-flex;
   box-sizing: border-box;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 23px;
+  height: 22px;
   border-radius: var(--dcl-radius-xs);
   background: var(--dcl-transparencies-white-10);
   color: var(--dcl-text-primary);

@@ -396,9 +396,12 @@ impl Server {
         Some(Vec2::new(world.x, world.z))
     }
 
-    /// The tier the observer is sent the subject at now, or `None` when it is out of its sight:
-    /// the subject has no state yet, or stands past the far tier's radius.
+    /// The tier the observer is sent the subject at now, or `None` when it is sent nothing: the
+    /// subject has no state yet, stands past the far tier's radius, or was disconnected.
     pub fn tier_now(&self) -> Option<Tier> {
+        if self.gone.is_some() {
+            return None;
+        }
         let ground = self.subject_ground()?;
         match self.observer {
             None => Some(self.tier),

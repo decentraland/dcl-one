@@ -28,6 +28,14 @@ describe("when a world offers multiple scenes", () => {
     expect(result.current.jumpHref).toBe(href);
   });
 
+  it("uses the supplied name for a separate world entry without changing its link", () => {
+    const { result } = renderHook(() =>
+      usePlaceScenes({ world, scenes, entryHref: entry, worldEntryLabel: "Entrada del World" }),
+    );
+    expect(result.current.scenePicker.options[0]).toEqual({ value: "", label: "Entrada del World" });
+    expect(result.current.jumpHref).toBe(entry);
+  });
+
   it.each([entry, `${entry}&position=7%2C8`])("should keep %s as a separate destination", (href) => {
     const { result } = renderHook(() => usePlaceScenes({ world, scenes, entryHref: href, playBase }));
     expect(result.current.scenePicker.options[0]).toEqual({ value: "", label: "World entry" });

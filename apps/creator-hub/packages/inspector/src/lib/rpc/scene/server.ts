@@ -65,6 +65,7 @@ import {
   type CreatedEntity,
   planCreateEntities,
 } from './create-entities';
+import { notifyHistoryApplied } from '../../tools/history';
 
 enum Method {
   TOGGLE_COMPONENT = 'toggle_component',
@@ -629,6 +630,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // caller can serialize repeated undos.
       this.handle('undo', async () => {
         await getDataLayerInterface()?.undo({});
+        notifyHistoryApplied();
         store.dispatch(refreshUndoRedoState());
         return { ok: true as const };
       });

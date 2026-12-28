@@ -34,8 +34,11 @@ const LABELS: Record<number, string> = {
   [CHAIN.AMOY]: "Polygon Amoy",
 };
 
+/** The network's name; null for one the Shop has no name for. */
+export const chainName = (chainId: ChainId): string | null => LABELS[chainId] ?? null;
+
 export function chainLabel(chainId: ChainId): string {
-  return LABELS[chainId] ?? `Chain ${chainId}`;
+  return chainName(chainId) ?? `Chain ${chainId}`;
 }
 
 /** The token a wallet pays network fees with on `chainId`. */

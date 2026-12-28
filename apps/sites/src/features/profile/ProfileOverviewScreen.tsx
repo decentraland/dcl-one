@@ -8,6 +8,9 @@ import {
   CollectiblesPanel,
   type CollectiblesState,
   Button,
+  profileCopy,
+  useProfileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 import { playUrl } from "@/data/lib/catalyst/bases";
@@ -15,8 +18,8 @@ import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import avatarStyles from "./ProfileAvatar.module.css";
-import { CreationCard } from "./collectibles";
-import { useProfileBadges, useWornCollectibles } from "./hooks";
+import { CreationCard, itemCreator } from "./collectibles";
+import { usePlaceOwners, useProfileBadges, useWornCollectibles } from "./hooks";
 
 // The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
 const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
@@ -28,49 +31,60 @@ export type ProfileOverviewScreenProps = {
   own: boolean;
 };
 
-/** The site is in English; a fixed locale keeps the server and browser renders the same. */
-const UNLOCKED = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
-
-export function badgeItems(badges: readonly ProfileBadge[]) {
+/** A fixed time zone keeps the server and browser renders the same; the language follows the site's. */
+export function badgeItems(badges: readonly ProfileBadge[], copy: ProfileCopy = profileCopy.en) {
+  const unlocked = new Intl.DateTimeFormat(copy.dateLocale, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
   return badges.map(({ unlockedAt, ...badge }) => ({
     ...badge,
-    unlocked: unlockedAt === undefined ? undefined : `Unlocked on ${UNLOCKED.format(unlockedAt)}`,
+    unlocked: unlockedAt === undefined ? undefined : copy.unlockedOn(unlocked.format(unlockedAt)),
   }));
 }
 
-const NO_WORN_ITEMS = "No equipped items yet.";
-
 /**
  * The collectibles the avatar wears, as the Shop's cards. A visitor gets each card's Buy or View in
- * Shop. An owner's cards offer View, as in My Assets.
+ * Shop. An owner's cards offer View and open the token worn, as in My Assets, so they can sell it; an
+ * item worn without a token id opens its catalogue page.
  */
-function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean }) {
+function WornCollectibles({ profile, own }: { profile: ProfileVM; own: boolean }) {
+  const urns = profile.wornCollectibles;
+  const copy = useProfileCopy();
   const query = useWornCollectibles(urns);
   const items = query.data;
+  const creators = usePlaceOwners(items?.flatMap(({ creator }) => creator ? [creator] : []) ?? []);
   const state: CollectiblesState =
     urns.length === 0
-      ? { kind: "empty-note", message: NO_WORN_ITEMS }
+      ? { kind: "empty-note", message: copy.noEquippedItems }
       : items === undefined
         ? query.isError
           ? {
               kind: "error",
-              message: "Equipped items are unavailable right now.",
+              message: copy.equippedUnavailable,
               action: (
                 <Button variant="secondary" size="md" loading={query.isFetching} onClick={() => void query.refetch()}>
-                  Try again
+                  {copy.tryAgain}
                 </Button>
               ),
             }
-          : { kind: "loading", label: "Loading equipped items", cards: 4, showCount: false }
+          : { kind: "loading", label: copy.loadingEquipped, cards: 4, showCount: false }
         : items.length === 0
-          ? { kind: "empty-note", message: NO_WORN_ITEMS }
+          ? { kind: "empty-note", message: copy.noEquippedItems }
           : {
               kind: "list",
-              count: items.length === 1 ? "1 equipped item" : `${items.length} equipped items`,
+              count: copy.equippedCount(items.length),
               showCount: false,
               children: items.map((item) => (
                 <CollectiblesItem key={item.id}>
-                  <CreationCard item={item} actions={own ? "view" : true} />
+                  <CreationCard
+                    item={item}
+                    creator={itemCreator(item.creator, creators.data)}
+                    tokenId={own && item.urn ? profile.wornTokenIds[item.urn] : undefined}
+                    actions={own ? "view" : true}
+                  />
                 </CollectiblesItem>
               )),
             };
@@ -170,17 +184,18 @@ export function ProfilePortrait({ profile, hasProfile }: Pick<ProfileOverviewScr
 
 export function ProfileOverviewScreen({ profile, hasProfile, own }: ProfileOverviewScreenProps) {
   const badges = useProfileBadges(profile.address, hasProfile);
+  const copy = useProfileCopy();
   return (
     <ProfileOverview
       own={own}
       bio={profile.bio.trim()}
       info={profile.info}
       links={profile.links}
-      badges={badgeItems(badges.data ?? [])}
+      badges={badgeItems(badges.data ?? [], copy)}
       badgesLoading={hasProfile && badges.isPending}
       badgesError={badges.isError && !badges.data}
       editHref={playUrl()}
-      equipped={<WornCollectibles urns={profile.wornCollectibles} own={own} />}
+      equipped={<WornCollectibles profile={profile} own={own} />}
     />
   );
 }

@@ -2,8 +2,9 @@
 //! (`PlayerStateInput.sample_ms`), on the server's clock, so that jitter on the sender's uplink
 //! does not move them. A restatement of `services/catalyst/comms/src/pulse/sender_clock.rs`, which
 //! lives in another workspace; its tests below are that file's, with the same placements, and
-//! `model_conformance` holds the server model that uses it to the server's bytes. A change there
-//! needs the same change here.
+//! `model_conformance` holds the server model that uses it to the server's bytes, short of the
+//! reset past [`RESET_EXCESS_MS`], which only the tests below play. A change there needs the same
+//! change here.
 //!
 //! Per sender, the server keeps the offset between the sender's clock and its own: the fastest
 //! input fixes it, and it rises 1 ms a second to follow drift and a slower route. A slower input

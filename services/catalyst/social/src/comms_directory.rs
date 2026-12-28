@@ -76,6 +76,15 @@ impl SocialDirectory for Directory {
     async fn community_members(&self, community: CommunityId) -> Result<Vec<Address>, sqlx::Error> {
         sqlx::query_scalar("SELECT member_address FROM social.community_members WHERE community_id = $1 ORDER BY member_address").bind(community).fetch_all(&self.pool).await
     }
+    async fn community_role(
+        &self,
+        community: CommunityId,
+        wallet: &Address,
+    ) -> Result<String, sqlx::Error> {
+        let standing = crate::communities::standing::load_standing_from_database;
+        let standing = standing(&self.pool, community, wallet).await?;
+        Ok(standing.stored_role_or_none().to_owned())
+    }
     async fn private_messages_privacy(&self, address: &Address) -> Result<String, sqlx::Error> {
         sqlx::query_scalar("SELECT COALESCE((SELECT private_messages_privacy FROM social.user_settings WHERE address = $1), $2)").bind(address).bind(crate::rpc::db::ABSENT_PRIVATE_MESSAGES_PRIVACY).fetch_one(&self.pool).await
     }
@@ -286,6 +295,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(streams, 1, "a replayed key ranks once");
+    }
+
+    #[tokio::test]
+    async fn a_community_role_is_the_stored_one_of_a_member_of_an_active_community() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let directory = Directory::new(pool.clone());
+        let community = CommunityId::from_uuid(uuid::Uuid::new_v4());
+        let wallet =
+            || Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let (owner, member, guest) = (wallet(), wallet(), wallet());
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'roles',$2)")
+            .bind(community)
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (address, role) in [(&owner, "owner"), (&member, "moderator")] {
+            sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) VALUES($1,$2,$3)")
+                .bind(community)
+                .bind(address)
+                .bind(role)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for active in [true, false] {
+            sqlx::query("UPDATE social.communities SET active=$2 WHERE id=$1")
+                .bind(community)
+                .bind(active)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (address, role) in [(&owner, "owner"), (&member, "moderator"), (&guest, "none")] {
+                let stored = directory.community_role(community, address).await.unwrap();
+                assert_eq!(stored, if active { role } else { "none" }, "{role}");
+            }
+        }
     }
 
     #[tokio::test]
