@@ -1,9 +1,9 @@
 //! The balance moves: the settlement's spend (earned first, reject-if-short
 //! under the wallet lock, the outstanding authorizations counted against the
-//! budget) and revoke (paid first, floored at zero, the shortfall reported).
-//! Every move writes its `credits.ledger` rows in the same transaction as the
-//! balance update, from the same NUMERIC values, filtered by a NUMERIC `> 0`
-//! predicate.
+//! budget unless the credit still held its price) and revoke (paid first,
+//! floored at zero, the shortfall reported). Every move writes its
+//! `credits.ledger` rows in the same transaction as the balance update, from
+//! the same NUMERIC values, filtered by a NUMERIC `> 0` predicate.
 //!
 //! Every earlier version of this decided in Rust with
 //! `portion.parse::<f64>().unwrap_or(0.0) > 0.0` while the effect was applied
