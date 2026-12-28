@@ -1,13 +1,11 @@
 import type { PhotosCopy, PhotoViewerDetails, PhotoViewerPerson } from "@dcl/one-ui";
 
 import { playUrl } from "@/data/lib/catalyst/bases";
-import { parsePosition } from "@/data/lib/catalyst/jump/jump";
+import { isEnsRealm, parsePosition } from "@/data/lib/catalyst/jump/jump";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import { formatPhotoDate, parsePhotoDate, type ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 import { canReadProfile } from "@/data/lib/profile/queries";
 import { profileHref } from "../profile/tabs";
-
-const WORLD_REALM = /^[a-z0-9-]+\.dcl\.eth$/;
 
 export function reelHref(id: string): string {
   return `/reels/${encodeURIComponent(id.toLowerCase())}`;
@@ -39,7 +37,7 @@ export function photoDestination(photo: ProfilePhoto) {
   const rawRealm = photo.realm.trim().toLowerCase();
   return {
     position: coordinates.isValid ? coordinates.coordinates.join(",") : undefined,
-    realm: WORLD_REALM.test(rawRealm) ? rawRealm : undefined,
+    realm: isEnsRealm(rawRealm) ? rawRealm : undefined,
   };
 }
 

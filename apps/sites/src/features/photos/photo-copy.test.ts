@@ -4,7 +4,7 @@ import { profileCopy } from "@dcl/one-ui";
 
 import { formatPhotoDate, type ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 
-import { photoDetails, photoLabel } from "./photo-view";
+import { photoDestination, photoDetails, photoLabel } from "./photo-view";
 
 // 23:30 UTC on 8 Nov 2026: a positive offset can move it to the next day.
 const PHOTO: ProfilePhoto = {
@@ -30,6 +30,16 @@ describe("formatPhotoDate", () => {
 
   it("stays empty for a date it cannot read, in any locale", () => {
     expect(formatPhotoDate("not a date", "ja-JP")).toBe("");
+  });
+});
+
+describe("photoDestination", () => {
+  it.each(["name.dcl.eth", "name.eth", " Sub.Name.ETH "])("names the world of a photo taken in %s", (realm) => {
+    expect(photoDestination({ ...PHOTO, realm }).realm).toBe(realm.trim().toLowerCase());
+  });
+
+  it.each(["main", "https://name.eth", "http://realm.example/name.eth", ""])("names no world for %s", (realm) => {
+    expect(photoDestination({ ...PHOTO, realm }).realm).toBeUndefined();
   });
 });
 
