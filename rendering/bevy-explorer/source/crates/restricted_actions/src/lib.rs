@@ -2644,15 +2644,11 @@ fn validate_signed_fetch(
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("signed fetch URLs cannot contain credentials".to_owned());
     }
-    match parsed.scheme() {
-        "https" | "wss" => {}
-        "http" | "ws" if preview || parsed.is_loopback() => {}
-        "http" | "ws" => {
-            return Err(
-                "signed fetch requires HTTPS or WSS outside preview or loopback".to_owned(),
-            );
-        }
-        _ => return Err("unsupported signed fetch URL scheme".to_owned()),
+    if !common::util::is_network_scheme(&parsed) {
+        return Err("unsupported signed fetch URL scheme".to_owned());
+    }
+    if !(preview || ["https", "wss"].contains(&parsed.scheme()) || parsed.is_loopback()) {
+        return Err("signed fetch requires HTTPS or WSS outside preview or loopback".to_owned());
     }
     // Fetch applies WHATWG path normalization and strips fragments before transmission.
     parsed.set_fragment(None);
