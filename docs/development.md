@@ -422,7 +422,12 @@ Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist y
 
 The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
-targets plus the required inventory checks. It skips unassigned Catalyst library
+targets. In the Actions matrix each platform divides mandatory inventory checks
+across its shards by sorted target kind and name. This selection comes from
+the required names, so a missing executable still fails its assigned shard.
+Every shard checks the two provisioned targets. Local shards keep the full
+inventory. The broad run still selects and executes the same tests.
+Each shard skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
 The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
