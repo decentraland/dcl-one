@@ -291,6 +291,10 @@ fn update_profile_for_realm(
     }
 }
 
+/// A stored sign-in must last longer than this to be used again: the web page's
+/// `RELOGIN_MARGIN_MS` (explorer-core's `features/auth/sso.ts`).
+const RELOGIN_MARGIN: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
 fn get_previous_login(config: &AppConfig) -> Option<PreviousLogin> {
     let previous_login = config.previous_login.clone();
 
@@ -310,8 +314,8 @@ fn get_previous_login(config: &AppConfig) -> Option<PreviousLogin> {
                                         .as_millis() as i64,
                                 )
                                 .unwrap();
-                            if now > exp {
-                                warn!("previous login expired, removing");
+                            if exp - now <= RELOGIN_MARGIN {
+                                warn!("previous login has expired or is about to, removing");
                                 expired = true;
                             }
                         }
@@ -1074,6 +1078,26 @@ mod tests {
             get_previous_login(&config).map(|login| login.root_address),
             Some(root.address())
         );
+    }
+
+    #[test]
+    fn a_stored_sign_in_with_a_day_or_less_left_is_not_offered() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let lifetime = local_guest::IDENTITY_LIFETIME.as_millis() as i64;
+        let hour = 3600 * 1000;
+        let offered = |millis_left: i64| {
+            let account = PrivateKeySigner::random();
+            let config = AppConfig {
+                previous_login: Some(stored(&account, now + millis_left - lifetime)),
+                ..Default::default()
+            };
+            get_previous_login(&config).is_some()
+        };
+        assert!(offered(25 * hour));
+        // the clock never goes back, so this one has 24 hours or a little less left
+        assert!(!offered(24 * hour));
+        assert!(!offered(23 * hour));
+        assert!(!offered(-hour));
     }
 
     /// A config that holds a person's stored account and the local guest's root key.
