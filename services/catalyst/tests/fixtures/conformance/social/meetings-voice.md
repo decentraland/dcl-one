@@ -160,8 +160,9 @@ if the room still shows the speaker muted. A later mute or a demotion takes effe
 - The Creator Hub Admin Toolkit (Cast, live stream, scene admins and bans) calls the realm's own
   deployment: under a non-Decentraland realm's origin, `<origin>/comms-gatekeeper/...` and
   `<origin>/cast-presenter-service/presentations`; on a `decentraland.org`, `.zone` or `.today`
-  realm, upstream's per-service hosts (`serviceUrl` in
-  `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`).
+  realm, upstream's per-service hosts. Cast and live stream use `serviceUrl` in
+  `library/js-sdk-toolchain/packages/@dcl/sdk/src/cast/machine.ts`. Scene admins and bans use
+  `serviceUrl` in `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`.
 
 ## Backlog
 
@@ -186,7 +187,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      commands from authorized presenters. Navigation, state, stop, overlay and video controls
      use the same presenter checks. The bot broadcasts state and publishes room metadata.
    - Track and lifetime: the SCREENSHARE VP8 track `presentation`, the last frame repeated every
-     500 ms; a session with no remote participant for 5 minutes stops.
+     500 ms; a session with no audience for 5 minutes stops (what counts is below).
    - Client composition, with `CAST_PRESENTER_PUBLIC_URL` (upstream: `PUBLIC_BASE_URL` and the
      `cast-client-composition` flag): after `overlay`, `slide {url, width, height}`,
      `presenterIdentity` (the request's, then a presenter's last `presentation:presenter:claim`) and
@@ -204,6 +205,9 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - Multipart uploads are read at most `MAX_CONCURRENT_PRESENTATIONS` at once (429 past that).
    - The idle count leaves out presentation bots and the RTMP ingress. Upstream counts every remote
      participant, so two bots in one room keep each other alive.
+   - Viewers of the Cast link keep the session too. They are in a room of their own, which the node
+     reads once a minute while the scene room is empty; after 5 more minutes without an answer the
+     session stops. Upstream counts the scene room only.
    - A bot token runs one presentation: the same token again answers 409 `This token already has a
      presentation` until the first stops. Upstream starts it, and LiveKit drops the first bot.
    - A room runs one presentation: a new bot token of the room's active Cast credential stops the
@@ -217,6 +221,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - PDFs render with hayro, not pdfjs: pixels differ, and annotation appearance streams are not drawn.
    - `ws://` LiveKit URLs are accepted on loopback hosts.
    - The SSRF resolver reads the hosts file.
+   - `GET /status` answers `{"active": bool}`: whether a bot holds a slot. Upstream has no such route.
    - A composing session keeps the `presentation` track, which upstream drops, for the clients that
      show it ([ADR](../../../../../../docs/adr/2026-11-20-cast-client-composition.md)), and encodes
      a slide's picture before it pushes the frame.

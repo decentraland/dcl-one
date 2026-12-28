@@ -475,6 +475,71 @@ async fn two_replicas_route_mutations_and_preserve_large_community_snapshots() {
     database.drop().await;
 }
 
+/// The operator's disconnect reaches a wallet connected to the other replica.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_disconnect_ends_the_sockets_of_every_replica() {
+    use axum::{Json, extract::State as Extracted, http::HeaderMap};
+    let Some(database) = OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
+    else {
+        return;
+    };
+    let pool = database.pool.clone();
+    let (_broker, url) = Broker::start();
+    let settings = Settings {
+        admin_token: Some("example-token".into()),
+        ..Settings::default()
+    };
+    let left = Arc::new(State::with_context(
+        settings,
+        replica(&pool).ctx.clone(),
+        None,
+    ));
+    let right = replica(&pool);
+    let jobs = Jobs::new();
+    let one = Arc::new(BrokerBus::new(Some(url.clone()), "social-test-one"));
+    let two = Arc::new(BrokerBus::new(Some(url), "social-test-two"));
+    left.start_fanout(&jobs, one.clone());
+    right.start_fanout(&jobs, two.clone());
+    one.connect();
+    two.connect();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !one.is_ready() || !two.is_ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let wallet = addr("kicked");
+    let socket = |address: &str| {
+        let socket = Arc::new(crate::shared::rpc::ws::SocketClose::default());
+        right.ctx.admission().claim(
+            address,
+            socket.clone(),
+            crate::rpc::limits::Protocol::Stream,
+        );
+        socket
+    };
+    let (kicked, kept) = (socket(&wallet), socket(&addr("kept")));
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer example-token".parse().unwrap());
+    let body = serde_json::from_value(serde_json::json!({ "address": wallet })).unwrap();
+    let Json(answer) = crate::rpc::admin::post_disconnect(Extracted(left), headers, Json(body))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), kicked.ended())
+        .await
+        .expect("the socket on the other replica is still open");
+    assert_eq!(kicked.frame().map(|(code, _)| code), Some(1000));
+    assert!(!kept.is_ended());
+    assert_eq!(
+        (&answer["disconnected"], &answer["queuedForReplicas"]),
+        (&serde_json::json!(0), &serde_json::json!(true)),
+        "none here, asked of the others: {answer}"
+    );
+    jobs.shutdown(Duration::from_secs(2)).await;
+    database.drop().await;
+}
+
 /// An accept processed on one replica announces each online new friend to the
 /// other party's sockets on every replica, from that replica's own topology.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

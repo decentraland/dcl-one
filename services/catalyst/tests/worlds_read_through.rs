@@ -78,6 +78,7 @@ struct Upstream {
     worlds: HashMap<String, Vec<String>>,
     blobs: HashMap<String, Vec<u8>>,
     about_calls: HashMap<String, usize>,
+    spawn_coordinates: HashMap<String, String>,
     /// entity id -> the deployment auth chain `/scenes` lists.
     chains: HashMap<String, Value>,
     /// address -> the NAME labels the subgraph says it holds.
@@ -123,8 +124,12 @@ async fn fake_about(
         .map(|id| format!("urn:decentraland:entity:{id}?=&baseUrl={base}/contents/"))
         .into_iter()
         .collect();
+    let spawn = st
+        .spawn_coordinates
+        .get(&name)
+        .map_or("0,0", String::as_str);
     Json(json!({
-        "healthy": true, "acceptingUsers": true, "spawnCoordinates": "0,0",
+        "healthy": true, "acceptingUsers": true, "spawnCoordinates": spawn,
         "configurations": {"scenesUrn": urns},
         "comms": {"adapter": "fixed-adapter:signed-login:https://x/comms"}
     }))
@@ -1523,9 +1528,15 @@ async fn a_world_of_many_scenes_is_filled_whole_on_a_miss_from_its_listing_chain
     let node = Node::new(scratch.pool.clone(), &base, "many", true).await;
     // Past one page of the listing.
     let ids = add_scenes(&fake, "many.dcl.eth", 23).await;
+    // Settings are unavailable. The entrance from /about is on an older scene,
+    // distinct from both ends of the listing and the centroid.
+    fake.lock()
+        .spawn_coordinates
+        .insert("many.dcl.eth".into(), "5,0".into());
 
     let (status, about) = node.get("/world/many.dcl.eth/about").await;
     assert_eq!(status, StatusCode::OK, "{about}");
+    assert_eq!(about["spawnCoordinates"], "5,0");
     // Every scene, not only the newest that `/about` lists, each with the chain it was published
     // with and its signer.
     let mut sorted = ids.clone();
@@ -1560,6 +1571,9 @@ async fn a_world_of_many_scenes_is_filled_whole_on_a_miss_from_its_listing_chain
     let (status, scenes) = node.get("/world/many.dcl.eth/scenes?limit=100").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(scenes["total"], 23);
+    let (status, held) = node.get("/world/many.dcl.eth/about").await;
+    assert_eq!(status, StatusCode::OK, "{held}");
+    assert_eq!(held["spawnCoordinates"], "5,0");
     assert_eq!(about_calls(&fake, "many.dcl.eth"), 1);
 
     drop(node);

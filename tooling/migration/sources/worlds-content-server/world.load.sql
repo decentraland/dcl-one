@@ -26,9 +26,8 @@ DO $coerced$ DECLARE n bigint; names text; BEGIN
     'worlds-content-server/world: % worlds had an unknown or incomplete access setting and became empty allow-lists: %', n, names;
   END IF; END $coerced$;
 
--- The worlds this batch writes: new, mirrored, or local rows whose settings
--- the node did not change after upstream's row (settings_version bumps on
--- every settings write; a bare row from a grant edit keeps 0).
+-- Keep newer local versioned settings together with their access lists.
+-- A spawn-only edit does not bump settings_version, so handle it separately below.
 CREATE TEMP TABLE wcs_world_apply AS
 SELECT s.name
 FROM stage s LEFT JOIN worlds.worlds w ON w.name = s.name
@@ -80,7 +79,23 @@ ON CONFLICT (name) DO UPDATE SET
     access_type = EXCLUDED.access_type,
     access_secret_hash = EXCLUDED.access_secret_hash,
     access_nft = EXCLUDED.access_nft,
-    spawn_coordinates = EXCLUDED.spawn_coordinates,
+    -- Republishing a scene or blocking a World also touches updated_at.
+    -- Only compare timestamps if both spawns diverged from the last source value.
+    (spawn_coordinates, updated_at) = (
+        SELECT CASE WHEN keep_spawn THEN w.spawn_coordinates ELSE EXCLUDED.spawn_coordinates END,
+               CASE WHEN keep_spawn THEN greatest(w.updated_at, EXCLUDED.updated_at)
+                    ELSE EXCLUDED.updated_at END
+        FROM (SELECT EXISTS (
+            SELECT 1 FROM dcl_migration.world_spawn_loaded l
+            WHERE l.world_name = w.name AND l.created_at = w.created_at
+              AND l.created_at = EXCLUDED.created_at AND w.mirror_source IS NULL
+              AND w.spawn_coordinates IS NOT NULL
+              AND w.spawn_coordinates IS DISTINCT FROM EXCLUDED.spawn_coordinates
+              AND w.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+              AND (EXCLUDED.spawn_coordinates IS NOT DISTINCT FROM l.spawn_coordinates
+                   OR w.updated_at > EXCLUDED.updated_at)
+        ) AS keep_spawn) AS local_edit
+    ),
     title = EXCLUDED.title,
     description = EXCLUDED.description,
     content_rating = EXCLUDED.content_rating,
@@ -91,8 +106,29 @@ ON CONFLICT (name) DO UPDATE SET
     thumbnail_hash = EXCLUDED.thumbnail_hash,
     settings_version = greatest(w.settings_version, EXCLUDED.settings_version),
     mirror_source = NULL,
+    created_at = EXCLUDED.created_at;
+
+-- Remember even a losing source value. Otherwise an unrelated upstream
+-- write can make that same spawn look like a fresh edit on the next replay.
+INSERT INTO dcl_migration.world_spawn_loaded AS l (world_name, created_at, spawn_coordinates)
+SELECT s.name, s.created_at AT TIME ZONE 'UTC', s.spawn_coordinates
+FROM stage s JOIN wcs_world_apply a ON a.name = s.name
+ON CONFLICT (world_name) DO UPDATE SET
     created_at = EXCLUDED.created_at,
-    updated_at = EXCLUDED.updated_at;
+    spawn_coordinates = EXCLUDED.spawn_coordinates
+WHERE (l.created_at, l.spawn_coordinates) IS DISTINCT FROM (EXCLUDED.created_at, EXCLUDED.spawn_coordinates);
+
+-- A newer local settings version can skip the whole World. Record a losing
+-- source spawn only if the local entrance changed too. Otherwise the source
+-- edit is still pending and must load when the World next becomes eligible.
+UPDATE dcl_migration.world_spawn_loaded l SET spawn_coordinates = s.spawn_coordinates
+FROM stage s JOIN worlds.worlds w ON w.name = s.name
+WHERE l.world_name = w.name AND l.created_at = w.created_at
+  AND l.created_at = s.created_at AT TIME ZONE 'UTC'
+  AND w.spawn_coordinates IS NOT NULL
+  AND w.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+  AND s.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+  AND NOT EXISTS (SELECT 1 FROM wcs_world_apply a WHERE a.name = s.name);
 
 -- The allow-list wallets are `access` grants; the row carries the whole list,
 -- so the world's set is replaced (with their parcel rows, by cascade).

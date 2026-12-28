@@ -1,6 +1,6 @@
 //! A database of a test's own, for tests that the shared scratch database
 //! cannot isolate: statements that walk EVERY wallet (the credits
-//! realignment) would adjust the half-seeded wallets of the tests running
+//! reconciliation) would report the half-seeded wallets of the tests running
 //! beside them, and the mirrors' completeness rows (`shop.mirror_state`) are
 //! deleted and reset by other tests. Dropped at the end.
 
@@ -72,9 +72,16 @@ impl OwnDatabase {
     }
 }
 
-/// Published mainnet LAND ownership for a signed-listing fixture.
+/// Published LAND ownership for a signed-listing fixture, on the network of
+/// `registry` (mainnet for one of neither network).
 pub(crate) async fn publish_land_owner(pool: &PgPool, registry: &str, token: &str, owner: &str) {
-    let net = crate::land_authz::LAND_MAINNET;
+    use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
+    let sepolia = [LAND_SEPOLIA.land_registry, LAND_SEPOLIA.estate_registry];
+    let net = if sepolia.contains(&registry) {
+        LAND_SEPOLIA
+    } else {
+        LAND_MAINNET
+    };
     sqlx::query(
         "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry,
              last_block, folded_block, folded_at, full_replay_started)

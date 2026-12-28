@@ -543,7 +543,8 @@ impl CoreState {
     /// ends after one existence check. Otherwise it checks stored owners and live
     /// holders of local DCL worlds with scenes, blocking those over their allowance.
     /// It lifts blocks only for wallets verified within allowance, preserving
-    /// any block refreshed since this pass began.
+    /// any block refreshed since this pass began. It fails after its writes
+    /// when it stopped early or could not check most wallets.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
         // Successive pages see different snapshots. A wallet transferring
@@ -568,20 +569,21 @@ impl CoreState {
             for owner in worlds.iter().filter_map(|(_, owner)| owner.clone()) {
                 owners.entry(owner).or_insert(false);
             }
+            let mut unresolved = super::owners::Unresolved::of("quota");
             // Include live holders even before reconciliation commits a transfer.
-            for (world, holder) in super::owners::resolve(self, &worlds).await {
-                match holder {
-                    Ok(Some(holder)) => {
+            let mut holders = super::owners::resolve(self, &worlds).await;
+            for (world, _) in &worlds {
+                match holders.remove(world.key()) {
+                    Some(Ok(Some(holder))) => {
                         owners.entry(holder).or_insert(false);
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(%world, %error, "quota pass: live holder unresolved; stored owner used")
-                    }
+                    Some(Err(error)) => unresolved.add(world, error),
+                    Some(Ok(None)) | None => {}
                 }
             }
         }
         let mut restore = Vec::new();
+        let checked = owners.len();
         let mut failed = 0_usize;
         let mut consecutive = 0;
         for (owner, blocked) in owners {
@@ -607,16 +609,14 @@ impl CoreState {
                 }
             }
         }
-        if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
-            tracing::error!(
-                skipped = failed,
-                "quota pass stopped early on repeated failures; blocks kept"
-            );
-        }
         if !restore.is_empty() {
             self.restore_quota_blocks(started, &restore, chrono::Utc::now().naive_utc())
                 .await?;
         }
+        anyhow::ensure!(
+            consecutive < QUOTA_PASS_MAX_CONSECUTIVE_FAILURES && failed * 2 <= checked,
+            "quota pass left {failed} of {checked} wallets unchecked; their blocks are kept"
+        );
         Ok(())
     }
 }

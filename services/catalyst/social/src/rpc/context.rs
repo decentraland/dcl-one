@@ -63,7 +63,6 @@ pub struct ContextInner {
     connectivity_operations: tokio::sync::Semaphore,
     // Membership mutations use their own delivery slots to keep topology fan-out moving.
     membership_delivery_operations: tokio::sync::Semaphore,
-    kill_handles: DashMap<u32, Arc<SocketClose>>,
     /// Every open socket of both protocols, from the moment it opens
     /// (upstream's `ws-pool`): the pool cap counts them and shutdown ends them.
     sockets: parking_lot::Mutex<HashMap<u64, (Protocol, Arc<SocketClose>)>>,
@@ -82,6 +81,17 @@ pub(crate) struct ConnectivityCursor {
     pub friend_after: String,
     pub member_after: Option<(uuid::Uuid, String)>,
     pub friends_done: bool,
+}
+
+/// What one page of a status fan-out left to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FanOut {
+    /// Every subscribed recipient was told.
+    Done,
+    /// The next page is at the cursor.
+    More,
+    /// A newer topology replaced the status, or the page failed.
+    Retry,
 }
 
 #[derive(Clone)]
@@ -174,7 +184,6 @@ impl Context {
             communities: std::sync::OnceLock::new(),
             connectivity_operations: tokio::sync::Semaphore::new(4),
             membership_delivery_operations: tokio::sync::Semaphore::new(2),
-            kill_handles: DashMap::new(),
             sockets: parking_lot::Mutex::new(HashMap::new()),
             socket_counts: [AtomicUsize::new(0), AtomicUsize::new(0)],
             next_socket: AtomicU64::new(0),
@@ -275,13 +284,8 @@ impl Context {
         }
     }
 
-    pub fn register_kill_handle(&self, transport_id: u32, kill: Arc<SocketClose>) {
-        self.0.kill_handles.insert(transport_id, kill);
-    }
-
     pub fn forget_identity(&self, transport_id: u32) {
         self.0.identities.remove(&transport_id);
-        self.0.kill_handles.remove(&transport_id);
         self.0.subscriptions.retain(|(id, _), token| {
             if *id == transport_id {
                 token.cancel();
@@ -350,24 +354,10 @@ impl Context {
         self.topology().snapshot().wallets.len()
     }
 
-    /// Kills every socket of `address`; returns how many were told.
+    /// Ends every socket of `address`, of both protocols; returns how many.
     pub fn disconnect_address(&self, address: &str) -> usize {
-        let addr = address.to_lowercase();
-        let ids: Vec<u32> = self
-            .0
-            .identities
-            .iter()
-            .filter(|e| *e.value() == addr)
-            .map(|e| *e.key())
-            .collect();
-        let mut kicked = 0;
-        for id in ids {
-            if let Some(handle) = self.0.kill_handles.get(&id) {
-                handle.end(1000, "Disconnected by the operator");
-                kicked += 1;
-            }
-        }
-        kicked
+        self.admission()
+            .end_all(address, 1000, "Disconnected by the operator")
     }
 
     /// True when this socket took the address from offline to online.
@@ -618,30 +608,13 @@ impl Context {
     pub async fn fan_connectivity(&self, address: &str, status: ConnectivityStatus) {
         let generation = self.topology().snapshot().generation;
         let _ = tokio::time::timeout(crate::comms::topology::STATUS_DELIVERY_DEADLINE, async {
+            let online = status == ConnectivityStatus::Online;
             let mut cursor = ConnectivityCursor::default();
-            loop {
-                if !self.topology().deliver_if_current(
-                    generation,
-                    address,
-                    status == ConnectivityStatus::Online,
-                    || {},
-                ) {
-                    break;
-                }
-                match self
-                    .fan_topology_page(
-                        address,
-                        status == ConnectivityStatus::Online,
-                        generation,
-                        cursor,
-                    )
-                    .await
-                {
-                    Ok((_, true)) | Err(_) => break,
-                    Ok((next, false)) => {
-                        cursor = next;
-                    }
-                }
+            while let Ok((next, FanOut::More)) = self
+                .fan_topology_page(address, online, generation, cursor)
+                .await
+            {
+                cursor = next;
             }
         })
         .await;
@@ -653,7 +626,7 @@ impl Context {
         online: bool,
         generation: u64,
         mut cursor: ConnectivityCursor,
-    ) -> Result<(ConnectivityCursor, bool), crate::rpc::db::DbError> {
+    ) -> Result<(ConnectivityCursor, FanOut), crate::rpc::db::DbError> {
         let _permit = self
             .0
             .connectivity_operations
@@ -676,30 +649,39 @@ impl Context {
             .topology()
             .deliver_if_current(generation, &address, online, || {})
         {
-            return Ok((cursor, false));
+            return Ok((cursor, FanOut::Retry));
+        }
+        // A later subscriber reads this status from the topology, so the wallets
+        // subscribed now are all the recipients. Most wallets have one page, so
+        // only the pages after it carry the list of them.
+        let pubsub = &self.0.pubsub;
+        if !pubsub.has_subscribers() {
+            return Ok((cursor, FanOut::Done));
         }
         if !cursor.friends_done {
+            let among = (!cursor.friend_after.is_empty()).then(|| pubsub.subscribed_addresses());
             let friends = self
                 .0
                 .db
-                .connectivity_friends_page(&address, &cursor.friend_after, true)
+                .connectivity_friends_page(&address, &cursor.friend_after, true, among.as_deref())
                 .await?;
-            if let Some(last) = friends.last() {
+            let told: Vec<_> = friends.iter().filter(|f| pubsub.is_subscribed(f)).collect();
+            if !told.is_empty() {
                 // Upstream's live loop skips a connectivity update whose
                 // wallet the registry holds no profile for.
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
                 else {
                     cursor.friends_done = true;
-                    return Ok((cursor, false));
+                    return Ok((cursor, FanOut::More));
                 };
                 // Raw topology identity authorizes and routes the actor. RPC
                 // enrichment may expose a historical profile userId alias later.
                 profile.address = address.clone();
-                for friend in &friends {
+                for friend in told {
                     if !self
                         .topology()
                         .deliver_if_current(generation, &address, online, || {
-                            self.0.pubsub.publish(
+                            pubsub.publish(
                                 friend,
                                 SocialEvent::TopologyFriendConnectivity(
                                     FriendConnectivityUpdate {
@@ -712,24 +694,30 @@ impl Context {
                             );
                         })
                     {
-                        return Ok((cursor, false));
+                        return Ok((cursor, FanOut::Retry));
                     }
                 }
-                cursor.friend_after = last.clone();
             }
             cursor.friends_done = friends.len() < 256;
-            return Ok((cursor, false));
+            if let Some(last) = friends.last() {
+                cursor.friend_after = last.clone();
+            }
+            return Ok((cursor, FanOut::More));
         }
+        let among = (cursor.member_after.as_ref()).map(|_| pubsub.subscribed_addresses());
         let members = self
             .0
             .db
-            .connectivity_members_page(&address, cursor.member_after.clone())
+            .connectivity_members_page(&address, cursor.member_after.clone(), among.as_deref())
             .await?;
         for (community_id, member) in &members {
+            if !pubsub.is_subscribed(member) {
+                continue;
+            }
             if !self
                 .topology()
                 .deliver_if_current(generation, &address, online, || {
-                    self.0.pubsub.publish(
+                    pubsub.publish(
                         member,
                         SocialEvent::TopologyCommunityMember(
                             CommunityMemberConnectivityUpdate {
@@ -745,14 +733,18 @@ impl Context {
                     );
                 })
             {
-                return Ok((cursor, false));
+                return Ok((cursor, FanOut::Retry));
             }
         }
         if let Some(last) = members.last() {
             cursor.member_after = Some(last.clone());
         }
-        let completed = members.len() < 256;
-        Ok((cursor, completed))
+        let outcome = if members.len() < 256 {
+            FanOut::Done
+        } else {
+            FanOut::More
+        };
+        Ok((cursor, outcome))
     }
 
     /// A Social disconnect ends only its pending call. Accepted media rooms
@@ -961,11 +953,13 @@ mod tests {
         ctx.register_identity(7, "0xAbC".into());
         assert_eq!(ctx.identity(7).as_deref(), Some("0xabc"));
         let kill = Arc::new(SocketClose::default());
-        ctx.register_kill_handle(7, kill.clone());
+        ctx.admission()
+            .claim("0xAbC", kill.clone(), Protocol::Stream);
         assert_eq!(ctx.disconnect_address("0xABC"), 1);
         assert_eq!(kill.frame(), Some((1000, "Disconnected by the operator")));
-        ctx.forget_identity(7);
+        ctx.admission().release("0xabc", &kill);
         assert_eq!(ctx.disconnect_address("0xabc"), 0);
+        ctx.forget_identity(7);
         assert!(ctx.identity(7).is_none());
     }
     #[tokio::test]

@@ -7,12 +7,15 @@ import type { OfferFetcher } from "../../../shop/cart/revalidate";
 import type { CartStore } from "../../../shop/cart/store";
 import { liveResolvers, type SettlementResolvers, type ReceiptWaitOptions } from "../../../shop/checkout/settlement-resolvers";
 import type { ChainReader } from "../../../web-core/shop-rpc";
+import { createManaEvidence, type ManaEvidence } from "./checkout/chain/manaEvidence";
 import { pageLocks } from "../../../web-core/web-lock";
 import { shopCart } from "./wallet-account";
 
 export type ShopServices = {
   client: ShopClient;
   reader: ChainReader;
+  /** What the chain says of a MANA payment whose answer was lost. */
+  manaEvidence: ManaEvidence;
   cart: CartStore;
   /** Override cart quoting; undefined uses the shared live offer source, null explicitly disables it. */
   fetchOffers: OfferFetcher | null | undefined;
@@ -42,9 +45,11 @@ const Ctx = createContext<Partial<ShopServices>>({});
 
 function defaults(partial: Partial<ShopServices>, getClient: () => ShopClient, getReader: () => ChainReader): ShopServices {
   const client = partial.client ?? getClient();
+  const reader = partial.reader ?? getReader();
   return {
     client,
-    reader: partial.reader ?? getReader(),
+    reader,
+    manaEvidence: partial.manaEvidence ?? createManaEvidence({ reader }),
     cart: partial.cart ?? shopCart,
     fetchOffers: partial.fetchOffers,
     offerSource: partial.offerSource,

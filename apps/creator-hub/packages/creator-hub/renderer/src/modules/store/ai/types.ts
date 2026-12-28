@@ -23,6 +23,8 @@ export interface AiMessage {
   // Ordered content of the message (see AiPart). Kept in arrival order.
   parts: AiPart[];
   done: boolean;
+  // While the turn runs: the last text block received, and where it starts in `parts`.
+  openBlock?: { id: number; part: number; start: number };
   error?: string;
   // How many undo steps this turn applied to the scene graph (from the `done` event).
   // Drives the one-click "Undo AI changes" affordance.

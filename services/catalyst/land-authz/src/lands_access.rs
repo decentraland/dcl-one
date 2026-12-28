@@ -350,20 +350,25 @@ async fn owner_authorizations_on(
         .collect())
 }
 
-async fn operator_authorizations_on(
-    conn: &mut PgConnection,
-    address: &str,
-) -> Result<Vec<OperatorAuthorization>, sqlx::Error> {
-    let rows: Vec<(String, String, bool, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+pub(crate) fn operator_authorizations_sql() -> String {
+    format!(
         "SELECT ar.kind, ar.account, ar.is_approved, ar.token_address, {TIMESTAMP_SQL} \
          FROM land_authz.account_right ar \
          LEFT JOIN land_authz.authz_event e ON e.block_number = ar.updated_block AND e.log_index = ar.updated_log \
          WHERE ar.operator = $1 AND ar.kind IN ('update_manager', 'approved_for_all') \
          ORDER BY ar.token_address, ar.account, ar.kind"
-    )))
-    .bind(address)
-    .fetch_all(&mut *conn)
-    .await?;
+    )
+}
+
+async fn operator_authorizations_on(
+    conn: &mut PgConnection,
+    address: &str,
+) -> Result<Vec<OperatorAuthorization>, sqlx::Error> {
+    let rows: Vec<(String, String, bool, String, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(operator_authorizations_sql()))
+            .bind(address)
+            .fetch_all(&mut *conn)
+            .await?;
     Ok(rows
         .into_iter()
         .map(

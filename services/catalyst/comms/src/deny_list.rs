@@ -1,12 +1,14 @@
-//! External wallet deny list shared by comms admission surfaces.
+//! Wallet deny list shared by comms admission surfaces: the fetched list with the node
+//! operator's own entries over it.
 
 use crate::auth::normalize_eth_address;
 use crate::http::Outbound;
+use crate::interfaces::DenyListEntries;
 use anyhow::Context;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -31,6 +33,7 @@ pub struct DenyList {
     // A read clones the handle under the TTL lock. Wallet lookups share the
     // immutable set and a refresh replaces it atomically for future readers.
     cache: TtlCell<Arc<HashSet<String>>>,
+    operator: OnceLock<Arc<dyn DenyListEntries>>,
 }
 
 impl DenyList {
@@ -45,7 +48,13 @@ impl DenyList {
             http,
             ttl,
             cache: TtlCell::new("archipelago-deny-list"),
+            operator: OnceLock::new(),
         })
+    }
+
+    /// Puts the operator's entries over the fetched list; only the first call counts.
+    pub fn attach_operator_entries(&self, entries: Arc<dyn DenyListEntries>) {
+        let _ = self.operator.set(entries);
     }
 
     pub fn is_armed(&self) -> bool {
@@ -60,12 +69,15 @@ impl DenyList {
     /// Boxed so its awaiters don't re-prove the future `Send`.
     pub fn is_denied<'a>(&'a self, address: &'a str) -> futures::future::BoxFuture<'a, bool> {
         Box::pin(async move {
-            if self.url.is_none() {
+            let Some(normalized) = normalize_eth_address(address) else {
+                return self.is_armed();
+            };
+            if let Some(denied) = self.operator.get().and_then(|list| list.entry(&normalized)) {
+                return denied;
+            }
+            if !self.is_armed() {
                 return false;
             }
-            let Some(normalized) = normalize_eth_address(address) else {
-                return true;
-            };
             self.current()
                 .await
                 .is_some_and(|wallets| wallets.contains(&normalized))
@@ -216,6 +228,48 @@ mod tests {
         let disarmed = DenyList::new(Some(String::new()), http());
         assert!(disarmed.reads(None) && disarmed.reads(Some("")));
         assert!(!disarmed.reads(Some("https://lists.example/deny")));
+    }
+
+    #[tokio::test]
+    async fn operator_entries_win_over_the_fetched_list_and_need_no_url() {
+        struct Entries;
+        impl DenyListEntries for Entries {
+            fn entry(&self, wallet: &str) -> Option<bool> {
+                match wallet {
+                    "0x00000000000000000000000000000000000000aa" => Some(true),
+                    "0x00000000000000000000000000000000000000bb" => Some(false),
+                    _ => None,
+                }
+            }
+        }
+        let wallet = |end: &str| format!("0x00000000000000000000000000000000000000{end}");
+        let app = axum::Router::new().route(
+            "/deny",
+            axum::routing::get({
+                let users = serde_json::json!({"users":[
+                    {"wallet":wallet("BB")},{"wallet":wallet("cc")}
+                ]});
+                async move || axum::Json(users)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/deny", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let armed = DenyList::new(Some(url), http());
+        assert!(armed.is_denied(&wallet("bb")).await);
+        armed.attach_operator_entries(Arc::new(Entries));
+        assert!(armed.is_denied(&wallet("AA")).await);
+        assert!(!armed.is_denied(&wallet("bb")).await);
+        assert!(armed.is_denied(&wallet("cc")).await);
+        assert!(!armed.is_denied(&wallet("dd")).await);
+
+        let unset = DenyList::new(None, http());
+        unset.attach_operator_entries(Arc::new(Entries));
+        assert!(unset.is_denied(&wallet("aa")).await);
+        assert!(!unset.is_denied(&wallet("cc")).await);
+        assert!(!unset.is_denied("not-an-address").await);
+        server.abort();
     }
 
     #[tokio::test]
