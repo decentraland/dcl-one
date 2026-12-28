@@ -1172,12 +1172,19 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(len(checked), 1)
 
     def test_provisioned_build_keeps_every_required_target(self):
-        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
-                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
-            self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
-        command = planner.call_args.args[0]
-        self.assertEqual(set(command[command.index("--") + 1:]),
-                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
+        for actions in (False, True):
+            for index in range(1, 4):
+                env = {"CATALYST_TEST_SHARD": f"{index}/3", guard.EXTERNAL_SHARD: "1"}
+                if actions:
+                    env["GITHUB_ACTIONS"] = "true"
+                with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+                    expected = guard.inventory_targets() if actions else guard.external_targets()
+                    self.assertEqual(guard.provisioned_selection(),
+                                     [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+                    command = planner.call_args.args[0]
+                    self.assertEqual(set(command[command.index("--") + 1:]),
+                                     {f"{kind}/{name}" for name, kind in expected} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
