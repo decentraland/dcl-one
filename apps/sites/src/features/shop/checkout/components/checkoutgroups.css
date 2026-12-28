@@ -49,6 +49,10 @@
   font-size: 13px;
 }
 
+.shop-group__status[data-tone] {
+  margin-top: var(--dcl-space-4);
+}
+
 .shop-group__status a {
   color: inherit;
 }
