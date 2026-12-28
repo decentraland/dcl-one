@@ -1367,10 +1367,10 @@ impl ActionCandidateMode {
 /// from both being treated as winners on the same press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionCategory {
-    /// `PetDown`, `PetDrag`, `PetDragLocked` — resolved on `just_down`.
+    /// `PetDown`, `PetDrag`, `PetDragLocked` — resolved on the action's first press.
     Press,
-    /// `PetUp`, `PetDragEnd` — resolved on `just_up`. Kept separate from `Press`
-    /// so a `PetUp`-only entity doesn't outbid a `PetDown`-only candidate.
+    /// `PetUp`, `PetDragEnd` — resolved on the action's last release. Kept separate from
+    /// `Press` so a `PetUp`-only entity doesn't outbid a `PetDown`-only candidate.
     Release,
 }
 
@@ -2560,6 +2560,70 @@ mod walk_toggle_tests {
             [DOWN, UP],
             "walking toggled off"
         );
+    }
+
+    #[test]
+    fn a_held_key_pressed_again_in_one_frame_starts_a_new_drag() {
+        use common::inputs::{InputIdentifier, SystemAction};
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetDrag, PetDragEnd, PetDragLocked, PetUp};
+
+        // the pointer moves while this key is down
+        const MOTION_KEY: KeyCode = KeyCode::KeyL;
+
+        for drag in [PetDrag, PetDragLocked] {
+            let (mut app, scene) = app();
+            app.world_mut().resource_mut::<InputMap>().inputs.insert(
+                Action::System(SystemAction::PointerRight),
+                vec![InputIdentifier::Key(MOTION_KEY)],
+            );
+            let target = app.world().resource::<PointerTarget>().0.clone().unwrap();
+            app.world_mut()
+                .entity_mut(target.container)
+                .insert(PointerEvents::from(PbPointerEvents {
+                    pointer_events: [PetDown, PetUp, drag, PetDragEnd]
+                        .map(|event_type| Entry {
+                            event_type: event_type as i32,
+                            interaction_type: None,
+                            event_info: None,
+                        })
+                        .to_vec(),
+                }));
+
+            let mut expected = Vec::new();
+            for (keys, events, held) in [
+                (&[(KeyCode::KeyE, Pressed)][..], &[PetDown][..], true),
+                (
+                    &[
+                        (MOTION_KEY, Pressed),
+                        (KeyCode::KeyE, Released),
+                        (KeyCode::KeyE, Pressed),
+                    ],
+                    // the frame's motion goes to the drag that ends, not to the new one
+                    &[PetUp, drag, PetDragEnd, PetDown],
+                    true,
+                ),
+                (&[], &[drag], true),
+                (
+                    &[(KeyCode::KeyE, Released)],
+                    &[PetUp, drag, PetDragEnd],
+                    false,
+                ),
+            ] {
+                for &(key, state) in keys {
+                    app.world_mut().send_event(key_event(key, state, false));
+                }
+                frame(&mut app, 16);
+                expected.extend(events.iter().map(|&event| (event, InputAction::IaPrimary)));
+                assert_eq!(results(&app, scene, UNDER_THE_CURSOR), expected);
+                assert_eq!(captured(&app), held, "{drag:?} after {keys:?}");
+                assert_eq!(
+                    cursor_locked(&app),
+                    held && drag == PetDragLocked,
+                    "{drag:?} after {keys:?}"
+                );
+            }
+        }
     }
 }
 
