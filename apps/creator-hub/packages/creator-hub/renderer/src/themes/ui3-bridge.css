@@ -115,6 +115,7 @@
   --dcl-neutrals-shadow: #161518;
   --dcl-neutrals-snow: #fcfcfc;
   --dcl-neutrals-onix: #35333b;
+  --dcl-neutrals-silver: #a09ba8;
   --dcl-brand-ruby: #ff2d55;
   --dcl-brand-yellow: #ffc95b;
   --dcl-system-blue: #2196f3;
@@ -123,6 +124,7 @@
   --dcl-system-red: #fb3b3b;
   --dcl-transparencies-white-10: rgba(255, 255, 255, 0.1);
   --dcl-transparencies-white-40: rgba(255, 255, 255, 0.4);
+  --dcl-text-secondary: var(--dcl-neutrals-silver);
   --dcl-space-8: 8px;
   --dcl-space-12: 12px;
   --dcl-space-16: 16px;

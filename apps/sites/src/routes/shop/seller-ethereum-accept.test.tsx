@@ -28,7 +28,7 @@ vi.mock("@/features/shop/market/ethereum/resolve", async (original) => ({
     return records;
   },
 }));
-vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({ 
+vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({
   AcceptEthereumOffer: ({ bid, onClose }: { bid: { id: string }; onClose: () => void }) => (
     <p>
       accepting {bid.id} <button onClick={onClose}>Close it</button>

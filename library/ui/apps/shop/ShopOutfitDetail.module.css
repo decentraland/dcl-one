@@ -97,6 +97,11 @@
   align-items: center;
   justify-content: space-between;
 }
+.ctaLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .ctaPrice {
   display: none;
 }
