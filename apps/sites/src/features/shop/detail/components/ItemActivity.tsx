@@ -179,7 +179,7 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
   );
 }
 
-function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, reviewHref, onMakeOffer }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string; reviewHref?: string; onMakeOffer?: () => void }) {
+function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref, reviewHref, onMakeOffer }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref?: string; reviewHref?: string; onMakeOffer?: () => void }) {
   const [sort, setSort] = useState<ShopOfferSort>("highest");
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
@@ -231,7 +231,8 @@ export type ItemActivityProps = {
   listingsRead: { loaded: boolean; failed: { onRetry(): void } | null };
   network: "polygon" | "ethereum";
   viewer: string | null;
-  bidHref: string;
+  /** The page that makes an offer; none when the item takes no new ones. */
+  bidHref?: string;
   /** For the token's owner, who may accept its offers: the page that does. */
   reviewHref?: string;
   /** Opens the page's offer dialog in place of following `bidHref`. */

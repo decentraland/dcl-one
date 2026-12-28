@@ -1086,6 +1086,9 @@ mod tests {
             !retryable_page_error(&guarded),
             "the SSRF guard's refusal never retries"
         );
+        let unresolved =
+            anyhow::Error::from(crate::http::SendError::Unresolved("no answer".into()));
+        assert!(retryable_page_error(&unresolved));
         assert!(!retryable_page_error(&anyhow!(
             "upstream returned ok!=true"
         )));

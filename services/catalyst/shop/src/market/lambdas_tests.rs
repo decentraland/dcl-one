@@ -1875,6 +1875,90 @@ async fn filtered_emote_links_resume_in_urn_order_while_ethereum_rebuilds() {
     db.drop().await;
 }
 
+/// A client that follows `next` reaches every item, also past items no
+/// deployed entity describes.
+#[tokio::test]
+async fn catalogue_pages_continue_past_items_without_a_definition() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    let collection = format!("urn:decentraland:matic:collections-v2:{COFFEE}");
+    for (item, like) in [("0", "1"), ("10", "2"), ("11", "2")] {
+        sqlx::query(
+            "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT network, contract_address, $1::numeric, chain_id, item_type, $2, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at FROM shop.items WHERE urn=$3",
+        )
+        .bind(item)
+        .bind(format!("{collection}:{item}"))
+        .bind(format!("{collection}:{like}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let base = "urn:decentraland:off-chain:base-avatars";
+    let both = format!("collectionId={base}&collectionId={collection}");
+    for (kind, query, expected) in [
+        (
+            "wearables",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:1")],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=2"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=3"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:2")],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=2"),
+            vec![format!("{collection}:2")],
+        ),
+    ] {
+        let mut uri = format!("/lambdas/collections/{kind}?{query}");
+        let mut ids = Vec::new();
+        for page in 0.. {
+            assert!(page < 8, "{uri}: the pages do not end");
+            let (status, body) = get(&state, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            let items = body[kind].as_array().unwrap();
+            ids.extend(items.iter().map(|i| i["id"].as_str().unwrap().to_owned()));
+            let Some(next) = body["pagination"]["next"].as_str() else {
+                break;
+            };
+            uri = format!("/lambdas/collections/{kind}{next}");
+        }
+        assert_eq!(ids, expected, "{kind}?{query}");
+    }
+    drop(state);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
     use super::catalogue::owning;
@@ -1945,7 +2029,12 @@ async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publi
         third["wearables"][0]["id"],
         format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
     );
-    assert!(third["pagination"].get("next").is_none());
+    // The item behind it has no definition: its page is empty, and the last.
+    let last_uri = format!("{path}{}", third["pagination"]["next"].as_str().unwrap());
+    let (code, last) = get(&restarted, &last_uri).await;
+    assert_eq!(code, StatusCode::OK, "{last}");
+    assert_eq!(last["wearables"], json!([]));
+    assert!(last["pagination"].get("next").is_none());
     let (code, dance) = get(&restarted, emotes).await;
     assert_eq!(code, StatusCode::OK, "{dance}");
     assert_eq!(
@@ -3284,6 +3373,13 @@ async fn ownership_memos_follow_the_index_publication() {
             assert!(holds_hat(&body), "{uri}: {body}");
         }
     }
+    // Each memo counts what it keeps against its bound.
+    let held = [
+        state.profile_cache.bytes(),
+        state.by_owner_cache.bytes(),
+        state.explorer_cache.bytes(),
+    ];
+    assert!(held.iter().all(|bytes| *bytes > 500), "{held:?}");
 
     // A rewind withdraws the Polygon publication: no warm answer is served.
     set_nft_cursor(&db.pool, "matic", None).await;
@@ -3326,6 +3422,115 @@ async fn ownership_memos_follow_the_index_publication() {
         assert!(
             !holds_hat(&body),
             "{uri}: an old-branch answer came back: {body}"
+        );
+    }
+    db.drop().await;
+}
+
+/// One backpack entry answers every page and form of its query. It shares the
+/// base wearables with the others, so a wallet with nothing else holds less
+/// than one of them, and so does what is not an address.
+#[tokio::test]
+async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    for network in ["ethereum", "matic"] {
+        set_nft_cursor(&db.pool, network, Some(0)).await;
+    }
+    let representation =
+        json!({ "bodyShapes": ["BaseMale"], "mainFile": "m.glb", "contents": ["m.glb"] });
+    let entity = |id: &str, urn: &str, name: &str, category: &str| {
+        json!({ "id": id, "version": "v3", "type": "wearable", "timestamp": 1_700_000_000_000i64,
+            "pointers": [urn.to_lowercase()],
+            "content": [{ "file": "image.png", "hash": "bafyimg" }, { "file": "m.glb", "hash": "bafyglb" },
+                { "file": "thumbnail.png", "hash": "bafythumb" }],
+            "metadata": { "id": urn, "name": name, "thumbnail": "thumbnail.png", "image": "image.png",
+                "data": { "category": category, "representations": [representation] } } })
+    };
+    let base = |id: &str, part: &str, name: &str, category: &str| {
+        let urn = format!("urn:decentraland:off-chain:base-avatars:{part}");
+        json!({ "type": "base-wearable", "urn": urn, "name": name, "category": category, "amount": 1,
+            "individualData": [{ "id": urn }], "entity": entity(id, &urn, name, category) })
+    };
+    let female = base("bafyfemale", "BaseFemale", "Female", "body_shape");
+    let eyes = base("bafyeyes", "eyes_00", "Eyes", "eyes");
+    let copy =
+        json!({ "id": format!("{hat}:10"), "tokenId": "10", "transferredAt": "5", "price": "5" });
+    let owned = json!({ "type": "on-chain", "urn": hat, "name": "Hat", "category": "hat", "rarity": "epic",
+        "itemType": "wearable_v2", "amount": 1, "individualData": [copy],
+        "entity": entity("bafyhat", &hat, "Hat", "hat") });
+    let trimmed = |full: &Value| {
+        json!({ "id": full["entity"]["id"], "thumbnail": "bafythumb", "individualData": full["individualData"],
+            "metadata": { "id": full["urn"], "name": full["name"], "isSmart": false,
+                "data": { "category": full["category"], "representations": [{ "bodyShapes": ["BaseMale"] }] } } })
+    };
+    let state = &walking;
+    let backpack = async |address: &str, query: &str| {
+        let (status, body) = get(state, &format!("/explorer/{address}/wearables?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        body
+    };
+    for (query, elements, page, size) in [
+        ("", json!([owned, female, eyes]), 1, 100),
+        ("pageSize=1&pageNum=2", json!([female]), 2, 1),
+        ("pageSize=2&pageNum=3", json!([]), 3, 2),
+        (
+            "trimmed=true&pageSize=1",
+            json!([{ "entity": trimmed(&owned) }]),
+            1,
+            1,
+        ),
+        (
+            "trimmed=1&includeAmount=1&pageSize=2&pageNum=2",
+            json!([{ "entity": trimmed(&eyes), "amount": 1 }]),
+            2,
+            2,
+        ),
+    ] {
+        let want =
+            json!({ "elements": elements, "totalAmount": 3, "pageNum": page, "pageSize": size });
+        assert_eq!(backpack(OWNER, query).await, want, "{query}");
+    }
+    // Every order is read from that entry too.
+    for (query, elements) in [
+        ("orderBy=rarity&direction=ASC", [&eyes, &female, &owned]),
+        ("orderBy=name", [&eyes, &female, &owned]),
+        ("orderBy=name&direction=DESC", [&owned, &female, &eyes]),
+        ("orderBy=date", [&owned, &female, &eyes]),
+        ("orderBy=date&direction=ASC", [&female, &eyes, &owned]),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["elements"], json!(elements), "{query}");
+    }
+    assert_eq!(state.explorer_cache.len(), 1);
+
+    // Each filter has its own entry, also one that is empty or holds a comma.
+    for (query, total) in [
+        ("category=", 0),
+        ("category=eyes&category=hat", 2),
+        ("category=eyes,hat", 0),
+        ("", 3),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["totalAmount"], json!(total), "{query}");
+    }
+
+    let only_base =
+        json!({ "elements": [female, eyes], "totalAmount": 2, "pageNum": 1, "pageSize": 100 });
+    for address in [
+        "0xbbbb000000000000000000000000000000000009",
+        "not-an-address",
+    ] {
+        let before = state.explorer_cache.bytes();
+        assert_eq!(backpack(address, "").await, only_base);
+        let held = state.explorer_cache.bytes() - before;
+        assert!(
+            held > 0 && held < crate::shared::cache::json_bytes(&eyes),
+            "{address}: {held}"
         );
     }
     db.drop().await;

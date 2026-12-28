@@ -8,9 +8,9 @@
 //!   also receives the signed-fetch headers and the bound `x-original-path`;
 //! - any other URL is a public Registry upstream behind the usual source SSRF
 //!   guard; it receives only the request itself;
-//! - empty answers the boot reads (`/entities/active`, `/entities/versions`)
-//!   with `200 []`, `/denylist` with the node's own rows, a world this node
-//!   holds with its own manifest, and the other reads with 503.
+//! - empty answers every read from this node's own rows ([`local`]),
+//!   `/denylist` included; a world it does not hold is the Registry's empty
+//!   layout.
 //!
 //! `GET /denylist` merges the source's list with this node's
 //! `content.denylist` rows ([`denylist`]), cached briefly in [`LocalDenylist`].
@@ -21,8 +21,12 @@
 //! Registry's empty layout for a world with no such scene, a refused name or a
 //! blocked world. A world held only as a mirrored copy, a world this node does
 //! not hold, a name the Registry refuses and a request without the interface
-//! are forwarded as every other read. The local answer needs no source; a
-//! failure to read it is the `502` of a failed source.
+//! are forwarded as every other read; without a source they are the empty
+//! layout, or the Registry's `400` for a refused name. The local answer needs
+//! no source; a failure to read it is the `502` of a failed source.
+//!
+//! Local reads take one of [`LOCAL_IN_FLIGHT`] slots and a short statement
+//! timeout; a world's scenes are the ones its manifest lists parcels of.
 //!
 //! The boot reads check the Registry's request rule first, with every source
 //! ([`pointers_rule`]): a body without a non-empty `pointers` answers the
@@ -62,6 +66,16 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::{Settings, Shared};
+
+mod local;
+
+/// Local reads at once: far below the serve pool, which they share.
+const LOCAL_IN_FLIGHT: usize = 16;
+static LOCAL_PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(LOCAL_IN_FLIGHT));
+/// Distinct pointers one local read of the content catalogue takes. Clients
+/// send at most 200; a world read, which names every parcel of its world, is
+/// bounded by [`BOOT_READ_BODY_LIMIT`] alone.
+const LOCAL_POINTERS: usize = 10_000;
 
 const BACKEND_REQUESTS: CounterFamily<2> = CounterFamily::new(
     "dcl_registry_backend_requests_total",
@@ -114,11 +128,11 @@ pub fn routes(state: Shared) -> Router {
             "/entities/versions",
             post(versions).layer(DefaultBodyLimit::max(BOOT_READ_BODY_LIMIT)),
         )
-        .route("/entities/status", get(read))
-        .route("/entities/status/{id}", get(read))
+        .route("/entities/status", get(own_statuses))
+        .route("/entities/status/{id}", get(entity_status))
         .route("/worlds/{world_name}/manifest", get(world_manifest))
         .route("/denylist", get(denylist))
-        .route("/queues/status", get(read))
+        .route("/queues/status", get(queues))
         .route("/status", get(status))
         .route("/health", get(health))
         .with_state(state)
@@ -189,8 +203,11 @@ async fn active(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.metadata_source().1.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => Json(entities).into_response(),
+            Err(response) => response,
+        };
     }
     match forward(
         &state,
@@ -219,6 +236,205 @@ async fn active(
     }
 }
 
+/// No metadata source is set: the node answers from its own rows ([`local`]).
+fn is_local(state: &Shared) -> bool {
+    state.settings.sources.metadata_source().1.is_empty()
+}
+
+fn local_failure(error: &anyhow::Error) -> Response {
+    tracing::warn!(error = %format!("{error:#}"), "local Registry read failed");
+    message(StatusCode::BAD_GATEWAY, "Registry service unavailable")
+}
+
+fn busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [("retry-after", "1")],
+        Json(json!({"ok":false,"message":"Registry service is busy"})),
+    )
+        .into_response()
+}
+
+/// The slot a local read holds while it runs.
+async fn local_slot() -> Result<Vec<tokio::sync::SemaphorePermit<'static>>, Response> {
+    slots(&[&*LOCAL_PERMITS], SLOT_WAIT).await.ok_or_else(busy)
+}
+
+/// The scenes this node serves of the world the request names, if it names
+/// one: none without the worlds area's interface, as its manifest is empty.
+async fn world_scenes(state: &Shared, uri: &Uri) -> anyhow::Result<Option<local::WorldScenes>> {
+    let Some(name) = world_name(uri) else {
+        return Ok(None);
+    };
+    let entities = match state.world_layouts.get() {
+        Some(layouts) => layouts.scenes(&name).await?,
+        None => Vec::new(),
+    };
+    Ok(Some(local::WorldScenes {
+        world: name.to_lowercase(),
+        entities,
+    }))
+}
+
+/// The pointers of a local read, lowercased and each once, without the ones
+/// no entity can have: a blank, one with a NUL (which Postgres refuses) and,
+/// in a world, one that is no parcel.
+fn distinct_pointers(pointers: Vec<String>, in_world: bool) -> Vec<String> {
+    let mut pointers: Vec<String> = pointers
+        .into_iter()
+        .map(|p| p.to_lowercase())
+        .filter(|p| !p.is_empty() && !p.contains('\0'))
+        .filter(|p| !in_world || coordinate(p).is_some())
+        .collect();
+    pointers.sort_unstable();
+    pointers.dedup();
+    pointers
+}
+
+/// `?world_name=`, the first one, as `URLSearchParams.get` reads it; blank is none.
+fn world_name(uri: &Uri) -> Option<String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == "world_name")
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// This node's entities for a boot read that passed [`pointers_rule`], without
+/// those on its content denylist. Pointers that are not strings are the
+/// Registry's `500`, as its `toLowerCase` throws.
+async fn local_active(
+    state: &Shared,
+    uri: &Uri,
+    body: &[u8],
+) -> Result<Vec<local::Entity>, Response> {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        pointers: Vec<String>,
+    }
+    let Ok(Request { pointers }) = serde_json::from_slice(body) else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Internal Server Error"})),
+        )
+            .into_response());
+    };
+    let _slot = local_slot().await?;
+    let world = world_scenes(state, uri)
+        .await
+        .map_err(|error| local_failure(&error))?;
+    let pointers = distinct_pointers(pointers, world.is_some());
+    if world.is_none() && pointers.len() > LOCAL_POINTERS {
+        return Err(message(StatusCode::BAD_REQUEST, "Too many pointers"));
+    }
+    let mut entities = local::active(&state.pool, pointers, world.as_ref())
+        .await
+        .map_err(|error| local_failure(&error))?;
+    entities.retain(|entity| {
+        crate::content::queries::non_denylisted(&entity.id, &state.content.denylist)
+    });
+    Ok(entities)
+}
+
+/// `GET /entities/status/{id}`: by entity id, else by pointer.
+async fn entity_status(
+    State(state): State<Shared>,
+    id: Result<Path<String>, PathRejection>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    let found = async {
+        match &id {
+            Ok(Path(id)) if !id.contains('\0') => {
+                let world = world_scenes(&state, &uri).await?;
+                Ok(local::status(&state.pool, id, world.as_ref()).await?)
+            }
+            _ => Ok(None),
+        }
+    }
+    .await;
+    match found {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => message(
+            StatusCode::NOT_FOUND,
+            "No active entity found for the provided id or pointer",
+        ),
+        Err(error) => local_failure(&error),
+    }
+}
+
+/// `GET /entities/status`: what the signer of the request deployed.
+async fn own_statuses(
+    State(state): State<Shared>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::shared::signed_fetch::{PayloadPolicy, SignedPath, require_signer_at};
+    if !is_local(&state) {
+        let original_uri = OriginalUri(original_uri);
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let signer = require_signer_at(
+        &headers,
+        "get",
+        &SignedPath::at(&original_uri, uri.path()),
+        PayloadPolicy::V6ThenLegacy,
+        state.eip1654_validator(),
+    )
+    .await;
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    match signer {
+        Ok(owner) => match local::statuses_of(&state.pool, owner.as_str()).await {
+            Ok(statuses) => Json(statuses).into_response(),
+            Err(error) => local_failure(&error.into()),
+        },
+        Err(error) => {
+            let (status, text) = error.http_status_and_message();
+            message(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
+                &text,
+            )
+        }
+    }
+}
+
+/// `GET /queues/status`: the conversions not finished yet.
+async fn queues(
+    State(state): State<Shared>,
+    original_uri: OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_local(&state) {
+        return read(State(state), original_uri, method, uri, headers, body).await;
+    }
+    let _slot = match local_slot().await {
+        Ok(slot) => slot,
+        Err(response) => return response,
+    };
+    match local::queues(&state.pool).await {
+        Ok(queues) => Json(queues).into_response(),
+        Err(error) => local_failure(&error.into()),
+    }
+}
+
 /// `POST /entities/versions`: the backend's answer as received.
 async fn versions(
     state: State<Shared>,
@@ -231,8 +447,15 @@ async fn versions(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.metadata_source().1.is_empty() {
-        return Json(json!([])).into_response();
+    if is_local(&state) {
+        return match local_active(&state, &uri, &body).await {
+            Ok(entities) => {
+                let versions: Vec<local::EntityVersions> =
+                    entities.into_iter().map(Into::into).collect();
+                Json(versions).into_response()
+            }
+            Err(response) => response,
+        };
     }
     read(state, original_uri, method, uri, headers, body).await
 }
@@ -464,6 +687,14 @@ pub trait WorldLayouts: Send + Sync {
         world: &'a str,
         denylist: &'a crate::content::Denylist,
     ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<WorldLayout>>>;
+
+    /// The entity ids of the scenes [`Self::layout`] takes its parcels from,
+    /// those on the content denylist included; none for a world it has no
+    /// parcels for.
+    fn scenes<'a>(
+        &'a self,
+        world: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>>;
 }
 
 /// `GET /worlds/{world_name}/manifest`: this node's layout for a world it
@@ -496,6 +727,17 @@ async fn world_manifest(
                 return message(StatusCode::BAD_GATEWAY, "Registry service unavailable");
             }
         }
+    }
+    if is_local(&state) {
+        return if name.is_ok_and(|Path(name)| is_world_name(&name)) {
+            let empty = layout_manifest(&WorldLayout {
+                parcels: Vec::new(),
+                spawn: None,
+            });
+            ([(header::CACHE_CONTROL, "no-store")], Json(empty)).into_response()
+        } else {
+            message(StatusCode::BAD_REQUEST, "A valid world name is required")
+        };
     }
     read(
         State(state),
@@ -919,12 +1161,7 @@ async fn forward(
     let limits = &limits[usize::from(read != Read::Denylist)..];
     let Some(_permits) = slots(limits, SLOT_WAIT).await else {
         BACKEND_REQUESTS.handle([backend, "busy"]).increment(1);
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            [("retry-after", "1")],
-            Json(json!({"ok":false,"message":"Registry service is busy"})),
-        )
-            .into_response());
+        return Err(busy());
     };
     let result = async {
         let mut http = state.http.clone();
@@ -1969,6 +2206,13 @@ mod tests {
                 _ => Ok(None),
             };
             Box::pin(async move { answer })
+        }
+
+        fn scenes<'a>(
+            &'a self,
+            _world: &'a str,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>> {
+            Box::pin(async { Ok(Vec::new()) })
         }
     }
 

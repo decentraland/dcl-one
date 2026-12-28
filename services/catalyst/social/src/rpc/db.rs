@@ -48,6 +48,10 @@ pub struct Db {
     voice_due: Arc<AtomicI64>,
 }
 
+/// The most wallets a page of co-members looks up one by one (`Db::connectivity_members_page`);
+/// past about this many, reading the co-members is faster.
+pub(super) const FEW_LISTED: usize = 500;
+
 /// The counterparty of `$1` in the pair: the requester on the received list,
 /// the requested party on the sent list (upstream `getReceivedFriendshipRequests`
 /// selects `fa.acting_user`; the old port computed it relative to the actor
@@ -87,6 +91,18 @@ const BLOCKING_CONDITION: &str = r#"NOT EXISTS (
               ELSE f.address_requester END)
   )"#;
 
+/// `FROM … WHERE` of the friends of `$1`: active friendships without a block in either direction.
+/// The blocks are one set, since a generic plan of [`BLOCKING_CONDITION`] compares them all with
+/// each friend. They come from an array, whose size Postgres does not estimate: a set estimated
+/// over `work_mem` would be scanned for each friend.
+const FRIENDS_FROM: &str = r#"FROM social.friendships f
+  WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
+    AND CASE WHEN f.address_requester = $1 THEN f.address_requested
+             ELSE f.address_requester END NOT IN (SELECT unnest(ARRAY(
+      SELECT blocked_address FROM social.blocks WHERE blocker_address = $1
+      UNION ALL
+      SELECT blocker_address FROM social.blocks WHERE blocked_address = $1)))"#;
+
 /// The pair probe on the expressions of `friendships_unordered_pair_uidx`.
 const PAIR_COND: &str = "LEAST(address_requester, address_requested) = LEAST($1, $2) \
      AND GREATEST(address_requester, address_requested) = GREATEST($1, $2)";
@@ -113,6 +129,7 @@ pub struct VoiceCommunity {
     pub name: String,
     pub private: bool,
     pub unlisted: bool,
+    pub suspended: bool,
 }
 
 /// One wallet's standing in it: the stored role and a live ban.
@@ -335,9 +352,7 @@ impl Db {
             SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested
                         ELSE f.address_requester END AS friend,
                    COUNT(*) OVER () AS total
-            FROM social.friendships f
-            WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1)
-              AND {BLOCKING_CONDITION}
+            {FRIENDS_FROM}
             ORDER BY f.created_at DESC, friend
             LIMIT $2 OFFSET $3
             "#
@@ -362,9 +377,7 @@ impl Db {
 
     pub async fn count_friends(&self, address: &str) -> Result<i64, DbError> {
         let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM social.friendships f \
-             WHERE f.is_active = TRUE AND (f.address_requester = $1 OR f.address_requested = $1) \
-               AND {BLOCKING_CONDITION}"
+            "SELECT COUNT(*) {FRIENDS_FROM}"
         )))
         .bind(address.to_lowercase())
         .fetch_one(&self.pool)
@@ -1057,23 +1070,28 @@ impl Db {
 
     /// Keyset pages bound recipient allocation before fan-out; the address pair indexes
     /// select one wallet's active relationships. No schema/index change is needed.
+    /// `among` keeps only those wallets.
     pub async fn connectivity_friends_page(
         &self,
         address: &str,
         after: &str,
         unblocked: bool,
+        among: Option<&[String]>,
     ) -> Result<Vec<String>, DbError> {
+        let among_condition = among.map_or("", |_| "AND friend = ANY($4)");
         let query = format!(
             "SELECT friend FROM (SELECT CASE WHEN f.address_requester = $1 THEN f.address_requested ELSE f.address_requester END AS friend \
              FROM social.friendships f WHERE f.is_active AND $1 IN (f.address_requester, f.address_requested) \
-             AND (NOT $3 OR ({BLOCKING_CONDITION}))) candidates WHERE friend > $2 ORDER BY friend LIMIT 256"
+             AND (NOT $3 OR ({BLOCKING_CONDITION}))) candidates WHERE friend > $2 {among_condition} ORDER BY friend LIMIT 256"
         );
-        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .bind(address.to_lowercase())
             .bind(after)
-            .bind(unblocked)
-            .fetch_all(&self.pool)
-            .await?)
+            .bind(unblocked);
+        if let Some(among) = among {
+            query = query.bind(among);
+        }
+        Ok(query.fetch_all(&self.pool).await?)
     }
 
     /// The same active/no-block rule as initial and live pages, checked for one queued recipient.
@@ -1112,25 +1130,44 @@ impl Db {
         .await?)
     }
 
-    /// The membership PK (community_id, member_address) is the stable two-column cursor.
+    /// The co-members of `address`, of them only those in `among` when given. The
+    /// membership PK (community_id, member_address) is the stable two-column cursor.
+    /// `= ANY` would prepare `among` again for each community, so up to [`FEW_LISTED`] are looked
+    /// up by index, and more are hashed once and tested as the co-members are read in order
+    /// (`IS TRUE` keeps that a filter: the planner would make it a join).
     pub async fn connectivity_members_page(
         &self,
         address: &str,
         after: Option<(Uuid, String)>,
+        among: Option<&[String]>,
     ) -> Result<Vec<(Uuid, String)>, DbError> {
         let (community, member) = after.unwrap_or((Uuid::nil(), String::new()));
-        Ok(sqlx::query_as(
+        let among_condition = match among.map(<[String]>::len) {
+            None => "",
+            Some(0..=FEW_LISTED) => "AND m.member_address IN (SELECT unnest($4::text[]))",
+            Some(_) => "AND (m.member_address IN (SELECT unnest($4::text[]))) IS TRUE",
+        };
+        let query = format!(
             "SELECT m.community_id, m.member_address FROM social.community_members m \
              JOIN social.communities c ON c.id = m.community_id AND c.active \
              JOIN social.community_members own ON own.community_id = m.community_id AND own.member_address = $1 \
-             WHERE m.member_address <> $1 AND (m.community_id, m.member_address) > ($2, $3) \
+             WHERE m.member_address <> $1 {among_condition} \
+               AND (m.community_id, m.member_address) > ($2, $3) \
              ORDER BY m.community_id, m.member_address LIMIT 256"
-        ).bind(address.to_lowercase()).bind(community).bind(member).fetch_all(&self.pool).await?)
+        );
+        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(address.to_lowercase())
+            .bind(community)
+            .bind(member);
+        if let Some(among) = among {
+            query = query.bind(among);
+        }
+        Ok(query.fetch_all(&self.pool).await?)
     }
 
     /// One read behind every community-voice gate: the ACTIVE community's
-    /// name, privacy and listing (`None` when it is missing or soft-deleted),
-    /// and for `a` and `b` their role in it and whether a live ban holds
+    /// name, privacy, listing and suspension (`None` when it is missing or
+    /// soft-deleted), and for `a` and `b` their role in it and whether a live ban holds
     /// them. Upstream reads the role (`getCommunityMemberRoles`, active
     /// communities only) and the ban (`isMemberBanned`,
     /// `getBannedMemberAddresses`) on every gate: a ban is not guaranteed to
@@ -1142,7 +1179,7 @@ impl Db {
         b: &str,
     ) -> Result<VoiceGate, DbError> {
         let row = sqlx::query(
-            "SELECT c.name, c.private, c.unlisted, \
+            "SELECT c.name, c.private, c.unlisted, c.suspended, \
                     (SELECT role FROM social.community_members \
                       WHERE community_id = c.id AND member_address = $2) AS role_a, \
                     (SELECT role FROM social.community_members \
@@ -1165,6 +1202,7 @@ impl Db {
                 name,
                 private: row.get("private"),
                 unlisted: row.get("unlisted"),
+                suspended: row.get("suspended"),
             });
         Ok(VoiceGate {
             community,
@@ -1437,7 +1475,7 @@ impl Db {
         community: Uuid,
     ) -> Result<Option<super::fanout::Scope>, DbError> {
         let all: Option<bool> = sqlx::query_scalar(
-            "SELECT NOT private AND NOT unlisted FROM social.communities WHERE id=$1 AND active",
+            "SELECT NOT private AND NOT unlisted FROM social.communities WHERE id=$1 AND active AND NOT suspended",
         )
         .bind(community)
         .fetch_optional(&self.pool)
@@ -1563,6 +1601,71 @@ impl Db {
     pub(crate) async fn expire_social_event_payloads(&self) -> Result<u64, DbError> {
         Ok(sqlx::query("DELETE FROM social.event_payloads WHERE id IN (SELECT id FROM social.event_payloads WHERE expires_at<=timezone('UTC',now()) ORDER BY expires_at,id LIMIT 64 FOR UPDATE SKIP LOCKED)")
             .execute(&self.pool).await?.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod friends_plan_tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// The most rows a node of `plan` returns over all its loops.
+    fn most_rows(plan: &Value) -> f64 {
+        let own = plan["Actual Rows"].as_f64().unwrap() * plan["Actual Loops"].as_f64().unwrap();
+        let below = plan["Plans"].as_array().into_iter().flatten();
+        below.map(most_rows).fold(own, f64::max)
+    }
+
+    #[tokio::test]
+    async fn a_friends_list_reads_the_blocks_once_with_any_plan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        // 300 friends, asked by either side. `me` blocks 5,000 wallets and another 5,000 block
+        // `me`; friends 1 to 4 are among them. Those blocks do not fit `work_mem`.
+        sqlx::raw_sql(
+            "INSERT INTO social.friendships
+                 (id, address_requester, address_requested, is_active, last_action, last_actor)
+             SELECT gen_random_uuid(), CASE WHEN n % 2 = 0 THEN 'me' ELSE 'friend' || n END,
+                    CASE WHEN n % 2 = 0 THEN 'friend' || n ELSE 'me' END, true, 'accept', 'me'
+             FROM generate_series(1, 300) n;
+             INSERT INTO social.blocks (blocker_address, blocked_address)
+             SELECT 'me', CASE WHEN n <= 2 THEN 'friend' ELSE 'other' END || n
+             FROM generate_series(1, 5000) n
+             UNION ALL
+             SELECT CASE WHEN n <= 4 THEN 'friend' ELSE 'other' END || n, 'me'
+             FROM generate_series(3, 5002) n;
+             ANALYZE social.friendships, social.blocks;
+             SET work_mem = '64kB';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let db = Db::new(pool.clone());
+        let mut expected: Vec<String> = (5..=300).map(|n| format!("friend{n}")).collect();
+        expected.sort();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "PREPARE friends(text) AS SELECT COUNT(*) {FRIENDS_FROM}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (mut friends, total) = db.get_friends("me", 500, 0).await.unwrap();
+            friends.sort();
+            assert_eq!((&friends, total), (&expected, 296), "{mode}");
+            assert_eq!(db.count_friends("me").await.unwrap(), 296, "{mode}");
+            let plan: Value =
+                sqlx::query_scalar("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE friends('me')")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(most_rows(&plan[0]["Plan"]) <= 10_000.0, "{mode}: {plan}");
+        }
     }
 }
 

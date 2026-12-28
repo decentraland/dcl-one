@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(
             state
                 .moderation
-                .remove_admin(&place_id, &admin, None)
+                .remove_admin(&place_id, &admin, None, None)
                 .await
                 .unwrap(),
             1

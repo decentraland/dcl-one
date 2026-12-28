@@ -336,6 +336,10 @@ fn limits() -> io::Result<()> {
         (Resource::Cpu, u64::from(CPU_SECONDS)),
         (Resource::As, MAX_MEMORY as u64),
     ] {
+        // macOS refuses a limit below the address space already mapped (hundreds of GiB).
+        if cfg!(target_os = "macos") && resource == Resource::As {
+            continue;
+        }
         let inherited = getrlimit(resource);
         let cap = Some(inherited.current.unwrap_or(cap).min(cap));
         setrlimit(

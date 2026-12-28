@@ -9,10 +9,8 @@ import {
   type PointerEvent,
   type ReactNode
 } from 'react'
-import { Button } from '../../../components/Button/Button'
-import { CarrouselControls } from '../../../components/PagedRail/PagedRail'
+import { NavArrow } from '../../../components/NavArrow/NavArrow'
 import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
-import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './Carousel.module.css'
 
 type CarouselLabels = {
@@ -29,7 +27,6 @@ type CarouselProps<T> = {
   labels: CarouselLabels
   className?: string
   slideClassName?: string
-  pagination?: 'pill' | 'dots'
   /** Source's weekly carousel uses 4000ms; video clips stay manual. */
   autoplayDelay?: number
 }
@@ -46,7 +43,6 @@ function Carousel<T>({
   labels,
   className,
   slideClassName,
-  pagination = 'pill',
   autoplayDelay = 0
 }: CarouselProps<T>) {
   const total = items.length
@@ -234,8 +230,6 @@ function Carousel<T>({
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
   }
-  // A pressed hover arrow takes no focus, which would rest inside aria-hidden on an arrow that fades away.
-  const keepFocusOff = (event: MouseEvent<HTMLButtonElement>) => event.preventDefault()
   if (!total) return null
   const slides = multiple ? [...items, ...items, ...items] : items
   return (
@@ -271,100 +265,78 @@ function Carousel<T>({
       }}
     >
       {/* The slides fade out where the screen or the section cuts them; the arrows stay outside the fade. */}
-      <div className={styles.viewport}>
-        <div
-          className={styles.track}
-          data-animated={animated && !reduced}
-          style={
-            {
-              '--carousel-position': position,
-              '--carousel-drag': `${dragOffset}px`
-            } as CSSProperties
-          }
-          onTransitionEnd={(event) => {
-            if (event.target === event.currentTarget) settle()
-          }}
-        >
-          {slides.map((item, index) => {
-            const active = index === position
-            return (
-              <div
-                key={`${getKey(item)}-${index}`}
-                ref={active ? activeSlide : undefined}
-                tabIndex={active ? -1 : undefined}
-                className={[
-                  styles.slide,
-                  active ? styles.active : index < position ? styles.peekStart : styles.peekEnd,
-                  slideClassName
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                role={active ? 'group' : undefined}
-                aria-roledescription={active ? 'slide' : undefined}
-                aria-label={active ? labels.position(current + 1, total) : undefined}
-                aria-live={
-                  active ? (autoplayDelay && !paused && !reduced ? 'off' : 'polite') : undefined
-                }
-                aria-hidden={!active || undefined}
-                inert={!active || undefined}
-              >
-                {renderSlide(item, !active)}
-              </div>
-            )
-          })}
+      <div className={styles.stage}>
+        <div className={styles.viewport}>
+          <div
+            className={styles.track}
+            data-animated={animated && !reduced}
+            style={
+              {
+                '--carousel-position': position,
+                '--carousel-drag': `${dragOffset}px`
+              } as CSSProperties
+            }
+            onTransitionEnd={(event) => {
+              if (event.target === event.currentTarget) settle()
+            }}
+          >
+            {slides.map((item, index) => {
+              const active = index === position
+              return (
+                <div
+                  key={`${getKey(item)}-${index}`}
+                  ref={active ? activeSlide : undefined}
+                  tabIndex={active ? -1 : undefined}
+                  className={[
+                    styles.slide,
+                    active ? styles.active : index < position ? styles.peekStart : styles.peekEnd,
+                    slideClassName
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  role={active ? 'group' : undefined}
+                  aria-roledescription={active ? 'slide' : undefined}
+                  aria-label={active ? labels.position(current + 1, total) : undefined}
+                  aria-live={
+                    active ? (autoplayDelay && !paused && !reduced ? 'off' : 'polite') : undefined
+                  }
+                  aria-hidden={!active || undefined}
+                  inert={!active || undefined}
+                >
+                  {renderSlide(item, !active)}
+                </div>
+              )
+            })}
+          </div>
         </div>
-      </div>
-      {multiple ? (
-        <>
-          {/* The desktop hover arrows are pointer shortcuts. The controls below provide keyboard navigation. */}
-          <div className={`${styles.arrow} ${styles.arrowStart}`} aria-hidden="true">
-            <Button
-              size="lg"
-              variant="quaternary"
-              tabIndex={-1}
+        {multiple && (
+          <>
+            <NavArrow
+              className={styles.previous}
+              direction="left"
               aria-label={labels.previous}
-              onMouseDown={keepFocusOff}
               onClick={() => move(-1)}
-            >
-              <GeneralLeftArrow size={24} aria-hidden="true" />
-            </Button>
-          </div>
-          <div className={`${styles.arrow} ${styles.arrowEnd}`} aria-hidden="true">
-            <Button
-              size="lg"
-              variant="quaternary"
-              tabIndex={-1}
+            />
+            <NavArrow
+              className={styles.next}
+              direction="right"
               aria-label={labels.next}
-              onMouseDown={keepFocusOff}
               onClick={() => move(1)}
-            >
-              <GeneralRightArrow size={24} aria-hidden="true" />
-            </Button>
-          </div>
-          <div className={styles.dots}>
-            {pagination === 'dots' ? (
-              <PaginationDots
-                count={total}
-                current={current}
-                onSelect={go}
-                pageLabel={labels.goTo}
-                spacing="minimum-target"
-              />
-            ) : (
-              <CarrouselControls
-                count={total}
-                current={current}
-                onSelect={go}
-                pageLabel={labels.goTo}
-                previousLabel={labels.previous}
-                nextLabel={labels.next}
-                onPrevious={() => move(-1)}
-                onNext={() => move(1)}
-              />
-            )}
-          </div>
-        </>
-      ) : null}
+            />
+          </>
+        )}
+      </div>
+      {multiple && (
+        <div className={styles.dots}>
+          <PaginationDots
+            count={total}
+            current={current}
+            onSelect={go}
+            pageLabel={labels.goTo}
+            spacing="minimum-target"
+          />
+        </div>
+      )}
     </div>
   )
 }

@@ -340,8 +340,18 @@ describe('StoreEndConfirm', () => {
         </StrictMode>
       )
       fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
-      expect(await screen.findByTestId('creator-sale-end-error')).toBeInTheDocument()
+      expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent('Couldn’t end the discount. Please try again.')
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
+    })
+  })
+
+  describe('when the page knows why it failed', () => {
+    it('should say that instead', async () => {
+      render(
+        <StoreEndConfirm onConfirm={() => Promise.reject(new Error('moved'))} errorText={(error) => `Why: ${(error as Error).message}`} onKeep={() => {}} onEnded={() => {}} />
+      )
+      fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
+      expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent(/^Why: moved$/)
     })
   })
 })

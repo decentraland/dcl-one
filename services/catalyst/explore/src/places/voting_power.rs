@@ -1,5 +1,5 @@
-//! The signer's Snapshot voting power, asked for on every favorite and like
-//! write and stored as the fact's `user_activity` (upstream places
+//! The signer's Snapshot voting power, asked for on every new or changed vote
+//! and stored as the vote's `user_activity` (upstream places
 //! `Snapshot/utils.ts:72-105`, `fetchScore`): the `get_vp` JSON-RPC call
 //! against the score API with upstream's strategies, a 10 s timeout, and 0
 //! for a non-address, a transport failure or a body without `result.vp`.

@@ -48,6 +48,8 @@ type Opts = {
   routes?: Record<string, ReactNode>;
   /** The page has moved to another asset or listing since the dialog opened. */
   changed?: boolean;
+  /** The token was reported as stolen since the dialog opened. */
+  reported?: boolean;
 };
 
 function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
@@ -67,7 +69,7 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
   function Dialog() {
     const [now, set] = useState(opts.changed);
     setChangedNow = set;
-    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} />;
+    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} />;
   }
   const dialog = (
     <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
@@ -283,6 +285,27 @@ describe("Buy now's dialog", () => {
       expect(used).toBe(1);
     });
 
+    it.each<[string, Omit<DemoScenario, "lines">, string]>([
+      ["with enough Credits", { session: "web2" }, "buy-modal-buy"],
+      ["short on Credits", { session: "web2", balanceCents: 30 }, "buy-modal-topup"],
+    ])("a token reported as stolen, %s: it says so, and nothing is bought", async (_, scenario, button) => {
+      const { demo, opened } = renderBuy(scenario, { reported: true, seenAt: Date.now() });
+      const dialog = await settledDialog();
+      expect(within(dialog).getByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(within(dialog).getByTestId(button)).toBeDisabled();
+      await act(async () => fireEvent.click(within(dialog).getByTestId(button)));
+      expect(authorizations(demo)).toHaveLength(0);
+      expect(opened).toEqual([]);
+    });
+
+    it("a token reported as stolen, at the method step: it says so, and Buy stays off", async () => {
+      renderBuy({ session: "web3" }, { reported: true, seenAt: Date.now(), tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      const step = await within(dialog).findByTestId("payment-method-step");
+      expect(within(dialog).getByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(within(step).getByRole("button", { name: "Buy" })).toBeDisabled();
+    });
+
     it("short on Credits: no pack checkout is created and nothing leaves for Stripe", async () => {
       const { demo, opened } = renderBuy({ session: "web2", balanceCents: 30 }, { changed: true });
       const dialog = await settledDialog();
@@ -329,10 +352,11 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
       await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(true);
+      // The question starts and ends in an effect, which runs just after what is drawn with it.
+      await waitFor(() => expect(leaving()).toBe(true));
       fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
       await screen.findByTestId("buy-error", undefined, { timeout: 5000 });
-      expect(leaving()).toBe(false);
+      await waitFor(() => expect(leaving()).toBe(false));
       unmount();
       expect(leaving()).toBe(false);
     });

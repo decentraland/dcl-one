@@ -43,6 +43,7 @@ let restoreChain: () => void;
 let allowed: boolean;
 let owner: string;
 let onSale: boolean;
+let stolen: boolean;
 let older: boolean;
 let unread: boolean;
 let booked: unknown[];
@@ -54,6 +55,8 @@ const show = (over: Record<string, unknown> = {}) => {
   s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, refresh: vi.fn(async () => false), confirm, confirmWith: confirm, confirmFee: vi.fn(), confirmFeeWith: vi.fn(), ...over };
 };
 
+/** Runs as a report is asked about. */
+let whileAsked = () => {};
 /** `web3`: a browser wallet's page instead. */
 function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
   const plain = web3 ?? fakeWallet({ chainId: 1 });
@@ -68,6 +71,7 @@ function mount(contract = LAND, web3?: ReturnType<typeof fakeWallet>) {
   const routes: FakeRoute[] = [
     { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) },
     { method: "GET", path: /^\/v1\/orders$/, reply: async () => (await gate, { body: { data: booked, total: booked.length } }) },
+    { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => (whileAsked(), { body: { ok: true, data: { reported: stolen } } }) },
     { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }: { body?: unknown }) => (posted.push(body as never), answer()) } as never,
   ];
   return mountShop({ path: `/shop/token/${contract}/${ID}/sell`, who: web3 ? "web3" : "web2", wallet: plain, host: web3 ? {} : { identity: testIdentity(SELLER, 365 * 86_400_000), provider: () => wallet }, routes });
@@ -81,6 +85,8 @@ async function fill(price = "8") {
 const press = async () => fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /Sell for/ }));
 
 beforeEach(() => {
+  stolen = false;
+  whileAsked = () => {};
   resetShopQueries();
   Object.assign(s, { seen: [] });
   confirm.mockClear();
@@ -187,6 +193,7 @@ describe("when an email account sells its token on Ethereum", () => {
   it.each<[string, () => void, string]>([
     ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
     ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
+    ["it was reported as stolen meanwhile", () => (stolen = true), "This item was reported as stolen, so this can't be completed. Nothing was listed."],
     ["its date passed meanwhile", () => { const later = Date.now() + 40 * 86_400_000; vi.spyOn(Date, "now").mockImplementation(() => later); }, "The expiration date has already passed."],
   ])("should pay for no permission when %s", async (_, change, text) => {
     await pressAllow(change);
@@ -206,6 +213,31 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
     expect(screen.queryByText(/You first allow the Marketplace to sell it/)).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should pay for no permission when the chosen day starts while the report is read", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    whileAsked = () => void vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
+    fireEvent.click(allow);
+    expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("should hold the permission to its date until it is signed", async () => {
+    allowed = false;
+    mount();
+    const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
+    await fill();
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
+    expect(holds()).toBe(true);
+    vi.spyOn(Date, "now").mockReturnValue(new Date(`${chosen}T12:00:00`).getTime());
+    expect(holds()).toBe(false);
   });
 
   it("should go on to the review, paying for nothing, when the permission was given meanwhile", async () => {

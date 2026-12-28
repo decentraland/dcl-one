@@ -3,10 +3,14 @@
 //! may carry a gateway key in its path, so it is never echoed in an error or
 //! a log line, and every request passes the SSRF guard and the body cap.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
+use tokio::time::{Instant, timeout_at};
 
 use crate::http::{Outbound, SendError, read_body_capped};
 
@@ -68,11 +72,30 @@ struct JsonRpcErrorBody {
     message: String,
 }
 
+type Answer = Result<Option<Value>, RpcError>;
+
+/// The reads of one request: each distinct one is sent once and its answer
+/// shared, a failure included, and none is sent or awaited past the deadline.
+pub struct Reads {
+    deadline: Instant,
+    answers: parking_lot::Mutex<HashMap<String, Arc<OnceCell<Answer>>>>,
+}
+
+impl Reads {
+    pub fn until(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            answers: Default::default(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Rpc {
     http: Outbound,
     url: String,
     timeout: Duration,
+    reads: Option<Arc<Reads>>,
 }
 
 impl std::fmt::Debug for Rpc {
@@ -89,7 +112,15 @@ impl Rpc {
             http,
             url: url.trim().to_string(),
             timeout,
+            reads: None,
         }
+    }
+
+    /// This client for the reads of one request: never for a call that
+    /// changes state, which a repeat must send again.
+    pub fn within(mut self, reads: Arc<Reads>) -> Self {
+        self.reads = Some(reads);
+        self
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -102,11 +133,35 @@ impl Rpc {
     /// [`Self::call`] that tells an explicit `"result": null` (`Some(Null)`)
     /// from a reply carrying neither `result` nor `error` (`None`), for
     /// callers that read a `null` as evidence.
-    pub async fn call_result(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<Option<Value>, RpcError> {
+    pub async fn call_result(&self, method: &str, params: Value) -> Answer {
+        let Some(reads) = &self.reads else {
+            return self.send(method, params).await;
+        };
+        let answer = reads
+            .answers
+            .lock()
+            .entry(format!("{} {method} {params}", self.url))
+            .or_default()
+            .clone();
+        let late = || {
+            Err(RpcError::Transport(format!(
+                "{method}: the request's time for chain reads is spent"
+            )))
+        };
+        answer
+            .get_or_init(|| async {
+                if Instant::now() >= reads.deadline {
+                    return late();
+                }
+                timeout_at(reads.deadline, self.send(method, params))
+                    .await
+                    .unwrap_or_else(|_| late())
+            })
+            .await
+            .clone()
+    }
+
+    async fn send(&self, method: &str, params: Value) -> Answer {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let resp = self
             .http
@@ -119,6 +174,7 @@ impl Rpc {
                 SendError::Refused(m) => {
                     RpcError::Transport(format!("{method}: endpoint refused: {m}"))
                 }
+                SendError::Unresolved(m) => RpcError::Transport(format!("{method}: {m}")),
                 SendError::Http(e) => RpcError::Transport(format!("{method}: {e}")),
             })?;
         let status = resp.status();

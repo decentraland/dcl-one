@@ -3,6 +3,8 @@ import "../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bid } from "../market/fixtures";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -956,7 +958,7 @@ describe("the token route (one existing copy)", () => {
     it.each([true, false])("takes an offer from the buy section, the token on sale or not (%s)", async (onSale) => {
       await visit({ onSale });
       fireEvent.click(await screen.findByTestId("cta-make-offer"));
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     });
 
@@ -965,7 +967,7 @@ describe("the token route (one existing copy)", () => {
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
       fireEvent.click(await screen.findByTestId("activity-make-offer"));
       // The dialog that says it is loading gives way to the one with the form.
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
       expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
     });
@@ -1171,6 +1173,85 @@ describe("the token route (one existing copy)", () => {
     expect(within(manage).queryByTestId("owner-remove")).toBeNull();
     expect(within(manage).queryAllByRole("link")).toHaveLength(2);
     expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+  });
+
+  describe("a copy reported as stolen", () => {
+    const REPORT = `/v1/reported-tokens/137/${COLLECTION}/${TOKEN_ID}`;
+    const answer = (reported: boolean | null) => ({ [REPORT]: { ok: true, data: { reported } } });
+
+    it("says so, and offers no way to buy it or make an offer", async () => {
+      tokenPage({ overrides: answer(true) });
+      expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+    });
+
+    it("its owner may still take it off sale, but not reprice it", async () => {
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: answer(true) });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByTestId("token-reported");
+      expect(within(manage).getByTestId("owner-remove")).toBeInTheDocument();
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
+    it("leaves its offers to be read, with no way to make one", async () => {
+      tokenPage({ overrides: { ...answer(true), "/v1/bids": { results: [], total: 0 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+    });
+
+    it("says so in a purchase opened before the report was read, and buys nothing", async () => {
+      const wallet = fakeWallet({ chainId: 1 });
+      const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      try {
+        const row = catalogFixtures.tokenNft();
+        const order = { id: "order-42", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, price: "4000000000000000000000", chainId: 1, tradeId: null, owner: RESELLER, status: "open" };
+        tokenPage({
+          host: fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet }),
+          offers: { kind: "parcel" },
+          overrides: {
+            "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM", activeOrderId: order.id }, order }], total: 1 } : { data: [], total: 0 }),
+            "/v3/catalog/unified": { data: [], total: 0 },
+            [`/v1/reported-tokens/1/${COLLECTION}/${TOKEN_ID}`]: async () => (await held, { ok: true, data: { reported: true } }),
+          },
+        });
+        const buy = await screen.findByTestId("cta-buy");
+        await waitFor(() => expect(buy).toBeEnabled());
+        fireEvent.click(buy);
+        const dialog = await screen.findByTestId("legacy-order-buy");
+        await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+        await act(async () => release());
+        expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+        expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+        await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+        expect(wallet.sent).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
+    it.each([
+      ["leaves its owner the way to an acceptance under way", true],
+      ["takes its owner to no offers", false],
+    ])("%s", async (_, under) => {
+      if (under) reserveOfferAccept(tokenKey({ chainId: 137, contractAddress: COLLECTION, tokenId: TOKEN_ID }), { offer: "t-1" });
+      onTestFinished(resetCancelledOffersForTests);
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: { ...answer(true), "/v1/bids": { results: [bid({ id: "b-1", tradeId: "t-1", seller: RESELLER, tokenId: TOKEN_ID })], total: 1 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      await screen.findByTestId("activity-offer");
+      expect(screen.queryAllByTestId("activity-review-offers")).toHaveLength(under ? 1 : 0);
+    });
+
+    it("shows no warning while the node can't tell", async () => {
+      tokenPage({ overrides: answer(null) });
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-reported")).toBeNull();
+    });
   });
 
   it("names who holds the copy, linked to their account (Figma pdp-info, DesktopToken)", async () => {

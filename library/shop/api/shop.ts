@@ -96,6 +96,9 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       contracts: <T = DataTotal<Contract>>(query?: Q, o?: Opts) => get<T>(E.contracts, { query, ...o }),
       owners: <T = DataTotal<Owner>>(query?: Q, o?: Opts) => get<T>(E.owners, { query, ...o }),
       topOwners: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.topOwners, { query, ...o }),
+      /** Whether a token is reported as stolen: `reported` is null while the node can't tell. */
+      reportedToken: <T = { ok: true; data: { reported: boolean | null } }>(token: { chainId: number; contractAddress: string; tokenId: string }, o?: Opts) =>
+        get<T>(E.reportedToken, { params: token, ...o }),
       sales: <T = DataTotal<Sale>>(query?: Q, o?: Opts) => get<T>(E.sales, { query, ...o }),
       salesSummary: <T = SalesSummary>(query?: Q, o?: Opts) => get<T>(E.salesSummary, { query, ...o }),
       salesRoyalties: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.salesRoyalties, { query, ...o }),
@@ -210,6 +213,7 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     },
     rentals: {
       listings: <T = DataTotal<RentalListing>>(query?: Q, o?: Opts) => get<T>(E.rentalListings, { query, ...o }),
+      ofWallet: <T = unknown>(address: string, query?: Q, o?: Opts) => get<T>(E.walletRentals, { params: { address }, query, ...o }),
       create: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.createRentalListing, { body, ...o }),
       update: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.updateRentalListing, { params: { id }, body, ...o }),
       prices: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.rentalListingPrices, { query, ...o }),

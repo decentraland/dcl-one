@@ -1167,7 +1167,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     )
     .await?;
-    let mut camera_reel = camera_reel::State::new(
+    let camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1184,26 +1184,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
         eip1654.clone(),
     );
-    // Trial startup also requires Credits writes. Both upload and leased
-    // ranking repair can publish, even when this replica accepts no uploads.
-    let credits = &stage5_ops.credits;
-    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
-        camera_reel
-            .db
-            .attach_photo_receipt(|conn, photo, event, owner, created| {
-                Box::pin(shop::credits::goals::record_trial_photo(
-                    conn, photo, event, owner, created,
-                ))
-            });
-    }
-    if !shop::credits::goals::can_skip_photo_scan(
-        credits,
-        config.shop.credits_trial_photo_scan_disabled,
-    )
-    .await
-    {
-        shop::credits::goals::spawn_job(credits, &jobs);
-    }
     let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
@@ -1380,38 +1360,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             ..badges::presence::Settings::default()
         }
     };
-    let presence_badge_store = presence_badges.then(|| {
+    let room_event_store = presence_badges.then(|| {
         Arc::new(badges::presence::EventSink::new(
             pool.clone(),
             presence_badge_settings.clone(),
         )) as Arc<dyn comms::gatekeeper::events::RoomEventStore>
     });
-    let room_event_store = if stage5_ops.credits.settings.writes_enabled {
-        let roster = live_presence.clone();
-        let events_mirror = explore
-            .settings
-            .events_upstream
-            .as_ref()
-            .map(|source| source.base().to_owned());
-        shop::credits::goals::rooms::spawn(
-            &stage5_ops.credits,
-            &jobs,
-            events_mirror.clone(),
-            move |room, sid, wallet| {
-                roster
-                    .session_observed_at(room, sid, wallet)
-                    .map(|at| at.naive_utc())
-            },
-        );
-        Some(Arc::new(adapters::CreditsRoomEvents {
-            credits: stage5_ops.credits.clone(),
-            events_mirror,
-            badges: presence_badge_store,
-        })
-            as Arc<dyn comms::gatekeeper::events::RoomEventStore>)
-    } else {
-        presence_badge_store
-    };
     // One referral state: comms credits `/ws` logins to it, social serves it.
     let referral = Arc::new(communities::referral::Referral::new(
         pool.clone(),
@@ -1613,25 +1567,19 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         let communities = social.communities.clone();
         let market = market.clone();
-        let credits = stage5_ops.credits.clone();
         let reload = move || {
-            let (communities, market, credits) =
-                (communities.clone(), market.clone(), credits.clone());
+            let (communities, market) = (communities.clone(), market.clone());
             async move {
-                let (social, shop, goals) = tokio::join!(
-                    communities.load_flags(),
-                    market.refresh_feature_flags(),
-                    credits.goal_flags.refresh()
-                );
+                let (social, shop) =
+                    tokio::join!(communities.load_flags(), market.refresh_feature_flags(),);
                 social?;
                 shop?;
-                goals?;
                 Ok(())
             }
         };
         if let Err(error) = reload().await {
-            // Moderation requires its initial local read. The purchase and
-            // reward gates can instead remain closed until the next reload.
+            // Moderation requires its initial local read. Purchase gates
+            // can remain closed until the next reload.
             social.communities.load_flags().await?;
             tracing::warn!(%error, "initial feature flag read incomplete");
         }

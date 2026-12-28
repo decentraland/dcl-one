@@ -59,6 +59,7 @@ use crate::shared::identity::{
 };
 
 pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+pub(crate) type ReconciledHolders = std::collections::HashMap<String, ReconciledHolder>;
 
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
@@ -102,6 +103,8 @@ const _: () = assert!(
     ADMISSION_LOOKUP_BUDGET.as_millis() < ADMISSION_OWNER_TIMEOUT.as_millis(),
     "a lookup's budget ends before its admission's deadline"
 );
+/// ENS holders one list ([`Policy::shown_owners`]) reads at a time.
+const SHOWN_ENS_READS: usize = 8;
 /// How long admission reuses an authority answer, a fault included.
 pub const ADMISSION_OWNER_MEMO: std::time::Duration = std::time::Duration::from_secs(5);
 const ADMISSION_OWNER_MAX_ENTRIES: usize = 20_000;
@@ -361,6 +364,12 @@ fn dcl_label(world: &WorldName) -> Option<&str> {
     world.owner_label().filter(|_| world.is_dcl_world_name())
 }
 
+/// Whether grants recorded under the owner `issuer` still apply while `holder`
+/// holds the world's name: until another wallet does.
+pub(crate) fn issued_by_holder(issuer: &str, holder: Option<&Address>) -> bool {
+    holder.is_none_or(|holder| holder.as_str() == issuer)
+}
+
 /// A NAME source's owner answer as the owner questions take it.
 fn owner_answer(
     answer: Result<crate::chain_index::names::Answer<Option<String>>, NamesError>,
@@ -443,7 +452,7 @@ pub struct Policy {
     marketplace: Option<Arc<ChainIndex>>,
     /// The node's DCL NAME source ([`Policy::with_name_authority`]); `None`
     /// refuses every NAME ownership question the row itself cannot answer.
-    /// Every read here is an authorization.
+    /// Every read here is an authorization, except [`Policy::shown_owners`].
     name_authority: Option<Arc<dyn NameAuthority>>,
     /// The LAND manager document reader (`COMMS_LAND_OPERATORS_URL`), read
     /// only without an attached `land_authz` index; `None` admits no LAND
@@ -1106,13 +1115,50 @@ impl Policy {
     /// The live holders of many worlds at once for the background reconcile,
     /// batched and outside every memo: world key -> holder, or the fault.
     /// Personal worlds and names no live authority can own are left out.
-    pub(crate) async fn reconcile_owners(
-        &self,
-        worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, ReconciledHolder> {
-        let mut out = std::collections::HashMap::new();
-        let mut dcl: Vec<(&WorldName, String)> = Vec::new();
-        let mut ens: Vec<String> = Vec::new();
+    pub(crate) async fn reconcile_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        let (ens, dcl) = self.held_by_name(worlds);
+        let mut out = ReconciledHolders::new();
+        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
+            let ens: Vec<String> = ens.iter().map(|w| w.key().to_string()).collect();
+            out.extend(resolver.owners_uncached(&ens).await);
+        }
+        out.extend(self.dcl_holders(&dcl, Purpose::Authorize).await);
+        out
+    }
+
+    /// [`Self::reconcile_owners`] for a list shown to someone, which grants
+    /// nothing: the DCL NAMEs in one [`Purpose::Display`] read, the ENS names
+    /// over their memo. A holder not read within [`ADMISSION_OWNER_TIMEOUT`]
+    /// is a fault.
+    pub(crate) async fn shown_owners(&self, worlds: &[WorldName]) -> ReconciledHolders {
+        use futures::StreamExt as _;
+        let (ens, dcl) = self.held_by_name(worlds);
+        let deadline = tokio::time::Instant::now() + ADMISSION_OWNER_TIMEOUT;
+        let late = |world: &WorldName| {
+            let fault = "owner lookup timed out".to_string();
+            (world.key().to_string(), Err(fault))
+        };
+        let dcl_read = tokio::time::timeout_at(deadline, self.dcl_holders(&dcl, Purpose::Display));
+        let ens_reads = futures::stream::iter(ens)
+            .map(|world| async move {
+                match tokio::time::timeout_at(deadline, self.live_name_owner(&world)).await {
+                    Ok(owner) => (world.key().to_string(), owner.map_err(|e| e.to_string())),
+                    Err(_) => late(&world),
+                }
+            })
+            .buffer_unordered(SHOWN_ENS_READS)
+            .collect::<Vec<_>>();
+        let (dcl_read, ens_read) = tokio::join!(dcl_read, ens_reads);
+        let mut out =
+            dcl_read.unwrap_or_else(|_| dcl.iter().map(|(world, _)| late(world)).collect());
+        out.extend(ens_read);
+        out
+    }
+
+    /// The `worlds` a live authority names the holder of: the ENS worlds, and
+    /// the DCL NAME worlds with their labels.
+    fn held_by_name(&self, worlds: &[WorldName]) -> (Vec<WorldName>, Vec<(WorldName, String)>) {
+        let (mut ens, mut dcl) = (Vec::new(), Vec::new());
         for world in worlds {
             if world.personal_owner().is_some()
                 || !self.ownable(world)
@@ -1121,23 +1167,30 @@ impl Policy {
                 continue;
             }
             if world.is_ens_world() {
-                ens.push(world.key().to_string());
+                ens.push(world.clone());
             } else if let Some(label) = dcl_label(world) {
-                dcl.push((world, label.to_string()));
+                dcl.push((world.clone(), label.to_string()));
             }
         }
-        if let (Some(resolver), false) = (self.ens.as_ref(), ens.is_empty()) {
-            out.extend(resolver.owners_uncached(&ens).await);
-        }
+        (ens, dcl)
+    }
+
+    /// The holders of DCL NAME worlds in one read of the NAME source.
+    async fn dcl_holders(
+        &self,
+        dcl: &[(WorldName, String)],
+        purpose: Purpose,
+    ) -> ReconciledHolders {
+        let mut out = ReconciledHolders::new();
         if let (Some(names), false) = (self.names_reader(), dcl.is_empty()) {
             let labels: Vec<String> = dcl.iter().map(|(_, l)| l.clone()).collect();
-            let answer = names.name_owners(&labels, Purpose::Authorize).await;
+            let answer = names.name_owners(&labels, purpose).await;
             for (world, label) in dcl {
                 // A label the source left out (two holders) is unknown, and an
                 // unavailable source is a fault: never a confirmed absence a
                 // reconcile would revoke on.
                 let owner = match &answer {
-                    Ok(answer) => match answer.value.get(&label) {
+                    Ok(answer) => match answer.value.get(label) {
                         Some(Some(owner)) => {
                             Address::parse(owner).map(Some).map_err(|e| e.to_string())
                         }
@@ -1310,7 +1363,7 @@ impl Policy {
         } else {
             self.live_name_owner_using(conn, world).await?
         };
-        Ok(holder.is_none_or(|holder| holder.as_str() == issuer))
+        Ok(issued_by_holder(issuer, holder.as_ref()))
     }
 
     /// [`Self::grants_stand`] for the grant predicates that answer a store
@@ -3615,6 +3668,28 @@ mod tests {
         indexed.hold();
         let owners = p.reconcile_owners(&worlds).await;
         assert_eq!(owners.len(), 3);
+        assert!(owners.values().all(Result::is_err), "{owners:?}");
+    }
+
+    /// ENS reads that hang end together at the list's one deadline, however
+    /// many there are, and the DCL NAMEs are answered beside them.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_holders_does_not_wait_for_a_hung_ens_endpoint() {
+        let (p, indexed) = indexed_policy();
+        let (resolver, ens) = crate::ens::test_support::resolver().await;
+        ens.hang.store(true, std::sync::atomic::Ordering::Relaxed);
+        let p = p.with_ens(Some(resolver), 1024);
+        let (dcl, holder) = (world_name(), wallet());
+        indexed.publish(dcl.label(), Some(&holder));
+        let mut worlds: Vec<WorldName> = (0..3 * SHOWN_ENS_READS)
+            .map(|i| WorldName::parse(&format!("hung{i}.eth")).unwrap())
+            .collect();
+        worlds.push(dcl.clone());
+        let started = tokio::time::Instant::now();
+        let mut owners = p.shown_owners(&worlds).await;
+        assert!(started.elapsed() <= ADMISSION_OWNER_TIMEOUT);
+        assert_eq!(owners.remove(dcl.key()), Some(Ok(Some(holder))));
+        assert_eq!(owners.len(), 3 * SHOWN_ENS_READS);
         assert!(owners.values().all(Result::is_err), "{owners:?}");
     }
 

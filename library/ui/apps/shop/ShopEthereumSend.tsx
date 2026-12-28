@@ -13,7 +13,7 @@ import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/ico
 import type { ManaWei } from '../../../shop/model/money'
 import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopEthereumExplorer } from './ShopEthereumExplorer'
-import type { ShopEthereumItem, ShopEthereumStep } from './ShopEthereumReview'
+import { BLOCKED, type ShopEthereumItem, type ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import illustrationError from './assets/modal/illustration-error-cross.png'
 import dialog from './ShopBuyManaDialog.module.css'
@@ -50,6 +50,7 @@ export type ShopEthereumCompleteSteps =
  * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
  * (`bidder-short`).
+ * For any sale: its token was reported as stolen (`reported`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -67,6 +68,7 @@ export type ShopEthereumRefusal =
   | 'rented'
   | 'offer-ended'
   | 'bidder-short'
+  | 'reported'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -134,6 +136,8 @@ export type ShopEthereumSendProps = {
   ethOnItsWay?: boolean
   /** `fee-moved` only: the listing isn't the one that was confirmed, so the new fee can't be. The screen says so. */
   changed?: boolean
+  /** `fee-moved` only: the token was reported as stolen, so the new fee can't be confirmed. It is said before `changed`. */
+  reported?: boolean
   /**
    * `unconfirmed` only, once Ethereum no longer knows the transaction: review the purchase again. The new one takes the
    * place of the lost one, so at most one of the two goes through.
@@ -293,7 +297,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   bought: 'Someone already bought it',
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
-  'bidder-short': "The buyer can't pay this offer right now"
+  'bidder-short': "The buyer can't pay this offer right now",
+  reported: 'This item was reported as stolen'
 }
 
 const TURNED_DOWN_LEAD = {
@@ -447,6 +452,7 @@ function Body({
   onBuyEth,
   ethOnItsWay,
   changed,
+  reported,
   onTryAgain,
   onCheckAgain,
   onDismiss,
@@ -520,9 +526,9 @@ function Body({
             </dd>
           </div>
         </dl>
-        {changed ? (
-          <Alert tone="warning" role="alert" title="This listing changed">
-            Close this and review it again.
+        {reported || changed ? (
+          <Alert tone="warning" role="alert" title={BLOCKED[reported ? 'reported' : 'changed'].title}>
+            {BLOCKED[reported ? 'reported' : 'changed'].text}
           </Alert>
         ) : short ? (
           <Alert
@@ -540,7 +546,7 @@ function Body({
         ) : null}
         <div className={dialog.action}>
           {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || undefined}>
+          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
             Confirm the new fee
           </Button>
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>

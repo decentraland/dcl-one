@@ -134,8 +134,8 @@ async fn voice_profile(ctx: &Context, address: &str) -> Option<serde_json::Value
 
 /// Upstream `validateCommunityVoiceChatParticipation` (join, raising a
 /// hand, self-unmute): a live room in an active community, no ban, and
-/// membership when private. Answers the stored role (`none` for a public
-/// guest).
+/// membership when private; a suspended community takes no participation.
+/// Answers the stored role (`none` for a public guest).
 async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<String, Refusal> {
     gatekeeper_identifiers(raw, None, false)?;
     let live = ctx
@@ -144,7 +144,8 @@ async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<
         .await
         .map_err(internal("community voice chat status"))?;
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
-    let Some(community) = gate.community.as_ref().filter(|_| live) else {
+    let open = gate.community.as_ref().filter(|c| live && !c.suspended);
+    let Some(community) = open else {
         return Err(room_not_found(raw));
     };
     if gate.a.banned {
@@ -239,7 +240,10 @@ async fn announce_started(
         }
     };
     let broadcast = async {
-        notify(ctx.db().pool(), event, audience).await;
+        // Suspended since the gate: nobody could join. The live update checks at its delivery.
+        if let Ok(Some(_)) = ctx.db().community_voice_scope(cid).await {
+            notify(ctx.db().pool(), event, audience).await;
+        }
     };
     let analytics = async {
         if let Some(state) = ctx.communities() {
@@ -264,6 +268,11 @@ pub(crate) async fn start_community_voice_chat(
     let cid = community_id(raw, false)?;
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
     host_gate(&gate, me, raw, "start voice chats")?;
+    if gate.community.as_ref().is_some_and(|c| c.suspended) {
+        return Err(Refusal::Forbidden(
+            "Suspended communities cannot start voice chats".into(),
+        ));
+    }
     gatekeeper_identifiers(raw, None, true)?;
     let live = ctx
         .voice()

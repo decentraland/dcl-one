@@ -415,6 +415,21 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         }
         return Ok(());
     }
+    // A failed metadata write does not hold back the join guard; each is retried.
+    let metadata = write_room_metadata(state, receipt).await;
+    let applied = apply_event(state, receipt, metadata.is_ok()).await;
+    if let (Err(_), Err(error)) = (&metadata, &applied) {
+        // The answer names the metadata error only.
+        tracing::warn!(event_id = event.id, %error, "webhook effects failed after the room metadata did");
+    }
+    metadata.and(applied)
+}
+
+async fn write_room_metadata(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+) -> Result<(), ApiError> {
+    let event = &receipt.event;
     if (matches!(event.kind, EventKind::RoomStarted) || event.joined())
         && let Some(room) = &event.room
     {
@@ -480,6 +495,15 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             durable::finish_effect(&state.pool, &event.id, "metadata", attempt).await?;
         }
     }
+    Ok(())
+}
+
+async fn apply_event(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+    metadata_written: bool,
+) -> Result<(), ApiError> {
+    let event = &receipt.event;
     match &event.kind {
         EventKind::ParticipantJoined(p) => {
             if let Some(attempt) =
@@ -495,6 +519,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                         .as_ref()
                         .ok_or_else(|| ApiError::internal("missing webhook session"))?,
                     attempt,
+                    metadata_written,
                 )
                 .await?;
                 durable::finish_effect(&state.pool, &event.id, "cast_join", attempt).await?;
@@ -737,6 +762,16 @@ async fn store_room_event(
             .as_ref()
             .filter(|store| store.receivers().contains(receiver))
         else {
+            if receiver == super::events::RoomEventReceiver::Credits {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::CreditsRetired,
+                )
+                .await?;
+                continue;
+            }
             failure = Some(ApiError::http(
                 503,
                 "Required room event receiver is disabled",
@@ -744,7 +779,15 @@ async fn store_room_event(
             continue;
         };
         match store.store_room_event(event, receiver).await {
-            Ok(()) => durable::accept_receiver(&state.pool, receipt, attempt, receiver).await?,
+            Ok(()) => {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::Stored(receiver),
+                )
+                .await?
+            }
             Err(error) => {
                 tracing::warn!(%error,?receiver,event_id=event.event_id,"room event not stored");
                 failure = Some(ApiError::http(503, "Room event not stored"));

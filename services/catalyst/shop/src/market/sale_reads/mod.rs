@@ -360,7 +360,8 @@ pub(crate) async fn require_metadata(
          ORDER BY sales.network",
     )
     .bind(mirror).bind(nets.iter().map(|n|n.db_name()).collect::<Vec<_>>())
-    .bind((now-super::chain_walk::READY_WINDOW).naive_utc()).bind(now.naive_utc())
+    .bind((now-super::chain_walk::READY_WINDOW).naive_utc())
+    .bind((now+super::chain_walk::MAX_CLOCK_SKEW).naive_utc())
     .fetch_all(&mut *snap.transaction).await.map_err(db_error)?;
     let mut identities = Vec::with_capacity(proofs.len());
     let mut mirror_completions = Vec::new();
@@ -434,7 +435,7 @@ async fn require_polygon_cursor(
     .bind(indexer)
     .bind(i64::try_from(start_block).map_err(|_| unavailable(source, "the Polygon index start block is out of range"))?)
     .bind((now - chain_walk::READY_WINDOW).naive_utc())
-    .bind(now.naive_utc())
+    .bind((now + chain_walk::MAX_CLOCK_SKEW).naive_utc())
     .fetch_optional(&mut *snap.transaction)
     .await
     .map_err(db_error)?

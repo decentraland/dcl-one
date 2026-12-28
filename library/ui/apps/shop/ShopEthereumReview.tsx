@@ -34,9 +34,9 @@ export type ShopEthereumItem = {
 
 /**
  * Why a purchase can't be confirmed: `history`, this browser can't read or keep what the account sent, so nothing can be
- * sent from it; `changed`, the listing isn't the one that was opened.
+ * sent from it; `changed`, the listing isn't the one that was opened; `reported`, the token was reported as stolen.
  */
-export type ShopEthereumBlock = 'history' | 'changed'
+export type ShopEthereumBlock = 'history' | 'changed' | 'reported'
 
 export type ShopEthereumReviewProps = {
   item: ShopEthereumItem
@@ -67,12 +67,13 @@ export type ShopEthereumReviewProps = {
   returnFocusRef?: RefObject<HTMLElement | null>
 }
 
-const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
+export const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
   history: {
     title: "This browser can't keep your purchases",
     text: 'Nothing can be sent without keeping track of it. Allow site data for this page, free up storage, or use another browser.'
   },
-  changed: { title: 'This listing changed', text: 'Close this and review it again.' }
+  changed: { title: 'This listing changed', text: 'Close this and review it again.' },
+  reported: { title: 'This item was reported as stolen', text: "It can't be bought, sold or rented here." }
 }
 
 const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Allow the marketplace', 'allow-rentals': 'Allow the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back' } as const

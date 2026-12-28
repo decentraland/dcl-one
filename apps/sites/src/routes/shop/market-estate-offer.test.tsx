@@ -18,7 +18,7 @@ vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof im
 const { estate, land } = landNetwork(1);
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
 const PARCELS = [{ x: 12, y: -4 }, { x: 13, y: -4 }, { x: 14, y: -4 }];
-const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
+const SEND = "Send offer";
 let restore: () => void;
 let posted: { received: { extra: string }[] }[];
 
@@ -62,7 +62,7 @@ function show(contractAddress: string, parcels = PARCELS) {
 /** The same, with a price typed. */
 async function open(contractAddress: string) {
   const wallet = show(contractAddress);
-  fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2.5" } });
+  fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "2.5" } });
   const dialog = screen.getByRole("dialog", { name: "Make an offer" });
   return { wallet, dialog, send: () => within(dialog).getByRole("button", { name: SEND }) };
 }
@@ -71,6 +71,7 @@ describe("a wallet's offer on an Estate", () => {
   it("should say how many parcels it is for, and sign and post it with their fingerprint", async () => {
     const { wallet, dialog, send } = await open(estate);
     expect(await within(dialog).findByText("Estate · 3 parcels")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Set your offer amount and expiration date for all 3 parcels of Dragon City.");
     await waitFor(() => expect(send()).toBeEnabled());
     fireEvent.click(send());
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
@@ -98,7 +99,7 @@ describe("a wallet's offer on an Estate", () => {
     show(estate, []);
     expect(await screen.findByText("This Estate has no parcels, so there is no land to make an offer for.")).toBeInTheDocument();
     expect(within(screen.getByRole("dialog", { name: "Make an offer" })).queryByRole("button", { name: SEND })).toBeNull();
-    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.queryByLabelText("Offer amount")).toBeNull();
     expect(readEstateAsShown).not.toHaveBeenCalled();
   });
 

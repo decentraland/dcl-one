@@ -294,7 +294,8 @@ CREATE VIEW explore.place_indexed AS
 -- never undoes an operator. No FK to explore.place: the sweep may delete a
 -- place upstream dropped, and the decision stays for its return. The PK
 -- serves the mirror's per-row probe and the writer's upsert. `disabled_at`
--- is the instant of the disable decision (NULL once re-enabled): with
+-- is the instant `disabled` was decided, a disable or an enable (NULL for an
+-- enable from before its time was kept). Of a disable, with
 -- `reason` it is what the projection writes into `raw.disabled_at` /
 -- `raw.disabled_reason`, as the old service's `updateDisabled` did
 -- (places `Place/model.ts:727-742`), and what the mirrors re-apply.

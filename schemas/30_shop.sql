@@ -502,9 +502,9 @@ VALUES ('70ab6873-4a03-4eb2-b331-4b8be0e0b8af', 'Wishlist', 'Find all your wishe
         '0x0000000000000000000000000000000000000000', false);
 
 -- The one cancellation record of a v3 trade this node knows: the signer's
--- own signed cancellation or an operator's force-cancel. The bids/orders
--- status rule is `open` unless expired or present here; on-chain executions
--- and signature-index invalidation wait for the trade_events indexer.
+-- own signed cancellation or an operator's force-cancel. A trade the chain
+-- shows as sold or cancelled (shop.trade_chain_state) keeps that status; an
+-- open one is cancelled when it is present here or expired.
 CREATE TABLE shop.trade_cancellations (
     target_hashed_signature text PRIMARY KEY,
     kind text NOT NULL,

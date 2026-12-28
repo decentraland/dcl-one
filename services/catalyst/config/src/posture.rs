@@ -1692,11 +1692,6 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         Some("STRIPE_API_BASE"),
         "Stripe's API (STRIPE_API_BASE)",
     ),
-    (
-        "CREDITS_CAPTCHA_SECRET",
-        Some("CREDITS_CAPTCHA_VERIFY_URL"),
-        "hCaptcha's siteverify (CREDITS_CAPTCHA_VERIFY_URL)",
-    ),
 ];
 
 fn refuse_third_party_secrets(posture: Posture, env: &Lookup) -> anyhow::Result<()> {

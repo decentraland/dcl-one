@@ -373,58 +373,6 @@ impl Credits {
         self.packs.clear();
     }
 
-    pub async fn insert_pending_purchase(
-        &self,
-        address: &str,
-        pack: &PackRow,
-        payment_intent_id: &str,
-    ) -> Result<i64, ApiError> {
-        let row = sqlx::query(
-            "INSERT INTO credits.purchases \
-                 (address, sku, credits, amount_cents, currency, stripe_payment_intent, method, status) \
-             VALUES ($1, $2, $3::numeric, $4, $5, $6, 'card', 'pending') \
-             RETURNING id",
-        )
-        .bind(address)
-        .bind(&pack.sku)
-        .bind(&pack.credits)
-        .bind(pack.price_cents)
-        .bind(&pack.currency)
-        .bind(payment_intent_id)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<i64, _>("id"))
-    }
-
-    pub async fn insert_pending_order(
-        &self,
-        order_id: &str,
-        address: &str,
-        order: &PackOrder<'_>,
-        checkout_session_id: &str,
-    ) -> Result<(), ApiError> {
-        sqlx::query(
-            "INSERT INTO credits.purchases \
-                 (order_id, address, sku, credits, amount_cents, quantity, source, currency, stripe_checkout_session, method, status) \
-             VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, 'card', 'pending')",
-        )
-        .bind(order_id)
-        .bind(address)
-        .bind(&order.pack.sku)
-        .bind(&order.credits)
-        .bind(order.amount_cents)
-        .bind(
-            i32::try_from(order.quantity)
-                .map_err(|_| ApiError::Internal(format!("pack quantity {} is past i32", order.quantity)))?,
-        )
-        .bind(order.source)
-        .bind(&order.pack.currency)
-        .bind(checkout_session_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     pub async fn get_order(
         &self,
         order_id: &str,

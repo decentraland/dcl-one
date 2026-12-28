@@ -59,7 +59,7 @@ pub use queries::{
     active_content_keys, admin_block_wallet, admin_list_blocked, admin_list_worlds_page,
     admin_query_access_log, admin_scenes, admin_set_world_blocked, admin_unblock_wallet,
     entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
-    list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
+    list_worlds_public, raw_records_exclude, recorded_owner, scene_base_parcel, world_is_valid,
 };
 pub use settings::{
     get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
