@@ -80,6 +80,9 @@ describe("itemsGrid", () => {
     it("tells apart every status, with no range on what isn't for sale", () => {
       expect(read("network=ethereum&status=all").key?.[1]).toMatchObject({ isOnSale: undefined });
       expect(read("network=ethereum&status=not_for_sale&manaMin=5").key?.[1]).toMatchObject({ isOnSale: false, minPriceMana: undefined });
+      const unsold = read("network=ethereum&status=not_for_sale&sort=price-asc");
+      expect(unsold.sortOptions.map((s) => s.key)).toEqual(["newest"]);
+      expect(unsold.key?.[1]).toMatchObject({ sortBy: "newest" });
     });
 
     it("offers only the sorts that read has, and falls back to the newest", () => {

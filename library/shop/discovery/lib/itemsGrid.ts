@@ -21,7 +21,7 @@ export const DEALS_SORTS: SortOption[] = [{ key: "discount", label: "filterBar.s
 /** What the read of the items on Ethereum with their resales can sort by: neither a name nor a search's relevance. */
 export const RESALE_SORTS = SORTS.filter((s): s is SortOption & { server: ResaleSort } => s.server === "newest" || s.server === "cheapest" || s.server === "most_expensive");
 
-/** What is not for sale on either network has no price, and only its newest goes first on both together. */
+/** What nobody sells has no price to sort by, and neither network's list can put the other's names or matches in order. */
 export const UNSOLD_SORTS = RESALE_SORTS.filter((s) => s.server === "newest");
 
 export type { FilterStatus } from "./urlFilters";
@@ -137,7 +137,8 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   // Only a wearable is smart.
   const smart = category !== "emote" && filterState.smart;
   const wearableGenders = category !== "emote" && bodyShape !== "all" ? [bodyShape] : undefined;
-  const sortOptions = unsold ? UNSOLD_SORTS : resold ? RESALE_SORTS : [...(q ? [RELEVANCE_SORT] : []), ...(deals ? DEALS_SORTS : SORTS)];
+  const resaleSorts = status === "not_for_sale" ? UNSOLD_SORTS : RESALE_SORTS;
+  const sortOptions = unsold || resold ? resaleSorts : [...(q ? [RELEVANCE_SORT] : []), ...(deals ? DEALS_SORTS : SORTS)];
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const emote = emoteAttributes(category, filterState);
   // The creators and collection pickers; a page already scoped to its contracts (an event) offers neither.
@@ -188,7 +189,7 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     wearableCategories,
     wearableGenders,
     search: q || undefined,
-    sortBy: (RESALE_SORTS.find((s) => s.key === sort) ?? RESALE_SORTS[0]!).server,
+    sortBy: (resaleSorts.find((s) => s.key === sort) ?? resaleSorts[0]!).server,
     isWearableSmart: smart || undefined,
     isOnSale: status === "all" ? undefined : status === "on_sale",
     minPriceMana: status === "not_for_sale" ? undefined : min,
