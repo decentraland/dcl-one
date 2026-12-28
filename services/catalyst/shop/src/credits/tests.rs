@@ -6676,6 +6676,7 @@ async fn a_blocked_wallet_refuses_a_pledge_but_its_settlement_debit_lands() {
             "5",
             "credit-used:blocked",
             Some("credit-used:blocked"),
+            false,
         )
         .await
         .unwrap();

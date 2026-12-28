@@ -8107,7 +8107,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
-    so the fold's retries add nothing;
+    so the fold's retries add nothing. The first use of a credit that still
+    held its price is measured against the balance alone, any other debit
+    against the balance net of live pledges;
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
