@@ -43,7 +43,7 @@ import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, networkOf, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
-import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { homeQueries, outfitKey, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
@@ -515,7 +515,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const outfits = useShopOutfits(onHome)
   // Every outfit's items, for the tiles' prices and to wear one.
   const outfitItems = useQuery({ ...homeQueries.outfitItems(outfits.data ?? []), enabled: onHome && outfits.data != null && outfits.data.length > 0 })
-  const itemsOf = (outfit: OutfitSummary): CatalogItem[] | undefined => outfitItems.data?.[outfits.data?.indexOf(outfit) ?? -1]
+  const itemsOf = (outfit: OutfitSummary): CatalogItem[] | undefined => outfitItems.data?.[outfitKey(outfit)]
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
@@ -837,11 +837,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const ticket = ++previewTicket.current
     let items: CatalogItem[]
     try {
-      items = itemsOf(outfit) ?? (await queryClient.fetchQuery(homeQueries.outfitItems([outfit])))[0]!
+      items = itemsOf(outfit) ?? (await queryClient.fetchQuery(homeQueries.outfitItems([outfit])))[outfitKey(outfit)]!
     } catch {
       // The outfit's items didn't load: the avatar keeps what it wears.
       return
     }
+    // The catalogue answers again: so may the read of them all, for the tiles' prices.
+    if (outfitItems.isError) void outfitItems.refetch()
     // Closed, taken off or replaced by another preview meanwhile.
     if (ticket !== previewTicket.current) return
     const body = equipped.find((w) => w.category === 'body_shape')?.urn ?? null
@@ -931,7 +933,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? () => onWeb()
         : priced
           ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb(false) : undefined))
-          : !outfitItems.isPending
+          : !outfitItems.isPending && !outfitItems.isPlaceholderData
             ? () => onWeb()
             : undefined
     }

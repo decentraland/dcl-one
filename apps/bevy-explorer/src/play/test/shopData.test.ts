@@ -27,7 +27,7 @@ describe('an outfit', () => {
     const outfit = (itemId: string): OutfitSummary =>
       ({ id: 'o1', name: 'Neon Night', items: [{ contractAddress: '0xAbC', itemId }] }) as unknown as OutfitSummary
     expect(homeQueries.outfitItems([outfit('1')]).queryKey).not.toEqual(homeQueries.outfitItems([outfit('2')]).queryKey)
-    expect(homeQueries.outfitItems([outfit('1')]).queryKey).toContainEqual(['o1', [outfitRefKey({ contractAddress: '0xAbC', itemId: '1' })]])
+    expect(homeQueries.outfitItems([outfit('1')]).queryKey).toContain(`o1 ${outfitRefKey({ contractAddress: '0xAbC', itemId: '1' })}`)
   })
 
   it('is read again when it is republished naming only another network for an item', () => {
