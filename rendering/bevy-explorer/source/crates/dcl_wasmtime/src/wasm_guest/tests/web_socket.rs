@@ -75,6 +75,9 @@ impl SocketControl for Server {
                     clean: false,
                 });
             }
+            Outgoing::Text(text) if text == "large" => {
+                self.reply(SocketEvent::Binary(super::large_payload()));
+            }
             Outgoing::Text(text) => self.reply(SocketEvent::Text(format!("echo {text}"))),
             Outgoing::Binary(bytes) => {
                 self.reply(SocketEvent::Binary(bytes.into_iter().rev().collect()))

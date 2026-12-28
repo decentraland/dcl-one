@@ -2625,8 +2625,17 @@ mod tests {
         assert_eq!((last.ws_refused, last.ws_open), (1, 0));
     }
 
-    // The array a scene is given for a file is the reply's own buffer: a large file does not
-    // leave the guest holding room for copies of it.
+    const LARGE: usize = 48 << 20;
+
+    fn large_payload() -> Vec<u8> {
+        let mut content = vec![7u8; LARGE];
+        content[0] = 1;
+        content[LARGE - 1] = 9;
+        content
+    }
+
+    // The array a scene is given for a file, or for a socket's message, is the answer's own
+    // buffer: a large one does not leave the guest holding room for copies of it.
     #[test]
     #[cfg_attr(
         not(feature = "embed-scene-runtime"),
@@ -2634,48 +2643,61 @@ mod tests {
     )]
     fn a_file_a_scene_reads_is_held_once() {
         prepare_runtime_files();
-        const FILE: usize = 48 << 20;
-        let source = r#"
-            const { crdtSendToRenderer } = require('~system/EngineApi');
-            const { readFile } = require('~system/Runtime');
-            let file;
-            module.exports.onStart = async function () {
-                readFile({ fileName: 'large.bin' }).then((reply) => {
-                    file = reply;
-                    const { content, hash } = file;
-                    console.log(`read ${content.length} of ${content.buffer.byteLength}, ` +
-                        `${content[0]} to ${content[content.length - 1]}, ${hash}`);
-                });
-            };
-            module.exports.onUpdate = async function () {
-                const start = Date.now();
-                while (Date.now() - start < 30) {}
-                await crdtSendToRenderer({ data: new Uint8Array(0) });
-            };
-        "#;
-        let mut content = vec![7u8; FILE];
-        content[0] = 1;
-        content[FILE - 1] = 9;
-        let scene_js = SceneJsFile(std::sync::Arc::new(source.to_owned()));
-        let played = play_against(
-            Engine::with_files(&[("large.bin", content)]),
-            run_in_container(Code::Interpreter(interpreter().unwrap()), scene_js),
-            200,
-        );
+        let file = "readFile({ fileName: 'large.bin' }).then((reply) => hold(reply.content));";
+        let message = "const socket = new WebSocket('wss://echo.example/');
+            socket.binaryType = 'arraybuffer';
+            socket.onopen = () => socket.send('large');
+            socket.onmessage = ({ data }) => hold(new Uint8Array(data));";
+        for (what, ask) in [("file", file), ("message", message)] {
+            let source = format!(
+                r#"
+                const {{ crdtSendToRenderer }} = require('~system/EngineApi');
+                const {{ readFile }} = require('~system/Runtime');
+                let held;
+                const hold = (content) => {{
+                    held = content;
+                    console.log(`took ${{content.length}} of ${{content.buffer.byteLength}}, ` +
+                        `${{content[0]}} to ${{content[content.length - 1]}}`);
+                }};
+                module.exports.onStart = async function () {{ {ask} }};
+                module.exports.onUpdate = async function () {{
+                    const start = Date.now();
+                    while (Date.now() - start < 30) {{}}
+                    await crdtSendToRenderer({{ data: new Uint8Array(0) }});
+                }};
+            "#
+            );
+            let mut engine = Engine::with_files(&[("large.bin", large_payload())]);
+            engine.answer = Some(Box::new(|call| {
+                if let RpcCall::RequestGenericPermission { response, .. } = call {
+                    response.send(true);
+                }
+            }));
+            let played = play_against(
+                engine,
+                run_with_clients(
+                    Code::Interpreter(interpreter().unwrap()),
+                    SceneJsFile(std::sync::Arc::new(source)),
+                    None,
+                    Some(web_socket::network),
+                ),
+                200,
+            );
 
-        let read = format!("read {FILE} of {FILE}, 1 to 9, hash");
-        assert!(
-            played.logs.iter().any(|line| line.contains(&read)),
-            "{:#?}",
-            played.logs
-        );
-        let last = played.stats.last().expect("no report in six seconds");
-        assert!(
-            last.heap_used < 2 * FILE as u64,
-            "{} MiB held for a file of {} MiB",
-            last.heap_used >> 20,
-            FILE >> 20
-        );
+            let took = format!("took {LARGE} of {LARGE}, 1 to 9");
+            assert!(
+                played.logs.iter().any(|line| line.contains(&took)),
+                "{what}: {:#?}",
+                played.logs
+            );
+            let last = played.stats.last().expect("no report in six seconds");
+            assert!(
+                last.heap_used < 2 * LARGE as u64,
+                "{} MiB held for a {what} of {} MiB",
+                last.heap_used >> 20,
+                LARGE >> 20
+            );
+        }
     }
 
     // Asked where its script's time goes, a scene in the guest answers with the stacks its

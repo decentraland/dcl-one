@@ -276,8 +276,9 @@ fn call_stream<'js>(
     })
 }
 
-/// Hand a stream's event to its listener. False when `handle` is not a stream's.
-fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &Bytes) -> bool {
+/// Hand a stream's event to its listener, and an item's payload with it. False, with the payload
+/// left, when `handle` is not a stream's.
+fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &mut Bytes) -> bool {
     let heard = STREAMS.with(|streams| {
         let mut streams = streams.borrow_mut();
         match kind {
@@ -290,7 +291,7 @@ fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &Bytes) -> bool {
     };
     let delivered = listener.restore(ctx).and_then(|listener| match kind {
         EVENT_ITEM => {
-            let item = api::reply(ctx, &message, payload.clone())?;
+            let item = api::reply(ctx, &message, std::mem::take(payload))?;
             listener.call::<_, ()>(("item", item))
         }
         EVENT_END => listener.call::<_, ()>(("end",)),
@@ -493,8 +494,8 @@ fn take_events(ctx: &Ctx<'_>) -> usize {
         let [handle, kind, len] = header;
         let mut payload = vec![0u8; len as usize];
         unsafe { event_take(payload.as_mut_ptr(), payload.len()) };
-        let payload = Bytes::from(payload);
-        if deliver(ctx, handle as i32, kind, &payload) || kind > EVENT_ERROR {
+        let mut payload = Bytes::from(payload);
+        if deliver(ctx, handle as i32, kind, &mut payload) || kind > EVENT_ERROR {
             continue;
         }
         let Some((resolve, reject, result)) =
