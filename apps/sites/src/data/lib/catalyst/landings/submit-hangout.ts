@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isCityParcel } from "@explorer-core/features/map/cityParcels";
 import { catalystBase, errorFromResponse, postJSON, signedGetJSON } from "../client";
 import { apiOkOf } from "../envelope";
 import { EventRecordSchema } from "../generated-schemas/events";
@@ -9,8 +10,6 @@ import { validFeaturedUrn } from "./hangout-options";
 const HANGOUT_BOUNDS = {
   nameMax: 150,
   descriptionMax: 5000,
-  coordMin: -150,
-  coordMax: 150,
   maxRecurrent: 10,
   defaultDurationMs: 3_600_000,
 } as const;
@@ -195,12 +194,8 @@ function validateStep(step: string, draft: HangoutDraft): DraftIssues {
   if (step === "location") {
     if (draft.location === "world") {
       if (!draft.worldName) issues.worldName = "Select a world";
-    } else {
-      const { coordMin, coordMax } = HANGOUT_BOUNDS;
-      if (draft.coordX < coordMin || draft.coordX > coordMax)
-        issues.coordX = `X must be between ${coordMin} and ${coordMax}`;
-      if (draft.coordY < coordMin || draft.coordY > coordMax)
-        issues.coordY = `Y must be between ${coordMin} and ${coordMax}`;
+    } else if (!Number.isInteger(draft.coordX) || !Number.isInteger(draft.coordY) || !isCityParcel({ x: draft.coordX, y: draft.coordY })) {
+      issues.coordX = "Choose a parcel in Genesis City";
     }
   }
   if (step === "schedule") {
