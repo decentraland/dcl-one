@@ -295,7 +295,7 @@ let
 
   # Tests that need what the build sandbox does not have: a network, /bin/ps.
   sandboxSkips = [
-    "test::test_ffmpeg"
+    "test::https_source_opens_beside_libwebrtc"
     "test::test_async_tls"
     "test::test_livekit"
     "test::test_tls"
