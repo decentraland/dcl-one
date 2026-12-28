@@ -18,7 +18,7 @@
 //!
 //! Market: the flags on assets, over the operator handlers of
 //! `market::admin` with `MARKET_ADMIN_TOKEN`, behind the same switch. The
-//! handler writes its own audit row and the console's names the wallet.
+//! handler records the call and the console's row names the wallet.
 
 use axum::Json;
 use axum::extract::{Path, State};

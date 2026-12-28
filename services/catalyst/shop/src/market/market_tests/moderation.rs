@@ -521,7 +521,8 @@ async fn a_flag_takes_every_open_position_off_each_answer_until_it_is_cleared() 
 }
 
 /// The same where the stored summaries answer: they keep every position, so
-/// they are built once.
+/// they are built once. The listing legs answer some reads whatever
+/// `TRADE_LISTING_LEGS_READS` says, so both of its settings are read.
 #[tokio::test]
 async fn a_flag_takes_every_open_position_off_the_stored_summaries() {
     let Some(fx) = Fx::new().await else { return };
@@ -534,32 +535,49 @@ async fn a_flag_takes_every_open_position_off_the_stored_summaries() {
         .await
         .unwrap();
     each_answer_follows_the_flags(&fx).await;
-    // Each summary answered: without its rows its position is gone.
-    for (table, uri, price) in [
+    let _live = super::super::trade_listing::test_support::reads_on(false);
+    each_answer_follows_the_flags(&fx).await;
+    // Each summary answered: without its rows its positions are gone.
+    let v2 = "/v2/catalog?isOnSale=true";
+    let account = "/v1/nfts?category=wearable&isOnSale=true";
+    for (table, uris, of) in [
+        (
+            "shop.trade_listing_legs",
+            &[v2][..],
+            &[price::ITEM_TRADE, price::RESALE, price::IN_DOLLARS][..],
+        ),
         (
             "shop.item_offer",
-            "/v3/catalog/unified?groupBy=item",
-            price::MINT,
+            &["/v3/catalog/unified?groupBy=item"],
+            &[price::MINT],
         ),
         (
             "shop.land_listing",
-            "/v1/nfts?category=parcel&isOnSale=true",
-            price::PARCEL_ORDER,
+            &["/v1/nfts?category=parcel&isOnSale=true"],
+            &[price::PARCEL_ORDER],
         ),
         (
             "shop.account_listing_token",
-            "/v1/nfts?category=wearable&isOnSale=true",
-            price::ORDER,
+            &[account, v2],
+            &[price::ORDER, price::ANTIQUE_ORDER],
         ),
     ] {
-        let shown = fx.shown(uri).await;
-        assert!(shown.prices.contains(&price), "{uri}: {shown:?}");
+        let mut before = Vec::new();
+        for uri in uris {
+            before.push(fx.shown(uri).await);
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(pool)
             .await
             .unwrap();
-        let shown = fx.shown(uri).await;
-        assert!(!shown.prices.contains(&price), "{uri}: {shown:?}");
+        for (uri, before) in uris.iter().zip(before) {
+            let after = fx.shown(uri).await;
+            assert!(
+                before.prices.iter().any(|p| of.contains(p))
+                    && !after.prices.iter().any(|p| of.contains(p)),
+                "{table} {uri}: {before:?} then {after:?}"
+            );
+        }
     }
     fx.db.drop().await;
 }
@@ -812,7 +830,7 @@ async fn the_map_follows_a_flag_on_a_parcel() {
 
 /// The operator's calls: the bearer and the data switch gate them as every
 /// other one, an asset the node does not hold is no target, a repeated flag
-/// keeps the last reason, and each change leaves its audit row.
+/// keeps the last reason, and each change is recorded.
 #[tokio::test]
 async fn an_operator_flags_lists_and_clears_an_asset() {
     let Some(fx) = Fx::new().await else { return };
@@ -921,7 +939,7 @@ async fn an_operator_flags_lists_and_clears_an_asset() {
             "{body}"
         );
     }
-    let audit: Vec<(String, String, Value)> = sqlx::query_as(
+    let recorded: Vec<(String, String, Value)> = sqlx::query_as(
         "SELECT action, target_hash, detail FROM shop.admin_audit \
          WHERE action LIKE 'asset_flag.%' AND target_kind = 'item' AND target_hash LIKE 'matic:%' ORDER BY id",
     )
@@ -930,7 +948,7 @@ async fn an_operator_flags_lists_and_clears_an_asset() {
     .unwrap();
     let target = format!("matic:{COLLECTION}:3");
     assert_eq!(
-        audit,
+        recorded,
         [
             (
                 "asset_flag.set".into(),

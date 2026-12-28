@@ -4546,7 +4546,7 @@ async fn a_local_bid_notifies_the_item_creator_once() {
 
     // A bid taken while the item is flagged is stored, and told to nobody.
     super::moderation::tests::flag(&pool, "matic", &contract, "item", "1").await;
-    let hidden = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, 1_000)
+    let hidden = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, *NOW_MS)
         .await
         .unwrap();
     super::moderation::tests::clear(&pool, &contract).await;
