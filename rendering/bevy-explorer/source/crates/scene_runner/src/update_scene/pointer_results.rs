@@ -2739,6 +2739,7 @@ mod pointer_target_tests {
         update_world::mesh_collider::regions_of_parcels,
     };
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::{keyboard::KeyboardInput, ButtonState};
     use dcl_types::SceneId;
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
@@ -2853,6 +2854,222 @@ mod pointer_target_tests {
         })));
 
         (world, behind_the_notch)
+    }
+
+    fn movement_input_rig() -> (World, Entity, Schedule) {
+        use bevy::input::keyboard::{keyboard_input_system, KeyboardFocusLost};
+        use common::inputs::InputMap;
+        use input_manager::{CumulativeAxisData, InputPriorities};
+
+        let (mut world, _) = notch_world();
+        let scene = world
+            .query_filtered::<Entity, With<RendererSceneContext>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(scene).insert(GlobalTransform::default());
+        world.init_resource::<PointerTarget>();
+        world.init_resource::<ProximityCandidates>();
+        world.init_resource::<PointerActionTarget>();
+        world.init_resource::<PointerEventLog>();
+        world.init_resource::<MonotonicTimestamp<PbPointerEventsResult>>();
+        world.init_resource::<CursorLocks>();
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Time>();
+        world.init_resource::<InputMap>();
+        world.init_resource::<InputPriorities>();
+        world.init_resource::<CumulativeAxisData>();
+        world.init_resource::<WalkToggle>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Events<KeyboardInput>>();
+        world.init_resource::<Events<KeyboardFocusLost>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((keyboard_input_system, send_action_events).chain());
+
+        (world, scene, schedule)
+    }
+
+    fn movement_payloads(
+        world: &mut World,
+        scene: Entity,
+        schedule: &mut Schedule,
+        batches: &[&[(KeyCode, ButtonState, bool)]],
+    ) -> Vec<(InputAction, PointerEventType)> {
+        use bevy::input::keyboard::Key;
+        use dcl_component::DclReader;
+
+        for &batch in batches {
+            for &(key_code, state, repeat) in batch {
+                world.send_event(KeyboardInput {
+                    key_code,
+                    logical_key: Key::Character("key".into()),
+                    state,
+                    text: None,
+                    repeat,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            schedule.run(world);
+        }
+
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        let commands: Vec<PbPointerEventsResult> =
+            context.crdt_store.go[&SceneComponentId::POINTER_RESULT].0[&SceneEntityId::ROOT]
+                .iter()
+                .map(|value| DclReader::new(&value.data).read().unwrap())
+                .collect();
+        assert!(commands
+            .windows(2)
+            .all(|pair| pair[0].timestamp < pair[1].timestamp));
+        commands
+            .iter()
+            .map(|command| (command.button(), command.state()))
+            .collect()
+    }
+
+    #[test]
+    fn scene_roots_get_ordered_edges_for_default_and_rebound_movement_keys() {
+        use common::inputs::{InputIdentifier, InputMap};
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        for (key, action) in [
+            (KeyCode::KeyW, InputAction::IaForward),
+            (KeyCode::KeyA, InputAction::IaLeft),
+            (KeyCode::KeyS, InputAction::IaBackward),
+            (KeyCode::KeyD, InputAction::IaRight),
+            (KeyCode::KeyG, InputAction::IaForward),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            if key == KeyCode::KeyG {
+                world.resource_mut::<InputMap>().inputs.insert(
+                    Action::Scene(CommonInputAction::IaForward),
+                    vec![InputIdentifier::Key(key)],
+                );
+            }
+            let former_binding = if key == KeyCode::KeyG {
+                &[
+                    (KeyCode::KeyW, Pressed, false),
+                    (KeyCode::KeyW, Released, false),
+                ][..]
+            } else {
+                &[]
+            };
+            let down = (key, Pressed, false);
+            let up = (key, Released, false);
+            let delivered = movement_payloads(
+                &mut world,
+                scene,
+                &mut schedule,
+                &[
+                    former_binding,
+                    &[down],
+                    &[up, down],
+                    &[],
+                    &[(key, Pressed, true)],
+                    &[up],
+                    &[down, up],
+                ],
+            );
+            assert_eq!(
+                delivered,
+                [(action, PetDown), (action, PetUp)].repeat(3),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scene_roots_keep_order_between_movement_actions() {
+        use ButtonState::{Pressed, Released};
+        use InputAction::{IaBackward, IaForward, IaRight};
+        use PointerEventType::{PetDown, PetUp};
+
+        let (mut world, scene, mut schedule) = movement_input_rig();
+        let down = |key| (key, Pressed, false);
+        let up = |key| (key, Released, false);
+        let (w, d, s) = (KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS);
+        let delivered = movement_payloads(
+            &mut world,
+            scene,
+            &mut schedule,
+            &[
+                &[down(w), down(d)],
+                &[up(d), up(w), down(d), down(w)],
+                &[],
+                &[up(d)],
+                &[down(s)],
+                &[up(s)],
+                &[up(w)],
+            ],
+        );
+        assert_eq!(
+            delivered,
+            [
+                (IaForward, PetDown),
+                (IaRight, PetDown),
+                (IaRight, PetUp),
+                (IaForward, PetUp),
+                (IaRight, PetDown),
+                (IaForward, PetDown),
+                (IaRight, PetUp),
+                (IaBackward, PetDown),
+                (IaBackward, PetUp),
+                (IaForward, PetUp),
+            ]
+        );
+    }
+
+    /// The movement key goes up and down again before the next update and stays held. The scene
+    /// takes an action's last edge as its state, so that edge must be the press.
+    #[test]
+    fn a_movement_key_released_and_pressed_in_one_update_is_left_held() {
+        use ButtonState::{Pressed, Released};
+        use InputAction::IaForward;
+        use PointerEventType::{PetDown, PetUp};
+
+        let (mut world, scene, mut schedule) = movement_input_rig();
+        let down = (KeyCode::KeyW, Pressed, false);
+        let up = (KeyCode::KeyW, Released, false);
+        let delivered = movement_payloads(
+            &mut world,
+            scene,
+            &mut schedule,
+            &[&[down], &[up, down], &[], &[]],
+        );
+        assert!(world
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW));
+        assert_eq!(
+            delivered,
+            [
+                (IaForward, PetDown),
+                (IaForward, PetUp),
+                (IaForward, PetDown),
+            ],
+            "W is still held, so the last edge the scene gets must be its press"
+        );
+    }
+
+    /// The rig itself: edges in separate updates have only one order.
+    #[test]
+    fn a_movement_key_released_in_a_later_update_is_delivered_in_order() {
+        use ButtonState::{Pressed, Released};
+        use InputAction::IaForward;
+        use PointerEventType::{PetDown, PetUp};
+
+        let (mut world, scene, mut schedule) = movement_input_rig();
+        let delivered = movement_payloads(
+            &mut world,
+            scene,
+            &mut schedule,
+            &[
+                &[(KeyCode::KeyW, Pressed, false)],
+                &[],
+                &[(KeyCode::KeyW, Released, false)],
+            ],
+        );
+        assert_eq!(delivered, [(IaForward, PetDown), (IaForward, PetUp)]);
     }
 
     #[test]
