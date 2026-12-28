@@ -20,6 +20,7 @@ import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
+import SuccessPage from "../history/SuccessPage";
 import { batchAuthorization, createFakeLocks, creatorTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
@@ -338,8 +339,25 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("cart-empty")).toBeNull();
     expect(screen.getByTestId("cart-checkout")).toBeTruthy();
     expect(screen.getByText("Rainbow Hat")).toBeTruthy();
+    // The purchase is done, so the page can be left while the receipt's is on its way.
+    await waitFor(() => expect(leaving()).toBe(false));
+    expect(screen.getByTestId("cart-checkout")).toBeTruthy();
     await act(async () => open({ default: () => <p>SUCCESS PAGE</p> }));
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+  });
+
+  it("shows each item bought on the receipt as the cart had it: its rarity's glow and its category", async () => {
+    const demo = createDemo({ session: "web3", lines: [{ ...HAT_LINE, category: "wearable", wearableCategory: "mask", rarity: "epic" }] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <SuccessPage /> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(confirmButton);
+    const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+    expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Rainbow Hat", category: "wearable", wearableCategory: "mask", rarity: "epic" })]);
+    const [card] = within(done).getAllByRole("listitem");
+    expect(card!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
