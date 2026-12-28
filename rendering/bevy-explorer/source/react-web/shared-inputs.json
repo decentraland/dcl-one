@@ -916,6 +916,10 @@
           "kind": "regular"
         },
         {
+          "name": "cityParcels.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "commerceAnalytics.test.ts",
           "kind": "regular"
         },
@@ -15319,7 +15323,7 @@
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
-      "sha256": "0aed28d55790aa2081fa30e527563a0c2234fd73a60f701f84af3dc860854cb2"
+      "sha256": "8f97c2a9ec17f4d8585ea1f9b57fffad2b4ba5d6b2fdac82f925f290f38b8854"
     },
     {
       "path": "library/explorer-core/features/map/clusters.ts",
@@ -15339,7 +15343,7 @@
     },
     {
       "path": "library/explorer-core/features/map/mapCoords.ts",
-      "sha256": "cabea6f52075d8e1be23d500f35a8a88ea2a831701c23c29fcaec454f6d3022c"
+      "sha256": "b909aa3752b5a3692dbfec7816fb64d70d35e4ef98619c4881114e04c4fe53ce"
     },
     {
       "path": "library/explorer-core/features/map/mapLayerData.ts",
@@ -15678,6 +15682,10 @@
       "sha256": "e9a305f3684f015ba44e3c3abfd0b5b2c0a27226ea0b3923b14ef65862c6de48"
     },
     {
+      "path": "library/explorer-core/test/cityParcels.test.ts",
+      "sha256": "489517a4b9a46154ffef84eaa57d35b0d84044798029dc5cf84efa8fc6f5da16"
+    },
+    {
       "path": "library/explorer-core/test/commerceAnalytics.test.ts",
       "sha256": "9a65d6e5726517c0a7c6a864093a668beeb1df72f553e0d25b8a2a025faa3b4c"
     },
@@ -15787,7 +15795,7 @@
     },
     {
       "path": "library/explorer-core/test/mapCore.test.ts",
-      "sha256": "a64a86aae02fc17817c8b6fc67c6cdeb32331835e9c319e12fc39f8e994cd5e7"
+      "sha256": "a92408f90c6a15b8ce493491ae9f1491a25a2b84cf2121fdbd29ed84fcbd3f89"
     },
     {
       "path": "library/explorer-core/test/mapFixtures.ts",
@@ -25032,6 +25040,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/mapLayerData.ts",
       "to": "library/explorer-core/features/map/mapApi.ts",
       "kind": "native:runtime"
@@ -26125,6 +26148,21 @@
       "from": "library/explorer-core/test/cefNativeBridge.test.ts",
       "to": "library/explorer-core/lib/cefNativeBridge.ts",
       "kind": "test:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "test:runtime"
     },
     {
       "from": "library/explorer-core/test/commerceAnalytics.test.ts",
@@ -99779,6 +99817,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/cityParcels.test.ts",
       "kind": "type"
     },
     {
