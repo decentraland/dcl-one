@@ -13,8 +13,11 @@ type Store = {
   subscribe: (listener: () => void) => () => void;
 };
 
-/** One for each engine: every row of the tree asks, and only one of them has to look. */
-const stores = new WeakMap<SdkContextValue, Store>();
+/**
+ * One for each engine, or null while blueprints are off: every row of the tree asks, and only one
+ * of them has to look.
+ */
+const stores = new WeakMap<SdkContextValue, Store | null>();
 
 const isSameRow = (a: CopyRow, b: CopyRow | undefined) =>
   a.isCopy === b?.isCopy && a.changes === b.changes;
@@ -66,8 +69,10 @@ function createStore({ engine, components, events }: SdkContextValue): Store {
   };
 }
 
-function getStore(sdk: SdkContextValue): Store {
-  const store = stores.get(sdk) ?? createStore(sdk);
+function getStore(sdk: SdkContextValue): Store | null {
+  const known = stores.get(sdk);
+  if (known !== undefined) return known;
+  const store = areBlueprintsEnabled() ? createStore(sdk) : null;
   stores.set(sdk, store);
   return store;
 }
@@ -75,7 +80,7 @@ function getStore(sdk: SdkContextValue): Store {
 const NOT_SUBSCRIBED = () => () => {};
 
 function useStore<T>(sdk: SdkContextValue | undefined | null, select: (overview: Overview) => T) {
-  const store = sdk && areBlueprintsEnabled() ? getStore(sdk) : null;
+  const store = sdk ? getStore(sdk) : null;
   return useSyncExternalStore(store?.subscribe ?? NOT_SUBSCRIBED, () =>
     select(store?.get() ?? EMPTY_OVERVIEW),
   );
