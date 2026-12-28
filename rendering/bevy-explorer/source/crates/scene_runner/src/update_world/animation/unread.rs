@@ -32,6 +32,19 @@ use crate::{
 /// scene that writes the Animator all the time does not take the bones out and back each time.
 const SETTLE: Duration = Duration::from_secs(1);
 
+/// What reads the pose of the bone it is on, and the same when it has just been put there. A new
+/// kind of reader goes in both.
+type Reader = Or<(
+    With<MeshCollider<CtCollider>>,
+    With<MeshCollider<CtTrigger>>,
+    With<RendererNodeLink>,
+)>;
+type AddedReader = Or<(
+    Added<MeshCollider<CtCollider>>,
+    Added<MeshCollider<CtTrigger>>,
+    Added<RendererNodeLink>,
+)>;
+
 pub(super) struct UnreadBonesPlugin;
 
 impl Plugin for UnreadBonesPlugin {
@@ -115,14 +128,7 @@ fn take_missed_pose(
 fn animate_read_models(
     mut commands: Commands,
     time: Res<Time>,
-    readers: Query<
-        (Entity, &ContainerEntity),
-        Or<(
-            Added<MeshCollider<CtCollider>>,
-            Added<MeshCollider<CtTrigger>>,
-            Added<RendererNodeLink>,
-        )>,
-    >,
+    readers: Query<(Entity, &ContainerEntity), AddedReader>,
     unread: Query<&UnreadBones>,
 ) {
     // a node of a model has the model as its container, and a scene's entity has itself
@@ -142,14 +148,7 @@ fn pause_unread_bones(
     time: Res<Time>,
     models: Query<(Entity, &GltfReady, &SettlesAt), (With<Clips>, Without<PlaysOnce>)>,
     scenes: Res<SceneSpawner>,
-    readers: Query<
-        (),
-        Or<(
-            With<MeshCollider<CtCollider>>,
-            With<MeshCollider<CtTrigger>>,
-            With<RendererNodeLink>,
-        )>,
-    >,
+    readers: Query<(), Reader>,
     parents: Query<&ChildOf>,
     targets: Query<&AnimationTarget>,
 ) {

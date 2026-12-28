@@ -930,7 +930,8 @@ fn a_model_that_is_ready_after_its_containers_second_is_up_can_be_read_later() {
             commands.entity(container).insert(ready);
         }
     });
-    updates(&mut app, 2);
+    updates(&mut app, 15);
+    assert!(!moves(&mut app, bone), "nothing reads its bone");
     add_link(&mut app, bone);
     app.update();
     assert!(moves(&mut app, bone));
