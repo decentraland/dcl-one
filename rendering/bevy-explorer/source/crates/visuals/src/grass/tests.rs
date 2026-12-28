@@ -157,6 +157,25 @@ fn scatter_counts_per_setting() {
     assert!(set.reeds.iter().all(|reed| reed.offset.x < 8.0));
 }
 
+/// Ground refreshes place only flowers and reeds, even above the density limit.
+#[test]
+fn ground_refresh_follows_density_without_placing_blades() {
+    let parcel = IVec2::new(-3, 7);
+    let grass = scatter_sparse(parcel, u32::MAX, Some(&grassland()));
+    assert!(grass.blades.is_empty());
+    assert_eq!(grass.flowers.each_ref().map(Vec::len), [16; 2]);
+
+    // Three slots distinguish the two axes. The third quadrant to fill is east of the first.
+    let sand = scatter_sparse(parcel, 48, Some(&beach()));
+    assert!(sand.blades.is_empty());
+    let cells: Vec<_> = sand
+        .reeds
+        .iter()
+        .map(|reed| (reed.offset / 4.0).as_ivec2())
+        .collect();
+    assert_eq!(cells, [IVec2::ZERO, IVec2::new(2, 0), IVec2::splat(2)]);
+}
+
 /// Reach is the Landscape Distance up to the distance grass is drawn at.
 #[test]
 fn reach_capped_at_the_draw_distance() {

@@ -27,7 +27,7 @@ let
     inherit pnpm;
     src = ./fixture/apps/sites;
     fetcherVersion = 4;
-    hash = "sha256-+GnKyRkf2l47dpVmG3wy7LOpGKvMeAVsV7d9v+1JycU=";
+    hash = "sha256-YEoQ+y1UywYEB/INYvnwjSHi7zmfXvuybTEFwGeUeVk=";
   };
   store = "/home/dev/.local/share/pnpm-store";
   userPnpmConfig = pkgs.writeText "config.yaml" ''

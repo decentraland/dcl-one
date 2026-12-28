@@ -10,9 +10,10 @@ export type PlaceScenesOptions = {
   entryHref?: string;
   /** The Play URL a picked scene's link is built on. */
   playBase?: string;
+  worldEntryLabel?: string;
 };
 
-export function usePlaceScenes({ world, scenes, entryHref, playBase }: PlaceScenesOptions) {
+export function usePlaceScenes({ world, scenes, entryHref, playBase, worldEntryLabel = "World entry" }: PlaceScenesOptions) {
   const worldKey = world?.toLowerCase();
   const [selection, setSelection] = useState<{ world: string; sceneId: string }>();
   const picked = selection && selection.world === worldKey
@@ -25,7 +26,7 @@ export function usePlaceScenes({ world, scenes, entryHref, playBase }: PlaceScen
   if (world && entryHref && scenes.length > 1) {
     const position = new URL(entryHref, "https://localhost").searchParams.get("position");
     entry = scenes.find((scene) => scene.base === position);
-    if (!entry) options.unshift({ value: "", label: "World entry" });
+    if (!entry) options.unshift({ value: "", label: worldEntryLabel });
   }
 
   return {

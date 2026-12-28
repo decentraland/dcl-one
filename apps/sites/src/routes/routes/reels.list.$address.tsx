@@ -1,4 +1,4 @@
-import { ReelsEmpty, ReelsGallery, ReelsPage } from "@dcl/one-ui";
+import { ReelsEmpty, ReelsGallery, ReelsPage, profileCopy } from "@dcl/one-ui";
 
 import { CollectibleLink } from "@/features/profile/collectibles";
 
@@ -30,7 +30,7 @@ export default function ReelsList({ loaderData, params }: Route.ComponentProps) 
   const photos = rows.map((photo) => ({
     id: photo.id,
     href: reelHref(photo.id),
-    label: photoLabel(photo),
+    label: photoLabel(photo, profileCopy.en.photos),
     thumbnail: photo.thumbnailUrl,
     image: photo.url,
   }));

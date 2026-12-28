@@ -2,28 +2,12 @@
 //! the 512x512-parcel world), painted from the 17x17-parcel top-down region
 //! renders over the parcel grid of the built tile grid.
 //!
-//! The renders come out of the rendering rig behind the dev gateway, not from
-//! this node. The old `catalyrst-satellite-mirror` timer copied them into a
-//! directory the map service rescanned every 15 s; here the `satellite` pass
-//! (a periodic job, `explore_api.mirror_passes`) copies them into the ONE blob
-//! store and keys each one in `explore.satellite_region` by region centre and
-//! variant (`<cx>/<cy>.png`, and the `<cy>.t.png` thumbnail the low zooms
-//! sample, which the old timer never fetched): the manifest first, then one
-//! conditional GET per listed region and variant. A region checked in this
-//! pass carries `checked_at >= started_at`, so a killed pass resumes where it
-//! stopped. A denied optional thumbnail keeps its last confirmed copy for four
-//! polling intervals. The denial does not renew its stamp. A complete pass deletes the regions the manifest no longer lists
-//! (refused when the manifest lists fewer than half of the held regions: a
-//! truncated manifest must not empty the map). Nothing is served from the
-//! upstream at request time. The upstream is `SATELLITE_MIRROR_UPSTREAM_URL`,
-//! with no default: unset, the pass is not scheduled. A render rig on a
-//! private (tailnet) address is refused by the SSRF guard: an operator whose
-//! node reaches the rig privately sets
-//! `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM` (the relay's opt-in rule), and
-//! the pass then reads that one configured upstream unguarded.
+//! The region index in `explore.satellite_region` names the full PNG and
+//! optional low-zoom thumbnail in local storage. Each process loads the
+//! index at startup and follows its database revision. A missing region
+//! leaves the parcel grid visible, or a transparent tile without a grid.
 //!
-//! The index is held in memory ([`SatelliteState`]) and reloaded after every
-//! pass; its generation (a signature over the region set and blob ids) and
+//! The generation of the index (a signature over the region set and blob ids) and
 //! the grid's land version key the output cache, so a new render or a land
 //! change is never served from a stale tile, and a grid update that changes
 //! only prices or listings keeps the stored tiles. A complete stored tile
@@ -42,7 +26,7 @@
 //! budget, the renders in flight hold at most `MAX_CONCURRENT_RENDERS` times a
 //! batch, one region and one decode.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,7 +36,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use chrono::NaiveDateTime;
 use parking_lot::{Mutex, RwLock};
 use sqlx::PgPool;
 use tiny_skia::{IntSize, Pixmap};
@@ -60,22 +43,15 @@ use tiny_skia::{IntSize, Pixmap};
 use super::Shared;
 use super::map::Grid;
 use super::map::tiles::TileType;
-use super::mirror::{self, Conditional};
 use crate::casts;
-use crate::jobs::JobContext;
 use crate::storage::Storage;
 
-pub const MIRROR: &str = "satellite";
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 pub const DEFAULT_SOURCE_BUDGET_BYTES: usize = 256 << 20;
 pub const DEFAULT_OUTPUT_ENTRIES: usize = 4096;
 
-const MANIFEST_CAP: usize = 1 << 20;
-const MANIFEST_MAX_REGIONS: usize = 16_384;
-const REGION_CAP: usize = 32 << 20;
 /// The most a region may decode to (RGBA). A region is 17 parcels a side and
 /// the deepest zoom draws a parcel 256 px wide, so 4352 px a side (72 MiB)
-/// is all a tile can show; a PNG of [`REGION_CAP`] bytes can declare far more.
+/// is all a tile can show. A compressed PNG can declare far more.
 /// Decoding a PNG that is not RGBA holds its own pixels beside the RGBA ones,
 /// up to 1.75 times this for a moment.
 const REGION_DECODED_CAP: u64 = 128 << 20;
@@ -105,9 +81,7 @@ impl std::fmt::Display for RenderBusy {
 }
 
 impl std::error::Error for RenderBusy {}
-const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
-const REGION_TIMEOUT: Duration = Duration::from_secs(300);
-const COORD_BOUND: i32 = 512;
+
 const CACHE_CONTROL: &str = "public, max-age=3600, stale-while-revalidate=3600";
 
 const WORLD_MIN: f64 = -256.0;
@@ -168,15 +142,13 @@ fn mean_u8(sum: u32, n: u32) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Variant {
+enum Variant {
     Full,
     Thumb,
 }
 
 impl Variant {
-    pub const ALL: [Variant; 2] = [Variant::Full, Variant::Thumb];
-
-    pub fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Variant::Full => "full",
             Variant::Thumb => "thumb",
@@ -188,14 +160,6 @@ impl Variant {
             "full" => Some(Variant::Full),
             "thumb" => Some(Variant::Thumb),
             _ => None,
-        }
-    }
-
-    /// The object under the upstream directory: `<cx>/<cy>.png`, `<cx>/<cy>.t.png`.
-    fn upstream_path(self, cx: i32, cy: i32) -> String {
-        match self {
-            Variant::Full => format!("{cx}/{cy}.png"),
-            Variant::Thumb => format!("{cx}/{cy}.t.png"),
         }
     }
 }
@@ -391,7 +355,7 @@ impl SatelliteState {
         *self.reload.lock().await == Some(observed)
     }
 
-    /// The persisted index (at startup and after every pass).
+    /// Reload the persisted index when its revision changes.
     pub async fn load(&self, pool: &PgPool) -> anyhow::Result<()> {
         let mut installed = self.reload.lock().await;
         let revision = crate::shared::cache::projection_revision(pool, "satellite").await?;
@@ -857,10 +821,7 @@ fn tile_world_bounds(z: i32, x: i32, y: i32) -> (f64, f64, f64, f64) {
     (x0, x1, y0, y1)
 }
 
-/// `GET /satellite/{z}/{x}/{y}[.png|.jpg]` (at the root, the explore bundle's
-/// path, and under `/api`, the gateway's). `.jpg` is the suffix /about
-/// advertises when the satellite view is this node's own; the tile is a PNG
-/// either way.
+/// The root and `/api` routes always serve PNG, including the `.jpg` alias.
 pub async fn tile(
     State(state): State<Shared>,
     Path((z, x, y_ext)): Path<(i32, i32, String)>,
@@ -894,32 +855,8 @@ pub async fn tile(
     }
 }
 
-/// The manifest: a JSON array of `[cx, cy]` region centres. Deduplicated and
-/// sorted; a malformed entry or an out-of-range centre refuses the manifest.
-pub fn parse_manifest(body: &[u8]) -> anyhow::Result<Vec<(i32, i32)>> {
-    let pairs: Vec<(i64, i64)> =
-        serde_json::from_slice(body).context("manifest is not a JSON array of [cx, cy] pairs")?;
-    anyhow::ensure!(
-        pairs.len() <= MANIFEST_MAX_REGIONS,
-        "manifest lists {} regions, more than {MANIFEST_MAX_REGIONS}",
-        pairs.len()
-    );
-    let mut out: Vec<(i32, i32)> = Vec::with_capacity(pairs.len());
-    for (cx, cy) in pairs {
-        anyhow::ensure!(
-            (-(COORD_BOUND as i64)..=COORD_BOUND as i64).contains(&cx)
-                && (-(COORD_BOUND as i64)..=COORD_BOUND as i64).contains(&cy),
-            "manifest region {cx},{cy} is outside the world"
-        );
-        out.push((i32::try_from(cx)?, i32::try_from(cy)?));
-    }
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
-}
-
 /// PNG signature and IHDR dimensions, without decoding the image.
-pub fn png_dimensions(body: &[u8]) -> Option<(u32, u32)> {
+fn png_dimensions(body: &[u8]) -> Option<(u32, u32)> {
     const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if body.len() < 24 || &body[..8] != SIG || &body[12..16] != b"IHDR" {
         return None;
@@ -927,524 +864,6 @@ pub fn png_dimensions(body: &[u8]) -> Option<(u32, u32)> {
     let w = u32::from_be_bytes(body[16..20].try_into().ok()?);
     let h = u32::from_be_bytes(body[20..24].try_into().ok()?);
     (w > 0 && h > 0).then_some((w, h))
-}
-
-/// cx, cy, variant, blob_cid, last_modified, etag, checked_at.
-type HeldRow = (
-    i32,
-    i32,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    NaiveDateTime,
-);
-
-struct HeldRegion {
-    blob_cid: String,
-    last_modified: Option<String>,
-    etag: Option<String>,
-    checked_at: NaiveDateTime,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct PassCounts {
-    pub listed: usize,
-    pub fetched: usize,
-    pub not_modified: usize,
-    pub resumed_skips: usize,
-    pub missing_thumbs: usize,
-    pub removed_thumbs: usize,
-    pub retained_thumbs: usize,
-    pub denied_absent: usize,
-    pub denied_expired: usize,
-    pub denied_missing_blob: usize,
-    pub failed: usize,
-    pub pruned: u64,
-}
-
-/// What the manifest GET answered, fetched ahead of the pass marker (see
-/// [`run_pass`]).
-enum Manifest {
-    Regions(Vec<(i32, i32)>),
-    /// The upstream does not hold a manifest (404, 403 or 410).
-    Missing(StatusCode),
-}
-
-fn upstream_base(state: &Shared) -> anyhow::Result<String> {
-    state
-        .settings
-        .satellite_upstream
-        .as_deref()
-        .map(|u| u.trim_end_matches('/').to_string())
-        .context("SATELLITE_MIRROR_UPSTREAM_URL is unset: no satellite mirror")
-}
-
-async fn fetch_manifest(state: &Shared, manifest_url: &str) -> anyhow::Result<Manifest> {
-    let reach = if state.settings.satellite_allow_private {
-        mirror::Reach::PrivateAllowed
-    } else {
-        mirror::Reach::Public
-    };
-    match mirror::fetch_conditional(
-        &state.http,
-        &state.settings,
-        manifest_url,
-        None,
-        None,
-        MANIFEST_CAP,
-        MANIFEST_TIMEOUT,
-        reach,
-    )
-    .await?
-    {
-        Conditional::Fetched { body, .. } => Ok(Manifest::Regions(parse_manifest(&body)?)),
-        Conditional::Missing(status) => Ok(Manifest::Missing(status)),
-        Conditional::NotModified => anyhow::bail!(
-            "{} answered 304 to an unconditional GET",
-            mirror::shown(manifest_url)
-        ),
-    }
-}
-
-/// A 404 for the manifest, the one answer that means "not seeded" when this
-/// node holds no region (a 403 is the bucket refusing to say, and any
-/// transport error is reported through the marker).
-fn manifest_not_found(manifest: &anyhow::Result<Manifest>) -> bool {
-    matches!(manifest, Ok(Manifest::Missing(status)) if *status == StatusCode::NOT_FOUND)
-}
-
-async fn holds_any_region(pool: &PgPool) -> anyhow::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM explore.satellite_region)")
-        .fetch_one(pool)
-        .await
-        .context("checking explore.satellite_region for held regions")
-}
-
-/// One pass (see the module doc); `now` is the pass clock.
-///
-/// The manifest is fetched ahead of the pass marker: a 404 over a tree this
-/// node never seeded (`explore.satellite_region` empty) is not a pass at all,
-/// nothing to mirror and nothing to keep, so the marker is neither started
-/// nor completed and the job sees a plain Ok (no error backoff), with one
-/// notice per process. Every other answer, a 404 over a seeded tree
-/// included, is carried into the marker and reported as a failed pass.
-pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> anyhow::Result<()> {
-    let window = state
-        .settings
-        .satellite_interval
-        .max(Duration::from_secs(3600))
-        * 4;
-    let manifest_url = format!("{}/manifest.json", upstream_base(state)?);
-    let manifest = fetch_manifest(state, &manifest_url).await;
-    if manifest_not_found(&manifest) && !holds_any_region(&state.pool).await? {
-        static NOT_SEEDED: std::sync::Once = std::sync::Once::new();
-        NOT_SEEDED.call_once(|| {
-            tracing::info!("satellite render tree not seeded (run catalyst-satellite-seed)")
-        });
-        ctx.progress(format!(
-            "{MIRROR}: render tree not seeded (run catalyst-satellite-seed)"
-        ));
-        return Ok(());
-    }
-    mirror::run_resumable(&state.pool, MIRROR, ctx, now, window, |started_at| async move {
-        let manifest = match manifest? {
-            Manifest::Regions(regions) => regions,
-            Manifest::Missing(status) => anyhow::bail!("{} answered {status}; keeping the held regions", mirror::shown(&manifest_url)),
-        };
-        let counts = pass_body(state, ctx, started_at, now, manifest).await?;
-        tracing::info!(
-            listed = counts.listed,
-            fetched = counts.fetched,
-            not_modified = counts.not_modified,
-            resumed_skips = counts.resumed_skips,
-            thumbs_absent = counts.missing_thumbs,
-            thumbs_removed = counts.removed_thumbs,
-            thumbs_retained = counts.retained_thumbs,
-            denied_absent = counts.denied_absent,
-            denied_expired = counts.denied_expired,
-            denied_missing_blob = counts.denied_missing_blob,
-            pruned = counts.pruned,
-            %started_at,
-            "satellite regions mirrored"
-        );
-        ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} thumbs removed, {} denied thumbs retained, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.removed_thumbs, counts.retained_thumbs, counts.pruned
-        ));
-        Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
-    })
-    .await
-}
-
-/// The body of a pass under its marker: `manifest` is what [`fetch_manifest`]
-/// listed.
-pub async fn pass_body(
-    state: &Shared,
-    ctx: &JobContext,
-    started_at: NaiveDateTime,
-    now: NaiveDateTime,
-    manifest: Vec<(i32, i32)>,
-) -> anyhow::Result<PassCounts> {
-    let mut counts = PassCounts {
-        listed: manifest.len(),
-        ..Default::default()
-    };
-    let result = mirror_regions(state, ctx, started_at, now, &manifest, &mut counts).await;
-    // Regions commit independently. Even a cancelled or incomplete pass can
-    // leave a new revision that the other replicas should observe promptly.
-    if counts.fetched > 0 || counts.removed_thumbs > 0 || counts.pruned > 0 {
-        crate::jobs::notify(&state.pool, "explorer-satellite-reload").await;
-    }
-    result?;
-    state.satellite.load(&state.pool).await?;
-    Ok(counts)
-}
-
-async fn mirror_regions(
-    state: &Shared,
-    ctx: &JobContext,
-    started_at: NaiveDateTime,
-    now: NaiveDateTime,
-    manifest: &[(i32, i32)],
-    counts: &mut PassCounts,
-) -> anyhow::Result<()> {
-    let base = upstream_base(state)?;
-    anyhow::ensure!(
-        !manifest.is_empty(),
-        "the manifest lists no regions; keeping the held regions"
-    );
-
-    let rows: Vec<HeldRow> = sqlx::query_as(
-        "SELECT cx, cy, variant, blob_cid, last_modified, etag, checked_at FROM explore.satellite_region",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .context("reading explore.satellite_region")?;
-    let mut held: HashMap<(i32, i32, Variant), HeldRegion> = HashMap::new();
-    for (cx, cy, v, blob_cid, last_modified, etag, checked_at) in rows {
-        if let Some(v) = Variant::parse(&v) {
-            held.insert(
-                (cx, cy, v),
-                HeldRegion {
-                    blob_cid,
-                    last_modified,
-                    etag,
-                    checked_at,
-                },
-            );
-        }
-    }
-
-    // Use this attempt's clock even when the pass resumes an older start.
-    let denial_grace = state
-        .settings
-        .satellite_interval
-        .max(Duration::from_secs(60))
-        .saturating_mul(4);
-    let mut last_error: Option<String> = None;
-    for &(cx, cy) in manifest {
-        for variant in Variant::ALL {
-            anyhow::ensure!(
-                !ctx.is_cancelled(),
-                "cancelled after {} fetches; the next pass resumes",
-                counts.fetched
-            );
-            let current = held.get(&(cx, cy, variant));
-            if current.is_some_and(|h| h.checked_at >= started_at) {
-                counts.resumed_skips += 1;
-                continue;
-            }
-            let within_grace = current
-                .is_some_and(|h| (now - h.checked_at).to_std().unwrap_or_default() < denial_grace);
-            match mirror_region(state, ctx, &base, (cx, cy), variant, current, within_grace).await {
-                Ok(RegionOutcome::Fetched) => counts.fetched += 1,
-                Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
-                Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
-                Ok(RegionOutcome::ThumbAbsent { removed }) => {
-                    counts.missing_thumbs += 1;
-                    counts.removed_thumbs += usize::from(removed);
-                }
-                Ok(RegionOutcome::ThumbDeniedAbsent) => {
-                    counts.missing_thumbs += 1;
-                    counts.denied_absent += 1;
-                }
-                Ok(RegionOutcome::ThumbExpired) => {
-                    counts.missing_thumbs += 1;
-                    counts.denied_expired += 1;
-                    counts.removed_thumbs += 1;
-                }
-                Ok(RegionOutcome::ThumbBlobLost) => {
-                    counts.missing_thumbs += 1;
-                    counts.denied_missing_blob += 1;
-                    counts.removed_thumbs += 1;
-                }
-                Err(e) if crate::mirror_state::fenced(&e) => return Err(e),
-                Err(e) => {
-                    counts.failed += 1;
-                    let message = format!("{cx},{cy} {}: {e:#}", variant.as_str());
-                    tracing::warn!(cx, cy, variant = variant.as_str(), error = %message, "satellite region not mirrored");
-                    last_error = Some(message);
-                }
-            }
-        }
-        ctx.progress(format!(
-            "{MIRROR}: at region {cx},{cy}; {} fetched, {} unchanged, {} failed",
-            counts.fetched, counts.not_modified, counts.failed
-        ));
-    }
-    if counts.retained_thumbs + counts.denied_expired + counts.denied_missing_blob > 0 {
-        tracing::warn!(
-            retained = counts.retained_thumbs,
-            absent = counts.denied_absent,
-            expired = counts.denied_expired,
-            missing_blob = counts.denied_missing_blob,
-            "upstream denied satellite thumbnails with HTTP 403"
-        );
-    } else if counts.denied_absent > 0 {
-        tracing::debug!(
-            absent = counts.denied_absent,
-            "upstream returned HTTP 403 for absent optional satellite thumbnails"
-        );
-    }
-    if counts.failed > 0 {
-        tracing::warn!(
-            failed = counts.failed,
-            fetched = counts.fetched,
-            not_modified = counts.not_modified,
-            resumed_skips = counts.resumed_skips,
-            "satellite pass incomplete"
-        );
-        state.satellite.load(&state.pool).await?;
-        anyhow::bail!(
-            "{} region fetches failed (last: {}); the next pass retries them",
-            counts.failed,
-            last_error.unwrap_or_default()
-        );
-    }
-
-    let held_full = held.keys().filter(|(_, _, v)| *v == Variant::Full).count();
-    let listed: HashSet<(i32, i32)> = manifest.iter().copied().collect();
-    let stale = held
-        .keys()
-        .filter(|(cx, cy, _)| !listed.contains(&(*cx, *cy)))
-        .count();
-    if stale > 0 {
-        if manifest.len() * 2 < held_full {
-            tracing::warn!(
-                listed = manifest.len(),
-                held = held_full,
-                "the manifest lists fewer than half the held regions; not pruning"
-            );
-        } else {
-            let (xs, ys): (Vec<i32>, Vec<i32>) = manifest.iter().copied().unzip();
-            let mut tx = state.pool.begin().await?;
-            let pruned = sqlx::query(
-                "DELETE FROM explore.satellite_region r
-                 WHERE NOT EXISTS (SELECT 1 FROM unnest($1::int[], $2::int[]) AS m(cx, cy) WHERE m.cx = r.cx AND m.cy = r.cy)",
-            )
-            .bind(&xs)
-            .bind(&ys)
-            .execute(&mut *tx)
-            .await
-            .context("pruning the regions the manifest no longer lists")?
-            .rows_affected();
-            mirror::commit(tx, ctx).await?;
-            counts.pruned = pruned;
-        }
-    }
-    Ok(())
-}
-
-enum RegionOutcome {
-    Fetched,
-    NotModified,
-    ThumbAbsent { removed: bool },
-    ThumbRetained,
-    ThumbDeniedAbsent,
-    ThumbExpired,
-    ThumbBlobLost,
-}
-
-async fn mirror_region(
-    state: &Shared,
-    ctx: &JobContext,
-    base: &str,
-    (cx, cy): (i32, i32),
-    variant: Variant,
-    current: Option<&HeldRegion>,
-    within_grace: bool,
-) -> anyhow::Result<RegionOutcome> {
-    let url = format!("{base}/{}", variant.upstream_path(cx, cy));
-    // Validators only for a copy the store still holds: a blob lost from the
-    // store must be fetched again, never confirmed by a 304.
-    let usable = match current {
-        Some(h) => state
-            .content
-            .storage
-            .exist(&h.blob_cid)
-            .await
-            .context("probing the held region blob")?,
-        None => false,
-    };
-    let (etag, last_modified) = match (usable, current) {
-        (true, Some(h)) => (h.etag.as_deref(), h.last_modified.as_deref()),
-        _ => (None, None),
-    };
-    let reach = if state.settings.satellite_allow_private {
-        mirror::Reach::PrivateAllowed
-    } else {
-        mirror::Reach::Public
-    };
-    match mirror::fetch_conditional(
-        &state.http,
-        &state.settings,
-        &url,
-        etag,
-        last_modified,
-        REGION_CAP,
-        REGION_TIMEOUT,
-        reach,
-    )
-    .await?
-    {
-        Conditional::NotModified => {
-            touch_region(&state.pool, ctx, cx, cy, variant).await?;
-            Ok(RegionOutcome::NotModified)
-        }
-        Conditional::Missing(status) if variant == Variant::Thumb => {
-            // Buckets may answer 403 for a missing key. Keep a recently
-            // confirmed thumbnail without making a denial a successful check.
-            if status == StatusCode::FORBIDDEN {
-                let Some(row) = current else {
-                    return Ok(RegionOutcome::ThumbDeniedAbsent);
-                };
-                if usable && within_grace {
-                    return Ok(RegionOutcome::ThumbRetained);
-                }
-                // A concurrent fetch may have refreshed or replaced this copy.
-                let mut tx = state.pool.begin().await?;
-                let dropped = sqlx::query(
-                    "DELETE FROM explore.satellite_region
-                      WHERE cx = $1 AND cy = $2 AND variant = 'thumb'
-                        AND blob_cid = $3 AND checked_at = $4",
-                )
-                .bind(cx)
-                .bind(cy)
-                .bind(&row.blob_cid)
-                .bind(row.checked_at)
-                .execute(&mut *tx)
-                .await
-                .context("dropping a denied thumbnail")?;
-                mirror::commit(tx, ctx).await?;
-                return Ok(if dropped.rows_affected() == 0 {
-                    RegionOutcome::ThumbRetained
-                } else if usable {
-                    RegionOutcome::ThumbExpired
-                } else {
-                    RegionOutcome::ThumbBlobLost
-                });
-            }
-            let mut tx = state.pool.begin().await?;
-            let dropped = sqlx::query(
-                "DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'",
-            )
-            .bind(cx)
-            .bind(cy)
-            .execute(&mut *tx)
-            .await
-            .context("dropping an absent thumbnail")?;
-            mirror::commit(tx, ctx).await?;
-            tracing::debug!(cx, cy, %status, "no thumbnail upstream");
-            Ok(RegionOutcome::ThumbAbsent {
-                removed: dropped.rows_affected() > 0,
-            })
-        }
-        Conditional::Missing(status) => anyhow::bail!("{} answered {status}", mirror::shown(&url)),
-        Conditional::Fetched {
-            body,
-            etag,
-            last_modified,
-            ..
-        } => {
-            let (width, height) = png_dimensions(&body)
-                .with_context(|| format!("{} is not a PNG", mirror::shown(&url)))?;
-            let (width, height) = (i32::try_from(width), i32::try_from(height));
-            let (Ok(width), Ok(height)) = (width, height) else {
-                anyhow::bail!("{} is too large for a region", mirror::shown(&url));
-            };
-            let body = Bytes::from(body);
-            let (check, cid) = {
-                let body = body.clone();
-                tokio::task::spawn_blocking(move || {
-                    (
-                        decode_region(&body).map(|_| ()),
-                        crate::auth::hash::hash_bytes_v1(&body),
-                    )
-                })
-                .await
-                .context("region verify task")?
-            };
-            check.with_context(|| mirror::shown(&url))?;
-            if !state
-                .content
-                .storage
-                .published(&cid)
-                .await
-                .context("probing the region blob")?
-            {
-                state
-                    .content
-                    .storage
-                    .store(&cid, body.clone())
-                    .await
-                    .context("storing the region blob")?;
-            }
-            let mut tx = state.pool.begin().await?;
-            sqlx::query(
-                "INSERT INTO explore.satellite_region
-                     (cx, cy, variant, blob_cid, byte_size, width, height, last_modified, etag, fetched_at, checked_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, timezone('UTC', now()), timezone('UTC', now()))
-                 ON CONFLICT (cx, cy, variant) DO UPDATE
-                 SET blob_cid = EXCLUDED.blob_cid, byte_size = EXCLUDED.byte_size, width = EXCLUDED.width,
-                     height = EXCLUDED.height, last_modified = EXCLUDED.last_modified, etag = EXCLUDED.etag,
-                     fetched_at = EXCLUDED.fetched_at, checked_at = EXCLUDED.checked_at",
-            )
-            .bind(cx)
-            .bind(cy)
-            .bind(variant.as_str())
-            .bind(&cid)
-            .bind(casts::len_i64(body.len()))
-            .bind(width)
-            .bind(height)
-            .bind(last_modified)
-            .bind(etag)
-            .execute(&mut *tx)
-            .await
-            .context("recording the region")?;
-            mirror::commit(tx, ctx).await?;
-            Ok(RegionOutcome::Fetched)
-        }
-    }
-}
-
-async fn touch_region(
-    pool: &PgPool,
-    ctx: &JobContext,
-    cx: i32,
-    cy: i32,
-    variant: Variant,
-) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE explore.satellite_region SET checked_at = timezone('UTC', now()) WHERE cx = $1 AND cy = $2 AND variant = $3")
-        .bind(cx)
-        .bind(cy)
-        .bind(variant.as_str())
-        .execute(&mut *tx)
-        .await
-        .context("restamping the region")?;
-    mirror::commit(tx, ctx).await?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1709,47 +1128,6 @@ mod tests {
             );
         }
         assert!(st.tile_png(&store, 0, 0, 0, None).await.unwrap().is_some());
-    }
-
-    #[test]
-    fn the_manifest_is_a_bounded_list_of_region_centres() {
-        assert_eq!(
-            parse_manifest(b"[[17,0],[-153,153],[17,0]]").unwrap(),
-            vec![(-153, 153), (17, 0)]
-        );
-        assert_eq!(parse_manifest(b"[]").unwrap(), vec![]);
-        for bad in [
-            &b"{}"[..],
-            b"[[1]]",
-            b"[[1,2,3]]",
-            b"[[\"a\",1]]",
-            b"[[600,0]]",
-            b"not json",
-        ] {
-            assert!(
-                parse_manifest(bad).is_err(),
-                "{}",
-                String::from_utf8_lossy(bad)
-            );
-        }
-    }
-
-    #[test]
-    fn only_a_manifest_404_can_mean_not_seeded() {
-        assert!(manifest_not_found(&Ok(Manifest::Missing(
-            StatusCode::NOT_FOUND
-        ))));
-        assert!(!manifest_not_found(&Ok(Manifest::Missing(
-            StatusCode::FORBIDDEN
-        ))));
-        assert!(!manifest_not_found(&Ok(Manifest::Missing(
-            StatusCode::GONE
-        ))));
-        assert!(!manifest_not_found(&Ok(Manifest::Regions(vec![(17, 0)]))));
-        assert!(!manifest_not_found(&Ok(Manifest::Regions(Vec::new()))));
-        assert!(!manifest_not_found(&Err(anyhow::anyhow!(
-            "connect timeout"
-        ))));
     }
 
     #[test]

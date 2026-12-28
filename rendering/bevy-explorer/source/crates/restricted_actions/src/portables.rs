@@ -11,7 +11,10 @@ use bevy_console::ConsoleCommand;
 use common::{rpc::RpcStreamSender, sets::SceneSets};
 use console::DoAddConsoleCommand;
 use scene_runner::{
-    initialize_scene::{LiveScenes, PortableKind, PortableScenes, SceneLoading, SuperUserScene},
+    initialize_scene::{
+        LiveScenes, PortableKind, PortableScenes, SceneLoadMayPass, SceneLoadRetry, SceneLoading,
+        SuperUserScene,
+    },
     portables::{is_listed, PORTABLE_EXPERIENCES_BLOCK},
     renderer_context::RendererSceneContext,
 };
@@ -76,12 +79,13 @@ struct PortableStreams {
 pub struct PortableScenesView<'w, 's> {
     pub portables: Res<'w, PortableScenes>,
     live_scenes: Res<'w, LiveScenes>,
+    load_retry: Res<'w, SceneLoadRetry>,
     scenes: Query<
         'w,
         's,
         (
             Option<&'static RendererSceneContext>,
-            Option<&'static SceneLoading>,
+            (Option<&'static SceneLoading>, Has<SceneLoadMayPass>),
             Has<SuperUserScene>,
         ),
     >,
@@ -90,7 +94,7 @@ pub struct PortableScenesView<'w, 's> {
 impl PortableScenesView<'_, '_> {
     /// The state of the scene `hash`, which should be running.
     pub fn scene_state(&self, hash: &str) -> (PortableState, Option<String>) {
-        let Some((ctx, loading, _)) = self
+        let Some((ctx, (loading, may_pass), _)) = self
             .live_scenes
             .scenes
             .get(hash)
@@ -99,6 +103,11 @@ impl PortableScenesView<'_, '_> {
             return (PortableState::Loading, None);
         };
         match ctx {
+            // the lifecycle loads it again later, as a new instance, while it is required
+            _ if self.load_retry.loads_again(loading, may_pass) => (
+                PortableState::Loading,
+                Some("the scene failed to load; it loads again later".to_owned()),
+            ),
             _ if matches!(loading, Some(SceneLoading::Failed)) => (
                 PortableState::Failed,
                 Some("the scene failed to load".to_owned()),
@@ -350,6 +359,8 @@ fn stop_portable_command(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use crate::smart_wearables::{normalize_urn, EquippedSet};
 
@@ -423,5 +434,41 @@ mod tests {
             "A scene [bafyscene, scene, running]\nHat [-, smartWearable, stopped]"
         );
         assert_eq!(format_portables(&[]), "no portables");
+    }
+
+    #[test]
+    fn a_portable_that_failed_in_a_way_that_may_pass_shows_as_loading() {
+        let state = |may_pass: bool, retry: SceneLoadRetry| {
+            let mut world = World::new();
+            world.init_resource::<PortableScenes>();
+            world.insert_resource(retry);
+            let mut failed = world.spawn(SceneLoading::Failed);
+            if may_pass {
+                failed.insert(SceneLoadMayPass);
+            }
+            let failed = failed.id();
+            let mut live = LiveScenes::default();
+            live.scenes.insert("bafyscene".to_owned(), failed);
+            world.insert_resource(live);
+            world
+                .run_system_once(|view: PortableScenesView| view.scene_state("bafyscene"))
+                .unwrap()
+        };
+
+        let (loading, reason) = state(true, SceneLoadRetry::default());
+        assert_eq!(loading, PortableState::Loading);
+        assert!(reason.is_some_and(|reason| reason.contains("loads again later")));
+        for definitive in [
+            state(false, SceneLoadRetry::default()),
+            state(true, SceneLoadRetry::off()),
+        ] {
+            assert_eq!(
+                definitive,
+                (
+                    PortableState::Failed,
+                    Some("the scene failed to load".to_owned())
+                )
+            );
+        }
     }
 }

@@ -14,13 +14,20 @@ be the target's literal configured Camera API base. A trailing slash is retained
 not normalized. Export a quiescent source database
 and its original objects to a flat local folder; point `CAMERA_REEL_DATABASE_URL`
 at the exported database. The migration client needs access to the target's
-shared `STORAGE_ROOT_FOLDER`. These commands use that existing database and
-blob pipeline:
+content tree: `STORAGE_CONTENT_DIR` when configured, otherwise
+`<STORAGE_ROOT_FOLDER>/contents`. These commands inherit the node's storage
+environment for copying, dry/real imports and verification. Explicit alternatives
+are `--content-dir "$STORAGE_CONTENT_DIR"` on each command, or, only for a
+legacy-root target with no named content tree, `--to "$STORAGE_ROOT_FOLDER"`
+on copies/verification and `--storage-root "$STORAGE_ROOT_FOLDER"` on imports.
+Do not combine a named content tree with a legacy root flag. See
+[Storage destinations](../../README.md#storage-destinations).
 
 ```sh
-python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA" --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py run camera-reel-service --dry-run --storage-root "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py run camera-reel-service --storage-root "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAMERA_OBJECTS" --object-metadata "$CAMERA_OBJECT_METADATA"
+python3 tooling/migration/migrate.py run camera-reel-service --dry-run
+python3 tooling/migration/migrate.py run camera-reel-service
+python3 tooling/migration/migrate.py blobs camera-reel-service --verify
 ```
 
 `--object-metadata` is required for Camera copies. Supply original object metadata
@@ -139,3 +146,62 @@ prerequisites. This is an offline import, not continuous synchronization.
 Seasonal enrollment/progress and outstanding signed MANA liabilities are outside
 this mapping. A Camera import does not settle that dependent financial handover
 gap and does not issue replacement rewards or convert liabilities to USD.
+
+## Reconcile the snapshot before cutover
+
+1. Freeze uploads, visibility edits and deletions for the final capture. Compare
+   the database export with a fresh object inventory from the same cut. Record
+   each photo's UUID, owner, visibility, original and thumbnail keys, sizes,
+   checksums and actual response types in a restricted manifest. Check for
+   unreferenced objects, shared keys and changes since rehearsal. Repeat the
+   comparison if writers were active during capture.
+   Run the export in UTC. If an intermediate CSV contains timestamps with
+   offsets, load them into a `timestamptz` staging column first. Use
+   `created_at AT TIME ZONE 'UTC'` to populate a UTC `timestamp without time zone`
+   column. Loading the CSV directly into that column discards the offset.
+2. For an in-cluster transfer, stage the source files and temporary PostgreSQL
+   copy on private scratch storage. Mount the target content tree read-write
+   for file copy and read-only for the dry run, row import and verification.
+   Connect to the target as its service role. Keep exports, object lists and
+   signed URLs out of logs and Git.
+3. Compare the literal production API base with the target configuration before
+   importing. Preserve the public origin and route when replacing the service
+   behind an existing hostname. A rehearsal on a different host needs a separate
+   export with matching URLs. Changing the base setting alone cannot rewrite a
+   row or keep a bookmarked link working.
+4. Resolve exceptions in a separate, reviewed export. The commands above expect
+   canonical pairs and matching explicit MIME types. They cannot repair the
+   following cases.
+
+| Finding | Action before retrying |
+| --- | --- |
+| A referenced file is absent | Recover the exact object and check its digest. Distinguish a missing object from a row that never had a thumbnail URL. |
+| The thumbnail URL is empty | Preserve the original. If a derived thumbnail is approved, use the target service's decoder and record its version and the new digest. Keep existing thumbnails even if the current decoder cannot regenerate them. |
+| A generic MIME value or inconsistent pair | Verify both formats independently before assigning an explicit supported type. Retain the source headers and check that the bytes stayed identical. Stop on ambiguity. |
+| A legacy path or a key shared by several rows | Check ownership and metadata before assigning separate UUID aliases. Preserve every row's visibility. Record which old links can be routed unambiguously and test them before switching traffic. |
+
+Keep the original snapshot immutable. Record each transformation and its
+checksums privately. On interruption, use the same reviewed export, rerun the
+copy against its existing inventory, then repeat the dry run, import and
+verification above. A plain run resumes an interrupted image checkpoint.
+After completion a plain run reads all photos again. Compare the imported
+UUIDs, owners, visibility and UTC creation times with the source by ID at
+microsecond precision. Account for local edits before switching traffic.
+
+## Verify gallery access and shared links
+
+`is_public` controls gallery discovery. The owner can list unlisted photos
+with a valid signature. Anyone with a working link can read a shareable photo
+and its metadata, including an unlisted photo. Keep moderation in force.
+Do not infer visibility from a content hash, since two rows can share bytes.
+
+- With an owner-controlled test account, compare the signed gallery and count
+  with the same requests signed by another account and with anonymous requests.
+  Only the owner should see the unlisted test photo in the gallery or its count.
+- Open direct links to both test photos, thumbnails and metadata anonymously.
+  Check redirects, response types, bytes and the previous hostname. Check a
+  rejected fixture separately. A successful direct read alone says nothing
+  about gallery filtering.
+- Change visibility on a disposable test photo, check all three views again
+  and restore its initial state. Keep the source and the private manifest
+  available until verification succeeds.

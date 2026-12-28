@@ -12,7 +12,7 @@ import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
-import { sendAndConfirm, TxPendingError, TxRevertedError } from "../chain/wallet";
+import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
 import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
@@ -56,20 +56,20 @@ function allowanceData(auth: ShopAuthorization, owner: string): Hex {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
 }
 
-export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider()): Promise<boolean> {
+export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider(), signal?: AbortSignal): Promise<boolean> {
   switch (auth.kind) {
     case AuthorizationKind.Allowance: {
-      const allowance = await readAllowance(auth, owner, reader);
+      const allowance = await readAllowance(auth, owner, reader, signal);
       return requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei;
     }
     case AuthorizationKind.Approval: {
       const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner as Hex, auth.spenderAddress as Hex] });
-      return decodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", data: await reader.call(auth.chainId, auth.contractAddress, data) });
+      return decodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", data: await reader.call(auth.chainId, auth.contractAddress, data, signal) });
     }
     case AuthorizationKind.Minter: {
       try {
         const data = encodeFunctionData({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", args: [auth.spenderAddress as Hex] });
-        return decodeFunctionResult({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", data: await reader.call(auth.chainId, auth.contractAddress, data) });
+        return decodeFunctionResult({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", data: await reader.call(auth.chainId, auth.contractAddress, data, signal) });
       } catch {
         return false;
       }
@@ -141,6 +141,8 @@ export type AuthorizationContext = {
    * whose answer is lost: that error, and the wallet is never asked to send it.
    */
   relayOnly?: boolean;
+  /** Told why the relay didn't carry it, right before the wallet is asked to send it instead: it may still have it. */
+  onRelayFailed?: (e: unknown) => void;
   /**
    * The buyer's confirmation the grant is for (`@shop/model/review`): its dialog may close, or its listing change, while
    * the wallet asks. Read before the wallet is asked, once the approve is signed and before it is recorded or sent (or
@@ -469,9 +471,9 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError) throw e;
+      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
-      if (opts.relayOnly) throw e;
+      if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
       // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
       // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
@@ -481,6 +483,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       // and a late relayed revoke turns off one granted again since. Accepted, not handled.
       const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
       if (!fallback) throw e;
+      opts.onRelayFailed?.(e);
     }
   }
   await sendAndConfirm({

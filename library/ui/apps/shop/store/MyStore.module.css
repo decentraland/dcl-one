@@ -1288,7 +1288,7 @@ a.saleItem:focus-visible .saleName {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -1342,6 +1342,10 @@ a.saleItem:focus-visible .saleName {
   display: flex;
   align-items: center;
   gap: var(--dcl-space-8);
+  min-width: 0;
+}
+
+.discountActions > button {
   flex: none;
 }
 
@@ -1562,6 +1566,20 @@ a.saleItem:focus-visible .saleName {
 }
 
 @media (max-width: 720px) {
+  .discount {
+    flex-wrap: wrap;
+  }
+
+  .discountInfo {
+    flex-basis: 0;
+  }
+
+  /* The question goes under the discount it is about, and what it answers under its buttons. */
+  .discountActions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
 
   .title {
     font-size: 26px;

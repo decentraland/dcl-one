@@ -14,6 +14,9 @@
 
 #import "embedded://shaders/simplex.wgsl"::simplex_noise_3d
 #import "embedded://shaders/bound_material_effect.wgsl"::{camera_dither, reveal_discard, toon_outline}
+#ifdef LOD_FADE_MASK
+#import "embedded://shaders/bound_material_effect.wgsl"::lod_discard
+#endif
 #import "embedded://shaders/toon.wgsl"::{facial_feature_lighting, toon_emission, toon_lighting}
 #import "embedded://shaders/shadow_softening.wgsl"::soften_directional_shadow
 #import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_outside_amount, SCENE_DITHER_CAPSULE, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
@@ -76,6 +79,11 @@ fn fragment(
 
     // Lookup the tag for the given mesh
     let mesh_tag = mesh_functions::get_tag(in.instance_index);
+#ifdef LOD_FADE_MASK
+    if lod_discard(mesh_tag, in.position.xy) {
+        discard;
+    }
+#endif
 
     if reveal_discard(mesh_tag, in.world_position.y, in.instance_index) {
         discard;

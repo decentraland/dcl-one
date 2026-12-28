@@ -39,7 +39,7 @@ use super::casts;
 use super::chain_jobs::Gate;
 use super::chain_walk::{
     self, Budget, ChainIndex, Cursor, Fenced, Holdings, IndexSettings, LogGroup, LogSource,
-    Opening, Owner, PassOutcome, RpcSource, ScanRange, WrongChain, requests_for,
+    Opening, Owner, PassOutcome, RpcSource, ScanRange, ScanWidth, WrongChain, requests_for,
 };
 use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
 use crate::chain_index::portal::compare::AcceptedView;
@@ -473,15 +473,16 @@ pub async fn walk_together(
     }
 
     // The windows.
+    let mut width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
     let mut chunk = settings.address_chunk.max(1);
     let mut first = true;
     while let Some(leader) = walking.first() {
-        let Some(ScanRange { from: next, to }) =
-            ScanRange::after(leader.expected.0, target, settings.window_blocks)
+        let Some(range @ ScanRange { from: next, to }) = width.after(leader.expected.0, target)
         else {
             break;
         };
         // Each member's filters for this window, its own work, side by side.
+        let initial_members = walking.len();
         let begin = first;
         let filtered = futures::future::join_all(walking.into_iter().map(|w| async move {
             let ix = w.member.index.clone();
@@ -550,6 +551,11 @@ pub async fn walk_together(
         walking = paying;
         if walking.is_empty() {
             break;
+        }
+        let readers = walking.len();
+        if readers != initial_members {
+            // The next read already describes the remaining filters.
+            width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
         }
         walking.sort_by_key(|w| w.member.slot);
         let filters: Vec<&Filter> = walking
@@ -620,7 +626,7 @@ pub async fn walk_together(
         });
         // Each member's share, committed in the fixed order.
         let shares = route(window.logs, &filters);
-        let mut committed = Vec::new();
+        let mut survivors = Vec::new();
         for (mut w, owned) in walking.into_iter().zip(shares) {
             let ix = w.member.index.clone();
             let expected = (w.expected.0, Some(w.expected.1.as_str()));
@@ -649,11 +655,18 @@ pub async fn walk_together(
                     receipt.record(&mut w.out);
                     w.expected.0 = w.out.indexed_to;
                     w.expected.1.clone_from(&header.hash);
-                    committed.push(w);
+                    survivors.push(w);
                 }
             }
         }
-        walking = committed;
+        // Learn only from durable progress by the same group. Losing a
+        // member changes the union, so discard the old density estimate.
+        if survivors.len() != readers {
+            width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
+        } else if window.portal_sends == 0 {
+            width.observe(range, window.reached, window.shortening);
+        }
+        walking = survivors;
     }
     for mut w in walking {
         // The walk's requests are the group's, reported once by its caller;

@@ -173,7 +173,7 @@ impl FileType {
 }
 
 /// A media link's box on the rendered slide, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Geometry {
     pub x: i64,
     pub y: i64,

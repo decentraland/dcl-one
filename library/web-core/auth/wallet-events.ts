@@ -16,7 +16,7 @@ export type WalletEvents = {
  */
 export const TRANSIENT_DISCONNECT_CODE = 1013;
 
-/** Follows the wallet's own events; returns the unsubscribe. */
+/** Follows the wallet's own events; returns the unsubscribe. A wallet whose event methods throw is followed no further, and neither call throws. */
 export function subscribeWallet(provider: Eip1193Provider | null, events: WalletEvents): () => void {
   if (!provider) return () => {};
   let on: Eip1193Provider["on"];
@@ -40,12 +40,26 @@ export function subscribeWallet(provider: Eip1193Provider | null, events: Wallet
     const code = (args[0] as { code?: unknown } | undefined)?.code;
     onDisconnect?.(typeof code === "number" ? code : null);
   };
-  on.call(provider, "accountsChanged", accounts);
-  on.call(provider, "chainChanged", chain);
-  if (onDisconnect) on.call(provider, "disconnect", disconnect);
-  return () => {
-    removeListener.call(provider, "accountsChanged", accounts);
-    removeListener.call(provider, "chainChanged", chain);
-    if (onDisconnect) removeListener.call(provider, "disconnect", disconnect);
+  const listeners: [string, (...args: unknown[]) => void][] = [
+    ["accountsChanged", accounts],
+    ["chainChanged", chain],
+  ];
+  if (onDisconnect) listeners.push(["disconnect", disconnect]);
+  const unsubscribe = () => {
+    for (const [event, listener] of listeners) {
+      try {
+        removeListener.call(provider, event, listener);
+      } catch {
+        console.warn("[shop/wallet] provider refused to remove a listener");
+      }
+    }
   };
+  try {
+    for (const [event, listener] of listeners) on.call(provider, event, listener);
+  } catch {
+    console.warn("[shop/wallet] provider refused a listener; skipping subscription");
+    unsubscribe();
+    return () => {};
+  }
+  return unsubscribe;
 }

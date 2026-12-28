@@ -37,6 +37,11 @@
   color: var(--dcl-text-primary);
 }
 
+.mobileDownloads {
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.43;
+}
+
 .altList {
   display: flex;
   gap: var(--dcl-space-8);

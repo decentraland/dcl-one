@@ -54,10 +54,19 @@ impl TrialBuyers {
             .is_some_and(|address| self.everyone || self.buyers.contains(&address))
     }
 
+    /// Whether the trial admits every wallet (`CREDITS_TRIAL_ALL_BUYERS`), whatever its list.
+    pub fn admits_everyone(&self) -> bool {
+        self.everyone
+    }
+
+    /// The listed buyers only: a trial open to every wallet admits more than these (see
+    /// [`Self::admits_everyone`]).
     pub fn len(&self) -> usize {
         self.buyers.len()
     }
 
+    /// Whether no buyer is listed. Not "admits no one": a trial open to every wallet may list
+    /// none (see [`Self::admits_everyone`]).
     pub fn is_empty(&self) -> bool {
         self.buyers.is_empty()
     }
@@ -118,6 +127,10 @@ mod tests {
         assert!(refuse_all_buyers_without_relay(true, true, true).is_ok());
         assert!(refuse_all_buyers_without_relay(true, false, false).is_ok());
         assert!(
+            refuse_all_buyers_without_relay(true, false, true).is_ok(),
+            "a relay open to every wallet needs no trial open to every buyer"
+        );
+        assert!(
             refuse_all_buyers_without_relay(false, true, false).is_ok(),
             "outside a trial both are ignored"
         );
@@ -140,6 +153,10 @@ mod tests {
         let open = trial.clone().admitting_everyone();
         assert!(open.admits("0x00000000000000000000000000000000000000cc"));
         assert!(!open.admits("not an address"));
+        assert!(open.admits_everyone() && !trial.admits_everyone());
+        // An open trial may list no one and still admit every wallet: `is_empty` counts the list.
+        let unlisted = TrialBuyers::default().admitting_everyone();
+        assert!(unlisted.is_empty() && unlisted.admits_everyone() && unlisted.admits(A));
     }
 
     #[test]

@@ -17,11 +17,11 @@ numbers; the table gives, per profile, the median of each over the scenarios.
            over 0..1.5 s (as the replication rig's best shift, replication_sim/metrics.rs).
   E P95    position error at the ghost's playhead, cm: the horizontal distance between the ghost and
            the player at the time the ghost plays. That time is the playhead the recording carries
-           (`ghost.play.tSrc`, when the state reached the server model) less the uplink, fitted per
-           network segment inside [one-way delay, one-way delay + jitter] by the smallest median
-           distance while the player moves, and one recorded frame earlier when the player's send
-           carries the pose of the frame before (`tSent` decides). 95th percentile over the frames
-           kept (below).
+           (`ghost.play.tSrc`, where the server model placed the state: when the player sent it plus
+           the fastest its inputs have come up) less the uplink, fitted per network segment inside
+           the range of `tSrc - tSent` by the smallest median distance while the player moves, and
+           one recorded frame earlier when the player's send carries the pose of the frame before
+           (`tSent` decides). 95th percentile over the frames kept (below).
   Extrap   extrapolating, % of moving frames: the share of frames whose playback is past the newest
            state (`ghost.play.extrapolating`), over the frames where the player moves at the
            playhead or the ghost moves (>= 0.5 m/s). A standing player sends nothing, so on a stand
@@ -199,13 +199,19 @@ def frame_back(tau, p_t, n):
 
 def playhead_tau(rec, src, gt, go, settled, src_masked, obs_masked):
     """The player's time the ghost plays at each ghost frame: `tSrc` less the uplink, fitted per network
-    segment inside [oneWayMs, oneWayMs + jitterMs], and STAGE_FRAMES recorded frames back when the
-    player's send carries the pose of the frame before (`tSent`, which holds no uplink, decides; without
-    it, the fit of the segment with the most moving frames)."""
+    segment inside the range of the segment's own `tSrc - tSent` (without `tSent`, inside [oneWayMs,
+    oneWayMs + jitterMs]), and STAGE_FRAMES recorded frames back when the player's send carries the pose
+    of the frame before (`tSent`, which holds no uplink, decides; without it, the fit of the segment with
+    the most moving frames)."""
     segs = [(0.0, *rec.pulse())]
     for n in rec.nets:
         segs.append((float(n["t"]), *rec.pulse(n.get("net"))))
     seg_of = np.searchsorted([s[0] for s in segs], gt, side="right") - 1
+    uplink = (rec.g_tsrc - rec.g_tsent) * 1000
+    for i in range(len(segs)):
+        seen = uplink[(seg_of == i) & settled & np.isfinite(uplink)]
+        if seen.size:
+            segs[i] = (segs[i][0], float(seen.min()), float(np.ptp(seen)))
     u_hat = np.array([(segs[i][1] + segs[i][2] / 2) / 1000 for i in seg_of])
     votes = []
 
@@ -410,12 +416,15 @@ def cell_table(cells):
 
 # ----------------------------------------------------------------------------------------- self-test
 
-def synthetic(path, delay, extrap_from=None, uplink=40.0, own_hop=False):
+def synthetic(path, delay, extrap_from=None, uplink=40.0, own_hop=False, queued=0.0, jitter=0.0):
     """A recording whose ghost plays the player exactly, `delay` s behind: stand 1 s, run 4 m/s along x
     for 3 s, stand. The playhead is the player's time plus `uplink` ms. With `own_hop` the conditions set
-    the sender's hop apart and leave the observer's clean."""
+    the sender's hop apart and leave the observer's clean. With `queued` that hop has a bottleneck, which
+    holds each send that many ms more than its delay. With `jitter` the server places each state by the
+    fastest input, that many ms faster than the hop's delay."""
     fps, ow = 60, uplink
-    hop = {"oneWayMs": ow, "jitterMs": 0.0}
+    hop = {"oneWayMs": ow, "jitterMs": jitter,
+           "bottleneck": {"rateKbps": 12.0, "queueMs": 300.0} if queued else None}
     net = {"profile": "custom", "pulse": {"oneWayMs": 0.0, "jitterMs": 0.0} if own_hop else hop,
            "senderPulse": hop if own_hop else None}
 
@@ -429,7 +438,7 @@ def synthetic(path, delay, extrap_from=None, uplink=40.0, own_hop=False):
         tau = t - delay
         if tau >= 0:
             frame["ghost"] = {"pos": [x(tau), 0.0, 0.0],
-                              "play": {"tSrc": tau + ow / 1000, "tSent": tau,
+                              "play": {"tSrc": tau + (ow + queued - jitter) / 1000, "tSent": tau,
                                        "extrapolating": extrap_from is not None and t >= extrap_from}}
         lines.append(frame)
     lines.append({"type": "footer", "frames": int(6 * fps), "dropped": 0})
@@ -442,9 +451,11 @@ def selftest():
     ok = True
     with tempfile.TemporaryDirectory() as d:
         checks = []
-        for delay, uplink, own_hop in ((0.15, 40.0, False), (0.2, 40.0, False), (0.2, 150.0, True)):
-            p = os.path.join(d, f"custom__d{int(delay * 1000)}_u{int(uplink)}.jsonl")
-            synthetic(p, delay, uplink=uplink, own_hop=own_hop)
+        for delay, uplink, own_hop, queued, jitter in (
+                (0.15, 40.0, False, 0.0, 0.0), (0.2, 40.0, False, 0.0, 0.0), (0.2, 150.0, True, 0.0, 0.0),
+                (0.25, 30.0, True, 80.0, 0.0), (0.2, 150.0, True, 0.0, 30.0)):
+            p = os.path.join(d, f"custom__d{int(delay * 1000)}_u{int(uplink)}_q{int(queued)}_j{int(jitter)}.jsonl")
+            synthetic(p, delay, uplink=uplink, own_hop=own_hop, queued=queued, jitter=jitter)
             m = analyze(Recording(p))
             checks += [(f"L = {delay * 1000:.0f} ms", abs(m["L"] - delay * 1000) <= 2, m["L"]),
                        ("E P95 under 1 cm", m["e_p95"] < 1, m["e_p95"]),
