@@ -1266,8 +1266,8 @@ impl Guest {
         }
     }
 
-    /// The guest's memory, for the scene's statistics: all of it counts as used, since what the
-    /// guest's own allocator has free inside it is not the host's to see.
+    /// The guest's memory, for the scene's statistics: its size, with what the guest's own
+    /// allocators have free inside it, also where those pages were given back.
     fn memory(&self) -> stats::Memory {
         stats::Memory {
             used: self
@@ -1497,13 +1497,15 @@ pub(crate) fn scene_thread(start: SceneStart, outside: Outside) {
             return fail(format!("profile: {e:?}"));
         }
         #[cfg(target_os = "linux")]
-        if let Err(e) = guest.give_back_when_due() {
+        match guest.give_back_when_due() {
+            Ok(None) => (),
+            Ok(Some(bytes)) => debug!("[{scene_id:?}] gave back {bytes} bytes the guest had free"),
             // unloaded meanwhile, which is not a failure
-            if kill_flag.killed() {
+            Err(_) if kill_flag.killed() => {
                 debug!("[{scene_id:?}] scene loop exiting");
                 return;
             }
-            return fail(format!("give back: {e:?}"));
+            Err(e) => return fail(format!("give back: {e:?}")),
         }
 
         if state

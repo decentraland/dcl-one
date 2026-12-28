@@ -5,7 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::log::debug;
 use dcl_js::State;
 use dcl_types::interface::crdt_context::CrdtContext;
 use wasmtime::{bail, format_err, Instance, Store, TypedFunc};
@@ -72,29 +71,31 @@ fn discard(block: &mut [u8]) -> usize {
 }
 
 impl Guest {
-    /// Between two updates: gives the pages the guest has free back when they are due.
-    pub(super) fn give_back_when_due(&mut self) -> wasmtime::Result<()> {
+    /// Between two updates: gives the pages the guest has free back when they are due, and then
+    /// answers with their size.
+    pub(super) fn give_back_when_due(&mut self) -> wasmtime::Result<Option<usize>> {
         let (Some(free_pages), Some(memory)) = (&mut self.free_pages, self.memory) else {
-            return Ok(());
+            return Ok(None);
         };
         let size = memory.data_size(&self.store);
         if size >= free_pages.grown_to + GROWTH {
             free_pages.grown_to = size;
             free_pages.due = Some(Instant::now() + AFTER);
         }
-        if free_pages.due.is_some_and(|due| due <= Instant::now()) {
-            free_pages.due = None;
-            let bytes = self.give_back()?;
-            debug!("gave back {bytes} bytes of {size} that the scene's guest had free");
+        if free_pages.due.is_none_or(|due| due > Instant::now()) {
+            return Ok(None);
         }
-        Ok(())
+        free_pages.due = None;
+        self.give_back().map(Some)
     }
 
     fn give_back(&mut self) -> wasmtime::Result<usize> {
         let (Some(free_pages), Some(memory)) = (&self.free_pages, self.memory) else {
             return Ok(0);
         };
-        // what is free now is what fits without growing
+        // What is free now is what fits without growing. QuickJS's allocator does not forget the
+        // refusal: from then on it grows the memory by the whole of a request that does not fit,
+        // where it took off what was free at the end of its heap (`platforms.md`)
         self.store.data_mut().limits = limits(memory.data_size(&self.store));
         let held = free_pages.hold.call(&mut self.store, MAX_BLOCKS);
         self.store.data_mut().limits = limits(MAX_GUEST_MEMORY_BYTES);
