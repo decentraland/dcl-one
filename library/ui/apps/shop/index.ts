@@ -62,7 +62,7 @@ export { ShopCreditsAmount, ShopManaAmount } from './ShopCurrencyAmount'
 export { ShopBuyStatus, type ShopBuyStatusState } from './ShopBuyStatus'
 export { ShopNotFoundView } from './ShopNotFoundView'
 export { ShopPurchaseReceipt } from './ShopPurchaseReceipt'
-export { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
+export { ShopConfetti } from './ShopCelebration'
 export { prefetchShopQuery, useInfiniteShopQuery, useShopQuery } from './useShopQuery'
 export {
   ShopCollectionBadge,
@@ -114,6 +114,7 @@ export {
 } from './names/ShopNamesHero'
 export { ShopNamesWhy } from './names/ShopNamesWhy'
 export { ShopNameCardArt } from './names/ShopNameCardArt'
+export { ShopCreditsAdded } from './credits/ShopCreditsAdded'
 export { ShopCreditsCardArt } from './credits/ShopCreditsCardArt'
 export {
   NAME_PRICE_SLIDER_MAX,
@@ -146,6 +147,7 @@ export {
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
 // illustration slot takes the caller's artwork.
+export { default as shopCheckCircleUrl } from './assets/check-circle.svg'
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
 export { default as shopModalIllustrationSuccessUrl } from './assets/modal/illustration-success.png'
 export { HolidayLights } from './holiday/HolidayLights'
