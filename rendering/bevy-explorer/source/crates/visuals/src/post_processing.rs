@@ -39,8 +39,7 @@ pub struct PostProcessingPlugin;
 
 impl Plugin for PostProcessingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<IsolatedView>()
-            .register_required_components::<PrimaryCamera, PrimaryBlend>()
+        app.register_required_components::<PrimaryCamera, PrimaryBlend>()
             .add_systems(
                 PostUpdate,
                 (show_primary, show_other_cameras).in_set(PostUpdateSets::PostProcessing),
@@ -485,15 +484,17 @@ fn show_primary(
         .unwrap_or(state.scene);
     // no scene's look on an isolated view
     let base_settings = scene
-        .filter(|_| !isolated.0)
+        .filter(|_| !isolated.shown)
         .and_then(on_camera)
         .unwrap_or_default();
 
-    // a virtual camera's own settings, while the camera's last move went to it
+    // a virtual camera's own settings, while the camera's last move went to it; a scene's too, so
+    // not on an isolated view
     let camera_move = primary.last_move.as_ref();
     let virtual_camera = match camera_move.and_then(|camera_move| camera_move.to.as_ref()) {
         Some(CameraOverride::Cinematic(cinematic))
-            if virtual_cameras.contains(cinematic.origin)
+            if !isolated.shown
+                && virtual_cameras.contains(cinematic.origin)
                 && settings.contains(cinematic.origin) =>
         {
             Some(cinematic.origin)
@@ -1083,7 +1084,20 @@ mod app_tests {
         test.stand_on(IVec2::ZERO);
         test.step(SETTLE);
         for (isolated, shown) in [(true, 0.0), (false, 1.0)] {
-            test.app.world_mut().resource_mut::<IsolatedView>().0 = isolated;
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = isolated;
+            test.step(1);
+            assert_eq!(test.exposure(), shown);
+        }
+
+        let virtual_camera = test
+            .app
+            .world_mut()
+            .spawn((VirtualCamera(PbVirtualCamera::default()), exposure(3.0)))
+            .id();
+        test.move_camera(Some(virtual_camera), 0.0);
+        test.step(SETTLE);
+        for (isolated, shown) in [(true, 0.0), (false, 3.0)] {
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = isolated;
             test.step(1);
             assert_eq!(test.exposure(), shown);
         }

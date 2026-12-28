@@ -98,10 +98,22 @@ struct DebugRaycast(bool);
 #[derive(Resource, Default)]
 pub struct SuperUserRaycastScene {
     pub scene: Option<Entity>,
-    /// While the editor shows one entity alone, the entities it shows: a pinned raycast passes
-    /// through every other entity of its target. None = no filter. Ids, since the casts run on
-    /// the compute pool and know colliders by id.
-    pub only: Option<Arc<HashSet<SceneEntityId>>>,
+    /// While the editor shows one entity alone, its scene and the entities it shows there: a
+    /// pinned raycast passes through every other entity of its target. None = no filter.
+    pub only: Option<(Entity, Arc<HashSet<SceneEntityId>>)>,
+}
+
+impl SuperUserRaycastScene {
+    /// The entities of `target` a raycast can hit, or None for all of them. Ids, since the casts
+    /// run on the compute pool and know colliders by id; an id means nothing in another scene.
+    fn only_in(&self, target: Entity) -> Option<Arc<HashSet<SceneEntityId>>> {
+        let (scene, shown) = self.only.as_ref()?;
+        Some(if *scene == target {
+            shown.clone()
+        } else {
+            default()
+        })
+    }
 }
 
 /// Toggle debug lines for raycasts
@@ -501,7 +513,7 @@ fn prepare(
     // scene, or the world via `include_world`.
     let pinned = if super_user { su_target.scene } else { None };
     let targets = if let Some(target) = pinned {
-        RaycastTargets::Pinned(target, su_target.only.clone())
+        RaycastTargets::Pinned(target, su_target.only_in(target))
     } else if context.is_portable || raycast.include_world() {
         let full_ray = direction * raycast.max_distance;
         RaycastTargets::World(world_scenes(
@@ -1003,6 +1015,16 @@ mod world_target_tests {
             world(),
         );
         assert_eq!(hits, vec![(past_the_notch, 37.2)]);
+    }
+
+    #[test]
+    fn a_target_other_than_the_scene_shown_alone_has_nothing_in_view() {
+        let shown = Arc::new(HashSet::from_iter([SceneEntityId::PLAYER]));
+        let mut pinned = SuperUserRaycastScene::default();
+        assert_eq!(pinned.only_in(scene()), None);
+        pinned.only = Some((scene(), shown.clone()));
+        assert_eq!(pinned.only_in(scene()), Some(shown));
+        assert_eq!(pinned.only_in(another_scene()), Some(default()));
     }
 
     #[test]

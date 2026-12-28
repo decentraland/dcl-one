@@ -9,8 +9,11 @@
 //! the landscape, the sky, avatars, lamps and positioned sounds. What the main camera did not draw
 //! before stays out, such as a part in a camera layer of its scene. The system scene and the
 //! editor's own meshes are marked too. The light is a fixed one (`IsolatedView`), and raycasts of
-//! the system scene pass through what is not shown. Nothing in the scene's data changes, and `off`
-//! takes away what the mark added.
+//! the system scene pass through what is not shown, while a scene is pinned (`/set_scene`).
+//! Nothing in the scene's data changes, and `off` takes away what the mark added.
+//!
+//! A light is applied the frame after it is made (`SceneGlobalLight`), so the command only asks:
+//! the view changes on the frame that has its light.
 //!
 //! The answer comes once every model under the entity is loaded or has failed and that frame has
 //! been presented, or after `timeout_ms` (10 s unless given, 30 s at most). It is JSON:
@@ -30,10 +33,10 @@ use bevy::{
     prelude::*,
     render::{mesh::MeshTag, view::RenderLayers},
 };
-use bevy_console::ConsoleCommand;
+use bevy_console::{ConsoleCommand, ConsoleSet};
 use common::{
     sets::SceneSets,
-    structs::{IsolatedView, PrimaryCamera, ISOLATED_RENDERLAYER},
+    structs::{IsolatedView, PrimaryCamera, SceneGlobalLight, ISOLATED_RENDERLAYER},
     util::AudioReceiver,
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
@@ -42,20 +45,26 @@ use scene_runner::{
     initialize_scene::SuperUserScene,
     renderer_context::RendererSceneContext,
     update_scene::raycast_result::SuperUserRaycastScene,
-    update_world::gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
+        lights::update_directional_light,
+    },
     util::settle::PRESENT_FRAMES,
     SceneEntity,
 };
 use serde_json::json;
 
 use crate::{
-    active_scene::SceneResolver, editor_instances::InstanceSet, editor_mesh::EditorMeshRoot,
-    read_commands::parse_entity_id, waits::Waits,
+    active_scene::SceneResolver,
+    editor_instances::InstanceSet,
+    editor_mesh::EditorMeshRoot,
+    model_ready::{model_state, ModelState},
+    read_commands::parse_entity_id,
+    waits::Waits,
 };
 
 /// Behind the entity.
 const BACKGROUND: Color = Color::srgb(0.125, 0.125, 0.15);
-const DEFAULT_WAIT_MS: u64 = 10_000;
 /// The answer to `off`.
 const OFF: &str = "off";
 
@@ -63,19 +72,26 @@ pub(crate) struct EditorIsolatePlugin;
 
 impl Plugin for EditorIsolatePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<IsolatedView>()
-            .init_resource::<Isolation>()
+        app.init_resource::<Isolation>()
             .init_resource::<Waits<IsolateWait>>()
             .add_plugins(HierarchyPropagatePlugin::<Isolated>::default())
             .add_preview_console_command::<EditorIsolateCommand, _>(editor_isolate_cmd);
 
         // on the frame that turns the view off too, which takes the marks away
-        let in_use = |view: Res<IsolatedView>| view.0 || view.is_changed();
+        let in_use = |view: Res<IsolatedView>| view.shown || view.is_changed();
         app.configure_sets(
             Update,
             PropagateSet::<Isolated>::default()
                 .in_set(SceneSets::RestrictedActions)
                 .run_if(in_use),
+        )
+        .add_systems(
+            Update,
+            // the light read here is the one applied on this frame, not the one made on it
+            change_view
+                .after(ConsoleSet::Commands)
+                .before(update_directional_light)
+                .run_if(|isolation: Res<Isolation>| isolation.asked.is_some()),
         )
         .add_systems(
             Update,
@@ -113,6 +129,8 @@ struct Isolated;
 /// What is shown alone, and what the main camera had before.
 #[derive(Resource, Default)]
 struct Isolation {
+    /// what the last command asked for, until the view changes to it: an entity, or the world
+    asked: Option<Option<Shown>>,
     shown: Option<Shown>,
     camera: Option<CameraBefore>,
     /// counts the commands, so an answer still waited for ends when another one follows
@@ -173,96 +191,89 @@ impl MainCamera<'_, '_> {
 }
 
 fn editor_isolate_cmd(
-    mut commands: Commands,
     mut input: ConsoleCommand<EditorIsolateCommand>,
     resolver: SceneResolver,
-    roots: Query<Entity, With<Propagate<Isolated>>>,
     time: Res<Time<Real>>,
     mut view: ResMut<IsolatedView>,
     mut isolation: ResMut<Isolation>,
-    mut camera: MainCamera,
     mut waits: ResMut<Waits<IsolateWait>>,
     mut pending: ResMut<PendingConsoleResponses>,
 ) {
     while let Some(Ok(cmd)) = input.take() {
-        if cmd.entity == OFF {
-            for root in &roots {
-                commands.entity(root).try_remove::<Propagate<Isolated>>();
-            }
-            // a target marked by a command of this same frame
-            if let Some(shown) = isolation.shown.take() {
-                if let Ok(mut root) = commands.get_entity(shown.root) {
-                    root.try_remove::<Propagate<Isolated>>();
-                }
-            }
-            if let Some(before) = isolation.camera.take() {
-                camera.restore(before);
-            }
-            if !view.0 {
+        let shown = if cmd.entity == OFF {
+            if !view.asked {
                 input.reply_ok(OFF);
                 continue;
             }
-            view.0 = false;
-            isolation.round += 1;
-            waits.push(
-                IsolateWait {
-                    root: None,
-                    round: isolation.round,
-                    deadline: f64::MAX,
-                },
-                None,
-                time.elapsed_secs_f64(),
-                &mut pending,
-                input.take_responder(),
-            );
-            continue;
-        }
-
-        let shown = parse_entity_id(&cmd.entity).and_then(|id| {
-            let (scene, context) = resolver.resolve()?;
-            let root = context
-                .bevy_entity(id)
-                .ok_or_else(|| format!("the scene has no entity {}", cmd.entity))?;
-            Ok(Shown { scene, root })
-        });
-        let shown = match shown {
-            Ok(shown) => shown,
-            Err(e) => {
-                input.reply_failed(e);
-                continue;
+            None
+        } else {
+            let shown = parse_entity_id(&cmd.entity).and_then(|id| {
+                let (scene, context) = resolver.resolve()?;
+                let root = context
+                    .bevy_entity(id)
+                    .ok_or_else(|| format!("the scene has no entity {}", cmd.entity))?;
+                Ok(Shown { scene, root })
+            });
+            match shown {
+                Ok(shown) => Some(shown),
+                Err(e) => {
+                    input.reply_failed(e);
+                    continue;
+                }
             }
         };
 
-        if let Some(before) = isolation.shown.take().filter(|b| b.root != shown.root) {
-            if let Ok(mut root) = commands.get_entity(before.root) {
-                root.try_remove::<Propagate<Isolated>>();
-            }
+        isolation.round += 1;
+        waits.push(
+            IsolateWait {
+                root: shown.as_ref().map(|shown| shown.root),
+                round: isolation.round,
+            },
+            cmd.timeout_ms,
+            time.elapsed_secs_f64(),
+            &mut pending,
+            input.take_responder(),
+        );
+        view.asked = shown.is_some();
+        isolation.asked = Some(shown);
+    }
+}
+
+/// Changes the view to what was asked for, on the frame the light made for it is applied.
+fn change_view(
+    mut commands: Commands,
+    light: Res<SceneGlobalLight>,
+    roots: Query<Entity, With<Propagate<Isolated>>>,
+    mut view: ResMut<IsolatedView>,
+    mut isolation: ResMut<Isolation>,
+    mut camera: MainCamera,
+) {
+    if light.isolated != view.asked {
+        return;
+    }
+    let Some(asked) = isolation.asked.take() else {
+        return;
+    };
+    let before = std::mem::replace(&mut isolation.shown, asked);
+    if let Some(shown) = &isolation.shown {
+        if let Some(before) = before.filter(|before| before.root != shown.root) {
+            commands
+                .entity(before.root)
+                .try_remove::<Propagate<Isolated>>();
         }
         commands.entity(shown.root).try_insert(Propagate(Isolated));
         if isolation.camera.is_none() {
             isolation.camera = camera.isolate();
         }
-        view.set_if_neq(IsolatedView(true));
-        isolation.round += 1;
-
-        let ms = cmd
-            .timeout_ms
-            .unwrap_or(DEFAULT_WAIT_MS)
-            .min(crate::waits::MAX_WAIT_MS);
-        let now = time.elapsed_secs_f64();
-        waits.push(
-            IsolateWait {
-                root: Some(shown.root),
-                round: isolation.round,
-                deadline: now + ms as f64 / 1000.0,
-            },
-            Some(crate::waits::MAX_WAIT_MS),
-            now,
-            &mut pending,
-            input.take_responder(),
-        );
-        isolation.shown = Some(shown);
+    } else {
+        for root in &roots {
+            commands.entity(root).try_remove::<Propagate<Isolated>>();
+        }
+        if let Some(before) = isolation.camera.take() {
+            camera.restore(before);
+        }
     }
+    view.shown = view.asked;
 }
 
 type EditorRoot = Or<(
@@ -277,7 +288,7 @@ fn mark_editor_roots(
     view: Res<IsolatedView>,
     roots: Query<Entity, (EditorRoot, Without<Propagate<Isolated>>)>,
 ) {
-    if view.0 {
+    if view.shown {
         for root in &roots {
             commands.entity(root).try_insert(Propagate(Isolated));
         }
@@ -365,16 +376,17 @@ fn filter_raycasts(
     mut target: ResMut<SuperUserRaycastScene>,
 ) {
     let changed = !added.is_empty() || removed.read().count() > 0 || isolation.is_changed();
-    if !view.0 {
+    if !view.shown {
         target.only = None;
     } else if changed {
-        let scene = isolation.shown.as_ref().map(|shown| shown.scene);
-        let entities: HashSet<_> = shown
-            .iter()
-            .filter(|entity| Some(entity.root) == scene)
-            .map(|entity| entity.id)
-            .collect();
-        target.only = Some(Arc::new(entities));
+        target.only = isolation.shown.as_ref().map(|Shown { scene, .. }| {
+            let entities: HashSet<_> = shown
+                .iter()
+                .filter(|entity| entity.root == *scene)
+                .map(|entity| entity.id)
+                .collect();
+            (*scene, Arc::new(entities))
+        });
     }
 }
 
@@ -382,7 +394,6 @@ struct IsolateWait {
     /// what is to be shown alone, or none for the world
     root: Option<Entity>,
     round: u32,
-    deadline: f64,
 }
 
 /// How far the models in view are.
@@ -394,14 +405,12 @@ struct Models {
 }
 
 impl Models {
-    /// One more model: `changed` while a value just put may not have been acted on, so that what
-    /// is processed could still be the previous model. A model that failed is processed too.
-    fn add(&mut self, changed: bool, processed: bool, failed: bool) {
+    fn add(&mut self, model: ModelState) {
         self.all += 1;
-        if changed || !(processed || failed) {
-            self.loading += 1;
-        } else if failed {
-            self.failed += 1;
+        match model {
+            ModelState::Loading => self.loading += 1,
+            ModelState::Failed => self.failed += 1,
+            ModelState::Shown => {}
         }
     }
 }
@@ -423,7 +432,10 @@ fn answer_isolate_waits(
     >,
     mut ready_frames: Local<(u32, u32)>,
 ) {
-    let now = time.elapsed_secs_f64();
+    // nothing to say of the view before it has changed
+    if isolation.asked.is_some() {
+        return;
+    }
     let scene = isolation
         .shown
         .as_ref()
@@ -432,7 +444,7 @@ fn answer_isolate_waits(
     let mut count = Models::default();
     for (entity, definition, processed, failed) in &models {
         if Some(entity.root) == scene {
-            count.add(definition.is_changed(), processed, failed);
+            count.add(model_state(definition.is_changed(), processed, failed));
         }
     }
 
@@ -447,8 +459,16 @@ fn answer_isolate_waits(
     }
     let ready = ready_frames.1 > PRESENT_FRAMES;
 
+    let counts = || {
+        Ok(json!({
+            "models": count.all,
+            "failed": count.failed,
+            "loading": count.loading,
+        })
+        .to_string())
+    };
     waits.answer(
-        now,
+        time.elapsed_secs_f64(),
         |wait| {
             if wait.round != isolation.round {
                 return Some(Err("another /editor_isolate followed".into()));
@@ -459,16 +479,12 @@ fn answer_isolate_waits(
             if scene.is_none() || !roots.contains(root) {
                 return Some(Err("the entity is gone".into()));
             }
-            (ready || now >= wait.deadline).then(|| {
-                Ok(json!({
-                    "models": count.all,
-                    "failed": count.failed,
-                    "loading": count.loading,
-                })
-                .to_string())
-            })
+            ready.then(counts)
         },
-        |_| "not shown in time".into(),
+        |wait| match wait.root {
+            Some(_) => counts(),
+            None => Err("the world is not shown in time".into()),
+        },
     );
 }
 
@@ -617,6 +633,52 @@ mod tests {
     }
 
     #[test]
+    fn the_view_changes_on_the_frame_its_light_is_applied() {
+        let mut app = app();
+        app.init_resource::<SceneGlobalLight>()
+            .add_systems(PreUpdate, change_view);
+        let world = app.world_mut();
+        let camera = world
+            .spawn((
+                PrimaryCamera::default(),
+                Camera::default(),
+                RenderLayers::default(),
+            ))
+            .id();
+        let [scene, first, second] = std::array::from_fn(|_| world.spawn_empty().id());
+        let ask = |app: &mut App, root: Option<Entity>| {
+            let world = app.world_mut();
+            world.resource_mut::<IsolatedView>().asked = root.is_some();
+            world.resource_mut::<Isolation>().asked = Some(root.map(|root| Shown { scene, root }));
+            app.update();
+        };
+        let lit = |app: &mut App, isolated: bool| {
+            app.world_mut().resource_mut::<SceneGlobalLight>().isolated = isolated;
+            app.update();
+        };
+        let world_layers = RenderLayers::default();
+        let in_view = world_layers.clone().union(&ISOLATED_RENDERLAYER);
+
+        ask(&mut app, Some(first));
+        assert_eq!(layers(&app, camera), world_layers);
+        assert_eq!(layers(&app, first), world_layers);
+        lit(&mut app, true);
+        assert_eq!(layers(&app, camera), ISOLATED_RENDERLAYER);
+        assert_eq!(layers(&app, first), in_view);
+        // the light of one entity shown alone is that of another
+        ask(&mut app, Some(second));
+        assert_eq!(layers(&app, first), world_layers);
+        assert_eq!(layers(&app, second), in_view);
+
+        ask(&mut app, None);
+        assert_eq!(layers(&app, camera), ISOLATED_RENDERLAYER);
+        assert_eq!(layers(&app, second), in_view);
+        lit(&mut app, false);
+        assert_eq!(layers(&app, camera), world_layers);
+        assert_eq!(layers(&app, second), world_layers);
+    }
+
+    #[test]
     fn off_answers_once_the_world_has_been_presented() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -627,7 +689,6 @@ mod tests {
         let off = IsolateWait {
             root: None,
             round: 0,
-            deadline: f64::MAX,
         };
         app.world_mut()
             .resource_scope(|world, mut waits: Mut<Waits<IsolateWait>>| {
@@ -646,16 +707,15 @@ mod tests {
     #[test]
     fn counts_the_models_still_to_come() {
         let mut models = Models::default();
-        models.add(false, true, false); // shown
-        models.add(true, true, false); // a new value, the old model still there
-        models.add(false, false, false); // loading
-        models.add(false, false, true); // cannot load
-        models.add(false, true, true); // the same, once that is dealt with
+        for state in [ModelState::Shown, ModelState::Failed, ModelState::Loading] {
+            models.add(state);
+        }
+        models.add(ModelState::Loading);
         assert_eq!(
             models,
             Models {
-                all: 5,
-                failed: 2,
+                all: 4,
+                failed: 1,
                 loading: 2
             }
         );

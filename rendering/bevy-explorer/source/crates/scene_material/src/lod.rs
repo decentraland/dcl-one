@@ -18,7 +18,7 @@ use bevy::{
 use common::{
     lod::{LodGroup, LodHysteresis, LodSettings, LodState},
     sets::PostUpdateSets,
-    structs::PrimaryCamera,
+    structs::{PrimaryCamera, ISOLATED_RENDERLAYER},
 };
 
 pub(super) fn shader_defs() -> [ShaderDefVal; 5] {
@@ -235,6 +235,7 @@ fn select(
     )>,
 ) {
     let primary = primary.single().ok().and_then(|id| cameras.get(id).ok());
+    let isolated = primary.is_some_and(|(.., mask)| mask == Some(&ISOLATED_RENDERLAYER));
     for (entity, group, margin, root, layers, mut cache, mut state) in &mut groups {
         let margin = margin.copied().unwrap_or_default();
         if !group.enabled {
@@ -257,7 +258,11 @@ fn select(
             .camera
             .and_then(camera)
             .or_else(|| primary.filter(matches_layers));
+        // an isolated view draws one entity of a scene: the groups it leaves out keep the level
+        // the world showed, so none of them fades when it is back
+        let held = active.is_none() && isolated && cache.view != View::Missing;
         let (view, position) = match active {
+            _ if held => (cache.view, cache.origin),
             Some((_, Projection::Perspective(p), transform, _))
                 if transform.translation().is_finite() =>
             {
@@ -307,7 +312,8 @@ fn select(
                 && !matches!(*state, LodState::Inactive))
             .then_some(cache.target);
             *cache = Selection {
-                view,
+                // measured without a camera, so again once there is one
+                view: if held { View::Missing } else { view },
                 margin,
                 origin: position,
                 radius_squared: radius * radius,
@@ -943,6 +949,60 @@ mod tests {
         app.world_mut().despawn(texture);
         app.update();
         assert_eq!(state(&app), LodState::Showing(1));
+    }
+
+    #[test]
+    fn a_group_out_of_an_isolated_view_keeps_its_level() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(125));
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                RenderLayers::default(),
+                Transform::from_xyz(0., 0., 10.),
+            ))
+            .id();
+        let group = |root: Vec3| {
+            let mut group = LodGroup::new(1., [Lod::new(0.5, []), Lod::new(0., [])]);
+            group.fade_seconds = Some(0.25);
+            (group, Transform::from_translation(root))
+        };
+        let [out, moved, shown] = std::array::from_fn(|_| world.spawn(group(Vec3::ZERO)).id());
+        let state = |app: &App, group| *app.world().get::<LodState>(group).unwrap();
+        let look = |app: &mut App, layers: RenderLayers, z: f32| {
+            let mut camera = app.world_mut().entity_mut(camera);
+            camera.insert((layers, Transform::from_xyz(0., 0., z)));
+            app.update();
+        };
+        app.update();
+        app.world_mut()
+            .entity_mut(shown)
+            .insert(RenderLayers::default().union(&ISOLATED_RENDERLAYER));
+
+        // close up, only the group in view changes its level
+        look(&mut app, ISOLATED_RENDERLAYER.clone(), 1.);
+        assert_eq!(state(&app, out), LodState::Showing(1));
+        assert!(matches!(state(&app, shown), LodState::Fading { .. }));
+        // one that changes without a camera is measured again when it has one
+        app.world_mut()
+            .entity_mut(moved)
+            .insert(Transform::from_xyz(0., 0., -1.));
+        app.update();
+        app.update();
+        app.update();
+        assert_eq!(state(&app, moved), LodState::Showing(0));
+
+        look(&mut app, RenderLayers::default(), 10.);
+        assert_eq!(state(&app, out), LodState::Showing(1));
+        app.update();
+        app.update();
+        assert_eq!(state(&app, moved), LodState::Showing(1));
     }
 
     #[test]

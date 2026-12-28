@@ -10,7 +10,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
-    structs::{IsolatedView, SceneGlobalLight, TimeOfDay},
+    structs::{SceneGlobalLight, TimeOfDay},
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -36,8 +36,7 @@ pub struct SceneEnvironmentPlugin;
 
 impl Plugin for SceneEnvironmentPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SceneEnvironment>()
-            .init_resource::<IsolatedView>();
+        app.init_resource::<SceneEnvironment>();
         app.add_crdt_lww_component::<PbSkybox, Skybox>(
             SceneComponentId::SKYBOX,
             ComponentPosition::RootOnly,
@@ -48,7 +47,10 @@ impl Plugin for SceneEnvironmentPlugin {
         );
         app.add_systems(
             Update,
-            (load_sky_panoramas, update_environment)
+            (
+                load_sky_panoramas,
+                update_environment.before(crate::apply_global_light),
+            )
                 .chain()
                 .in_set(SceneSets::PostLoop),
         )
@@ -219,7 +221,7 @@ fn update_environment(
     time: Res<TimeOfDay>,
     images: Res<Assets<Image>>,
     server: Res<AssetServer>,
-    isolated: Res<IsolatedView>,
+    light: Res<SceneGlobalLight>,
     mut state: ResMut<SceneEnvironment>,
 ) {
     let mut next = SceneEnvironment {
@@ -229,7 +231,7 @@ fn update_environment(
         ..default()
     };
     // no scene changes the light of an isolated view
-    if isolated.0 {
+    if light.isolated {
         state.set_if_neq(next);
         return;
     }
@@ -699,7 +701,7 @@ mod tests {
         let see = |app: &mut App, hour: f32, isolated: bool| {
             app.world_mut().resource_mut::<TimeOfDay>().time = hour * 3600.0;
             *app.world_mut().resource_mut::<SceneGlobalLight>() = SceneGlobalLight {
-                view: IsolatedView(isolated),
+                isolated,
                 dir_illuminance: if isolated { 500.0 } else { 1000.0 },
                 ..world_light.clone()
             };
@@ -740,7 +742,6 @@ mod tests {
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PortableScenes>()
-            .init_resource::<IsolatedView>()
             .add_systems(Update, update_environment.before(crate::apply_global_light));
         // a player out of the world is in the super-user portables
         let scene = app
@@ -791,10 +792,10 @@ mod tests {
         let shown = Vec4::new(3.0, 0.0, 0.0, 1.0);
         assert_eq!(sky(&app).scene_zenith, shown);
         // an entity shown alone is not lit by the scene's sky
-        app.world_mut().resource_mut::<IsolatedView>().0 = true;
+        app.world_mut().resource_mut::<SceneGlobalLight>().isolated = true;
         app.update();
         assert_eq!(sky(&app).scene_zenith, Vec4::ZERO);
-        app.world_mut().resource_mut::<IsolatedView>().0 = false;
+        app.world_mut().resource_mut::<SceneGlobalLight>().isolated = false;
         app.update();
         assert_eq!(sky(&app).scene_zenith, shown);
         app.world_mut().entity_mut(scene).remove::<Skybox>();

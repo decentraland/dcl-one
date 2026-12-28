@@ -948,7 +948,7 @@ fn answer_set_waits(
             Some(None) => None,
             Some(Some(set)) => set.settled().map(Ok),
         },
-        |id| format!("{id} not ready in time"),
+        |id| Err(format!("{id} not ready in time")),
     );
 }
 

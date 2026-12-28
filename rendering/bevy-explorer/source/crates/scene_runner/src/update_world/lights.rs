@@ -522,7 +522,7 @@ pub fn update_directional_light(
     isolated: Res<IsolatedView>,
 ) {
     // the colour from the ramp at the phase, the direction and intensity from the time
-    let hours = isolated.light_hour(&time);
+    let hours = IsolatedView::light_hour(isolated.asked, &time);
     let sun_direction = sun_direction(hours);
     let (dir_direction, dir_illuminance) = directional_light(hours);
     let dir = sample_ramp(&DIRECTIONAL_COLOR_RAMP, time_to_phase(day_fraction(hours)));
@@ -540,12 +540,12 @@ pub fn update_directional_light(
         sun_direction,
         ambient_color: Color::WHITE,
         ambient_brightness: 1.0,
-        sun_hidden: isolated.0,
+        sun_hidden: isolated.asked,
         layers: RenderLayers::default(),
-        view: *isolated,
+        isolated: isolated.asked,
     };
 
-    if isolated.0 {
+    if isolated.asked {
         // the texture cameras keep the sun of layer 0
         global_light.layers = global_light.layers.union(&ISOLATED_RENDERLAYER);
         return;
@@ -856,7 +856,7 @@ fn manage_shadow_casters(
             .iter()
             .map(|(entity, gt, light, parent, is_spot, layers)| {
                 // a lamp out of an isolated view takes no place among the lit ones
-                let in_view = !isolated.0
+                let in_view = !isolated.shown
                     || layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER));
                 let enabled = light.enabled
                     && in_view

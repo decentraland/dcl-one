@@ -14,7 +14,11 @@ use scene_runner::{
     update_world::gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
 };
 
-use crate::{active_scene::SceneResolver, read_commands::parse_entity_id, waits::Waits};
+use crate::{
+    active_scene::SceneResolver,
+    read_commands::parse_entity_id,
+    waits::{Answer, Waits},
+};
 
 pub struct ModelReadyPlugin;
 
@@ -76,25 +80,40 @@ fn model_ready_cmd(
     }
 }
 
+/// How far a container's model is.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) enum ModelState {
+    Loading,
+    Failed,
+    Shown,
+}
+
+/// The state of a container whose `GltfDefinition` `changed` since the last look, with or without
+/// `GltfProcessed` and `GltfAssetFailed`.
+pub(crate) fn model_state(changed: bool, processed: bool, failed: bool) -> ModelState {
+    if changed {
+        // the value may not have been acted on yet: the processed model could still be the
+        // previous one
+        ModelState::Loading
+    } else if failed {
+        // before `processed`, which a model that failed gets too
+        ModelState::Failed
+    } else if processed {
+        ModelState::Shown
+    } else {
+        ModelState::Loading
+    }
+}
+
 /// What a container says about the model a caller waits for: `None` while it may still come.
-fn verdict(
-    wanted: &str,
-    src: Option<&str>,
-    changed: bool,
-    processed: bool,
-    failed: bool,
-) -> Option<Result<String, String>> {
-    // a value put since the last look may not have been acted on yet: the processed model
-    // could still be the previous one
-    if src != Some(wanted) || changed {
+fn verdict(wanted: &str, src: &str, state: ModelState) -> Option<Answer> {
+    if src != wanted {
         return None;
     }
-    if processed {
-        Some(Ok(format!("shown {wanted}")))
-    } else if failed {
-        Some(Err(format!("{wanted} could not load")))
-    } else {
-        None
+    match state {
+        ModelState::Loading => None,
+        ModelState::Failed => Some(Err(format!("{wanted} could not load"))),
+        ModelState::Shown => Some(Ok(format!("shown {wanted}"))),
     }
 }
 
@@ -119,13 +138,11 @@ fn answer_model_waits(
                 .and_then(|entity| containers.get(entity).ok())?;
             verdict(
                 &wait.src,
-                Some(definition.src()),
-                definition.is_changed(),
-                processed,
-                failed,
+                definition.src(),
+                model_state(definition.is_changed(), processed, failed),
             )
         },
-        |wait| format!("{} not shown in time", wait.src),
+        |wait| Err(format!("{} not shown in time", wait.src)),
     );
 }
 
@@ -134,35 +151,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_once_the_wanted_model_is_processed() {
+    fn a_model_is_shown_once_it_is_processed_unless_it_failed() {
+        for (changed, processed, failed, state) in [
+            (false, false, false, ModelState::Loading),
+            (false, true, false, ModelState::Shown),
+            // cannot load, and the same once that is dealt with
+            (false, false, true, ModelState::Failed),
+            (false, true, true, ModelState::Failed),
+            // a value just put, the previous model still there
+            (true, true, false, ModelState::Loading),
+            (true, true, true, ModelState::Loading),
+        ] {
+            assert_eq!(model_state(changed, processed, failed), state);
+        }
+    }
+
+    #[test]
+    fn answers_for_the_wanted_model_only() {
+        let answer = |src, state| verdict("b.glb", src, state);
         assert_eq!(
-            verdict("a.glb", Some("a.glb"), false, true, false),
-            Some(Ok("shown a.glb".into()))
+            answer("b.glb", ModelState::Shown),
+            Some(Ok("shown b.glb".into()))
         );
-    }
-
-    #[test]
-    fn waits_while_the_entity_names_another_model() {
-        // the previous model, processed, until the new value arrives
-        assert_eq!(verdict("b.glb", Some("a.glb"), false, true, false), None);
-        assert_eq!(verdict("b.glb", None, false, false, false), None);
-    }
-
-    #[test]
-    fn waits_while_a_value_just_put_is_not_acted_on() {
-        assert_eq!(verdict("b.glb", Some("b.glb"), true, true, false), None);
-    }
-
-    #[test]
-    fn waits_while_the_model_loads() {
-        assert_eq!(verdict("b.glb", Some("b.glb"), false, false, false), None);
-    }
-
-    #[test]
-    fn fails_when_the_model_cannot_load() {
-        assert!(matches!(
-            verdict("b.glb", Some("b.glb"), false, false, true),
-            Some(Err(_))
-        ));
+        assert!(matches!(answer("b.glb", ModelState::Failed), Some(Err(_))));
+        assert_eq!(answer("b.glb", ModelState::Loading), None);
+        // the previous model, until the new value arrives
+        assert_eq!(answer("a.glb", ModelState::Shown), None);
+        assert_eq!(answer("a.glb", ModelState::Failed), None);
     }
 }

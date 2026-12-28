@@ -1,7 +1,8 @@
-//! Console answers that wait for something in the world: `/editor_instances wait` and
-//! `/model_ready`. A wait is answered by its owner's check each frame, or fails at its deadline;
-//! the answer goes through `console::PendingConsoleResponses`, so a caller that waits for it gets
-//! it, and a command typed into the console prints it.
+//! Console answers that wait for something in the world: `/editor_instances wait`,
+//! `/editor_isolate` and `/model_ready`. A wait is answered by its owner's check each frame, or at
+//! its deadline with what its owner says then; the answer goes through
+//! `console::PendingConsoleResponses`, so a caller that waits for it gets it, and a command typed
+//! into the console prints it.
 
 use bevy::prelude::*;
 use bevy_console::ConsoleResponder;
@@ -13,7 +14,7 @@ pub(crate) const MAX_WAITS: usize = 64;
 pub(crate) const DEFAULT_WAIT_MS: u64 = 10_000;
 pub(crate) const MAX_WAIT_MS: u64 = 30_000;
 
-type Answer = Result<String, String>;
+pub(crate) type Answer = Result<String, String>;
 
 struct Wait<K> {
     key: K,
@@ -61,18 +62,18 @@ impl<K: Send + Sync + 'static> Waits<K> {
         });
     }
 
-    /// Answers each wait `check` has an answer for (`None` while it may still come), and fails
+    /// Answers each wait `check` has an answer for (`None` while it may still come), and
     /// those past their deadline with `late`.
     pub(crate) fn answer(
         &mut self,
         now: f64,
         mut check: impl FnMut(&K) -> Option<Answer>,
-        late: impl Fn(&K) -> String,
+        late: impl Fn(&K) -> Answer,
     ) {
         let waits = std::mem::take(&mut self.0);
         for wait in waits {
             let answer =
-                check(&wait.key).or_else(|| (now >= wait.deadline).then(|| Err(late(&wait.key))));
+                check(&wait.key).or_else(|| (now >= wait.deadline).then(|| late(&wait.key)));
             match answer {
                 Some(answer) => {
                     let _ = wait.sender.send(answer);
@@ -92,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_is_answered_by_its_check_or_fails_at_its_deadline() {
+    fn a_wait_is_answered_by_its_check_or_at_its_deadline() {
         let mut waits = Waits::<&'static str>::default();
         let (sender, mut a) = oneshot::channel();
         waits.0.push(Wait {
@@ -110,12 +111,12 @@ mod tests {
         waits.answer(
             0.5,
             |k| (*k == "a").then(|| Ok("ready".into())),
-            |k| k.to_string(),
+            |k| Err(k.to_string()),
         );
         assert_eq!(received(&mut a), Some(Ok("ready".into())));
         assert_eq!(received(&mut b), None);
 
-        waits.answer(1.0, |_| None, |k| format!("{k} late"));
+        waits.answer(1.0, |_| None, |k| Err(format!("{k} late")));
         assert_eq!(received(&mut b), Some(Err("b late".into())));
         assert!(waits.is_empty());
     }
