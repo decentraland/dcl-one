@@ -185,7 +185,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       OPEN,
       { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Nacho Hat"] },
-      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total"] },
+      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"] },
       { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Nacho Hat"], release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Your purchase was successful! You can find your item in the My Items tab.", "Nacho Hat"] },
     ],

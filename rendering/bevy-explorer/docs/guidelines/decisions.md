@@ -768,11 +768,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -799,7 +800,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off
