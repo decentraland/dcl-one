@@ -11,7 +11,9 @@ mod stage;
 
 use assets::EmbedAssetsPlugin;
 use avatar::{AvatarRenderPlugin, AvatarSelection, AvatarShape};
-use bevy::{asset::UnapprovedPathMode, prelude::*, window::WindowResolution};
+use bevy::{
+    asset::UnapprovedPathMode, pbr::PointLightShadowMap, prelude::*, window::WindowResolution,
+};
 use collectibles::CollectiblesPlugin;
 use common::structs::{AppConfig, AvatarDynamicState, PreviewMode, ShowOutOfBounds};
 use ipfs::{EndpointConfig, IpfsIoPlugin, IpfsResource, ServerAbout};
@@ -142,6 +144,8 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
     config.graphics.spring_bones = true;
     app.insert_resource(config)
         .insert_resource(ShowOutOfBounds(false))
+        // no point light casts a shadow here, and Bevy allocates the map all the same: 24 MiB at 1024
+        .insert_resource(PointLightShadowMap { size: 1 })
         .insert_resource(AmbientLight {
             color: Color::srgb(0.85, 0.85, 1.0),
             brightness: 575.0,
