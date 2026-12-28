@@ -14,8 +14,8 @@
 //! [`Fills`] bounds it: one fill per key at a time (a second reader waits on the first), a
 //! fixed number of fills at once (a reader beyond that answers the miss), a reader waits at
 //! most the guard (the fill keeps going and a later read finds the copy), and a key the sources
-//! have nothing for is not asked for again for [`NEGATIVE_TTL`], one whose fill failed for
-//! [`FAILED_TTL`]. [`Downloads`] bounds what every fill fetches at once, a world's too: files in
+//! have nothing for is not asked for again for [`NEGATIVE_TTL`], one whose fill failed, or that a
+//! source which did not answer may have, for [`FAILED_TTL`]. [`Downloads`] bounds what every fill fetches at once, a world's too: files in
 //! flight and the bytes their bodies hold. Whatever goes wrong upstream, the reader answers what a
 //! miss answers, except a client that asks for one entity ([`ReadThrough::active_docs_or_unknown`]).
 
@@ -48,7 +48,7 @@ use crate::storage::{Denylist, Storage, gc};
 
 /// How long a key the sources have nothing for stays unasked.
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
-/// How long a key whose fill failed stays unasked.
+/// How long a key whose fill failed, or that not every source answered for, stays unasked.
 pub const FAILED_TTL: Duration = Duration::from_secs(5);
 /// The longest a reader waits on a fill before it answers the miss.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(8);
@@ -88,15 +88,26 @@ struct Counters {
     saturated: AtomicU64,
 }
 
-/// A key a fill left without an answer.
-struct Miss {
-    at: Instant,
+/// What a fill learned of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// This node holds what the sources have for it.
+    Held,
+    /// No source has it.
+    Nothing,
+    /// The sources that answered do not have it; one did not answer.
+    NothingYet,
     /// The fill failed, so the sources may have it.
-    unknown: bool,
+    Unknown,
+}
+
+struct Filled {
+    at: Instant,
+    found: Found,
 }
 
 struct FillsInner {
-    negative: Mutex<HashMap<String, Miss>>,
+    negative: Mutex<HashMap<String, Filled>>,
     inflight: Mutex<HashMap<String, watch::Receiver<bool>>>,
     permits: Arc<Semaphore>,
     wait: Duration,
@@ -113,13 +124,12 @@ impl FillsInner {
         self.changed.notify_waiters();
     }
 
-    fn stands(&self, miss: &Miss, now: Instant) -> bool {
-        let ttl = if miss.unknown {
-            FAILED_TTL.min(self.negative_ttl)
-        } else {
-            self.negative_ttl
+    fn stands(&self, filled: &Filled, now: Instant) -> bool {
+        let ttl = match filled.found {
+            Found::Held | Found::Nothing => self.negative_ttl,
+            Found::NothingYet | Found::Unknown => FAILED_TTL.min(self.negative_ttl),
         };
-        now.duration_since(miss.at) < ttl
+        now.duration_since(filled.at) < ttl
     }
 }
 
@@ -145,8 +155,8 @@ pub struct Fills {
 struct FillDone {
     inner: Arc<FillsInner>,
     keys: Vec<String>,
-    /// The keys the fill says nothing about: all of them until it ends.
-    unknown: HashSet<String>,
+    /// What the fill learned, once it ended; a key it leaves out is held.
+    found: Option<HashMap<String, Found>>,
     done: watch::Sender<bool>,
     _permit: OwnedSemaphorePermit,
 }
@@ -157,15 +167,17 @@ impl Drop for FillDone {
         {
             let mut negative = self.inner.negative.lock();
             if negative.len() + self.keys.len() > NEGATIVE_MAX_ENTRIES {
-                negative.retain(|_, miss| self.inner.stands(miss, now));
+                negative.retain(|_, filled| self.inner.stands(filled, now));
                 if negative.len() + self.keys.len() > NEGATIVE_MAX_ENTRIES {
                     negative.clear();
                 }
             }
             let mut inflight = self.inner.inflight.lock();
             for key in &self.keys {
-                let unknown = self.unknown.contains(key);
-                negative.insert(negative_key(key), Miss { at: now, unknown });
+                let found = self.found.as_ref().map_or(Found::Unknown, |found| {
+                    found.get(key).copied().unwrap_or(Found::Held)
+                });
+                negative.insert(negative_key(key), Filled { at: now, found });
                 inflight.remove(key);
             }
         }
@@ -231,26 +243,27 @@ impl Fills {
             let work = fill(own);
             async move {
                 work.await;
-                HashSet::new()
+                HashMap::new()
             }
         })
         .await
     }
 
-    /// Whether the sources said, within [`NEGATIVE_TTL`], that they have nothing for `key`.
-    fn has_none(&self, key: &str) -> bool {
+    /// What the last fill learned of `key`, while it stands.
+    fn found(&self, key: &str) -> Option<Found> {
         let negative = self.inner.negative.lock();
         negative
             .get(&negative_key(key))
-            .is_some_and(|miss| !miss.unknown && self.inner.stands(miss, Instant::now()))
+            .filter(|filled| self.inner.stands(filled, Instant::now()))
+            .map(|filled| filled.found)
     }
 
     /// [`fill`](Self::fill) with the reader's own guard instead of the default one, and a `fill`
-    /// that answers the keys it failed for.
+    /// that answers what it learned of its keys (a key it leaves out is held).
     async fn fill_within<F, Fut>(&self, keys: Vec<String>, wait: Duration, fill: F) -> bool
     where
         F: FnOnce(Vec<String>) -> Fut,
-        Fut: Future<Output = HashSet<String>> + Send + 'static,
+        Fut: Future<Output = HashMap<String, Found>> + Send + 'static,
     {
         let inner = &self.inner;
         let mut waits: Vec<watch::Receiver<bool>> = Vec::new();
@@ -271,7 +284,7 @@ impl Fills {
                     joined = true;
                 } else if !negative
                     .get(&negative_key(&key))
-                    .is_some_and(|miss| inner.stands(miss, now))
+                    .is_some_and(|filled| inner.stands(filled, now))
                 {
                     own.push(key);
                 }
@@ -288,7 +301,7 @@ impl Fills {
                             FillDone {
                                 inner: inner.clone(),
                                 keys: own.clone(),
-                                unknown: own.iter().cloned().collect(),
+                                found: None,
                                 done,
                                 _permit: permit,
                             },
@@ -308,7 +321,7 @@ impl Fills {
             tokio::spawn(async move {
                 let mut done = done;
                 match tokio::time::timeout(FILL_DEADLINE, work).await {
-                    Ok(unknown) => done.unknown = unknown,
+                    Ok(found) => done.found = Some(found),
                     Err(_) => {
                         tracing::warn!("read-through fill exceeded its deadline; the miss stands");
                     }
@@ -578,6 +591,7 @@ impl ReadThrough {
             return Ok((docs, false));
         }
         let prefix = if use_ids { ID_KEY } else { POINTER_KEY };
+        let found = |value: &String| self.fills.found(&format!("{prefix}{value}"));
         let keys = missing.iter().map(|v| format!("{prefix}{v}")).collect();
         let upstream = self.upstream.clone();
         let filled = self
@@ -587,16 +601,18 @@ impl ReadThrough {
                     .iter()
                     .filter_map(|k| k.strip_prefix(prefix).map(str::to_string))
                     .collect();
-                let unknown = upstream.fill_entities(use_ids, values).await;
-                unknown.iter().map(|v| format!("{prefix}{v}")).collect()
+                let found = upstream.fill_entities(use_ids, values).await;
+                let keyed = |(value, found)| (format!("{prefix}{value}"), found);
+                found.into_iter().map(keyed).collect()
             })
             .await;
-        if filled {
+        // Another reader's fill can have ended after the read above.
+        if filled || missing.iter().any(|v| found(v) == Some(Found::Held)) {
             docs = local_docs(pool, use_ids, values).await?;
         }
         let unknown = missing_values(use_ids, values, &docs, denylist)
             .iter()
-            .any(|v| !self.fills.has_none(&format!("{prefix}{v}")));
+            .any(|v| matches!(found(v), None | Some(Found::Unknown)));
         queries::retain_non_denylisted(&mut docs, denylist);
         Ok((docs, unknown))
     }
@@ -726,20 +742,21 @@ impl Upstream {
             .is_none_or(|types| types.contains(entity_type))
     }
 
-    /// Copies what the sources hold of `values`. Answers those that are unknown, not absent: every
-    /// source failed, or one named an entity for them that this node could not get or store.
-    async fn fill_entities(&self, use_ids: bool, values: Vec<String>) -> HashSet<String> {
+    /// Copies what the sources hold of `values`, and answers what it learned of those this node
+    /// still does not hold. One is unknown when every source failed, or one named an entity for it
+    /// that this node could not get or store.
+    async fn fill_entities(&self, use_ids: bool, values: Vec<String>) -> HashMap<String, Found> {
         let mut wanted = match self.not_held(use_ids, &values).await {
             Ok(wanted) => wanted,
             Err(e) => {
                 tracing::warn!(error = %e, "read-through: local lookup failed; the miss stands");
-                return values.into_iter().collect();
+                return values.into_iter().map(|v| (v, Found::Unknown)).collect();
             }
         };
         let mut unknown = HashSet::new();
-        let mut copied = Vec::new();
-        let mut answered = false;
-        let mut queued = false;
+        // Each entity queued, with the values it answers.
+        let mut copied: Vec<(String, Vec<String>)> = Vec::new();
+        let (mut answered, mut failed) = (false, false);
         for (index, source) in self.sources.iter().enumerate() {
             if wanted.is_empty() {
                 break;
@@ -748,6 +765,7 @@ impl Upstream {
                 Ok(docs) => docs,
                 Err(e) => {
                     tracing::warn!(%source, error = %e, "read-through: source did not answer");
+                    failed = true;
                     continue;
                 }
             };
@@ -766,8 +784,8 @@ impl Upstream {
                 }
                 match self.copy_entity(index, id, entity_type).await {
                     Ok(pointers) => {
-                        queued = true;
-                        copied.extend(wanted.extract_if(.., |v| names(use_ids, id, &pointers, v)));
+                        let named = wanted.extract_if(.., |v| names(use_ids, id, &pointers, v));
+                        copied.push((id.to_string(), named.collect()));
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -785,17 +803,25 @@ impl Upstream {
                 }
             }
         }
-        if queued && let Err(e) = self.deployer.flush().await {
-            tracing::warn!(error = %e, "read-through: flush failed");
-        }
-        // A flush does not say which rows it could not write.
         if !copied.is_empty() {
-            unknown.extend(self.not_held(use_ids, &copied).await.unwrap_or(copied));
+            if let Err(e) = self.deployer.flush().await {
+                tracing::warn!(error = %e, "read-through: flush failed");
+            }
+            // A flush does not say which rows it could not write. A row that a later entity
+            // replaces is written too, so the rows are looked up and not the pointers.
+            let ids: Vec<String> = copied.iter().map(|(id, _)| id.clone()).collect();
+            let lost = self.not_held(true, &ids).await.unwrap_or(ids);
+            copied.retain(|(id, _)| lost.contains(id));
+            unknown.extend(copied.into_iter().flat_map(|(_, values)| values));
         }
-        if !answered {
-            unknown.extend(wanted);
-        }
-        unknown
+        let rest = match (answered, failed) {
+            (false, _) => Found::Unknown,
+            (true, true) => Found::NothingYet,
+            (true, false) => Found::Nothing,
+        };
+        let mut found: HashMap<_, _> = wanted.into_iter().map(|v| (v, rest)).collect();
+        found.extend(unknown.into_iter().map(|v| (v, Found::Unknown)));
+        found
     }
 
     /// `values` minus what a fill that finished first (or sync) has stored meanwhile: ids

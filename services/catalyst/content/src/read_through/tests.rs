@@ -154,12 +154,17 @@ impl Fixture {
     }
 
     fn with_file(entity_type: &str, pointer: &str, timestamp: i64, file_name: &str) -> Self {
+        Self::on(entity_type, &[pointer], timestamp, file_name)
+    }
+
+    fn on(entity_type: &str, pointers: &[&str], timestamp: i64, file_name: &str) -> Self {
+        let pointer = pointers[0];
         let file = format!("{file_name} of {pointer} {}", unique()).into_bytes();
         let file_hash = hash_bytes_v1(&file);
         let entity = json!({
             "version": "v3",
             "type": entity_type,
-            "pointers": [pointer],
+            "pointers": pointers,
             "timestamp": timestamp,
             "content": [{"file": file_name, "hash": file_hash}],
             "metadata": {"name": pointer}
@@ -336,10 +341,10 @@ impl Node {
         assert!(resp.headers().contains_key("retry-after"));
     }
 
-    /// Lets the failed fills be tried again now, not after [`FAILED_TTL`].
+    /// Lets what stands for [`FAILED_TTL`] be asked again now.
     fn forget_failed_fills(&self) {
         let mut negative = self.read_through.fills.inner.negative.lock();
-        negative.retain(|_, miss| !miss.unknown);
+        negative.retain(|_, filled| matches!(filled.found, Found::Held | Found::Nothing));
     }
 
     async fn active(&self, body: Value) -> Vec<String> {
@@ -1017,6 +1022,122 @@ async fn a_replaced_entity_is_absent_and_not_unknown() {
     assert!(node.active(json!({"ids": [old.id]})).await.is_empty());
 }
 
+/// The source's entity is copied and is already replaced here on another of its pointers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pointer_of_an_entity_that_is_replaced_once_copied_is_absent() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("replaced-copy", &fake, HANG_GUARD, true).await);
+    let (both, only_old) = (pointer(), pointer());
+    let new = Fixture::new("wearable", &both, now_ms());
+    let old = Fixture::on(
+        "wearable",
+        &[&both, &only_old],
+        now_ms() - 1_000,
+        "model.glb",
+    );
+    fake.publish(&new, &signed_chain(&new.id).await);
+    assert_eq!(node.active(json!({"ids": [new.id]})).await.len(), 1);
+    fake.publish(&old, &signed_chain(&old.id).await);
+
+    for _ in 0..2 {
+        let docs = node.active(json!({"pointers": [only_old]})).await;
+        assert!(docs.is_empty(), "{docs:?}");
+    }
+    assert_eq!(node.deployments(&old.id).await, 1);
+    assert_eq!(
+        node.active(json!({"pointers": [both]})).await,
+        vec![new.id.clone()]
+    );
+}
+
+/// One source of two does not answer: the other's "none" is the answer, and for a short while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_absence_a_silent_source_could_deny_is_asked_again_soon() {
+    let (silent, other) = (start_fake().await, start_fake().await);
+    require_test_db!(Some(node) = Node::new("silent", &other, HANG_GUARD, false).await);
+    let mut node = node;
+    node.read_through = Arc::new(ReadThrough::new(
+        node.pool.clone(),
+        node.storage.clone(),
+        crate::sync::test_sync_client(reqwest::Client::new()),
+        vec![silent.source.clone(), other.source.clone()],
+        None,
+        Fills::with_negative_ttl(4, HANG_GUARD, TEST_NEGATIVE_TTL),
+        SyncValidation::AuthChainOnly,
+    ));
+    assert!(node.state.attach_read_through(node.read_through.clone()));
+    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    silent.publish(&fx, &signed_chain(&fx.id).await);
+    silent.state.upstream.lock().down = true;
+
+    let of_fx = json!({"pointers": [fx.pointer]});
+    assert!(node.active(of_fx.clone()).await.is_empty());
+    let key = format!("{POINTER_KEY}{}", fx.pointer);
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::NothingYet));
+    silent.state.upstream.lock().down = false;
+    node.forget_failed_fills();
+    assert_eq!(node.active(of_fx).await, vec![fx.id.clone()]);
+
+    // Both answered.
+    let absent = pointer();
+    let of_absent = json!({"pointers": [absent]});
+    assert!(node.active(of_absent).await.is_empty());
+    let key = format!("{POINTER_KEY}{absent}");
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::Nothing));
+}
+
+/// Another reader's copy lands after this reader looked and before it asks for a fill.
+#[tokio::test]
+async fn a_copy_that_lands_after_the_first_look_is_read() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("meanwhile", &fake, HANG_GUARD, true).await);
+    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    fake.publish(&fx, &signed_chain(&fx.id).await);
+    let of_fx = json!({"pointers": [fx.pointer]});
+    assert_eq!(node.active(of_fx).await.len(), 1);
+    let hidden = sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
+        .bind(&fx.pointer)
+        .execute(&node.pool)
+        .await;
+    assert_eq!(hidden.unwrap().rows_affected(), 1);
+
+    // One connection, which goes in turn to whoever waits for it.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(node.pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let reader = ReadThrough::new(
+        pool.clone(),
+        node.storage.clone(),
+        crate::sync::test_sync_client(reqwest::Client::new()),
+        vec![fake.source.clone()],
+        None,
+        node.read_through.fills.clone(),
+        SyncValidation::AuthChainOnly,
+    );
+    let values = [fx.pointer.clone()];
+    let taken = pool.acquire().await.unwrap();
+    let mut read = std::pin::pin!(reader.active_docs_or_unknown(false, &values));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    let mut turn = std::pin::pin!(pool.acquire());
+    assert!(futures::poll!(turn.as_mut()).is_pending());
+    drop(taken);
+    let lands = async {
+        let mut conn = turn.await.unwrap();
+        sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'wearable')")
+            .bind(&fx.pointer)
+            .bind(&fx.id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    };
+    let ((), read) = tokio::join!(lands, read);
+    let (docs, unknown) = read.unwrap();
+    assert_eq!((docs.len(), unknown), (1, false));
+    assert_eq!(fake.active_calls(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_read_through_a_miss_answers_as_before_and_nothing_is_asked() {
     let fake = start_fake().await;
@@ -1287,23 +1408,26 @@ async fn a_negative_entry_expires_after_its_ttl() {
 #[tokio::test(start_paused = true)]
 async fn a_failed_fill_is_tried_again_sooner_than_an_empty_one() {
     let fills = Fills::new(1, Duration::from_secs(1));
-    let ask = |failed: bool| {
-        fills.fill_within(vec!["k".into()], Duration::from_secs(1), move |own| {
-            let unknown = if failed { own } else { Vec::new() };
-            async move { unknown.into_iter().collect() }
-        })
+    let ask = |found: Found| {
+        fills.fill_within(
+            vec!["k".into()],
+            Duration::from_secs(1),
+            move |own| async move { own.into_iter().map(|key| (key, found)).collect() },
+        )
     };
 
-    assert!(ask(true).await);
-    assert!(!fills.has_none("k"));
-    assert!(!ask(true).await, "not asked again at once");
+    for found in [Found::Unknown, Found::NothingYet] {
+        assert!(ask(found).await);
+        assert_eq!(fills.found("k"), Some(found));
+        assert!(!ask(found).await, "not asked again at once");
+        tokio::time::advance(FAILED_TTL).await;
+    }
+    assert!(ask(Found::Nothing).await);
+    assert_eq!(fills.found("k"), Some(Found::Nothing));
     tokio::time::advance(FAILED_TTL).await;
-    assert!(ask(false).await);
-    assert!(fills.has_none("k"));
-    tokio::time::advance(FAILED_TTL).await;
-    assert!(!ask(false).await);
+    assert!(!ask(Found::Nothing).await);
     tokio::time::advance(NEGATIVE_TTL).await;
-    assert!(!fills.has_none("k"));
+    assert_eq!(fills.found("k"), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1314,10 +1438,11 @@ async fn a_fill_that_panics_or_never_ends_says_nothing_about_its_key() {
     assert!(fills.fill_within(vec!["a".into()], wait, panics).await);
     let hangs = |_| std::future::pending();
     assert!(fills.fill_within(vec!["b".into()], wait, hangs).await);
-    assert!(!fills.has_none("a") && !fills.has_none("b"));
+    assert_eq!(fills.found("a"), Some(Found::Unknown));
+    assert_eq!(fills.found("b"), None, "still running");
     tokio::time::advance(FILL_DEADLINE).await;
     fills.until(|c| c.finished == 2).await;
-    assert!(!fills.has_none("b"));
+    assert_eq!(fills.found("b"), Some(Found::Unknown));
 }
 
 #[tokio::test]
