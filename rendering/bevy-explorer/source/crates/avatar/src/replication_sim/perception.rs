@@ -1450,8 +1450,15 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             })
             .collect();
         // the first rise past half; an avatar still climbing from the take-off before falls under
-        // half before it. Never past half within the search: the lag is at least the search.
-        match rise_past(&rises) {
+        // half before it. One already past half from the first pair and never under it again rose
+        // before the search: walk back to where it passed half, or to the frame after its
+        // playhead skipped over it. Never past half: the lag is at least the search.
+        let risen = rise_past(&rises).or_else(|| {
+            let past = rises.first().copied().filter(|(_, rise)| *rise > 0.0)?;
+            let first = near.windows(2).find(|w| w[1] == w[0] + 1)?[0];
+            Some(risen_before(frames, observer, first, half, risen_at, past))
+        });
+        match risen {
             Some(risen) => {
                 lags.push((risen - t_to) * 1000.0);
                 risen_at = risen;
@@ -1516,6 +1523,38 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
     );
     p.set("m7_g_max", largest(ratios));
     p.set("m7_frame_ms", frame_ms);
+}
+
+/// Where the avatar's climb passed `half` before frame `first`, on the playhead, its pair from
+/// `first` already past it (`past`: that pair's middle and its climb over half). Walks back over
+/// the frames after `risen_at` while the climb stays past half; at a skip of the playhead, more
+/// than twice the frame's own time, the frame after the skip; at the run's start or `risen_at`,
+/// the earliest pair past half.
+fn risen_before(
+    frames: &[Frame],
+    observer: &[Sample],
+    first: usize,
+    half: f64,
+    risen_at: f64,
+    past: (f64, f64),
+) -> f64 {
+    let mut later = past;
+    for b in (1..=first).rev() {
+        let a = b - 1;
+        if frames[a].tau <= risen_at {
+            break;
+        }
+        if frames[b].tau - frames[a].tau > 2.0 * (frames[b].t - frames[a].t) {
+            return frames[b].tau;
+        }
+        let x = (frames[a].tau + frames[b].tau) / 2.0;
+        let rise = f64::from(climb(&observer[a], &observer[b])) - half;
+        if rise <= 0.0 {
+            return crossing(x, later.0, rise, later.1);
+        }
+        later = (x, rise);
+    }
+    later.0
 }
 
 /// M8's backward and freeze, and M9: the avatar's direction against the source's, its facing
@@ -2275,6 +2314,30 @@ mod tests {
         let late = perceived(air_jump, 3.0, |t| air_jump_late(t, 0.08) - air_jump(t));
         assert_eq!(late.get("m7_jumps"), 2.0, "{late:?}");
         assert!(within(late.get("m7_lag_ms"), 70.0, 90.0), "{late:?}");
+    }
+
+    /// M7: a take-off the avatar shows before the search starts still lags by how early it is,
+    /// and one its playhead skips over lags to the frame after the skip, not by the whole search
+    #[test]
+    fn a_take_off_already_risen_lags_by_when_it_rose() {
+        let early = perceived(jump, 3.0, |t| jump(t + 0.16) - jump(t));
+        assert_eq!(early.get("m7_jumps"), 1.0, "{early:?}");
+        assert!(within(early.get("m7_lag_ms"), 150.0, 175.0), "{early:?}");
+        // the playhead held at 0.8 s and back on time at 1.05 s, past the take-off at 1 s
+        let skipped = perceived_with(jump, 3.0, |t| {
+            let on_time = t - LAG;
+            let played = if (0.8..1.05).contains(&on_time) {
+                0.8
+            } else {
+                on_time
+            };
+            Sample {
+                t_play: Some(played),
+                ..sample(t, jump(played), 0.0)
+            }
+        });
+        assert_eq!(skipped.get("m7_jumps"), 1.0, "{skipped:?}");
+        assert!(within(skipped.get("m7_lag_ms"), 40.0, 70.0), "{skipped:?}");
     }
 
     /// M8: a walk that steps back 10 cm over 50 ms goes backward once; a jog held still for
