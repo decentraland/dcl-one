@@ -527,7 +527,8 @@ async fn process_profiles_observed(
                 if !collections {
                     return Ok::<_, String>((a.clone(), (Vec::new(), false)));
                 }
-                let checked = third_party::sanitize_third_party_urns(state, a, worn).await?;
+                let shown = third_party::Unchecked::Shown;
+                let checked = third_party::sanitize_third_party_urns(state, a, worn, shown).await?;
                 if let Some(error) = &checked.unanswered {
                     tracing::warn!(%error, address = %a, "profiles: linked items could not be checked; serving them as deployed");
                     count_lookup_failure("profiles", "linked_items");

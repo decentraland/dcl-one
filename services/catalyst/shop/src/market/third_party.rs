@@ -100,11 +100,13 @@ const MULTICALLS_PER_REQUEST: usize = 4;
 const RPC_BATCH: usize = 50;
 const CONTRACT_LEG_CONCURRENCY: usize = 8;
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
-/// The same for a check of worn items, which a profile's reader waits for.
+/// The same for a check of worn items whose reader does without an answer
+/// ([`Unchecked::Shown`]).
 const WORN_RPC_TIMEOUT: Duration = Duration::from_secs(5);
-/// A network whose endpoint let a check of worn items wait that long is not
-/// asked again for this long. A test ends it itself
-/// ([`Caches::forget_failures`]).
+/// A check of worn items that ends without an answer after this long keeps
+/// such readers from asking its network again for `UNANSWERED_TTL`.
+const SLOW_CHECK: Duration = Duration::from_secs(2);
+/// A test ends it itself ([`Caches::forget_failures`]).
 const UNANSWERED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 15 });
 const RPC_BODY_CAP: usize = 16 * 1024 * 1024;
 /// A JSON-RPC answer quoted in an error is cut to this many bytes.
@@ -126,7 +128,7 @@ pub struct Caches {
     unread_entities: TtlMap<String, UnreadItems>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
-    /// Networks whose endpoint did not answer a check of worn items in time.
+    /// Networks whose last check of worn items was slow and had no answer.
     unanswered: TtlMap<String, ()>,
 }
 
@@ -769,8 +771,8 @@ async fn eth_call_batch(
 
 /// `eth_call` each call at `latest`. A call the node answers with a revert
 /// is `None`, as the old checkers read a missing `result` as not owned; any
-/// other JSON-RPC error (a rate limit such as -32005, a node timeout) is that
-/// call's error.
+/// other JSON-RPC error (a rate limit such as -32005, a node timeout), or a
+/// result that is not data, is that call's error.
 async fn eth_call_each(
     state: &MarketplaceState,
     rpc: &str,
@@ -790,10 +792,11 @@ async fn eth_call_each(
         .await?
         .into_iter()
         .map(|answer| match answer {
-            Ok(result) => Ok(result
+            Ok(result) => result
                 .as_str()
                 .and_then(|h| hex::decode(h.trim_start_matches("0x")).ok())
-                .map(Bytes::from)),
+                .map(|data| Some(Bytes::from(data)))
+                .ok_or_else(|| format!("eth_call: answered {}", clipped(&result.to_string()))),
             Err(error) if is_revert(&error) => Ok(None),
             Err(error) => Err(format!("eth_call: {}", clipped(&error.to_string()))),
         })
@@ -877,12 +880,12 @@ async fn rpc_batch(
             if idx < base || idx >= base + chunk.len() {
                 continue;
             }
-            out[idx] = Some(match item.get("result") {
-                Some(result) => Ok(result.clone()),
-                None => Err(item
-                    .get("error")
-                    .cloned()
-                    .unwrap_or_else(|| json!("no result"))),
+            // Some nodes send `"result": null` beside the error.
+            let error = item.get("error").filter(|error| !error.is_null());
+            out[idx] = Some(match (error, item.get("result")) {
+                (Some(error), _) => Err(error.clone()),
+                (None, Some(result)) => Ok(result.clone()),
+                (None, None) => Err(json!("no result")),
             });
         }
     }
@@ -1582,6 +1585,33 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
+/// What the reader does with the items the chain did not answer for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unchecked {
+    /// Shows them, so it waits `WORN_RPC_TIMEOUT` per request, and does not
+    /// ask a network that was slow a moment ago.
+    Shown,
+    /// Fails, so it always asks, and waits `RPC_TIMEOUT`.
+    Refused,
+}
+
+/// Remembers, once dropped, that `network` was slow and had no answer. A
+/// reader that stops waiting drops it too.
+struct Asking<'a> {
+    slow: &'a TtlMap<String, ()>,
+    network: &'a str,
+    since: tokio::time::Instant,
+    answered: bool,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if !self.answered && self.since.elapsed() >= SLOW_CHECK {
+            self.slow.insert(self.network.to_string(), ());
+        }
+    }
+}
+
 /// A check of worn linked items.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
@@ -1603,6 +1633,7 @@ pub async fn sanitize_third_party_urns(
     state: &MarketplaceState,
     owner: &str,
     urns: &[String],
+    unchecked: Unchecked,
 ) -> Result<Checked, String> {
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
     let mut seen: HashSet<&String> = HashSet::new();
@@ -1612,7 +1643,7 @@ pub async fn sanitize_third_party_urns(
         }
     }
     let items: Vec<&LinkedItem> = linked.iter().map(|(_, item)| item).collect();
-    let (owned, unanswered) = linked_items_owned(state, owner, &items).await?;
+    let (owned, unanswered) = linked_items_owned(state, owner, &items, unchecked).await?;
     let kept = |l1: bool| {
         linked
             .iter()
@@ -1637,6 +1668,7 @@ async fn linked_items_owned(
     state: &MarketplaceState,
     owner: &str,
     items: &[&LinkedItem],
+    unchecked: Unchecked,
 ) -> Result<Held, String> {
     let Ok(owner) = Address::from_str(owner) else {
         return Ok((vec![Some(false); items.len()], None));
@@ -1659,7 +1691,7 @@ async fn linked_items_owned(
             Some((id, e.pointer("/metadata/mappings")?.clone()))
         })
         .collect();
-    Ok(confirm_linked_items(state, owner, items, &mappings).await)
+    Ok(confirm_linked_items(state, owner, items, &mappings, unchecked).await)
 }
 
 /// Whether each item's entity `mappings` include its NFT and the chain
@@ -1669,6 +1701,7 @@ async fn confirm_linked_items(
     owner: Address,
     items: &[&LinkedItem],
     mappings: &HashMap<String, Value>,
+    unchecked: Unchecked,
 ) -> Held {
     let mut owned = vec![Some(false); items.len()];
     let mut unanswered = None;
@@ -1701,16 +1734,24 @@ async fn confirm_linked_items(
             continue;
         };
         let slow = &state.third_party.unanswered;
-        let held = if slow.get_fresh(&network.to_string()).is_some() {
+        let was_slow = slow.get_fresh(&network.to_string()).is_some();
+        let held = if was_slow && unchecked == Unchecked::Shown {
             Err(format!(
                 "{network}: the RPC endpoint did not answer a moment ago"
             ))
         } else {
-            let asked = tokio::time::Instant::now();
-            let held = nfts_held(state, &rpc, owner, &checks).await;
-            if held.is_err() && asked.elapsed() >= WORN_RPC_TIMEOUT {
-                slow.insert(network.to_string(), ());
-            }
+            let mut asking = Asking {
+                slow,
+                network,
+                since: tokio::time::Instant::now(),
+                answered: false,
+            };
+            let timeout = match unchecked {
+                Unchecked::Shown => WORN_RPC_TIMEOUT,
+                Unchecked::Refused => RPC_TIMEOUT,
+            };
+            let held = nfts_held(state, &rpc, owner, &checks, timeout).await;
+            asking.answered = held.is_ok();
             held
         };
         let held = held.unwrap_or_else(|e| vec![Err(e); checks.len()]);
@@ -1734,6 +1775,7 @@ async fn nfts_held(
     rpc: &str,
     owner: Address,
     checks: &[(usize, Address, U256)],
+    timeout: Duration,
 ) -> Result<Vec<Result<bool, String>>, String> {
     let contracts: Vec<Address> = checks
         .iter()
@@ -1742,7 +1784,7 @@ async fn nfts_held(
         .into_iter()
         .collect();
     let probes: Vec<RpcCall> = contracts.iter().copied().map(erc1155_probe).collect();
-    let answers = eth_call_each(state, rpc, &probes, WORN_RPC_TIMEOUT).await?;
+    let answers = eth_call_each(state, rpc, &probes, timeout).await?;
     let mut erc1155: BTreeSet<Address> = BTreeSet::new();
     let mut unknown: BTreeMap<Address, String> = BTreeMap::new();
     for (contract, answer) in contracts.into_iter().zip(answers) {
@@ -1772,7 +1814,7 @@ async fn nfts_held(
             },
         })
         .collect();
-    let answers = eth_call_each(state, rpc, &calls, WORN_RPC_TIMEOUT).await?;
+    let answers = eth_call_each(state, rpc, &calls, timeout).await?;
     let held = checks
         .iter()
         .zip(answers)
@@ -2430,13 +2472,13 @@ mod tests {
         .collect();
         let state = state_with(with_rpcs(""));
         assert_eq!(
-            confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
+            confirm_linked_items(&state, OWNER, &[&item], &mappings, Unchecked::Shown).await,
             (vec![Some(false)], None)
         );
         let (rpc, _) = serve_chain().await;
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         assert_eq!(
-            confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
+            confirm_linked_items(&state, OWNER, &[&item], &mappings, Unchecked::Shown).await,
             (vec![Some(true)], None)
         );
     }
@@ -2471,12 +2513,14 @@ mod tests {
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         let (items, mappings) = linked_to(&[COSTLY_721, PLAIN_721, BROKEN_721, EMPTY_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
-        let (owned, unanswered) = confirm_linked_items(&state, OWNER, &items, &mappings).await;
+        let (owned, unanswered) =
+            confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
         assert_eq!(owned, [None, Some(true), Some(false), Some(true)]);
         assert!(unanswered.is_some_and(|e| e.contains("out of gas")));
     }
 
-    /// The first check waits for a silent endpoint, the next ones do not.
+    /// The first check waits for a silent endpoint, the next ones do not,
+    /// unless their reader has no use for an item that was not checked.
     #[tokio::test(start_paused = true)]
     async fn a_silent_endpoint_is_waited_for_once() {
         use axum::routing::post;
@@ -2485,15 +2529,65 @@ mod tests {
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         let (items, mappings) = linked_to(&[PLAIN_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
-        for waits in [true, false, true] {
+        for (unchecked, waits) in [
+            (Unchecked::Shown, WORN_RPC_TIMEOUT),
+            (Unchecked::Shown, Duration::ZERO),
+            (Unchecked::Refused, RPC_TIMEOUT),
+        ] {
             let asked = tokio::time::Instant::now();
-            let (owned, unanswered) = confirm_linked_items(&state, OWNER, &items, &mappings).await;
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, unchecked).await;
             assert_eq!(owned, [None]);
             assert!(unanswered.is_some());
-            assert_eq!(asked.elapsed() >= WORN_RPC_TIMEOUT, waits);
-            if !waits {
-                state.third_party.forget_failures();
-            }
+            assert_eq!(asked.elapsed().as_secs(), waits.as_secs());
+        }
+    }
+
+    /// A check that failed late, or whose reader left, is not made again at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_check_without_an_answer_is_not_repeated() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        let late = post(async || {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            StatusCode::GATEWAY_TIMEOUT
+        });
+        let rpc = serve(axum::Router::new().route("/", late)).await;
+        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let (items, mappings) = linked_to(&[PLAIN_721]);
+        let items: Vec<&LinkedItem> = items.iter().collect();
+        for (patience, ends) in [(3, false), (60, true)] {
+            state.third_party.forget_failures();
+            let check = || confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown);
+            let first = tokio::time::timeout(Duration::from_secs(patience), check()).await;
+            assert_eq!(first.is_ok(), ends);
+            let asked = tokio::time::Instant::now();
+            assert_eq!(check().await.0, [None]);
+            assert_eq!(asked.elapsed(), Duration::ZERO, "after {patience} s");
+        }
+    }
+
+    /// Neither an error beside a null `result` nor a null alone says that the
+    /// item is not owned.
+    #[tokio::test]
+    async fn a_null_result_is_no_answer() {
+        use axum::routing::post;
+        let limited = json!({ "code": -32005, "message": "limit exceeded" });
+        for error in [limited, Value::Null] {
+            let null = post(async move |axum::Json(calls): axum::Json<Vec<Value>>| {
+                let answers = calls
+                    .iter()
+                    .map(|call| json!({ "id": call["id"], "result": null, "error": error }));
+                axum::Json(answers.collect::<Vec<_>>())
+            });
+            let rpc = serve(axum::Router::new().route("/", null)).await;
+            let state = state_with(with_rpcs(&format!("80002={rpc}")));
+            let (items, mappings) = linked_to(&[PLAIN_721]);
+            let items: Vec<&LinkedItem> = items.iter().collect();
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
+            assert_eq!(owned, [None]);
+            assert!(unanswered.is_some());
         }
     }
 
@@ -2514,7 +2608,8 @@ mod tests {
         let (items, mappings) = linked_to(&[PLAIN_721]);
         let items: Vec<&LinkedItem> = items.iter().collect();
         for asked in 1..=2 {
-            let (owned, unanswered) = confirm_linked_items(&state, OWNER, &items, &mappings).await;
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
             assert_eq!(owned, [None]);
             assert!(unanswered.is_some());
             assert_eq!(posts.load(Ordering::SeqCst), asked);
@@ -2530,7 +2625,8 @@ mod tests {
             "urn:decentraland:amoy:collections-thirdparty:tp:c1:hat:amoy:{}:7",
             PLAIN_721.to_string().to_lowercase()
         );
-        let checked = sanitize_third_party_urns(&state, &OWNER.to_string(), &[worn]).await;
+        let checked =
+            sanitize_third_party_urns(&state, &OWNER.to_string(), &[worn], Unchecked::Shown).await;
         assert!(checked.is_err_and(|e| e.starts_with("third-party item entities")));
     }
 
@@ -2564,7 +2660,8 @@ mod tests {
         }
         let worn = |asset: &str| format!("{asset}:amoy:{contract}:7");
         let urns: Vec<String> = (0..60).flat_map(|_| [worn(&shoes), worn(&hat)]).collect();
-        let kept = sanitize_third_party_urns(&state, &OWNER.to_string(), &urns).await;
+        let kept =
+            sanitize_third_party_urns(&state, &OWNER.to_string(), &urns, Unchecked::Shown).await;
         let all = Checked {
             kept: vec![worn(&shoes), worn(&hat)],
             unanswered: None,
