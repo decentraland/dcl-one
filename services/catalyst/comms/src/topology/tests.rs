@@ -427,3 +427,20 @@ async fn the_test_helper_replaces_the_member_set() {
     let snapshot = topology.snapshot();
     assert!(!snapshot.is_online(&a) && snapshot.is_online(&b));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_wallets_that_left_are_taken_once_also_when_they_came_back() {
+    let topology = Topology::on_tokio_clock_for_tests();
+    let present = |ns: &[u64]| {
+        let wallets: Vec<_> = ns.iter().map(|n| wallet(*n)).collect();
+        topology.set_members_for_tests(wallets.iter().map(String::as_str));
+        topology.snapshot()
+    };
+    present(&[1, 2]);
+    present(&[1, 3]);
+    present(&[1, 2]);
+    let (now, left) = topology.take_changes();
+    assert_eq!(*now.wallets, BTreeSet::from([wallet(1), wallet(2)]));
+    assert_eq!(left, BTreeSet::from([wallet(2), wallet(3)]));
+    assert!(topology.take_changes().1.is_empty());
+}

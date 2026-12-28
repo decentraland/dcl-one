@@ -12,8 +12,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import CreditsPage from "./CreditsPage";
 import { grantedPackArt } from "./packArt";
 import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
-import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
-import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
+import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takePressedCart, takeTopUpReturn } from "./returns";
 
 afterEach(() => sessionStorage.clear());
 
@@ -209,8 +208,7 @@ describe("the credits page", () => {
   });
 
   it("continuing the cart's own top-up order later: back to the cart, which waits for a press instead of paying what it holds now", async () => {
-    stashTopUpReturn("/shop/cart");
-    sessionStorage.setItem(RESUME_CART_KEY, "1");
+    stashCartTopUp({ cart: "a x1", account: BOOK.buyer });
     bindTopUpReturn("o-1");
     const first = renderCredits({
       handlers: {
@@ -221,7 +219,7 @@ describe("the credits page", () => {
     const order = await screen.findByTestId("credit-order");
     await act(async () => fireEvent.click(within(order).getByTestId("resume-order")));
     await waitFor(() => expect(first.openExternal).toHaveBeenCalled());
-    expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull();
+    expect(takePressedCart(BOOK.buyer)).toBeNull();
     first.unmount();
     // Back from Stripe for that order: the cart, with no instruction to pay.
     renderCredits({ path: "/shop/credits?order=o-1", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100 }) } });

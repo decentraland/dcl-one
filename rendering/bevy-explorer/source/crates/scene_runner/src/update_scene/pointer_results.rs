@@ -1391,6 +1391,16 @@ pub fn action_event_type(event_type: i32) -> Option<PointerEventType> {
     }
 }
 
+/// Whether an entry takes this button: it names it, names `IA_ANY`, or names none.
+pub fn entry_takes_button(entry: &Entry, action: InputAction) -> bool {
+    let button = entry
+        .event_info
+        .as_ref()
+        .and_then(|info| info.button)
+        .unwrap_or(InputAction::IaAny as i32);
+    button == InputAction::IaAny as i32 || button == action as i32
+}
+
 fn filtered_events<'a>(
     pointer_requests: &'a Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     info: &PointerTargetInfo,
@@ -1414,12 +1424,7 @@ fn filtered_events<'a>(
         if !mode.matches_entry(f) {
             return false;
         }
-        let event_button = f
-            .event_info
-            .as_ref()
-            .and_then(|info| info.button)
-            .unwrap_or(InputAction::IaAny as i32);
-        event_button == InputAction::IaAny as i32 || event_button == action as i32
+        entry_takes_button(f, action)
     })
 }
 
@@ -1633,12 +1638,7 @@ fn bucket_max_priority(
             if !mode.matches_entry(e) {
                 return false;
             }
-            let event_button = e
-                .event_info
-                .as_ref()
-                .and_then(|i| i.button)
-                .unwrap_or(InputAction::IaAny as i32);
-            if event_button != InputAction::IaAny as i32 && event_button != action as i32 {
+            if !entry_takes_button(e, action) {
                 return false;
             }
             mode.passes_distance(

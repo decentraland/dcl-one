@@ -7,12 +7,13 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { REMOTE_FLAG, useRemoteFlag, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
-import { friendlyError } from "@shop/checkout/lib/errors";
+import { friendlyError, reportedText } from "@shop/checkout/lib/errors";
 import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
 
 import { managedSignIn } from "@/data/lib/auth/typed-data";
 import { soldCollections } from "@shop/market/lib/sendable";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
+import { WalletAccountChangedError } from "./lib/tx";
 
 /**
  * For the signed-in account, per render: "on" only for an email account signed in here with its in-app signer, while the
@@ -50,13 +51,11 @@ export function emailTradingStopped(relaysOnly: boolean, trading: MarketplaceAcc
   return relaysOnly && trading !== "on" && emailTradingToken(token);
 }
 
-/** What a permission given to the Marketplace brings back, said where an email account is about to give it. */
-export const OLDER_LISTINGS_TEXT = "If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices.";
-
 /**
  * `friendlyError` for a step an email account's in-app wallet signs. Its refusals carry a wallet's "unauthorized" code
- * (4100), but no wallet is there to unlock: they read as `fallback`, like any other step that didn't go on.
+ * (4100), but no wallet is there to unlock, nor to switch to another account: they read as `fallback`, like any other
+ * step that didn't go on.
  */
 export function inAppFailureText(error: unknown, fallback: string): string {
-  return (error as { code?: unknown } | null)?.code === 4100 ? fallback : friendlyError(error, fallback);
+  return error instanceof WalletAccountChangedError || (error as { code?: unknown } | null)?.code === 4100 ? (reportedText(error) ?? fallback) : friendlyError(error, fallback);
 }

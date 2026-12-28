@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { GeneralCheck, GeneralInfoButton, GeneralWarningError } from '../../foundations/icons/general'
 import { Alert } from './Alert'
 
 describe('Alert', () => {
@@ -21,12 +22,34 @@ describe('Alert', () => {
     })
   })
 
-  describe('when it is a success', () => {
-    it('should show a decorative check', () => {
-      render(<Alert tone="success">Your purchase was successful!</Alert>)
-      const icon = screen.getByRole('status').firstElementChild
-      expect(icon?.tagName.toLowerCase()).toBe('svg')
-      expect(icon).toHaveAttribute('aria-hidden', 'true')
+  describe('when it is an error, an info or a success', () => {
+    it.each([
+      ['error', GeneralWarningError],
+      ['info', GeneralInfoButton],
+      ['success', GeneralCheck]
+    ] as const)('should show the icon of its tone, hidden from assistive technology: %s', (tone, Icon) => {
+      const { container } = render(<Alert tone={tone}>Your purchase</Alert>)
+      const shown = container.querySelector('[data-tone] > svg')
+      const own = render(<Icon />).container.querySelector('svg')
+      expect(shown).toHaveAttribute('aria-hidden', 'true')
+      expect(shown).toHaveAttribute('width', '20')
+      expect(own?.innerHTML).toBeTruthy()
+      expect(shown?.innerHTML).toBe(own?.innerHTML)
+    })
+  })
+
+  describe('when a large success has no icon of its own', () => {
+    it('should show the check in a circle, unlike the small one', () => {
+      const { container } = render(
+        <>
+          <Alert tone="success">Saved.</Alert>
+          <Alert tone="success" size="lg">
+            Your purchase was successful!
+          </Alert>
+        </>
+      )
+      const [small, large] = [...container.querySelectorAll('svg')]
+      expect(large?.innerHTML).not.toBe(small?.innerHTML)
     })
   })
 
@@ -98,6 +121,12 @@ describe('Alert', () => {
       )
       expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
       expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('should be no live region as a note', () => {
+      render(<Alert role="note">Up to 10 MANA will leave your account.</Alert>)
+      expect(screen.getByRole('note')).toHaveTextContent('Up to 10 MANA will leave your account.')
+      expect(screen.queryByRole('status')).toBeNull()
     })
   })
 

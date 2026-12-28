@@ -541,12 +541,6 @@ impl Credits {
         })
     }
 
-    /// The closure pass's name for [`Self::retire_intents`]: the count.
-    pub async fn release_intents(&self, salts: &[String], address: &str) -> Result<u64, ApiError> {
-        let retired = self.retire_intents(salts, address).await?.retired;
-        Ok(u64::try_from(retired).unwrap_or(0))
-    }
-
     /// Stamps the transaction the caller reported submitting `salts` in, on
     /// the caller's own rows only, keeping the first hash reported.
     pub async fn record_submission(

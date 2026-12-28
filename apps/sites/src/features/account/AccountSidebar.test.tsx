@@ -23,12 +23,12 @@ import { AccountSidebar } from "./AccountSidebar";
 const ADDRESS = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const OTHER = "0x1111111111111111111111111111111111111111";
 
-function show(account = ADDRESS, creditsSettings = true) {
+function show(account = ADDRESS) {
   const chrome: ChromeAuth = { signedIn: true, account, mana: "", name: "", committee: false, onSignOut: () => {} };
   return render(
     <MemoryRouter>
       <ChromeAuthContext.Provider value={chrome}>
-        <AccountSidebar address={ADDRESS} active="wallets" creditsSettings={creditsSettings} linkState={{ accountEntry: 0 }} />
+        <AccountSidebar address={ADDRESS} active="wallets" linkState={{ accountEntry: 0 }} />
       </ChromeAuthContext.Provider>
     </MemoryRouter>,
   );
@@ -59,7 +59,6 @@ describe("AccountSidebar", () => {
       expect(screen.getAllByRole("link").map((item) => item.getAttribute("href"))).toEqual([
         "/account/wallets",
         "/account/notifications",
-        "/account/credits",
         "/account/security",
         "/account/delete",
       ]);
@@ -80,24 +79,6 @@ describe("AccountSidebar", () => {
     it("should offer neither Security nor Delete account", () => {
       expect(link("Security")).toBeNull();
       expect(link("Delete account")).toBeNull();
-      expect(link("Credits Settings")).toBeTruthy();
-    });
-  });
-
-  describe("when Credits Settings is switched off", () => {
-    beforeEach(() => {
-      magic.session.mockReturnValue(true);
-      show(ADDRESS, false);
-    });
-
-    it("should leave it out of the menu and keep every other section", () => {
-      expect(link("Credits Settings")).toBeNull();
-      expect(screen.getAllByRole("link").map((item) => item.getAttribute("href"))).toEqual([
-        "/account/wallets",
-        "/account/notifications",
-        "/account/security",
-        "/account/delete",
-      ]);
     });
   });
 

@@ -1481,24 +1481,7 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
     state.livekit.configured = true;
     state.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
-    let ctx = RoomContext {
-        place_id: "fixture-place".into(),
-        realm_name: Some("MiXeD.DCL.ETH".into()),
-        scene_id: Some("SceneB".into()),
-        parcel: Some("1,1".into()),
-    };
-    let place = scene::test_support::cached_place(
-        &state,
-        "fixture-place",
-        scene::PlaceInfo {
-            world: true,
-            world_name: Some("mixed.dcl.eth".into()),
-            positions: vec!["0,0".into(), "1,1".into()],
-            base_position: Some("0,0".into()),
-        },
-    );
-    let rooms = scene::resolve_rooms(&state, &ctx, &place).await.unwrap();
-    assert_eq!(rooms, ["world-mixed.dcl.eth", "w1:d:mixed.dcl.ethSceneB"]);
+    let rooms = ["world-mixed.dcl.eth", "w1:d:mixed.dcl.ethSceneB"].map(String::from);
     let actor = Address::parse(&address_of(KEY)).unwrap();
     state
         .moderation

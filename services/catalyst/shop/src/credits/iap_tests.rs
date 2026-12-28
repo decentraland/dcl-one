@@ -2755,6 +2755,7 @@ async fn the_revocation_pass_claims_sends_and_skips_withdrawn_rows() {
     ));
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let revoker = |fee_cap: Option<u128>| Revoker {
+        handover_block: None,
         credits: state.credits.clone(),
         signer: Arc::new(
             DirectSigner::new(
