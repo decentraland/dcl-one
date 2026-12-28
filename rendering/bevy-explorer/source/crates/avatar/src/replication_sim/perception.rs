@@ -397,14 +397,13 @@ fn crossing(x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     }
 }
 
-/// Where `points`, `(x, y)` in order of `x`, first rise past zero: from at or under it to over it,
-/// in a straight line between those two; `None` when they never do. Points over zero from the
-/// first one on wait to fall back first: an avatar running late is still past the bar from the
-/// event before.
-fn rise_past(points: &[(f64, f64)]) -> Option<f64> {
+/// Where `points`, `(x, y)` in order of `x`, rise past zero: from at or under it to over it, in a
+/// straight line between those two. Points over zero from the first one on are no rise: an avatar
+/// running late is still past the bar from the event before, and falls back first.
+fn rises_past(points: &[(f64, f64)]) -> impl Iterator<Item = f64> + '_ {
     points
         .windows(2)
-        .find(|w| w[0].1 <= 0.0 && w[1].1 > 0.0)
+        .filter(|w| w[0].1 <= 0.0 && w[1].1 > 0.0)
         .map(|w| crossing(w[0].0, w[1].0, w[0].1, w[1].1))
 }
 
@@ -1457,7 +1456,7 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             .collect();
         // the first rise past half; an avatar still climbing from the take-off before falls under
         // half before it. Never past half within the search: the lag is at least the search.
-        match rise_past(&rises) {
+        match rises_past(&rises).next() {
             Some(risen) => {
                 lags.push((risen - t_to) * 1000.0);
                 risen_at = risen;
@@ -1684,11 +1683,14 @@ fn facing_turns(
             .filter(|i| *i > 0)
             .map(|i| crossing(grid[i - 1], grid[i], cs[i - 1], cs[i]));
         if let Some(crossed) = crossed {
-            // the first time past the middle; an avatar still past it from the turn before, the
-            // other way, turns back first. Never past the middle within the turn's frames: the
-            // lag is at least their end.
+            // the avatar's pass of the middle nearest the source's: its frames reach into the
+            // turns either side, which it may pass the same way while it runs late or turns
+            // briefly. Never past the middle within the turn's frames: the lag is at least their
+            // end.
             let passing: Vec<(f64, f64)> = idx.iter().map(|i| frames[*i].tau).zip(co).collect();
-            match rise_past(&passing) {
+            let nearest = rises_past(&passing)
+                .min_by(|a, b| (a - crossed).abs().total_cmp(&(b - crossed).abs()));
+            match nearest {
                 Some(seen_crossed) => lags.push((seen_crossed - crossed) * 1000.0),
                 None => lags.push(((tb + TURN_AFTER).min(next) - crossed) * 1000.0),
             }
