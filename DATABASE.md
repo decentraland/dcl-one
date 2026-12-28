@@ -19175,13 +19175,23 @@ Ethereum item also keeps the wearable name, because its copies carry the name
 and not the item's id. The operator routes write it (`PUT` and `DELETE
 /v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`), each with its
 `shop.admin_audit` row, and the operator console calls the same handlers with
-its own `ops.admin_audit` row; nothing else does.
+its own `ops.admin_audit` row; nothing else does. An Ethereum item is refused
+(503) while the NFT index of Ethereum isn't published, because `shop.nft` is
+what tells its copies; so is a token that the node can't find while its
+network's index isn't. An Estate is an asset of its own, with its own flag: a
+flag on a parcel doesn't cover the Estate that holds it, nor the other way
+round.
 
 - **What it changes:** no read shows an open position on a flagged asset
-  (listing, signed trade, bid, mint offer, rental listing), in rows, counts,
-  prices or the map, and no route signs, relays or prices a payment for one.
-  The maker's own signed activity still lists the maker's positions, and a
-  signed trade still answers by its id. Ownership, finished sales, history and
+  (listing, signed trade, bid, mint offer, rental listing, bid or order of the
+  federation log), in rows, counts, prices or the map, and no route signs,
+  relays or prices a payment for one or accepts a logged bid on it. The
+  maker's own signed activity still lists the maker's positions, with the open
+  rental listings that only a flag hides, and a signed trade still answers by
+  its id. The federation's feeds for peers (`/federation/market/snapshot` and
+  `/changes`) carry `shop.fed_actions` whole: their cursor and digest count
+  every action. A collection is on sale while an item in stock that the store
+  may mint isn't flagged. Ownership, finished sales, history and
   the chain indexes never read the table, so a sale made on the chain is
   indexed and shown as any other.
 - **Stored summaries hold every position:** `shop.trade_listing_legs`,
@@ -19204,7 +19214,10 @@ its own `ops.admin_audit` row; nothing else does.
   when one names a position's table itself. The rows of a subgraph (orders,
   bids, NFTs, NAMEs, LAND) are looked up after they are read, by key, in one
   statement for the rows of the flagged contracts, or for every open one while
-  a process doesn't know the flags.
+  a process doesn't know the flags. A page of orders or bids that lost rows to
+  a flag reads the subgraph on, in pages of 1000 and up to 25,000 rows, until
+  it is full. `/v1/collections` reads the items of the flagged contracts once a
+  statement, for the collections with nothing left to sell.
 - **What a process knows:** each `serve` keeps the flagged contracts, whether
   an Ethereum item is flagged and the revision they were read at, and follows
   `meta.projection_revisions('moderated-assets')` with the shared cache probe
