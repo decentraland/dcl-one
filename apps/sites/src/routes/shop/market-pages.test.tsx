@@ -399,19 +399,19 @@ describe("My items", () => {
       expect([m.asked().at(-1)!.get("isOnSale"), m.asked().at(-1)!.get("search")]).toEqual([null, null]);
     });
 
-    it("says nothing of a section it hasn't read yet, whatever the one before had", async () => {
+    it("says nothing of a list filtered otherwise until it is read, whatever the one before had", async () => {
       const state: State = { count: 60 };
       open("/shop/my-items", state);
       await screen.findByText("wearable 0");
       let answer = () => {};
       state.held = new Promise((resolve) => (answer = resolve));
-      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
-      expect(await screen.findByRole("status", { name: "Loading your emotes…" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+      expect(await screen.findByRole("status", { name: "Loading your wearables…" })).toBeInTheDocument();
       expect(screen.getByTestId("browse-count-skeleton")).toBeInTheDocument();
-      expect(screen.queryByRole("navigation", { name: "Emotes pages" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Wearables pages" })).toBeNull();
       state.count = 3;
       answer();
-      expect(await screen.findByText("emote 2")).toBeInTheDocument();
+      expect(await screen.findByText("wearable 2")).toBeInTheDocument();
       expect(screen.getByTestId("browse-count")).toHaveTextContent("3");
     });
 
