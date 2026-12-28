@@ -6755,7 +6755,8 @@ admitted obligations consume reserved space without competing for new capacity.
 A participant receipt that completes keeps the bytes it holds and returns the
 rest of its reservation in the same transaction; cleanup releases what each
 receipt kept. The budget's bytes are always the sum of `storage_bytes`, and its
-row is the last one a transaction locks. Long-running provider or
+row is the last one a transaction locks, but for the lease fence that a fenced
+cleanup reads after it. Long-running provider or
 consumer failure can fill that budget and cause visible unavailability.
 
 On scrape, each replica samples the budget and backlog in one statement at
@@ -6772,7 +6773,8 @@ deadline; pending work never does. The cleanup batch and workload must sustain
 terminal event arrival at deployment scale. For example, a five-minute receipt
 window at 20 events/second holds about 6,000 ordinary terminal receipts before
 cleanup lag and pending work (an estimate, not measured production traffic).
-If all are participant receipts, they reserve approximately 123 MB for deferred
+Those keep only what they stored. Unfinished, or completed by a release that kept
+the whole reservation, 6,000 participant receipts reserve approximately 123 MB for deferred
 payloads alone, plus their exact initial payloads; the event-count ceiling is not the effective limit
 for every payload mix.
 Room/identity/ingress watermarks persist independently of that window: one row
