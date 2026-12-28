@@ -54,6 +54,9 @@ import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/sugges
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
+import { useEthereumByEmail } from "../market/ethereum/capability";
+import { landChainId } from "@/data/lib/shop/land-chain";
+import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
   fetchClassicItemOrders,
@@ -373,6 +376,8 @@ export default function ItemDetail() {
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
+  // An email account gives a token on Ethereum from its own address (TransferDialog), a NAME too: no buyer's reclaim is involved.
+  const byEmail = useEthereumByEmail();
   const marketplaceAccess = useMarketplaceAccess("resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -840,8 +845,8 @@ export default function ItemDetail() {
     : null;
   const showCompareAt = saleActive && !!eligibility?.allowed.includes("credits") && current.compareAtCredits != null;
   // Signed in, an item Credits can pay for is bought over the page, as upstream's, in every host today (the Explorer's
-  // native shop included, as upstream's web view). A MANA-only resale keeps the payment choice on the page, and so would
-  // a host that installs its own purchase flow (ShopPurchaseProvider, none does yet). The page offers no split of Credits
+  // native shop included, as upstream's web view). A host that installs its own purchase flow (ShopPurchaseProvider, none
+  // does yet) would keep the payment choice on the page. The page offers no split of Credits
   // and MANA (Buy now's dialog does): MANA chosen on the page goes to the launcher as MANA, priced in full.
   const inPlace = buysInPlace && session.kind !== "signedOut" && !!cartInput && !!eligibility?.allowed.includes("credits");
   const supply = isTokenRoute ? null : (current.available ?? null);
@@ -862,9 +867,11 @@ export default function ItemDetail() {
   const owns = isTokenRoute && !!ownedQ.data;
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
-  // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
-  // editing and taking a listing down are a web3 wallet's, and an email account's where it may trade (`emailTrades`).
-  const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
+  // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
+  // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
+  // email account's where it may trade (`emailTrades`).
+  const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
+  const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
   const canSell = !reported && (canReprice || tradesOnEthereum);
@@ -1207,8 +1214,6 @@ export default function ItemDetail() {
                   wallet={{
                     account: wallet.account,
                     walletAccount: wallet.walletAccount,
-                    chainId: wallet.chainId,
-                    pendingChainId: wallet.pendingChainId,
                     accountMismatch: wallet.accountMismatch,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
