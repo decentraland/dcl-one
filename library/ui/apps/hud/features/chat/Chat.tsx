@@ -704,10 +704,11 @@ export function Chat({
   // Membership loss can move a focused composer to Nearby without a click.
   // Clear it before the new audience can see another keystroke.
   useLayoutEffect(() => {
+    // Blur may commit one final input event. Clear its text too.
+    if (chat.channel === 'Nearby') inputRef.current?.blur()
     setDraft('')
     setSug(null)
     setPicker(false)
-    if (chat.channel === 'Nearby') inputRef.current?.blur()
   }, [chat.channel])
   const pickerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)

@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { flushSync } from 'react-dom'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
 import { openProfileCard } from '../../features/profileCard/ProfileCard'
@@ -100,6 +100,39 @@ describe('chat drafts', () => {
     expect(driver.sentOf('sendChat')).toEqual([])
     await user.keyboard('hello nearby{Enter}')
     expect(driver.sentOf('sendChat')).toEqual([{ kind: 'sendChat', channel: 'Nearby', message: 'hello nearby' }])
+  })
+
+  it('clears text committed during blur before Nearby receives focus', async () => {
+    const { driver, user, input, leave } = await openCommunityChat()
+    await user.keyboard('draft')
+    // Model a composition committing one final input event during blur.
+    input.addEventListener('blur', () => fireEvent.input(input, { target: { value: 'final draft' } }), { once: true })
+    leave('removal')
+    await act(async () => driver.emit({ kind: 'focusChat' }))
+    expect(input).toHaveValue('')
+    await user.keyboard('{Enter}')
+    expect(driver.sentOf('sendChat')).toEqual([])
+  })
+
+  it('dismisses an unaccepted suggestion when falling back to Nearby', async () => {
+    const { driver, user, input, leave } = await openCommunityChat()
+    await user.keyboard(':smile')
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    leave('removal')
+    await act(async () => driver.emit({ kind: 'focusChat' }))
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    expect(input).toHaveValue('')
+    expect(driver.sentOf('sendChat')).toEqual([])
+  })
+
+  it('closes the emoji picker when falling back to Nearby', async () => {
+    const { driver, user, leave } = await openCommunityChat()
+    await user.click(screen.getByRole('button', { name: 'Emoji' }))
+    expect(screen.getByRole('dialog', { name: 'Emoji picker' })).toBeInTheDocument()
+    leave('removal')
+    await act(async () => driver.emit({ kind: 'focusChat' }))
+    expect(screen.queryByRole('dialog', { name: 'Emoji picker' })).not.toBeInTheDocument()
   })
 
   it('ignores a pending emoji insertion when the community disappears before the next frame', async () => {
