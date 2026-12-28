@@ -29,6 +29,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
 import type { EvmAddress } from "@shop/model/address";
@@ -1869,6 +1870,76 @@ describe("a LAND legacy order, bought from its token page", () => {
     } finally {
       restore();
     }
+  });
+
+  describe("a signed resale on Ethereum, bought from its page", () => {
+    const PRICE = 12n * 10n ** 18n;
+    const listing = (tokenId: string) =>
+      resaleTrade({
+        id: "trade-eth-42",
+        chainId: CHAIN.ETHEREUM,
+        network: "ETHEREUM",
+        contract: BOOK.ethMarketplace.contract,
+        sent: [{ assetType: TRADE_ASSET.ERC721, contractAddress: COLLECTION, tokenId, extra: "0x" }],
+        received: [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.ETHEREUM).address, amount: PRICE.toString(), extra: "0x", beneficiary: RESELLER as EvmAddress }],
+      });
+
+    /** The token's page with the purchase open on its trade. `sells` is the token that trade gives; `later` answers once released. */
+    const openPurchase = async ({ sells = TOKEN_ID, later = {} }: { sells?: string; later?: CatalogAnswers } = {}) => {
+      const wallet = fakeWallet({ chainId: 1 });
+      onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      const row = catalogFixtures.tokenNft();
+      const order = { id: "order-eth", marketplaceAddress: BOOK.ethMarketplace.contract, price: PRICE.toString(), chainId: 1, tradeId: "trade-eth-42", owner: RESELLER, status: "open" };
+      const offers: OfferSource = async (queries, session) => {
+        const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { manaWei: PRICE as ManaWei }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, session);
+        return Object.fromEntries(queries.map((q) => [q.key, offer]));
+      };
+      const client = catalogClient("ok", {
+        "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM", activeOrderId: order.id }, order }], total: 1 } : { data: [], total: 0 }),
+        "/v1/trades/trade-eth-42": { ok: true, data: { ...listing(sells), createdAt: Date.now() } },
+        "/v3/catalog/unified": { data: [], total: 0 },
+        ...Object.fromEntries(Object.entries(later).map(([route, answer]) => [route, async () => (await held, answer)])),
+      });
+      render(
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web3" host={fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet })} client={client} offers={offers}>
+          <ItemDetailRoute />
+        </ShopHarness>,
+      );
+      const buy = await screen.findByTestId("cta-buy");
+      await waitFor(() => expect(buy).toBeEnabled());
+      fireEvent.click(buy);
+      return { wallet, dialog: await screen.findByRole("dialog", { name: /^Buy Item/ }), release };
+    };
+    const pressesNothing = async (dialog: HTMLElement, wallet: ReturnType<typeof fakeWallet>) => {
+      expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+      await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+      expect(wallet.sent).toEqual([]);
+    };
+
+    it("refuses a trade that sells another token, and asks the wallet nothing", async () => {
+      const { wallet, dialog } = await openPurchase({ sells: "43" });
+      expect(await within(dialog).findByText("This listing is for another item and cannot be bought here.")).toBeInTheDocument();
+      await pressesNothing(dialog, wallet);
+    });
+
+    it("turns Buy off once the page moves to another listing", async () => {
+      const resale = { ...RESALE_WEARABLE, tokenId: TOKEN_ID, chainId: 1, network: "ETHEREUM", tradeId: "trade-new" };
+      const { wallet, dialog, release } = await openPurchase({ later: { "/v3/catalog/unified": { data: [resale], total: 1 } } });
+      await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+      await act(async () => release());
+      expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+      await pressesNothing(dialog, wallet);
+    });
+
+    it("turns Buy off once the token turns out to be reported", async () => {
+      const { wallet, dialog, release } = await openPurchase({ later: { [`/v1/reported-tokens/1/${COLLECTION}/${TOKEN_ID}`]: { ok: true, data: { reported: true } } } });
+      await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+      await act(async () => release());
+      expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      await pressesNothing(dialog, wallet);
+    });
   });
 
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
