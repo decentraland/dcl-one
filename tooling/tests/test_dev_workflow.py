@@ -57,41 +57,6 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
-    def test_disposable_postgres_uses_only_an_eligible_empty_runner(self):
-        rust = jobs()['rust']
-        name = 'Use memory for the disposable PostgreSQL cluster when available'
-        self.assertIn(name, rust)
-        self.assertLess(rust.index(name), rust.index('bash tooling/dev-test.sh rust'))
-        step = rust.split('      - name: ' + name + '\n')[1].split('      - name:')[0]
-        self.assertIn("if: runner.os == 'Linux' && runner.environment == 'github-hosted'", step)
-        script = textwrap.dedent(step.split('        run: |\n')[1])
-        for case in ('eligible', 'disabled', 'existing', 'other-fs', 'space', 'memory', 'allocation'):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                postgres = root / '.cache/dev/postgres'
-                if case == 'existing':
-                    postgres.mkdir(parents=True)
-                    (postgres / 'PG_VERSION').write_text('18')
-                # Stub only the Linux probes and allocate inside this test's temporary directory.
-                setup = f"""
-                    stat() {{ echo {'ext4' if case == 'other-fs' else 'tmpfs'}; }}
-                    df() {{ echo {4194303 if case == 'space' else 4194304}; }}
-                    awk() {{ echo {8388607 if case == 'memory' else 8388608}; }}
-                    mktemp() {{ {'return 1' if case == 'allocation' else 'command mktemp -d "$PWD/pg.XXXXXXXX"'}; }}
-                    FOUNDATION_DEV_DISPOSABLE_POSTGRES={0 if case == 'disabled' else 1}
-                """
-                subprocess.run(['bash', '-e', '-c', textwrap.dedent(setup) + script], cwd=root, check=True,
-                               capture_output=True)
-                self.assertEqual(len(list(root.glob('pg.*'))), int(case == 'eligible'))
-                if case == 'eligible':
-                    self.assertTrue(postgres.is_symlink())
-                    self.assertTrue(postgres.is_dir())
-                    self.assertEqual(postgres.stat().st_mode & 0o077, 0)
-                elif case == 'existing':
-                    self.assertEqual((postgres / 'PG_VERSION').read_text(), '18')
-                else:
-                    self.assertFalse(os.path.lexists(postgres))
-
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
