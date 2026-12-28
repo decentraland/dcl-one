@@ -1,6 +1,6 @@
 // The permissions an account can have given Decentraland's contracts: to spend its MANA, or to move its items. Each purchase,
 // offer, sale or rental asks for its own; the settings page reads which are on, and turns them off.
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { AuthorizationKind, getAuthorizationStatus, getManaSpendingAuthorization, readAllowance, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
@@ -82,27 +82,43 @@ export const permissionKeys = {
   sent: (account: string, id: string) => ["private", account, "shop-permission-sent", id] as const,
 };
 
-async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal: AbortSignal): Promise<PermissionState> {
+async function askChain(permission: Permission, account: string, reader: ShopServices["reader"], signal: AbortSignal): Promise<PermissionState> {
   if (permission.kind !== AuthorizationKind.Allowance) return { on: await getAuthorizationStatus(permission, account, undefined, reader, signal), amount: null };
   const amount = await readAllowance(permission, account, reader, signal);
   return { on: amount > 0n, amount };
+}
+
+async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal?: AbortSignal): Promise<PermissionState> {
+  const sent = sentPermission(account, permission.id);
+  const state = await withDeadline((within) => askChain(permission, account, reader, within), READ_MS, signal);
+  // Off, whatever was sent for it before this read no longer matters. One sent since may be for a later permission.
+  if (!state.on && sent) forgetSentPermission(account, permission.id, sent.hash);
+  return state;
 }
 
 /** Read from the chain each time the page opens: a purchase or another tab may have changed it since. */
 export const permissionQuery = (permission: Permission, account: string, reader: ShopServices["reader"]) =>
   queryOptions({
     queryKey: permissionKeys.state(account, permission.id),
-    queryFn: async ({ signal }) => {
-      const state = await oneCheck(() => withDeadline((within) => readPermission(permission, account, reader, within), READ_MS, signal), signal);
-      // Off, whatever was sent for it no longer matters.
-      if (!state.on) forgetSentPermission(account, permission.id);
-      return state;
-    },
+    queryFn: ({ signal }) => oneCheck(() => readPermission(permission, account, reader, signal), signal),
     staleTime: 0,
     // Back in the window, only one that was on: another tab may have turned it off. An account of many collections would
     // ask about each again whenever its wallet's window closes.
     refetchOnWindowFocus: ({ state }) => !!state.data?.on,
   });
+
+/**
+ * What the chain says now, for a decision about sending: read ahead of the page's own checks, and never what they read
+ * before. Null when it can't be read; offline too, where a query would wait for the connection.
+ */
+export async function readPermissionNow(client: QueryClient, permission: Permission, account: string, reader: ShopServices["reader"]): Promise<PermissionState | null> {
+  const { queryKey } = permissionQuery(permission, account, reader);
+  // An older read that answers later would undo this one.
+  await client.cancelQueries({ queryKey });
+  const state = await readPermission(permission, account, reader).catch(() => null);
+  if (state) client.setQueryData(queryKey, state);
+  return state;
+}
 
 /**
  * The hash of the transaction this browser sent to turn the permission off, until the chain says how it ended and the
@@ -116,9 +132,7 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
       if (!sent) return null;
       const ended = await withDeadline((within) => permissionSendEnded(sent, permission.chainId, reader, within), READ_MS, signal).catch(() => null);
       if (!ended) return sent.hash;
-      const { queryKey } = permissionQuery(permission, account, reader);
-      await client.invalidateQueries({ queryKey });
-      if (client.getQueryState(queryKey)?.status !== "success") return sent.hash;
+      if (!(await readPermissionNow(client, permission, account, reader))) return sent.hash;
       forgetSentPermission(account, permission.id, sent.hash);
       // Another tab may have sent a later one while the permission was read.
       return sentPermission(account, permission.id)?.hash ?? null;

@@ -12,7 +12,7 @@ import { ThirdwebError } from "@/data/lib/auth/thirdweb";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, type Permission } from "@/data/lib/shop/checkout/permissions";
+import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, readPermissionNow, type Permission } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
@@ -30,7 +30,7 @@ import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
 import { fetchSellerSales } from "@shop/market/sales";
 import { shortAddress } from "@shop/model/address";
 import { chainLabel, isPolygon } from "@shop/model/chain";
-import { liveWhile, ReviewEndedError } from "@shop/model/review";
+import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { CardLink } from "../discovery/components/CardLink";
 import { walletRefused } from "../market/lib/tx";
@@ -51,7 +51,16 @@ const SALES_TO_SCAN = 1000;
 type Control = "wallet" | "relay" | "none";
 
 const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+const NOT_SENT = "That didn't go through. Try again.";
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
+
+/** The wallet wasn't asked to send it: `needless`, it is off or on its way already; otherwise nothing could tell. */
+class NotAskedError extends Error {
+  constructor(readonly needless: boolean) {
+    super("The wallet was not asked to send it.");
+    this.name = "NotAskedError";
+  }
+}
 
 /** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected may still land: its nonce isn't spent, or another one ran at it. */
 const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !(e instanceof ReviewEndedError);
@@ -144,14 +153,26 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
     if (!sentPermission(account, permission.id)) keep(txHash);
   }
 
+  const readNow = async () => (await readPermissionNow(qc, permission, account, services.reader))?.on ?? null;
+
   /** What the chain says once it was turned off; a read that fails leaves that unknown. */
   async function readAgain() {
-    await qc.invalidateQueries({ queryKey: query.queryKey });
-    if (qc.getQueryState(query.queryKey)?.status === "error") setError({ text: UNKNOWN });
+    if ((await readNow()) === null) setError({ text: UNKNOWN });
+  }
+
+  /**
+   * Right before the wallet is asked for a transaction it pays for. Since the press, another tab or the relay may have
+   * turned it off, another tab may have sent its own, and the connection or the page may have gone.
+   */
+  async function assertStillToSend(review: ReviewToken) {
+    const on = await readNow();
+    assertReviewLive(review);
+    if (on === null || !onlineManager.isOnline()) throw new NotAskedError(false);
+    if (!on || sentPermission(account, permission.id)) throw new NotAskedError(true);
   }
 
   /** An email account's: only through the relay, and only under the sign-in that pressed it. */
-  async function turnOffByRelay() {
+  async function turnOffByRelay(review: ReviewToken) {
     const provider = wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: revokeFailure(null, sent.current, false) });
     const signedIn = signedInAs(account);
@@ -172,22 +193,22 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
         },
         walletKind: "managed",
         relayOnly: true,
-        review: liveWhile(attempts.begin(), signedIn),
+        review: liveWhile(review, signedIn),
       });
       return await readAgain();
     } catch (e) {
       sent.current ||= mayHaveLanded(e, signed);
       if (isPendingTxError(e)) return keepPending(e as TxPendingError);
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
-      const now = isRevertedTxError(e) ? await qc.fetchQuery(query).then((s) => s.on, () => null) : null;
+      const now = isRevertedTxError(e) ? await readNow() : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
       if (now !== false) setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
     }
     // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
-    if (signed) await qc.invalidateQueries({ queryKey: query.queryKey });
+    if (signed) await readNow();
   }
 
-  async function turnOffByWallet() {
+  async function turnOffByWallet(review: ReviewToken) {
     const provider = wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
     let signed = false;
@@ -197,6 +218,7 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
         provider: {
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
+            if (sends) await assertStillToSend(review);
             const answer = await provider.request(asked).catch((e: unknown) => {
               sent.current ||= sends && !walletRefused(e);
               throw e;
@@ -212,29 +234,35 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
           // What fails from here on is the wallet's own transaction, not what was signed for the relay.
           signed = false;
         },
-        review: attempts.begin(),
+        review,
       });
       await readAgain();
     } catch (e) {
+      // Needless, its row goes, or links the one on its way.
+      if (e instanceof NotAskedError) return e.needless ? undefined : setError({ text: sent.current ? UNKNOWN : NOT_SENT });
       sent.current ||= mayHaveLanded(e, signed);
       if (isPendingTxError(e)) return keepPending(e as TxPendingError);
       if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
-      const now = await qc.fetchQuery(query).then((s) => s.on, () => null);
+      const now = await readNow();
       // Off already: its row goes, with nothing to say.
       if (now === false) return;
       const declined = isRejection(e);
-      setError({ text: sent.current || (declined && now === null) ? UNKNOWN : declined ? "You declined it in your wallet. It's still on." : friendlyError(e, "That didn't go through. Try again.") });
+      setError({ text: sent.current || (declined && now === null) ? UNKNOWN : declined ? "You declined it in your wallet. It's still on." : friendlyError(e, NOT_SENT) });
     }
   }
 
   async function turnOff() {
-    // The reads before it would wait for the connection, and the wallet open by itself when it is back.
-    if (!onlineManager.isOnline()) return setError({ text: sent.current ? UNKNOWN : "That didn't go through. Try again." });
+    const offline = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
+    // The check below would wait for the connection, and the wallet open by itself when it is back.
+    if (!onlineManager.isOnline()) return offline();
+    // Begun with the press, so a page that goes while it looks sends nothing.
+    const review = attempts.begin();
     setBusy(true);
     setError(null);
     // Another tab may have sent it since this one looked.
     if (!(await qc.fetchQuery(sentQuery)) && qc.getQueryData(query.queryKey)?.on !== false) {
-      await (control === "relay" ? turnOffByRelay() : turnOffByWallet());
+      if (!onlineManager.isOnline()) offline();
+      else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
       // One that ended is let go, once the permission was read after it.
       await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
     }

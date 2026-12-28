@@ -323,6 +323,76 @@ describe("the settings page (authorizations)", () => {
       expect(demo.wallet.sent).toHaveLength(1);
     });
 
+    /** On, and pressed: `then` runs as the permission is read right before the wallet would be asked. */
+    async function pressed(then: (demo: ReturnType<typeof createDemo>) => void) {
+      onTestFinished(() => onlineManager.setOnline(true));
+      const demo = renderSettings({ walletChainId: 1 }, (d) => {
+        allow(d, 1, BIDS);
+        d.chain.transactionSender = async () => ({ from: BOOK.buyer, nonce: 7n, chainId: 1 });
+        d.chain.minedTransactionCount = async () => 7n;
+      });
+      const button = await turnOff(BUTTON);
+      await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+      const reader = demo.services.reader!;
+      const call = reader.call.bind(reader);
+      reader.call = async (...args) => (then(demo), call(...args));
+      await press(button);
+      return demo;
+    }
+    const LATER = `0x${"ab".repeat(32)}`;
+    const RETRY = "That didn't go through. Try again.";
+
+    it.each([
+      ["another tab sent one", () => keepSentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`, LATER), UNKNOWN],
+      ["the connection went", () => onlineManager.setOnline(false), RETRY],
+      ["the permission can't be read", () => { throw new Error("down"); }, RETRY],
+    ])("doesn't ask the wallet for another when, since the press, %s", async (_, then, said) => {
+      const demo = await pressed(then);
+      expect(await screen.findByRole("alert")).toHaveTextContent(said);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect((await turnOff(BUTTON)).hasAttribute("disabled")).toBe(said === UNKNOWN);
+    });
+
+    it("doesn't ask the wallet for one another tab made needless since the press: its row goes", async () => {
+      const demo = await pressed((d) => allow(d, 1, BIDS, 0n));
+      expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    it("sends nothing when the connection goes while it checks the one another tab sent, and can be pressed again after", async () => {
+      onTestFinished(() => onlineManager.setOnline(true));
+      const demo = renderSettings({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));
+      const button = await turnOff(BUTTON);
+      await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+      keepSentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`, LATER);
+      demo.chain.receipts.set(LATER, "reverted");
+      const receipt = demo.chain.receipt.bind(demo.chain);
+      demo.chain.receipt = async (...args) => {
+        demo.chain.receipt = receipt;
+        onlineManager.setOnline(false);
+        return receipt(...args);
+      };
+      await press(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+      expect(demo.wallet.sent).toHaveLength(0);
+      await act(async () => onlineManager.setOnline(true));
+      await press(await turnOff(BUTTON));
+      await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+    });
+
+    it("sends nothing once the page is gone, when it goes while it checks the one another tab sent", async () => {
+      const demo = renderSettings({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));
+      const button = await turnOff(BUTTON);
+      keepSentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`, LATER);
+      let checking = false;
+      demo.chain.receipt = () => ((checking = true), new Promise(() => {}));
+      await press(button);
+      await waitFor(() => expect(checking).toBe(true));
+      cleanup();
+      await new Promise((done) => setTimeout(done, 100));
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
     it("doesn't offer it again when it went through and the permission can't be read after", async () => {
       const demo = renderSettings({ walletChainId: 1 }, (d) => {
         allow(d, 1, BIDS);
@@ -370,6 +440,18 @@ describe("the settings page (authorizations)", () => {
     Object.assign(demo.relay.state, { refuseEvidence: false, refuseStatus: 429, refuseBody: { code: "rate_limited" } });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't tell whether this was turned off.");
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("doesn't ask the wallet to send it when the relay's answer was lost but it turned it off", async () => {
+    const demo = renderSettings({ relay: "down" }, (d) => {
+      allow(d, 137, MARKET);
+      const { fetchImpl } = d.services;
+      d.services.fetchImpl = async (...args) => (allow(d, 137, MARKET, 0n), fetchImpl!(...args));
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
+    expect(demo.relay.posts).toHaveLength(1);
     expect(demo.wallet.sent).toHaveLength(0);
   });
 

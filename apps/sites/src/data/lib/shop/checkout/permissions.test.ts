@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { encodeAbiParameters } from "viem";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
 import { forgetSentPermission, keepSentPermission, sentPermission } from "./permissionSends";
@@ -10,7 +10,7 @@ import { itemPermissions, permissionQuery, permissionSentQuery } from "./permiss
 const collections = Array.from({ length: 4 }, (_, i) => ({ contract: `0x${String(i + 1).repeat(40)}`, chainId: 137 }));
 const [ONE, TWO] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
 const permissions = itemPermissions(1, collections).filter(({ chainId }) => chainId === 137);
-const on = encodeAbiParameters([{ type: "bool" }], [true]);
+const [on, off] = [true, false].map((approved) => encodeAbiParameters([{ type: "bool" }], [approved]));
 
 /** The first account's reads never answer, whatever they are told; the second's do. */
 const reader = { call: (_chain: number, _to: string, data: string) => (data.includes("a".repeat(40)) ? new Promise(() => {}) : Promise.resolve(on)) } as unknown as ShopServices["reader"];
@@ -66,6 +66,34 @@ it("answers with the later one another tab sent while the permission was read af
   await vi.waitFor(() => expect(client.getQueryData(permissionQuery(permission, TWO!, chain).queryKey)?.on).toBe(true));
   expect(await client.fetchQuery(permissionSentQuery(permission, TWO!, chain))).toBe(SECOND);
   expect(sentPermission(TWO!, permission.id)?.hash).toBe(SECOND);
+  page();
+});
+
+it("keeps one sent while a read that found the permission off was on its way", async () => {
+  const permission = permissions[0]!;
+  keepSentPermission(TWO!, permission.id, FIRST!);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const chain = { call: async () => (keepSentPermission(TWO!, permission.id, SECOND!), off) } as unknown as ShopServices["reader"];
+  expect(await client.fetchQuery(permissionQuery(permission, TWO!, chain))).toEqual({ on: false, amount: null });
+  expect(sentPermission(TWO!, permission.id)?.hash).toBe(SECOND);
+  // The one kept before a read is let go by it.
+  await client.fetchQuery(permissionQuery(permission, TWO!, { call: async () => off } as unknown as ShopServices["reader"]));
+  expect(sentPermission(TWO!, permission.id)).toBeNull();
+});
+
+it("keeps the one that ended until the permission is read after it, when the connection goes first", async () => {
+  onTestFinished(() => onlineManager.setOnline(true));
+  const permission = permissions[0]!;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const chain = {
+    receipt: async () => (onlineManager.setOnline(false), { status: "reverted" }),
+    call: () => (onlineManager.isOnline() ? Promise.resolve(on) : Promise.reject(new Error("Failed to fetch"))),
+  } as unknown as ShopServices["reader"];
+  const page = new QueryObserver(client, permissionQuery(permission, TWO!, chain)).subscribe(() => undefined);
+  await vi.waitFor(() => expect(client.getQueryData(permissionQuery(permission, TWO!, chain).queryKey)?.on).toBe(true));
+  keepSentPermission(TWO!, permission.id, FIRST!);
+  expect(await client.fetchQuery(permissionSentQuery(permission, TWO!, chain))).toBe(FIRST);
+  expect(sentPermission(TWO!, permission.id)?.hash).toBe(FIRST);
   page();
 });
 

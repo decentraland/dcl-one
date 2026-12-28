@@ -34,9 +34,9 @@ export function keepSentPermission(account: string, id: string, hash: string): v
   }
 }
 
-/** Forgets the one kept; with `hash`, never a later one. */
-export function forgetSentPermission(account: string, id: string, hash?: string): void {
-  if (hash && sentPermission(account, id)?.hash !== hash) return;
+/** Forgets `hash`, never a later one. */
+export function forgetSentPermission(account: string, id: string, hash: string): void {
+  if (sentPermission(account, id)?.hash !== hash) return;
   const key = keyOf(account, id);
   unstored.delete(key);
   try {
