@@ -1232,8 +1232,9 @@ impl Receiver for ExactCopy {
 
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
-/// beyond one frame. The measures count only what a receiver adds, never what the source does
-/// itself or what the frame rate makes of it.
+/// beyond one frame, and no perceived error of speed, take-off or turn lag or gravity of its own.
+/// The measures count only what a receiver adds, never what the source does itself or what the
+/// frame rate makes of it.
 #[test]
 fn an_exact_copy_scores_next_to_nothing() {
     let delay = Net::N0.pulse_delay() + 0.1;
@@ -1288,6 +1289,22 @@ fn an_exact_copy_scores_next_to_nothing() {
                 .all(|key| {
                     let value = m.perception.get(key);
                     value.is_nan() || value <= 0.01
+                })
+                // and the held ones that compare it with the source at its own frames: no error of
+                // perceived speed, a take-off and a turn shown on time, the source's gravity
+                && [
+                    ("m4_max", 0.01),
+                    ("m7_lag_frames", 1.0),
+                    ("m9_turn_lag_ms", frame_ms),
+                ]
+                .iter()
+                .all(|(key, most)| {
+                    let value = m.perception.get(key);
+                    value.is_nan() || value.abs() <= *most
+                })
+                && ["m7_g_min", "m7_g_max"].iter().all(|key| {
+                    let value = m.perception.get(key);
+                    value.is_nan() || (value - 1.0).abs() <= 0.01
                 });
             assert!(
                 near_zero,
