@@ -279,6 +279,8 @@ pub struct Settings {
     /// `ABGEN_RESULT_CDN`: the node's own conversion results, asked for a key
     /// the upstream has no answer for; empty asks none.
     pub ab_cdn_results: String,
+    /// Only PUBLIC_ABGEN_CDN may be advertised. An upstream path can carry a token.
+    pub public_abgen_cdn: Option<String>,
     /// How long a read of `ab_cdn_results` waits for its answer's headers
     /// (`ab_cdn::RESULT_ANSWER_WAIT`); past it the read failed.
     pub ab_cdn_results_wait: Duration,
@@ -387,6 +389,15 @@ impl Settings {
                 &config.ab_cdn.satellite_maps_base_source_version,
             ),
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
+            public_abgen_cdn: config
+                .ab_cdn
+                .public_abgen_cdn
+                .as_deref()
+                .map(str::trim)
+                .filter(|raw| crate::http::is_safe_http_url(raw))
+                .and_then(crate::Settings::parse_public_base)
+                .filter(|url| url.scheme() == "https" && url.port().is_none())
+                .map(|url| url.as_str().trim_end_matches('/').to_owned()),
             ab_cdn_results: value_or(
                 config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
                 String::new(),
@@ -484,6 +495,7 @@ impl Settings {
             satellite_maps_base: satellite_maps::BaseSource::default(),
             ab_cdn_publication_dir: None,
             ab_cdn_results: String::new(),
+            public_abgen_cdn: None,
             ab_cdn_store_on_request: true,
             ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
             satellite_source_budget_bytes: 64 << 20,

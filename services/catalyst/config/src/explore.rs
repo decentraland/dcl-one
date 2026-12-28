@@ -462,6 +462,11 @@ pub struct ImpostersConfig {
 /// The asset-bundle CDN read-through and the map metadata links.
 #[derive(Args, Clone, Debug)]
 pub struct AbCdnConfig {
+    /// Public HTTPS base for Explorer variants and LODs, including any path prefix.
+    /// Set the same value on Sites. Unset leaves the realm provider's hint absent.
+    #[arg(long, env = "PUBLIC_ABGEN_CDN")]
+    pub public_abgen_cdn: Option<String>,
+
     // explore/api: the asset-bundle CDN read-through cache and the map
     // metadata links (the old catalyrst-ab-cdn bundle and catalyrst-map).
     /// The upstream asset-bundle CDN `/ab-cdn` reads through; unset or empty,

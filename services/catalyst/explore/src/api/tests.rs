@@ -2106,6 +2106,55 @@ async fn realm_about_only_advertises_a_configured_fixed_adapter() {
 }
 
 #[tokio::test]
+async fn realm_about_only_advertises_the_public_abgen_cdn() {
+    let base = "https://abgen-cdn.decentraland.zone/tenant";
+    for (configured, expected) in [
+        (None, None),
+        (Some(""), None),
+        (Some("broken"), None),
+        (Some("http://abgen-cdn.decentraland.zone"), None),
+        (Some("https://localhost/"), None),
+        (Some("https://user:secret@cdn.example.org"), None),
+        (Some("https://cdn.example.org:8080"), None),
+        (Some("https://cdn.example.org?token=secret"), None),
+        (Some("https://cdn.example.org/#fragment"), None),
+        (
+            Some(" https://abgen-cdn.decentraland.zone/tenant/ "),
+            Some(base),
+        ),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("ABGEN_RESULT_CDN", "https://results.example.org/private"),
+            (
+                "ABGEN_UPSTREAM_AB_CDN",
+                "https://upstream.example.org/private",
+            ),
+        ];
+        if let Some(value) = configured {
+            vars.push(("PUBLIC_ABGEN_CDN", value));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(
+            &config,
+            Sources::from_config(&config),
+        ))
+        .await;
+        let app = router(node.state.clone());
+        for alias in ["about", "main", "main/about"] {
+            let path = format!("/realm-provider-ea/{alias}");
+            let (status, doc) = call_json(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                doc["configurations"].get("abgenCdn"),
+                expected.map(Value::from).as_ref(),
+                "{path} with {configured:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     // The captured document includes an explicit fixed adapter.
     let mut settings = Settings::for_tests(Sources::defaults());

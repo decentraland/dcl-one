@@ -49,6 +49,8 @@ pub struct AboutLambdas {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AboutConfigurations {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abgen_cdn: Option<String>,
     pub network_id: u64,
     pub global_scenes_urn: Vec<String>,
     pub scenes_urn: Vec<String>,
@@ -231,6 +233,7 @@ pub fn about(state: &Shared) -> AboutResponse {
             public_url: content.lambdas_public_url.clone(),
         },
         configurations: AboutConfigurations {
+            abgen_cdn: cfg.public_abgen_cdn.clone(),
             network_id: cfg.network_id,
             global_scenes_urn: Vec::new(),
             scenes_urn: Vec::new(),

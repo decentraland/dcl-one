@@ -138,7 +138,14 @@ Excluded from variants: source maps, video and scene code.
   its own base (a sub-path of the bucket) names that base with `PUBLIC_ABGEN_CDN`
   on Sites, which `/play` passes to the engine as `abgenCdn` on that deployment's
   own host; native launches against it pass `--abgen-cdn`. The shared default
-  carries no sub-path, since the production pipeline publishes at the root. Preview mode, local scenes (`b64-` ids) and entities served
+  carries no sub-path, since the production pipeline publishes at the root.
+- The gateway advertises the deployment's public base in
+  `configurations.abgenCdn` on `GET /realm-provider-ea/about`. This route
+  identifies the launch gateway independently of the realm a player visits.
+  Catalyst and Sites take the same `PUBLIC_ABGEN_CDN` value. Only an explicit
+  public HTTPS base is advertised. Conversion and upstream addresses are
+  separate settings whose paths may be private.
+- Preview mode, local scenes (`b64-` ids) and entities served
   from a loopback or file content server never ask for a manifest; in preview
   mode that includes wearables and emotes, so a preview shows deployed files.
 - One manifest request per entity per session: each scene when it loads, and
