@@ -19,7 +19,7 @@ import {
   readPart,
   TOP_PART,
 } from './parts';
-import { getAt, isSamePath } from './paths';
+import { getAt, isSamePath, setAt } from './paths';
 
 /** The version of a blueprint that a copy was made from, or undefined when it's not known. */
 export type GetBlueprint = (link: Pick<Link, 'blueprint' | 'revision'>) => Blueprint | undefined;
@@ -186,4 +186,24 @@ export function readOverride(
     own: getAt(values.get(component), [...path]),
     original: getAt(blueprint.parts.get(part)?.values.get(component), [...path]),
   };
+}
+
+/** What a component of the copy would be without one of its overrides. Null when it would go. */
+export function readWithout(
+  engine: IEngine,
+  copy: Copy,
+  blueprint: Blueprint,
+  override: Override,
+): object | null {
+  const { part, component, path } = override;
+  const entities = toEntityMap(copy.link);
+  const entity = entities.get(part)!;
+  const tokens = createTokens(engine, entities);
+  const { original } = readOverride(engine, copy, blueprint, override);
+  const values = readPart(engine, part, entity, tokens);
+  const next = setAt(values.get(component), [...path], original);
+  if (!next || next.value === undefined) return null;
+  if (component !== CoreComponents.TRANSFORM) return tokens.write(component, next.value) as object;
+  // Where the top of a copy stands isn't one of the values of a blueprint.
+  return { ...getTransforms(engine).get(entity), ...(next.value as object) };
 }
