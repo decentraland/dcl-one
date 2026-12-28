@@ -2034,6 +2034,7 @@ describe("the cart page", () => {
     // As upstream: no inline shortfall; Checkout stays enabled and opens the dialog.
     await waitFor(() => expect(screen.getByTestId("pay-with-credits-topup")).toBeEnabled());
     expect(screen.queryByText(/57 Credits/)).toBeNull();
+    expect(screen.queryByText(/doesn't cover the Credits part/)).toBeNull();
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
     const dialog = await screen.findByRole("dialog", { name: "Buy Items" });
     expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
