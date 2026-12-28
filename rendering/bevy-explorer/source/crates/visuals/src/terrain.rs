@@ -8,8 +8,8 @@ use crate::landscape_textures::{ground_shader_defs, rebind_on_replace, Landscape
 use bevy::{
     asset::{embedded_asset, embedded_path, weak_handle, RenderAssetUsages},
     pbr::{
-        check_entities_needing_specialization, ExtendedMaterial, MaterialExtension,
-        MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin,
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MaterialPlugin,
     },
     prelude::*,
     render::{
@@ -95,11 +95,7 @@ impl Plugin for TerrainPlugin {
                         .before(PostUpdateSets::ColliderUpdate),
                     update_ground_params.after(TerrainSet),
                     update_collider.in_set(PostUpdateSets::ColliderUpdate),
-                    show_ground
-                        .after(TerrainSet)
-                        .before(follow_player)
-                        // the ground draws in the frame it spawns
-                        .before(check_entities_needing_specialization::<TerrainFlatMaterial>),
+                    show_ground.after(TerrainSet).before(follow_player),
                     follow_player.before(TransformSystem::TransformPropagate),
                 ),
             );

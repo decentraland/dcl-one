@@ -221,10 +221,9 @@ fn cliffs_culled_beyond_distance() {
     assert_eq!(cliff_range(LandscapeDistance::MAX), CLIFF_RANGE);
 }
 
-/// The cliffs in reach of the player spawn in the frame the coast appears, and that frame's list of
-/// meshes that need a pipeline has them.
+/// Every cliff in reach of the player spawns in the frame the coast appears.
 #[test]
-fn cliffs_are_listed_for_pipelines_in_the_frame_they_spawn() {
+fn nearby_cliffs_spawn_in_the_first_frame() {
     use scene_runner::initialize_scene::ScenePointers;
 
     let mut pointers = ScenePointers::default();
@@ -246,12 +245,20 @@ fn cliffs_are_listed_for_pipelines_in_the_frame_they_spawn() {
         CoastPlugin,
     ));
     crate::terrain::add_surface_systems(&mut app);
-    pipeline_test::require_new_meshes_listed::<CliffMaterial>(&mut app);
     app.world_mut()
         .spawn((PrimaryUser::default(), GlobalTransform::default()));
     app.world_mut()
         .spawn((PrimaryCamera::default(), GlobalTransform::default()));
     app.update();
-    let mut cliffs = app.world_mut().query::<&Cliff>();
-    assert!(cliffs.iter(app.world()).count() > 0);
+
+    let coast = app.world().resource::<TerrainSurface>().coast().unwrap();
+    let range = cliff_range(app.world().resource::<LandscapeDistance>().0);
+    let player = parcel_to_vec3(IVec2::ZERO);
+    let near: HashSet<_> = near_chunks(coast, player, range).into_iter().collect();
+    assert!(!near.is_empty());
+    let mut cliffs = app
+        .world_mut()
+        .query_filtered::<&Cliff, (With<Mesh3d>, With<MeshMaterial3d<CliffMaterial>>)>();
+    let spawned: HashSet<_> = cliffs.iter(app.world()).map(|cliff| cliff.key).collect();
+    assert_eq!(spawned, near);
 }

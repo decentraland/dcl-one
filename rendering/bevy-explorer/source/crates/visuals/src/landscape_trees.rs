@@ -10,7 +10,6 @@ use bevy::{
     asset::{embedded_asset, embedded_path, RenderAssetUsages},
     ecs::system::SystemParam,
     gltf::GltfAssetLabel,
-    pbr::check_entities_needing_specialization,
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -83,8 +82,11 @@ impl Plugin for LandscapeTreesPlugin {
             .init_resource::<TreeWind>()
             .add_console_command::<TreeWindCommand, _>(tree_wind_command)
             .add_systems(Startup, setup)
-            .add_systems(Update, (add_texture_mips, apply_tree_wind, scale_impostors));
-        add_dress_system(app);
+            .add_systems(Update, (add_texture_mips, apply_tree_wind, scale_impostors))
+            .add_systems(
+                PostUpdate,
+                dress_trees.before(VisibilitySystems::CalculateBounds),
+            );
         add_spawn_systems(app);
     }
 }
@@ -114,21 +116,8 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
             (update_trees, update_lods)
                 .chain()
                 .after(TerrainSet)
-                .after(RealmLifecycle)
-                // the impostors draw in the frame they spawn
-                .before(check_entities_needing_specialization::<TreeImpostor>),
+                .after(RealmLifecycle),
         );
-}
-
-/// Dressing the instances' meshes in their surfaces' materials, which they draw with that frame.
-fn add_dress_system(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        dress_trees
-            .before(VisibilitySystems::CalculateBounds)
-            .before(check_entities_needing_specialization::<TreeMaterial>)
-            .before(check_entities_needing_specialization::<StoneMaterial>),
-    );
 }
 
 /// The farthest the wind moves a vertex, in metres: the sway at full force (a crest of the wave
