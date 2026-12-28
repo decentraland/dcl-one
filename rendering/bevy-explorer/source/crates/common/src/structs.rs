@@ -927,7 +927,7 @@ pub struct AppConfig {
     pub language: Option<String>,
     /// Base url of an abgen Bevy variants service (prototype), when `--bevy-variants-url` /
     /// `?bevyVariants=` and an `abgen_cdn` override are absent and the endpoint feature flag
-    /// names none; `None` = the asset-bundle generator's CDN for the base domain, `off` = off.
+    /// names none. `None` allows gateway discovery and its fallback. `off` disables variants.
     pub bevy_variants_url: Option<String>,
     // field-level default (0) so configs saved before this field existed read as outdated,
     // rather than taking the current generation from the container-level default

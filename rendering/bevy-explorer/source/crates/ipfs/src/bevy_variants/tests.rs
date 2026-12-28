@@ -1516,3 +1516,115 @@ async fn a_flagged_base_outside_decentraland_is_never_requested() {
     assert!(elsewhere_log.lock_ignore_poison().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn gateway_trust_is_scoped_to_the_launch_host() {
+    let gateway = url::Url::parse("https://node.example/mount").unwrap();
+    let own = "https://abgen-cdn.node.example/a";
+    assert_eq!(gateway_base(&gateway, own).as_deref(), Some(own));
+    assert!(!is_decentraland_base(own));
+    for raw in [
+        "http://abgen-cdn.node.example",
+        "https://abgen-cdn.other.example",
+        "https://abgen-cdn.node.example.evil",
+        "https://abgen-cdn.decentraland.org.evil",
+        "https://@abgen-cdn.node.example",
+        "https://user:pass@abgen-cdn.node.example",
+        "https://abgen-cdn.node.example:9000",
+        "https://abgen-cdn.node.example/a?b",
+        "https://abgen-cdn.node.example/a#b",
+        "https://abgen-cdn.node.example/a b",
+        "https://abgen-cdn.node.example\\evil",
+        "/a",
+    ] {
+        assert_eq!(gateway_base(&gateway, raw), None, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn gateway_sessions_settle_independently_and_keep_the_prefix_for_lods() {
+    let mut app = App::new();
+    app.insert_resource(common::structs::AppConfig::default())
+        .add_plugins(common::feature_flags::FeatureFlagsPlugin {
+            overrides: Some("-*".to_owned()),
+        });
+    app.update();
+    let flags = app.world().resource::<FeatureFlags>();
+    for (advertised, expected) in [
+        (
+            "https://abgen-cdn.decentraland.org/dcl-dev/",
+            "https://abgen-cdn.decentraland.org/dcl-dev",
+        ),
+        (
+            "https://abgen-cdn.decentraland.zone",
+            "https://abgen-cdn.decentraland.zone",
+        ),
+        ("https://elsewhere.example", "https://fallback.example"),
+    ] {
+        let route = "/mount/realm-provider-ea/about";
+        let doc = serde_json::json!({"configurations":{"abgenCdn": advertised}});
+        let (gateway, log) = serve(vec![(route.to_owned(), doc.to_string().into_bytes())]).await;
+        let prefix = format!("{gateway}/mount");
+        let (io, dir) = io_with_cache("gateway");
+        io.context.write().await.about = Some(ServerAbout {
+            content: Some(EndpointConfig {
+                healthy: true,
+                public_url: "https://peer.example/content".to_owned(),
+            }),
+            ..Default::default()
+        });
+        let _ = io.bevy_variants.bc.set(true);
+        let mut lookup = None;
+        io.set_bevy_variants_base(Some("https://pinned.example"), "launch");
+        resolve_endpoint(&io, flags, Some(&prefix), &mut lookup);
+        assert!(lookup.is_none());
+        io.route_bevy_variants_by_flag(Some("https://fallback.example"), "domain");
+        for _ in 0..500 {
+            resolve_endpoint(&io, flags, Some(&prefix), &mut lookup);
+            if !io.bevy_variants_pending() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        resolve_endpoint(&io, flags, Some(&prefix), &mut lookup);
+        assert!(lookup.is_none());
+        assert_eq!(requests_for(&log, route), 1);
+        assert_eq!(io.bevy_variants.base().as_deref(), Some(expected));
+        assert_eq!(
+            io.bevy_lod_descriptor(SCENE),
+            Some(format!(
+                "{expected}/LOD/lods-unity/manifests/{SCENE}_InitialSceneState.json"
+            ))
+        );
+        assert_eq!(
+            io.bevy_far_lod(SCENE),
+            FarLodSource::Url(format!("{expected}/LOD/lods-bevy/lods/{SCENE}_1.glb"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn gateway_discovery_rejects_missing_malformed_oversized_and_stalled_responses() {
+    let client = reqwest::Client::new();
+    let route = "/realm-provider-ea/about";
+    let valid = r#"{"configurations":{"abgenCdn":"https://abgen-cdn.decentraland.org"}}"#;
+    for body in [
+        "{}".to_owned(),
+        "{".to_owned(),
+        format!("{valid}{}", " ".repeat(65536)),
+    ] {
+        let (gateway, _) = serve(vec![(route.to_owned(), body.into_bytes())]).await;
+        assert_eq!(discover_base(client.clone(), &gateway).await, None);
+    }
+    let (gateway, _) = serve(vec![]).await;
+    assert_eq!(discover_base(client.clone(), &gateway).await, None);
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let prefix = format!("http://{}", stalled.local_addr().unwrap());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), discover_base(client, &prefix))
+            .await
+            .unwrap(),
+        None
+    );
+}

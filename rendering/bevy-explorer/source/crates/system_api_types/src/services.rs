@@ -265,7 +265,7 @@ pub struct ServiceOverrides {
     pub auth_page: Option<String>,
 
     /// Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD
-    /// meshes); absent = `https://abgen-cdn.<base>`
+    /// meshes). Overrides gateway discovery.
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub abgen_cdn: Option<String>,
 

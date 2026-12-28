@@ -231,6 +231,23 @@ impl TracedJsonResponse {
         Ok(serde_json::from_slice(&self.bytes().await?)?)
     }
 
+    /// Read a small JSON document, stopping as soon as it exceeds the byte budget.
+    pub async fn json_bounded<T: serde::de::DeserializeOwned>(
+        self,
+        limit: usize,
+    ) -> anyhow::Result<T> {
+        let body = body_prefix(self.response, limit.saturating_add(1)).await;
+        if let Some(mut trace) = self.trace {
+            match &body {
+                Ok(bytes) => trace.finish(bytes.len() as u64),
+                Err(_) => trace.fail("Response body error"),
+            }
+        }
+        let body = body?;
+        anyhow::ensure!(body.len() <= limit, "JSON response exceeds {limit} bytes");
+        Ok(serde_json::from_slice(&body)?)
+    }
+
     /// The whole body, for callers that parse it by status (an error envelope on failure).
     pub async fn bytes(self) -> anyhow::Result<bytes::Bytes> {
         let bytes = self.response.bytes().await;

@@ -94,6 +94,7 @@ fn delivery(field: &str) -> Delivery {
         "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" | "bundled_portables" => {
             Host
         }
+        "abgen_cdn_fallback" => Host,
         "base_domain" | "gateway" => Resolved,
         other => {
             panic!("launch option `{other}` has no web delivery — add it to web_params::delivery")

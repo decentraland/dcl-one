@@ -117,6 +117,7 @@ pub fn apply_client(
         referrer,
         imposter_source,
         bevy_variants,
+        abgen_cdn_fallback,
         gpu_bytes_per_frame,
         // the app assembly (lib.rs) inserts `common::autopilot::Autopilot`: only it knows the
         // CSV destination, a native flag or a web page param
@@ -168,7 +169,10 @@ pub fn apply_client(
         bevy_variants.as_deref(),
         config.bevy_variants_url.as_deref(),
         common::base_domain::service_override(abgen_cdn),
-        common::base_domain::service(abgen_cdn),
+        abgen_cdn_fallback
+            .clone()
+            .filter(|_| launch.gateway.is_some())
+            .unwrap_or_else(|| common::base_domain::service(abgen_cdn)),
     );
     if let Some(ipfs) = app.world().get_resource::<ipfs::IpfsResource>() {
         let base = (!routing.base.trim().eq_ignore_ascii_case("off")).then_some(&*routing.base);
@@ -201,7 +205,7 @@ struct BevyVariantsRouting {
 
 /// Launch options first: `bevy_variants`, then an `abgen_cdn` service override; both settle the
 /// base at launch. Otherwise the endpoint flag settles it once the flags are read, falling back
-/// to the config field, else to the `abgen_cdn` service composed for the base domain.
+/// to the config field, then gateway discovery, then the host or base-domain default.
 fn bevy_variants_routing(
     launch_option: Option<&str>,
     config: Option<&str>,
@@ -226,7 +230,7 @@ fn bevy_variants_routing(
     } else {
         BevyVariantsRouting {
             base: abgen_cdn,
-            source: "the `abgen_cdn` service for the base domain",
+            source: "the host or base-domain CDN",
             flag_may_route: true,
         }
     }

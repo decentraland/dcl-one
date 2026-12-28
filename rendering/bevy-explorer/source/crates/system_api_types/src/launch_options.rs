@@ -86,8 +86,9 @@ pub struct LaunchOptions {
 
     /// Route first-party HTTP APIs through this gateway base url (a `gateway.` host: service
     /// aliases and forwarded signing paths; any other host: direct paths); explicit service urls
-    /// win. Pulse, the social and Ethereum RPC sockets, storage, abgen's CDN and the auth and
-    /// reels pages keep the base domain's hosts unless their own service option names them
+    /// win. Explorer asks the gateway for its ABGen CDN. Pulse, the social and Ethereum RPC
+    /// sockets, storage and the auth and reels pages keep the base domain's hosts unless their
+    /// own service option names them
     /// (natively, Pulse also reads `PULSE_SERVER`)
     #[arg(long, value_name = "url", help_heading = SERVICES)]
     pub gateway: Option<String>,
@@ -154,13 +155,18 @@ pub struct ClientOptions {
     #[arg(long, value_name = "url", help_heading = SERVICES)]
     pub imposter_source: Option<String>,
 
-    /// Base url of an abgen Bevy variants service (prototype); absent = the config's, else the
+    /// Base url for Bevy variants. Overrides the ABGen service, endpoint flag, config, gateway and
     /// asset-bundle generator's CDN (`https://abgen-cdn.<base>`); `off` = off. Textures and
     /// models of scenes, wearables and emotes it has GPU-ready variants of load as those
     /// variants, trusted by their path from this service and rejected only when they fail to
     /// decode; anything else, or any failure, loads the original
     #[arg(long = "bevy-variants-url", value_name = "url", help_heading = SERVICES)]
     pub bevy_variants: Option<String>,
+
+    /// Host fallback for Bevy variants when a gateway advertises no usable CDN.
+    /// Absent = the CDN for the base domain.
+    #[arg(long, value_name = "url", help_heading = SERVICES)]
+    pub abgen_cdn_fallback: Option<String>,
 
     /// Benchmark run, unattended: sign in as the local guest (an account of its own, made once
     /// and kept with this install, so its address never changes; a stored account is never used
@@ -390,6 +396,7 @@ impl EngineRunOptions {
             &mut self.client.autopilot_walk_to,
             &mut self.client.imposter_source,
             &mut self.client.bevy_variants,
+            &mut self.client.abgen_cdn_fallback,
             &mut self.client.session_id,
             &mut self.client.campaign_anon_user_id,
             &mut self.client.referrer,

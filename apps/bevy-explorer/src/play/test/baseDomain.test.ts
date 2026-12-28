@@ -184,6 +184,17 @@ describe("abgen's CDN behind the gateway", () => {
     expect(m.serviceUrl('abgenCdn')).toBe('https://abgen-cdn.example.test/node-a')
   })
 
+  it('only pins the gateway CDN for configured or explicit bases', async () => {
+    const gateway = '/?gateway=https://node.example.test'
+    const configured = 'https://abgen-cdn.example.test/node-a'
+    const explicit = 'https://other.example.test/preview'
+    const options = (await load(undefined, gateway)).engineServiceOptions()
+    expect(options.abgenCdn).toBeUndefined()
+    expect(options.abgenCdnFallback).toBe('https://abgen-cdn.decentraland.org')
+    expect((await load(configured, gateway)).engineServiceOptions().abgenCdn).toBe(configured)
+    expect((await load(configured, gateway + '&abgenCdn=' + explicit)).engineServiceOptions().abgenCdn).toBe(explicit)
+  })
+
   it('is not repeated into the address bar', async () => {
     const m = await load('https://abgen-cdn.example.test/node-a')
     expect(m.hostDefaultOption('abgenCdn')).toBe('https://abgen-cdn.example.test/node-a')
@@ -284,7 +295,7 @@ describe('?gateway=', () => {
       expect(options.gateway).toBe('https://gateway.example.test')
       for (const s of SERVICES) {
         const routed = gatewayServiceUrl(m.GATEWAY!, s) != null
-        expect(s.name in options, s.name).toBe(!routed)
+        expect(s.name in options, s.name).toBe(!routed && s.name !== 'abgenCdn')
       }
     } finally {
       delete (window as { __DCL_PUBLIC__?: unknown }).__DCL_PUBLIC__

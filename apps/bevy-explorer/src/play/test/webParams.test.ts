@@ -9,6 +9,12 @@ import { normaliseServiceUrl } from '../lib/baseDomain'
 import { launchOmits } from '../lib/engineLaunch'
 
 describe('launchOptionsFromUrl', () => {
+  it('keeps the host CDN fallback out of entry links', () => {
+    const q = new URLSearchParams('?abgenCdnFallback=https://other.example.test')
+    expect(webParam('abgenCdnFallback').delivery).toBe('host')
+    expect(launchOptionsFromUrl(q)).not.toHaveProperty('abgenCdnFallback')
+  })
+
   it('reads every launch param, flags by presence, strings verbatim, absent = undefined', () => {
     const q = new URLSearchParams(
       '?preview&portables=a;b&editor&logFps=true&gpuBytesPerFrame=500000&contentServer=https://peer.decentraland.org/content'

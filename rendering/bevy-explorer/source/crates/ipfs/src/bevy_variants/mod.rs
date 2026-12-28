@@ -4,7 +4,7 @@
 //! The variants base is `--bevy-variants-url` / `?bevyVariants=`, else an `abgen_cdn` service
 //! override; either settles it at launch. Otherwise the feature flag [`ENDPOINT_FLAG`] settles it
 //! once the flags are read ([`flagged_base`]), falling back to the `bevy_variants_url` config
-//! field, else to the asset-bundle generator's CDN for the base domain
+//! field, then the launch gateway’s advertised base, then the asset-bundle generator's CDN for the base domain
 //! (`https://abgen-cdn.<base>`). `off` turns the client off. The base is settled once per session
 //! (`Base`); until then manifests are requested but wait for it, files wait for their manifest,
 //! and far LODs are not known yet. For each scene, wearable and emote entity it loads, the
@@ -92,12 +92,12 @@ use bevy::{
     image::CompressedImageFormats,
     prelude::*,
     render::renderer::RenderCapabilities,
-    tasks::IoTaskPool,
+    tasks::{IoTaskPool, Task},
 };
 use common::{
     base_domain,
     feature_flags::{FeatureFlags, FlagVariant, FlagsSource},
-    util::{TaskCompat, UrlLoopbackExt},
+    util::{TaskCompat, TaskExt, UrlLoopbackExt},
 };
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -1485,14 +1485,98 @@ impl IpfsIo {
     }
 }
 
-/// Once the flags are read, settles a base pending on [`ENDPOINT_FLAG`] where the flag says.
-fn route_by_endpoint_flag(flags: Res<FeatureFlags>, ipfs: Res<IpfsResource>) {
+/// A gateway can also name its own CDN. Keep the flag's trust policy unchanged.
+fn gateway_base(gateway: &url::Url, raw: &str) -> Option<String> {
+    let base = url::Url::parse(raw).ok()?;
+    let host = base.domain()?;
+    let (scheme, rest) = raw.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || !rest.split('/').next()?.eq_ignore_ascii_case(host)
+        || raw.contains(['\\', '?', '#'])
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    if !is_decentraland_base(raw) {
+        let label = base_domain::Service::AbgenCdn.composition().1;
+        if gateway.scheme() != "https" || host != format!("{label}.{}", gateway.domain()?) {
+            return None;
+        }
+    }
+    normalized_base(raw)
+}
+
+/// Ask the launch gateway directly. A realm change or service override must never
+/// redirect discovery to a world or another realm provider.
+async fn discover_base(client: reqwest::Client, prefix: &str) -> Option<String> {
+    let gateway = common::gateway::Gateway::parse(prefix).ok()?;
+    let url = url::Url::parse(gateway.prefix()).ok()?;
+    if url.scheme() != "https" && !url.is_loopback() {
+        return None;
+    }
+    let provider = gateway.service(base_domain::Service::RealmProvider)?;
+    let about = format!("{provider}/about");
+    platform::within(Duration::from_secs(2), async {
+        let response = platform::TracedJsonResponse::send(client.get(&about))
+            .await
+            .ok()?;
+        if !response.status().is_success() || response.url().as_str() != about {
+            response.discard();
+            return None;
+        }
+        let doc: serde_json::Value = response.json_bounded(64 * 1024).await.ok()?;
+        gateway_base(&url, doc.pointer("/configurations/abgenCdn")?.as_str()?)
+    })
+    .await?
+}
+
+fn route_by_endpoint_flag(
+    flags: Res<FeatureFlags>,
+    ipfs: Res<IpfsResource>,
+    config: Res<common::structs::AppConfig>,
+    mut lookup: Local<Option<Task<Option<String>>>>,
+) {
+    let gateway = base_domain::gateway().filter(|_| config.bevy_variants_url.is_none());
+    resolve_endpoint(&ipfs, &flags, gateway, &mut lookup);
+}
+
+/// Discover alongside flag loading. A pinned launch is already settled, and
+/// each unpinned session owns its lookup until the route settles once.
+fn resolve_endpoint(
+    ipfs: &IpfsIo,
+    flags: &FeatureFlags,
+    gateway: Option<&str>,
+    lookup: &mut Option<Task<Option<String>>>,
+) {
+    if !ipfs.bevy_variants_pending() {
+        return;
+    }
+    if let Some(prefix) = gateway {
+        lookup.get_or_insert_with(|| {
+            let client = ipfs.client.clone();
+            let prefix = prefix.to_owned();
+            IoTaskPool::get().spawn_compat(async move { discover_base(client, &prefix).await })
+        });
+    }
     if flags.source() == FlagsSource::Pending {
         return;
     }
-    let Some((fallback, fallback_source)) = ipfs.bevy_variants.pending_fallback() else {
+    let discovered = if let Some(task) = lookup {
+        let Some(result) = task.complete() else {
+            return;
+        };
+        *lookup = None;
+        result
+    } else {
+        None
+    };
+    let Some((mut fallback, mut fallback_source)) = ipfs.bevy_variants.pending_fallback() else {
         return;
     };
+    if let Some(base) = discovered {
+        fallback = Some(base);
+        fallback_source = "gateway about".to_owned();
+    }
     let (base, source) = flagged_base(flags.variant(ENDPOINT_FLAG).as_ref(), fallback.as_deref());
     ipfs.bevy_variants.settle(
         base.as_deref(),
@@ -1500,7 +1584,7 @@ fn route_by_endpoint_flag(flags: Res<FeatureFlags>, ipfs: Res<IpfsResource>) {
     );
 }
 
-/// Settles a variants base pending on [`ENDPOINT_FLAG`] once the flags are read.
+/// Settles the variants base after the endpoint flag and optional gateway lookup.
 pub(crate) struct EndpointFlagRoutingPlugin;
 
 impl Plugin for EndpointFlagRoutingPlugin {

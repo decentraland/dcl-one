@@ -30,7 +30,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "gateway",
     "kind": "string",
     "delivery": "resolved",
-    "doc": "Route first-party HTTP APIs through this gateway base url (a `gateway.` host: service aliases and forwarded signing paths; any other host: direct paths); explicit service urls win. Pulse, the social and Ethereum RPC sockets, storage, abgen's CDN and the auth and reels pages keep the base domain's hosts unless their own service option names them (natively, Pulse also reads `PULSE_SERVER`)"
+    "doc": "Route first-party HTTP APIs through this gateway base url (a `gateway.` host: service aliases and forwarded signing paths; any other host: direct paths); explicit service urls win. Explorer asks the gateway for its ABGen CDN. Pulse, the social and Ethereum RPC sockets, storage and the auth and reels pages keep the base domain's hosts unless their own service option names them (natively, Pulse also reads `PULSE_SERVER`)"
   },
   {
     "name": "realmProvider",
@@ -72,7 +72,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "abgenCdn",
     "kind": "string",
     "delivery": "resolved",
-    "doc": "Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD meshes); absent = `https://abgen-cdn.<base>`"
+    "doc": "Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD meshes). Overrides gateway discovery"
   },
   {
     "name": "ethereumRpc",
@@ -198,7 +198,13 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "bevyVariants",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Base url of an abgen Bevy variants service (prototype); absent = the config's, else the asset-bundle generator's CDN (`https://abgen-cdn.<base>`); `off` = off. Textures and models of scenes, wearables and emotes it has GPU-ready variants of load as those variants, trusted by their path from this service and rejected only when they fail to decode; anything else, or any failure, loads the original"
+    "doc": "Base url for Bevy variants. Overrides the ABGen service, endpoint flag, config, gateway and asset-bundle generator's CDN (`https://abgen-cdn.<base>`); `off` = off. Textures and models of scenes, wearables and emotes it has GPU-ready variants of load as those variants, trusted by their path from this service and rejected only when they fail to decode; anything else, or any failure, loads the original"
+  },
+  {
+    "name": "abgenCdnFallback",
+    "kind": "string",
+    "delivery": "host",
+    "doc": "Host fallback for Bevy variants when a gateway advertises no usable CDN. Absent = the CDN for the base domain"
   },
   {
     "name": "logFps",

@@ -131,20 +131,25 @@ Excluded from variants: source maps, video and scene code.
 
 ### Explorer rules
 
-- The base is the launch option, web parameter or config field when one is
-  set, else abgen's CDN for the base domain (`https://abgen-cdn.<base>`, the
-  `abgen_cdn` service, which a gateway can route like any other); `off` in any
-  of them turns variants off. A dcl-one deployment whose converter publishes under
-  its own base (a sub-path of the bucket) names that base with `PUBLIC_ABGEN_CDN`
-  on Sites, which `/play` passes to the engine as `abgenCdn` on that deployment's
-  own host; native launches against it pass `--abgen-cdn`. The shared default
-  carries no sub-path, since the production pipeline publishes at the root.
+- An explicit `--bevy-variants-url` or `?bevyVariants=` wins, followed by
+  `--abgen-cdn` or `?abgenCdn=`, then the public base Sites supplies on its own
+  host. All three pin the session at launch. Otherwise the endpoint flag and
+  local `bevy_variants_url` config keep their precedence, including `off`.
+  The gateway's advertised base comes next. The final fallback is the host's
+  default or `https://abgen-cdn.<base>`. A gateway has no ABGen proxy route.
 - The gateway advertises the deployment's public base in
   `configurations.abgenCdn` on `GET /realm-provider-ea/about`. This route
   identifies the launch gateway independently of the realm a player visits.
   Catalyst and Sites take the same `PUBLIC_ABGEN_CDN` value. Only an explicit
   public HTTPS base is advertised. Conversion and upstream addresses are
   separate settings whose paths may be private.
+- Web and native clients ask the launch gateway once alongside flag loading.
+  Discovery requires HTTPS (loopback may serve the document over HTTP).
+  The advertised CDN must use HTTPS on a Decentraland host or exactly
+  `abgen-cdn.<gateway-host>` under the selected HTTPS gateway. Credentials,
+  ports, queries and fragments are refused. Redirected, invalid or missing
+  replies, bodies over 64 KiB and reads exceeding two seconds leave the
+  fallback in place. The selection belongs to this session across teleports.
 - Preview mode, local scenes (`b64-` ids) and entities served
   from a loopback or file content server never ask for a manifest; in preview
   mode that includes wearables and emotes, so a preview shows deployed files.

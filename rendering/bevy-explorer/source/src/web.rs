@@ -987,6 +987,7 @@ fn update_url_params(
             editor: editor.0,
             // the host's calls for this load, never a link's
             hold_world: false,
+            abgen_cdn_fallback: None,
             session_id: None,
             campaign_anon_user_id: None,
             referrer: None,

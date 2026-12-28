@@ -282,7 +282,15 @@ export function engineServiceOptions(): Record<string, string> {
   const options: Record<string, string> = {}
   if (BASE_DOMAIN === ONE_GATEWAY_HOST) {
     // a service the gateway maps is left to the `gateway` option
-    for (const s of SERVICES) if (GATEWAY == null || gatewayServiceUrl(GATEWAY, s) == null) options[s.name] = serviceUrl(s.name)
+    for (const s of SERVICES) {
+      if (GATEWAY != null && gatewayServiceUrl(GATEWAY, s) != null) continue
+      // Leave the engine free to discover a gateway CDN unless Sites pins one.
+      if (GATEWAY != null && s.name === 'abgenCdn' && ABGEN_CDN == null && SERVICE_OVERRIDES.abgenCdn == null) {
+        options.abgenCdnFallback = serviceUrl(s.name)
+        continue
+      }
+      options[s.name] = serviceUrl(s.name)
+    }
     // the node's own imposter store, not the engine's built-in one; an entry ?imposterSource= wins
     if (!new URLSearchParams(window.location.search).get('imposterSource')) {
       options.imposterSource = `${window.location.origin}${IMPOSTER_PREFIX}`
