@@ -61,6 +61,17 @@ describe('createCustomAsset', () => {
     expect(result.composite.components.length).toBeGreaterThan(0);
   });
 
+  it('should leave out which catalog item an entity came from', () => {
+    const entity = engine.addEntity();
+    Transform.create(entity);
+    const { SmartItem } = createEditorComponents(engine);
+    SmartItem.create(entity, { assetId: 'red-button', version: 2 });
+
+    const { composite } = createCustomAsset(engine)([entity]);
+
+    expect(composite.components.map(({ name }) => name)).not.toContain(SmartItem.componentName);
+  });
+
   it('should handle empty selection', () => {
     const createCustomAssetFn = createCustomAsset(engine);
     const result = createCustomAssetFn([]);

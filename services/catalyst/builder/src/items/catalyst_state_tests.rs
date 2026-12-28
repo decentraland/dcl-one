@@ -23,6 +23,10 @@ struct Node {
 }
 
 async fn node() -> Option<Node> {
+    node_on(crate::network::POLYGON).await
+}
+
+async fn node_on(network: crate::network::Network) -> Option<Node> {
     let pool = crate::tests::support::own_pool(4).await?;
     let registry = FakeRegistry::up();
     let provider = format!(
@@ -41,6 +45,7 @@ async fn node() -> Option<Node> {
         None,
         std::sync::Arc::default(),
         crate::Settings {
+            network,
             writes_enabled: true,
             ..crate::Settings::default()
         },
@@ -226,10 +231,9 @@ async fn an_entity_of_another_urn_case_type_or_state_or_one_the_node_withholds_i
     );
 }
 
-#[tokio::test]
-async fn an_owner_sees_its_deployed_minted_item_in_catalyst_under_the_entity_urn_without_a_proof_hash()
- {
-    let Some(node) = node().await else { return };
+/// An owner's item minted on `network`, in the catalogue under that network's
+/// URN; answers its id and the URN.
+async fn minted_item(node: &Node, network: crate::network::Network) -> (Uuid, String) {
     let owner = address(OWNER_KEY);
     let collection = Uuid::new_v4();
     let contract = format!("0x{}", Uuid::new_v4().simple().to_string()[..20].repeat(2));
@@ -254,28 +258,38 @@ async fn an_owner_sees_its_deployed_minted_item_in_catalyst_under_the_entity_urn
     .execute(&node.pool)
     .await
     .unwrap();
-    let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+    let urn = network.item_urn(&contract, "0");
     sqlx::query(
         "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, \
            is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
-         VALUES ('matic', $1, 137, 'Minted', $2, $2, 'urn:c', true, true, true, 1, 1, 1, timezone('UTC', now()))",
+         VALUES ('matic', $1, $3, 'Minted', $2, $2, 'urn:c', true, true, true, 1, 1, 1, timezone('UTC', now()))",
     )
     .bind(&contract)
     .bind(&owner)
+    .bind(network.chain_id)
     .execute(&node.pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
            total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
-         VALUES ('matic', $1, 0, 137, 'wearable_v2', $2, $3, 'common', 0, 100, 100, 0, 'Hat', 'hat', 1, 1, 1, timezone('UTC', now()))",
+         VALUES ('matic', $1, 0, $4, 'wearable_v2', $2, $3, 'common', 0, 100, 100, 0, 'Hat', 'hat', 1, 1, 1, timezone('UTC', now()))",
     )
     .bind(&contract)
     .bind(&urn)
     .bind(&owner)
+    .bind(network.chain_id)
     .execute(&node.pool)
     .await
     .unwrap();
+    (id, urn)
+}
+
+#[tokio::test]
+async fn an_owner_sees_its_deployed_minted_item_in_catalyst_under_the_entity_urn_without_a_proof_hash()
+ {
+    let Some(node) = node().await else { return };
+    let (id, urn) = minted_item(&node, crate::network::POLYGON).await;
     let before = read(&node, OWNER_KEY, &format!("/v1/items/{id}")).await;
     assert_eq!(before["in_catalyst"], false);
     let entity_urn = urn.replace("collections-v2", "COLLECTIONS-V2");
@@ -293,6 +307,38 @@ async fn an_owner_sees_its_deployed_minted_item_in_catalyst_under_the_entity_urn
     assert_eq!(after["urn"], json!(entity_urn));
     assert_eq!(after["catalyst_content_hash"], Value::Null);
     assert_eq!(after["is_approved"], true);
+}
+
+/// With the collections index owning the catalogue, a minted item is in the
+/// catalyst by the entity at its own chain's URN, never at the other's.
+#[tokio::test]
+async fn a_minted_item_is_in_catalyst_at_its_chains_urn_under_an_index_owned_catalogue() {
+    use crate::network::{AMOY, POLYGON};
+    for (network, other, protocol) in [(POLYGON, AMOY, "matic"), (AMOY, POLYGON, "amoy")] {
+        let Some(node) = node_on(network).await else {
+            return;
+        };
+        crate::chain_index::catalogue::owning::own(&node.pool, "matic", network.chain_id, 100, 60)
+            .await;
+        let (id, urn) = minted_item(&node, network).await;
+        assert!(
+            urn.starts_with(&format!("urn:decentraland:{protocol}:collections-v2:0x")),
+            "{urn}"
+        );
+        let path = format!("/v1/items/{id}");
+        let foreign = urn.replace(network.urn_protocol, other.urn_protocol);
+        let proof = "ef".repeat(32);
+        deploy(&node.pool, &foreign, "wearable", &foreign, &proof, true).await;
+        assert_eq!(
+            read(&node, OWNER_KEY, &path).await["in_catalyst"],
+            false,
+            "{protocol}"
+        );
+        deploy(&node.pool, &urn, "wearable", &urn, &proof, true).await;
+        let body = read(&node, OWNER_KEY, &path).await;
+        assert_eq!(body["in_catalyst"], true, "{protocol}");
+        assert_eq!(body["urn"], json!(urn));
+    }
 }
 
 async fn save(node: &Node, collection: Uuid, id: Uuid, urn: &str) -> (u16, Value) {

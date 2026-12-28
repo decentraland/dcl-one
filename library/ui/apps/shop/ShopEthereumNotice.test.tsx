@@ -10,7 +10,10 @@ describe('ShopEthereumNotice', () => {
     ['estate-changed', "isn't the one this page shows"],
     ['not-in-mana', "isn't priced in MANA"],
     ['unsupported', "can't be bought with an email account"],
-    ['off', "isn't available right now"]
+    ['off', "isn't available right now"],
+    ['offer-unread', "This offer couldn't be read. Try again in a moment."],
+    ['offer-changed', "We couldn't confirm that this is the offer you signed. Refresh to check it again."],
+    ['offer-closed', "This offer isn't open any more, so there's nothing left to cancel."]
   ] satisfies [ShopEthereumNoticeReason, string][])('should say why when the reason is %s', (reason, text) => {
     const onClose = vi.fn()
     render(<ShopEthereumNotice reason={reason} onClose={onClose} />)
@@ -27,6 +30,15 @@ describe('ShopEthereumNotice', () => {
     expect(screen.getByRole('status')).toHaveTextContent('You can buy this one once it ends.')
     expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it.each(['offer-changed', 'offer-closed'] as const)('should offer to refresh the page for an %s notice, not to try again', (reason) => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason={reason} onRetry={onRetry} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: 'Cancel your offer' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(onRetry).toHaveBeenCalledOnce()
   })
 

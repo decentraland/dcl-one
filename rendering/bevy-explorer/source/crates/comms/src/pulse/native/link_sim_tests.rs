@@ -386,11 +386,11 @@ impl Sim {
         holds
     }
 
-    /// Inputs the server's bucket turned away, each of which ends the session.
-    fn rejected_inputs(&self) -> usize {
+    /// Inputs the server's bucket drops.
+    fn dropped_inputs(&self) -> usize {
         let mut tokens = SERVER_INPUT_BURST;
         let mut refilled = 0;
-        let mut rejected = 0;
+        let mut dropped = 0;
         for &at in &self.arrivals {
             if refilled == 0 {
                 refilled = at;
@@ -399,12 +399,12 @@ impl Sim {
             tokens = (tokens + refills as u32).min(SERVER_INPUT_BURST);
             refilled += refills * SERVER_INPUT_REFILL_MS;
             if tokens == 0 {
-                rejected += 1;
+                dropped += 1;
             } else {
                 tokens -= 1;
             }
         }
-        rejected
+        dropped
     }
 
     /// Inputs sent from `start` to `end`.
@@ -522,7 +522,7 @@ fn a_lossy_link_rarely_holds_inputs() {
 
 /// Whatever the round trip, up to 3 s and off by up to a quarter either way, the inputs sent
 /// between the start of a stall and the gate closing, which the link delivers together when it
-/// recovers, stay within the servers' input burst, and the servers' bucket never turns one away.
+/// recovers, stay within the servers' input burst, and the servers' bucket never drops one.
 /// The movement systems offer the most `movement_pacing` lets out.
 #[test]
 fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
@@ -546,17 +546,17 @@ fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
             sim.run_for(end - sim.time() + 2 * round_trip + 2_000);
             let closed = sim.closed_at(start).map_or(u64::MAX, |at| at - start);
             let burst = sim.inputs_sent(start, end);
-            let rejected = sim.rejected_inputs();
-            if (burst, rejected) > (worst.0, worst.2) {
-                worst = (burst, closed, rejected);
+            let dropped = sim.dropped_inputs();
+            if (burst, dropped) > (worst.0, worst.2) {
+                worst = (burst, closed, dropped);
             }
         }
-        let (burst, closed, rejected) = worst;
+        let (burst, closed, dropped) = worst;
         println!(
             "stall at {round_trip} ms: gate closed {closed} ms in, {burst} inputs sent into it, \
-             {rejected} turned away"
+             {dropped} dropped"
         );
-        if burst > SERVER_INPUT_BURST as usize || rejected > 0 {
+        if burst > SERVER_INPUT_BURST as usize || dropped > 0 {
             failures.push(round_trip);
         }
     }

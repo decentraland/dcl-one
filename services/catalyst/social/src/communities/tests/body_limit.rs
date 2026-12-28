@@ -82,7 +82,9 @@ async fn real_http_body_precedence_and_all_body_readers_match_configured_source(
         // This capture has no upstream mirror. Other tests share the database
         // and seed global mirror pass rows; hold this State's actual marker
         // cache at the fixture's no-copy fact for each exchange.
-        rig.state.pass_markers.insert(None, None);
+        rig.state
+            .pass_markers
+            .insert(None, crate::shared::as_of::Freshness::Live);
 
         let source_path = case["path"]
             .as_str()

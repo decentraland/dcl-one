@@ -1,11 +1,14 @@
 // The creators code's session, on Sites' sign-in: the signed identity Sites keeps, and the wallet that signs
 // for it (a browser wallet, or the in-app signer of an email or social account).
+import { signEntityId } from '../../catalyst/deployment'
 import { getIdentity, subscribe } from '../../auth/session'
 import { isIdentityExpired } from '../../auth/expiry'
 import { browserProvider, currentWalletKind, managedShopProvider } from '../../auth/shop-wallet'
+import { signedInAs } from '../../auth/typed-data'
 import type { AuthIdentity, AuthLink } from '../../auth/types'
 import { WalletError, type Eip1193Provider } from '../../auth/wallet'
 import { signAuthChain } from '@web-core/auth/signerCore'
+import { assertReviewLive, type ReviewToken } from '@shop/model/review'
 import { resyncServerClock, serverClockOffset, serverNow } from './serverClock'
 
 export type { Eip1193Provider }
@@ -53,13 +56,22 @@ export function isSocialLogin(session: Pick<Session, 'kind'>): boolean {
   return session.kind === 'managed'
 }
 
+/**
+ * Holds while `session`'s sign-in is the one it is now. For an email or social account a sign-out and a new sign-in of
+ * the same account end it too, which the identity alone can't tell; it never comes back once ended.
+ */
+export function heldSignIn(session: Pick<Session, 'address' | 'kind'>): () => boolean {
+  const identity = () => identityOf(session.address) !== null
+  if (session.kind !== 'managed') return identity
+  const same = signedInAs(session.address)
+  return () => same() && identity()
+}
+
 /** Signs `payload` (an entity id) with the account's identity, as the content servers expect a deployment signed. */
 export async function signWithIdentity(address: string, payload: string): Promise<AuthChain | null> {
   const identity = activeIdentity(address)
   if (!identity) return null
-  const { privateKeyToAccount } = await import('viem/accounts')
-  const signature = await privateKeyToAccount(identity.ephemeral.privateKey).signMessage({ message: payload })
-  return [...identity.authChain, { type: 'ECDSA_SIGNED_ENTITY', payload, signature }]
+  return signEntityId(identity, payload)
 }
 
 export async function createAuthHeaders(
@@ -85,19 +97,24 @@ export async function createAuthHeaders(
  * The single signing chokepoint for server requests. `path` is relative to `baseUrl` and may carry
  * a query string; what gets signed is the resulting URL's pathname, which is what the servers verify.
  * `metadata` is signed along and sent as-is for servers that check the caller's `signer`/`intent`.
+ * With `review`, each send (the clock retry's too) is signed and sent only while it lasts, read before the signature and
+ * again right before the request: a review that ended throws `ReviewEndedError` and sends nothing more.
  */
 export async function signedFetch(
   address: string | undefined,
   baseUrl: string,
   path: string,
   init: RequestInit = {},
-  metadata: Record<string, string> = {}
+  metadata: Record<string, string> = {},
+  review?: ReviewToken
 ): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase()
   const url = `${baseUrl}${path}`
   const pathname = new URL(url).pathname
   const send = async () => {
+    if (review) assertReviewLive(review)
     const authHeaders = address ? await createAuthHeaders(address, method, pathname, metadata) : {}
+    if (review) assertReviewLive(review)
     return fetch(url, {
       ...init,
       method,

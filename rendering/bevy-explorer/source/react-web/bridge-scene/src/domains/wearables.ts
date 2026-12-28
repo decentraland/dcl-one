@@ -3,10 +3,11 @@
 //   from: catalyst GET /explorer/:address/wearables (owned catalog, paged),
 //         GET /lambdas/collections/wearables (equipped-by-urn resolve, via ./collections),
 //         the Backpack's look (equipped; ./avatarDraft, which deploys it on close).
+import { getPlayer } from '@dcl/sdk/players'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, tokenUrnOf } from './urns'
+import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
@@ -34,6 +35,7 @@ type CatalogElement = {
   category: string
   // Per-owned-token data; carries the tokenId we need for the deployable URN.
   individualData?: Array<{ id?: string; tokenId?: string }>
+  amount?: number
   entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
@@ -121,7 +123,8 @@ export async function fetchWearablesPage(
       equipped: owned.some((w) => w === el.urn || w.startsWith(`${el.urn}:`)),
       bodyShapes: bodyShapesOf(el.entity?.metadata?.data?.representations),
       isSmart: el.entity?.content?.some((c) => c.file.endsWith('.js')) === true,
-      hides: itemHides(el.category, el.entity?.metadata?.data, look?.bodyShape)
+      hides: itemHides(el.category, el.entity?.metadata?.data, look?.bodyShape),
+      ...ownedCopies(el)
     }
   })
   return { items, total: data?.totalAmount ?? items.length, failed }
@@ -167,6 +170,7 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
       thumbnail: thumbnailUrl(baseUrl, item),
       equipped: true,
       shopUrl: shopUrls?.get(item),
+      bodyShapes: bodyShapesOf(def?.data?.representations),
       hides: def != null ? itemHides(def.data?.category ?? '', def.data, opts.bodyShape) : undefined
     }
   })
@@ -187,19 +191,33 @@ export async function resolveEquippedSet(urns: string[], opts: ResolveOpts = {})
   return await resolveWearables(urns, opts)
 }
 
+// A retry or a newer look supersedes a lookup still resolving item definitions.
+let latestLook = 0
+
 // The Backpack's look as the page's equipped set (category slots): the body shape, which fills its own
 // slot, then the wearables. Resolved by urn, DECOUPLED from the paged grid so every equipped item shows
 // regardless of which catalog page it's on.
 export async function sendEquipped(ctx: Ctx): Promise<void> {
+  const request = ++latestLook
+  const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
   const look = currentLook()
   if (look == null) {
     ctx.send({ kind: 'wearables', equipped: [] })
     return
   }
   const urns = look.bodyShape !== '' ? [look.bodyShape, ...look.wearables] : look.wearables
+  let equipped: Wearable[]
+  try {
+    equipped = await resolveEquippedSet(urns, { bodyShape: look.bodyShape })
+  } catch (error) {
+    // The bridge would report an old failure against the current request too.
+    if (request === latestLook && isCurrent()) throw error
+    return
+  }
+  if (request !== latestLook || !isCurrent()) return
   ctx.send({
     kind: 'wearables',
-    equipped: await resolveEquippedSet(urns, { bodyShape: look.bodyShape }),
+    equipped,
     bodyShape: look.bodyShape || undefined,
     forceRender: look.forceRender,
     colors: { skin: look.skin ?? undefined, hair: look.hair ?? undefined, eyes: look.eyes ?? undefined }

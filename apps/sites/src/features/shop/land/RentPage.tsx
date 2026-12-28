@@ -7,32 +7,34 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button, CheckboxLabel, InputWebCreatorTools, Radio, Spinner } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio, ShopManaText, Spinner } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel, type ChainId } from "@shop/model/chain";
+import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
 import { optionStateText } from "@shop/payment/copy";
-import ManaGuidance, { type GuidanceRevalidation } from "../wallet/ManaGuidance";
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import { nonceKnown } from "@shop/market/lib/sent";
 import { Mana, shortDateText } from "./format";
 import { CREATOR_HUB_HREF } from "./ManageAsset";
 import {
   DAY_MS,
   isOwnedBy,
+  hasRentalEnded,
   isRentalExecuted,
   isRentalOpen,
   pricePerRent,
@@ -84,7 +86,7 @@ type Phase =
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
   | { kind: "done"; rental: RentalListing; txHash: string }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
-  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook> }
+  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
   | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
 
 /** What was sent and is still confirming, while the page keeps looking at it. */
@@ -109,6 +111,7 @@ export default function RentPage(props: RentPageProps) {
   const params = useParams();
   // The tenant's confirmation of a rental (`@shop/model/review`): begun on Confirm, ended on cancel and when the page goes.
   const rentAttempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const location = useLocation();
   const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
   const tokenId = props.tokenId ?? params.tokenId ?? "";
@@ -124,7 +127,6 @@ export default function RentPage(props: RentPageProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
   const now = (props.now ?? Date.now)();
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
-  const here = `${location.pathname}${location.search}`;
 
   const result = asset.data;
   const rental = result?.rental ?? null;
@@ -133,7 +135,7 @@ export default function RentPage(props: RentPageProps) {
 
   const seenPeriods = useRef<string | null>(null);
   const seenRevision = useRef(wallet.revision);
-  const [revalidation, setRevalidation] = useState<GuidanceRevalidation["status"] | null>(null);
+  const [revalidation, setRevalidation] = useState<"checking" | "current" | "changed" | "failed" | null>(null);
   useEffect(() => {
     if (wallet.revision !== seenRevision.current) {
       seenRevision.current = wallet.revision;
@@ -170,6 +172,8 @@ export default function RentPage(props: RentPageProps) {
     (end) => {
       if (!pending) return;
       const { rented, txHash, clears } = pending;
+      // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent, pending.
+      if (end !== "confirmed") void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(txHash) : pending.error, chainId, account: accountKind });
       if (end === "dropped") setPhase({ kind: "outcome", outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
       else if (end === "reverted") setPhase({ kind: "outcome", outcome: REVERTED, txHash: rented ? txHash : null });
       else if (rented) setPhase({ kind: "done", rental: rented, txHash });
@@ -286,12 +290,16 @@ export default function RentPage(props: RentPageProps) {
             <LandTokenHighlights result={result} tiles={tiles.data?.tiles ?? null} />
             <section className="shop-land-box" aria-labelledby="shop-rent-title">
               {!open ? (
-                <p>
-                  {isRentalExecuted(rental) && rental && rentalEndDate(rental)
-                    ? `Rented until ${shortDateText(rentalEndDate(rental)!.getTime())}. It is not listed for rent right now.`
-                    : "This LAND is not listed for rent right now."}{" "}
-                  <Link to={tokenHref}>See its page</Link>
-                </p>
+                <>
+                  <p>
+                    {isRentalExecuted(rental) && rental && rentalEndDate(rental) && !hasRentalEnded(rental, now)
+                      ? `Rented until ${shortDateText(rentalEndDate(rental)!.getTime())}. It is not listed for rent right now.`
+                      : "This LAND is not listed for rent right now."}{" "}
+                    <Link to={tokenHref}>See its page</Link>
+                  </p>
+                  {/* What stopped the tenant's rental, such as the listing expiring, stays once the page reads it again. */}
+                  {phase.kind === "outcome" && phase.outcome.kind === "failed" ? <p>{phase.outcome.text}</p> : null}
+                </>
               ) : partOfEstate ? (
                 <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
               ) : isOwner ? (
@@ -329,25 +337,14 @@ export default function RentPage(props: RentPageProps) {
                       </label>
                     ))}
                   </fieldset>
-                  <p className="shop-land-page__sub">Paid in MANA on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
+                  <p className="shop-land-page__sub">Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
                 </>
               ) : null}
             </section>
 
             {open && !partOfEstate && !isOwner && !unavailable && view ? (
-              wallet.session.kind !== "web3" ? (
-                <ManaGuidance
-                  guidance={view.guidance!}
-                  required={payable}
-                  reasons={view.reasons}
-                  item={{ name: result.nft.name, href: tokenHref }}
-                  returnTo={here}
-                  onSignIn={wallet.host?.onSignIn}
-                  onConnectWallet={wallet.host?.onConnectWallet}
-                  onSwitchAccount={wallet.host?.onSwitchAccount}
-                  revalidation={revalidation ? { status: revalidation, onRetry: asset.reload } : null}
-                />
-              ) : (
+              // The route lets only a web3 session in.
+              wallet.session.kind !== "web3" ? null : (
                 <section className="shop-land-box" aria-labelledby="shop-rent-pay">
                   <h2 id="shop-rent-pay">Pay with MANA</h2>
                   {wallet.accountMismatch ? (
@@ -449,16 +446,19 @@ export default function RentPage(props: RentPageProps) {
                             asset.reload();
                           }
                           const outcome = txOutcome(e);
+                          // A rental that confirmed while the index lags is not a failure, and one still confirming is
+                          // reported once the watch below sees it end without confirming.
+                          if (outcome.kind !== "indexing" && outcome.kind !== "pending") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: accountKind });
                           if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
-                          const { txHash, clears } = outcome;
+                          const { txHash, clears, allows } = outcome;
                           const { rentals } = landNetwork(chainId);
                           const look = () =>
                             hash
                               ? lookAtRental(rental, txHash, tenant, period.maxDays)
                               : clears
                                 ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
-                                : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, pricePerRent(period));
-                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look });
+                                : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, allows ?? pricePerRent(period));
+                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look, error: e });
                         }
                       }}
                     />

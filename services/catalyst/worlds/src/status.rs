@@ -180,13 +180,9 @@ pub async fn get_status(State(state): State<SharedState>) -> AppResult<Json<Stat
         ),
         personal_worlds,
         mirror: MirrorStatus {
-            enabled: state.mirror.as_ref().is_some_and(|m| m.scheduled),
+            enabled: false,
             source: state.mirror.as_ref().map(|m| m.source.clone()),
-            interval_seconds: state
-                .mirror
-                .as_ref()
-                .filter(|m| m.scheduled)
-                .map(|m| m.interval.as_secs()),
+            interval_seconds: None,
             catalogue: find("catalogue"),
             scenes: find("scenes"),
             worlds: counts,

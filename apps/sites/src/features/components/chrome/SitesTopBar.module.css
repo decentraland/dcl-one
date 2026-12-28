@@ -6,6 +6,7 @@
   --dcl-navbar-padding-inline: var(--dcl-space-16);
   --dcl-navbar-signed-out-logo-size: 40px;
   --dcl-navbar-background: transparent;
+  --dcl-navbar-link-hover-weight: 500;
   --dcl-navbar-backdrop-filter: none;
   --dcl-navbar-avatar-background: var(--dcl-rarities-mythic);
   position: relative;
@@ -59,8 +60,9 @@
   align-items: center;
   gap: var(--dcl-space-16);
 }
+/* Figma nav-bar: the two networks' MANA, 12px apart. */
 .mana {
-  gap: var(--dcl-space-4);
+  gap: var(--dcl-space-12);
 }
 @media (min-width: 1024px) {
   .balances,
@@ -97,14 +99,4 @@
     padding-left: 0;
     border-left: 0;
   }
-}
-
-.portraitViewer {
-  position: absolute;
-  inset: 0;
-  visibility: hidden;
-}
-
-.portraitViewer[data-ready] {
-  visibility: visible;
 }

@@ -134,84 +134,13 @@ fn invalid_candidate_cannot_retire_a_working_statistics_producer() {
     );
 }
 fn snapshot(count: usize) -> Snapshot {
-    Snapshot {
-        peers: (0..count)
-            .map(|i| Peer {
-                address: format!("0x{i:040x}"),
-                position: [-0.01, 1.25, 16.0],
-                time: 1234,
-            })
-            .collect(),
-        islands: vec![],
-        discovery: vec![],
-        ..Default::default()
-    }
+    with_members(count)
 }
 #[test]
-fn statistics_observation_roundtrip_preserves_identity_and_float_bits() {
-    let message = Observation {
-        version: 2,
-        incarnation: uuid::Uuid::new_v4(),
-        generation: 123,
-        producer: uuid::Uuid::nil(),
-        sequence: 4,
-        event: Event::Heartbeat {
-            address: "0xAbCd".into(),
-            position: [f64::INFINITY, -0.0, f64::NAN],
-        },
-    };
-    let decoded = Observation::decode(&message.encode().unwrap()).unwrap();
-    assert_eq!(decoded.producer, message.producer);
-    assert_eq!(decoded.incarnation, message.incarnation);
-    assert_eq!(decoded.generation, message.generation);
-    let Event::Heartbeat { address, position } = decoded.event else {
-        panic!()
-    };
-    assert_eq!(address, "0xAbCd");
-    assert_eq!(
-        position.map(f64::to_bits),
-        [f64::INFINITY, -0.0, f64::NAN].map(f64::to_bits)
-    );
-    let mut bad = message;
-    bad.version = 1;
-    assert!(bad.encode().is_none());
-    assert!(Observation::decode(&serde_json::to_vec(&bad).unwrap()).is_none());
-    assert!(Observation::decode(&vec![0; MAX_FRAME_BYTES + 1]).is_none());
-    let grant = ProducerGrant {
-        incarnation: uuid::Uuid::new_v4(),
-        producer: uuid::Uuid::new_v4(),
-        generation: 1,
-        challenge: uuid::Uuid::new_v4(),
-    };
-    for request in [
-        ProducerRequest::Status,
-        ProducerRequest::Begin {
-            incarnation: grant.incarnation,
-            producer: grant.producer,
-        },
-        ProducerRequest::Confirm(grant.clone()),
-    ] {
-        assert_eq!(
-            ProducerRequest::decode(&request.encode().unwrap()),
-            Some(request)
-        );
-    }
-    for reply in [
-        ProducerReply::Status {
-            incarnation: grant.incarnation,
-        },
-        ProducerReply::Grant(grant.clone()),
-        ProducerReply::Active(grant.clone()),
-        ProducerReply::Rejected {
-            incarnation: grant.incarnation,
-        },
-    ] {
-        assert_eq!(ProducerReply::decode(&reply.encode().unwrap()), Some(reply));
-    }
-    assert!(ProducerRequest::decode(&vec![0; MAX_FRAME_BYTES + 1]).is_none());
-    assert!(ProducerReply::decode(&vec![0; MAX_FRAME_BYTES + 1]).is_none());
-    let frame = frames(&Snapshot::default(), grant.incarnation, 1, 1024).unwrap();
-    assert_eq!(frame_producer(&frame[0]), Some(grant.incarnation));
+fn a_frame_names_its_producer() {
+    let producer = uuid::Uuid::new_v4();
+    let frame = frames(&Snapshot::default(), producer, 1, 1024).unwrap();
+    assert_eq!(frame_producer(&frame[0]), Some(producer));
     assert!(frame_producer(&[]).is_none());
 }
 #[test]
@@ -229,7 +158,7 @@ fn statistics_large_full_transfer_is_atomic_and_not_native_capacity_limited() {
     }
     assert_eq!(receiver.receive(frames.last().unwrap()).unwrap(), expected);
     eprintln!(
-        "statistics diagnostic: peers=30000 frame_limit=1024 frames={} wire_bytes={bytes} encode_us={} assemble_us={} max_incomplete_bytes={} max_slots=2; authority-loop impact not measured",
+        "statistics diagnostic: members=30000 frame_limit=1024 frames={} wire_bytes={bytes} encode_us={} assemble_us={} max_incomplete_bytes={} max_slots=2; authority-loop impact not measured",
         frames.len(),
         encoded.as_micros(),
         started.elapsed().saturating_sub(encoded).as_micros(),
@@ -283,14 +212,14 @@ fn statistics_missing_or_reordered_chunks_never_commit() {
 }
 
 #[test]
-fn statistics_snapshot_retains_nonfinite_and_signed_zero_bits() {
+fn statistics_snapshot_retains_signed_zero_and_extreme_bits() {
     let mut view = snapshot(1);
-    view.peers[0].position = [f64::NAN, f64::NEG_INFINITY, -0.0];
+    view.members[0].position = [-0.0, f64::MIN_POSITIVE, f64::MAX];
     let parts = frames(&view, uuid::Uuid::nil(), 1, 1024).unwrap();
     let decoded = Assembler::default().receive(&parts[0]).unwrap();
     assert_eq!(
-        decoded.peers[0].position.map(f64::to_bits),
-        view.peers[0].position.map(f64::to_bits)
+        decoded.members[0].position.map(f64::to_bits),
+        view.members[0].position.map(f64::to_bits)
     );
 }
 
@@ -387,15 +316,115 @@ fn a_5000_member_checkpoint_transfers_in_chunks() {
 }
 
 #[test]
-fn a_snapshot_from_a_producer_without_members_decodes_with_an_empty_member_table() {
+fn a_snapshot_without_a_member_table_is_refused() {
     let old = r#"{"Snapshot":{"revision":3,"state":{"peers":[],"islands":[],"discovery":[]}}}"#;
-    let Update::Snapshot { revision, state } = serde_json::from_str(old).unwrap() else {
-        panic!()
+    assert!(serde_json::from_str::<Update>(old).is_err());
+    // Through the assembler it is counted, and its producer never becomes active: a valid
+    // change from it afterwards is not accepted.
+    let producer = uuid::Uuid::from_u128(8);
+    let change = serde_json::json!({"Change": {"revision": 4, "change": {"Members": {
+        "taken_at_ms": 2, "upserts": [member(1)], "removes": []}}}});
+    let (rendered, accepted) = refused_count(|assembler| {
+        let now = std::time::Instant::now();
+        assert!(
+            assembler
+                .receive_update(&raw_frame(producer, 3, old.as_bytes()), now)
+                .is_none()
+        );
+        assembler
+            .receive_update(
+                &raw_frame(producer, 4, &serde_json::to_vec(&change).unwrap()),
+                now,
+            )
+            .is_some()
+    });
+    assert!(
+        !accepted,
+        "a refused snapshot does not make its producer active"
+    );
+    assert!(
+        rendered.contains("comms_statistics_updates_refused_total 1"),
+        "{rendered}"
+    );
+}
+
+/// One complete transfer of `payload` from `producer`.
+fn raw_frame(producer: uuid::Uuid, sequence: u64, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::new();
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(producer.as_bytes());
+    for field in [sequence, 0, 1] {
+        frame.extend_from_slice(&field.to_le_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Runs `f` on a fresh assembler and renders what the comms families recorded.
+fn refused_count<T>(f: impl FnOnce(&mut Assembler) -> T) -> (String, T) {
+    let recorder = dcl_metrics::Registry::new(&[crate::metrics::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let mut assembler = Assembler::default();
+    let out = dcl_metrics::with_local_recorder(&recorder, || f(&mut assembler));
+    (handle.render(), out)
+}
+
+/// What a Pulse from before the retirement sends: snapshots that carry the member table
+/// beside the heartbeat `peers`, and heartbeat changes in the retired peer forms.
+#[test]
+fn an_old_producer_snapshot_is_accepted_and_its_peer_changes_are_refused_and_counted() {
+    let producer = uuid::Uuid::from_u128(7);
+    let frame = |sequence: u64, update: &serde_json::Value| {
+        raw_frame(producer, sequence, &serde_json::to_vec(update).unwrap())
     };
-    assert_eq!(revision, 3);
-    assert!(state.members.is_empty());
-    assert_eq!(state.taken_at_ms, 0);
-    assert_eq!(state, Snapshot::default());
+    let peer = serde_json::json!({"address": wallet(2), "position": [0, 0, 0], "time": 1});
+    let mut state = serde_json::to_value(Snapshot {
+        members: vec![member(1)],
+        taken_at_ms: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    state["peers"] = serde_json::json!([peer]);
+    let snapshot = frame(
+        3,
+        &serde_json::json!({"Snapshot": {"revision": 3, "state": state}}),
+    );
+    let peer_change = frame(
+        4,
+        &serde_json::json!({"Change": {"revision": 4, "change": {"Peer": peer}}}),
+    );
+    let remove = frame(
+        5,
+        &serde_json::json!({"Change": {"revision": 5, "change": {"Remove": wallet(2)}}}),
+    );
+    let members = frame(
+        6,
+        &serde_json::json!({"Change": {"revision": 6, "change": {"Members": {
+            "taken_at_ms": 2, "upserts": [member(3)], "removes": []}}}}),
+    );
+    let (rendered, ()) = refused_count(|assembler| {
+        let now = std::time::Instant::now();
+        match assembler.receive_update(&snapshot, now) {
+            Some((_, Update::Snapshot { state, .. })) => assert_eq!(state.members, [member(1)]),
+            other => panic!("the old snapshot is accepted: {other:?}"),
+        }
+        assert!(assembler.receive_update(&peer_change, now).is_none());
+        assert!(assembler.receive_update(&remove, now).is_none());
+        // The refusals leave the sequence alone: the next member change is still delivered
+        // (the reader then sees its skipped revisions as a gap).
+        assert!(matches!(
+            assembler.receive_update(&members, now),
+            Some((_, Update::Change { revision: 6, .. }))
+        ));
+    });
+    assert!(
+        rendered.contains("comms_statistics_updates_refused_total 2"),
+        "{rendered}"
+    );
 }
 
 /// Sanitize a copy and return what is left of its members and how many were dropped.

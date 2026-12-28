@@ -23,6 +23,8 @@ export class PadlockScript {
   private buttonPressSound: Entity;
   private resolveSound: Entity;
   private isSolved: boolean = false;
+  // Seconds left until a solved padlock scrambles itself, or null when it won't.
+  private scrambleIn: number | null = null;
   private name: string = 'Padlock';
 
   constructor(
@@ -31,6 +33,8 @@ export class PadlockScript {
     public combination: number = 1234,
     public unlockedEntity: Entity,
     public unlockedAction: string = 'Open',
+    public scrambleAgain: boolean = true,
+    public scrambleDelay: number = 3,
   ) {
     this.name = Name.get(entity).value || this.name;
 
@@ -109,8 +113,10 @@ export class PadlockScript {
    * Update function - called every frame
    * @param dt - Delta time since last frame (in seconds)
    */
-  update(_: number) {
-    // No per-frame logic needed for this item
+  update(dt: number) {
+    if (this.scrambleIn === null) return;
+    this.scrambleIn -= dt;
+    if (this.scrambleIn <= 0) this.scramble();
   }
 
   /**
@@ -137,13 +143,15 @@ export class PadlockScript {
     this.checkCombination();
   }
 
+  private isCombination(): boolean {
+    return parseInt(this.digits.join('')) === this.combination;
+  }
+
   /**
    * Check if the current combination matches the target
    */
   private checkCombination() {
-    const currentCombination = parseInt(this.digits.join(''));
-
-    if (currentCombination === this.combination && !this.isSolved) {
+    if (this.isCombination() && !this.isSolved) {
       this.onSolve();
       if (this.unlockedEntity) {
         getActionEvents(this.unlockedEntity).emit(this.unlockedAction, {});
@@ -156,11 +164,11 @@ export class PadlockScript {
    */
   private onSolve() {
     this.isSolved = true;
+    this.scrambleIn = this.scrambleAgain ? this.scrambleDelay : null;
     console.log(`${this.name} padlock solved!`);
 
-    // Play resolve sound
-    const audioSource = AudioSource.getMutable(this.resolveSound);
-    audioSource.playing = true;
+    // playSound starts the sound over, so it's heard every time the padlock is solved
+    AudioSource.playSound(this.resolveSound, `${this.src}/sounds/Resolve.mp3`);
 
     for (const fn of this.subs.unlock ?? []) fn();
   }
@@ -171,15 +179,17 @@ export class PadlockScript {
   }
 
   /**
-   * Scramble the wheels to random positions
+   * Scramble the wheels to random positions, so the padlock can be solved (again)
    */
   public scramble() {
     this.isSolved = false;
+    this.scrambleIn = null;
+
+    do {
+      this.digits = this.digits.map(() => Math.floor(Math.random() * 10));
+    } while (this.isCombination());
 
     for (let i = 0; i < 4; i++) {
-      // Random digit 0-9
-      this.digits[i] = Math.floor(Math.random() * 10);
-
       // Update wheel rotation
       const rotation = this.digits[i] * 36;
       const wheel = this.wheels[i];

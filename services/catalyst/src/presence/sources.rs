@@ -143,10 +143,19 @@ pub async fn observe(
         }
         hot_scenes.push(hot_scene);
     }
+    let listed = stats::render::genesis_peers(population.members(), population.genesis_realm());
+    let roster = stats::render::Roster {
+        islands: stats::render::islands_of_listed(&snapshot.islands, &listed),
+        peers: listed,
+    };
     Ok(Some(Observation {
         realm: population.genesis_realm().to_string(),
         peers: peers(&population),
-        islands: stats::render::public_islands(&snapshot)
+        // The islands that hold a placed Genesis member, the rule `/islands` applies. The
+        // roster is read from the same population state as `peers` and only the topology
+        // from the snapshot; `/islands` reads both from one retained snapshot, so the two can
+        // differ briefly around an update.
+        islands: stats::render::public_islands(&roster)
             .into_iter()
             .map(|island| {
                 Ok(Island {

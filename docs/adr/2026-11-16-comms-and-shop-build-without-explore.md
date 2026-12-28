@@ -27,6 +27,9 @@ Neither Comms nor Shop depends on `catalyst-explore`.
   re-exports them.
 - **`serve` connects live participants**: `CommsState::live_participants` is an inherent
   method, and `src/serve_adapters.rs` hands it to Explore's `Participants` trait.
+  (Retired: places and events count from the population view, so the method, a LiveKit
+  room listing, had no caller left and was deleted; see
+  [Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md).)
 - **`shared::feature_flags`** holds the flag document (`Snapshot`, validation, local
   overrides on `explore_api.feature_flags_local`, the document fetch). Explore keeps the
   routes, the mirror and the refresh, and re-exports the vocabulary. The Registry CORS rule is

@@ -47,9 +47,10 @@ pub struct RetryFailedConfig {
     /// Due records per page of a cycle. A cycle keeps paging until the due set it started with
     /// is drained, so this bounds memory and statement size, not the work a cycle does.
     pub retry_batch_size: usize,
-    /// Discard a due entity a newer active entity overtook instead of deploying it as a
-    /// superseded row. Set where the history prune (`CONTENT_HISTORY_PRUNE_ENABLED`) would remove
-    /// that row again; a node that keeps history stores it.
+    /// Discard a due entity that newer active entities overtook ([`LiveSyncDeployer::is_overtaken`])
+    /// instead of deploying it as a superseded row. Set where the history prune
+    /// (`CONTENT_HISTORY_PRUNE_ENABLED`) would remove that row again; a node that keeps history
+    /// stores it.
     pub discard_overtaken: bool,
 }
 
@@ -141,7 +142,7 @@ fn retried_record(
 enum Retried {
     /// Buffered for the flush, whose transaction deletes the record.
     Buffered,
-    /// Overtaken by a newer entity: the record is deleted and nothing is written.
+    /// Overtaken by newer entities: the record is deleted and nothing is written.
     Discarded,
 }
 
@@ -254,6 +255,10 @@ impl RetryFailedDeployments {
     /// page. Every due record is reached within the cycle: the due order is by deadline then id,
     /// and the pages run until the set the cycle started with is drained.
     pub async fn execute_retry_cycle(&self) -> Result<RetryStats, SyncError> {
+        self.retry_cycle(&CancellationToken::new()).await
+    }
+
+    async fn retry_cycle(&self, cancel: &CancellationToken) -> Result<RetryStats, SyncError> {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -281,7 +286,9 @@ impl RetryFailedDeployments {
 
         let mut cursor: Option<DueCursor> = None;
         let servers = DownloadPeers::current(&[], self.peer_servers.clone());
-        loop {
+        // Finish in-flight downloads, but stop taking work from this
+        // page and subsequent pages during a handoff.
+        while !cancel.is_cancelled() {
             let batch = self
                 .failed_store
                 .select_due(now_ms, self.config.max_retries, cursor.as_ref(), batch_size)
@@ -330,6 +337,7 @@ impl RetryFailedDeployments {
             let content_semaphore = &content_semaphore;
 
             futures::stream::iter(due)
+                .take_while(|_| std::future::ready(!cancel.is_cancelled()))
                 .for_each_concurrent(retry_concurrency, |failure| {
                     let content_semaphore = content_semaphore.clone();
                     let servers = servers.clone();
@@ -465,7 +473,7 @@ impl RetryFailedDeployments {
                     return;
                 }
                 _ = tokio::time::sleep(delay) => {
-                    match self.execute_retry_cycle().await {
+                    match self.retry_cycle(&cancel).await {
                         Ok(stats) => on_cycle(Ok(&stats)),
                         Err(e) => {
                             error!(error = %e, "Error during retry cycle");

@@ -9,7 +9,7 @@ const instance = figma.selectedInstance
 const selected = instance.getEnum('Active', { False: '', True: ' selected' })
 const device = instance.getEnum('Device', { Desktop: 'desktop', Mobile: 'mobile' })
 const notification = instance.getEnum('Notification', { False: '' })
-const icon = instance.getEnum('Icon', { False: '' })
+const icon = instance.getEnum('Icon', { False: '', True: ' icon={icon}' })
 const labelLayer = instance.findText('TAB')
 const label = labelLayer.type === 'TEXT' ? labelLayer.textContent : ''
 

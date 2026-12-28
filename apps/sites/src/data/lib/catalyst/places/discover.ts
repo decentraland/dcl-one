@@ -6,6 +6,7 @@ import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 import type { AuthIdentity } from "../../auth/types";
 import { profileFaceUrl } from "../../auth/profile-face-url";
 import { catalystBase } from "../client";
+import { loadWorldScenes } from "./world-scenes";
 import { fetchDestinations, hiddenFromBrowse, type Destination, type DestinationPage, type DestinationParams } from "./destinations";
 
 /** The /places discovery feed. Client-safe: the loader and the page share these factories. */
@@ -68,6 +69,7 @@ export const placesKeys = {
   all: ["places"] as const,
   browseFeed: ["places", "browse"] as const,
   browse: (filters: BrowseFilters) => ["places", "browse", filters.category, filters.search] as const,
+  worldScenes: (world?: string) => ["places", "world-scenes", world?.toLowerCase() ?? null] as const,
   live: () => ["places", "live"] as const,
   memberIdle: () => ["places", "member-idle"] as const,
   creators: (addresses: readonly string[]) => ["places", "creators", ...addresses] as const,
@@ -75,6 +77,14 @@ export const placesKeys = {
   mine: (account: string) => memberKey(account, "mine"),
   viewer: (account: string | undefined, id: string) => ["private", account?.toLowerCase() ?? null, "places", "viewer", id] as const,
 };
+
+export const worldScenesQuery = (world?: string) =>
+  queryOptions({
+    queryKey: placesKeys.worldScenes(world),
+    queryFn: ({ signal }) => world ? loadWorldScenes(world, { signal }) : null,
+    enabled: Boolean(world),
+    staleTime: PLACES_STALE_MS,
+  });
 
 /** The offset after `page`, or undefined once the feed is drained: a short page ends it even when `total` says otherwise. */
 export function nextBrowseOffset(page: DestinationPage, offset: number, limit = BROWSE_LIMIT): number | undefined {

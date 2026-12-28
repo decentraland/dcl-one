@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "./itemsGrid";
+import { itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery, networkRequestedIn } from "./itemsGrid";
 import { readUrlFilters } from "./urlFilters";
 
 describe("itemsGrid", () => {
@@ -40,6 +40,20 @@ describe("itemsGrid", () => {
     expect(key?.[1]).toMatchObject({ minPriceCredits: undefined, maxPriceCredits: undefined });
   });
 
+  it("asks both reads for the network picked, and starts Ethereum on every status", () => {
+    const read = (query: string, scope?: Parameters<typeof itemsGrid>[3]) => {
+      const params = new URLSearchParams(query);
+      return itemsGrid(readUrlFilters(params, itemsFilterDefaults("", false, networkRequestedIn(params))), "", false, scope).key;
+    };
+    expect(read("network=ethereum")).toEqual(["catalog-items", expect.objectContaining({ network: "ETHEREUM" })]);
+    expect(read("network=ethereum&status=on_sale")).toEqual(["shop-items", expect.objectContaining({ network: "ETHEREUM" })]);
+    expect(read("network=polygon")).toEqual(["shop-items", expect.objectContaining({ network: "MATIC" })]);
+    for (const query of ["", "network=all", "network=solana", "network=constructor"]) {
+      expect(read(query), query).toEqual(["shop-items", expect.objectContaining({ network: undefined })]);
+    }
+    expect(read("network=ethereum", { contracts: ["0xc1"], lockStatus: "on_sale" })).toEqual(["shop-items", expect.objectContaining({ network: undefined })]);
+  });
+
   it("asks for items not on sale when the status says so", () => {
     const { key, isUnified } = itemsGrid({ ...itemsFilterDefaults("", false), status: "not_for_sale" }, "", false);
     expect(isUnified).toBe(false);
@@ -74,14 +88,10 @@ describe("itemsGrid", () => {
     expect(key?.[0]).toBe("catalog-items");
   });
 
-  it("without the Marketplace a ?listingType= selects nothing and the read asks for primary sales", () => {
-    const resale = { ...itemsFilterDefaults("", false), status: "on_sale", listingType: "secondary" };
-    const off = itemsGrid(resale, "", false);
-    expect(off.listingType).toBeUndefined();
-    expect(off.key?.[1]).toMatchObject({ listingType: "primary" });
-    const on = itemsGrid(resale, "", false, { marketplace: true });
-    expect(on.listingType).toBe("secondary");
-    expect(on.key?.[1]).toMatchObject({ listingType: "secondary" });
+  it("asks for primary sales only without the Marketplace, and for every kind with it", () => {
+    const onSale = { ...itemsFilterDefaults("", false), status: "on_sale" };
+    expect(itemsGrid(onSale, "", false).key?.[1]).toMatchObject({ listingType: "primary" });
+    expect(itemsGrid(onSale, "", false, { marketplace: true }).key?.[1]).toMatchObject({ listingType: undefined });
   });
 
   it("asks the listings feed for a page's single items beside its contracts, and for them alone when it has no contracts", () => {

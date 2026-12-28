@@ -18,12 +18,12 @@
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio_util::sync::CancellationToken;
 
 use super::admin::{FlagBody, normalize_address};
+use super::admin_store::WalletDecision;
 use super::errors::ApiError;
 use super::store::Credits;
 use crate::jobs::{Fence, Jobs};
@@ -98,6 +98,9 @@ pub async fn run_fenced(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
+        // Count malformed commands too. Any traffic means a producer still
+        // uses this channel. Transaction retries must not inflate the count.
+        super::metrics::received_wallet_flag();
         let mut delay = Duration::from_millis(250);
         loop {
             match apply_fenced(credits, notification.payload(), fence).await {
@@ -154,20 +157,14 @@ pub async fn apply_fenced(
         Notification::Flag(body) => {
             let flag = body.validate()?;
             credits
-                .admin_flag_wallets_fenced(
-                    &flag.addresses,
-                    &flag.source,
-                    flag.ip.as_deref(),
-                    ACTOR,
-                    &flag.detail(),
-                    fence,
-                )
+                .wallet_decision(WalletDecision::Flag(&flag), ACTOR, None, fence)
                 .await
+                .map(drop)
         }
         Notification::Unflag { address } => {
             let address = normalize_address(&address)?;
             credits
-                .admin_unflag_wallet_fenced(&address, ACTOR, &json!({ "address": address }), fence)
+                .wallet_decision(WalletDecision::Unflag(&address), ACTOR, None, fence)
                 .await
                 .map(drop)
         }

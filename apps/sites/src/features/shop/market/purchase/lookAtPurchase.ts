@@ -39,5 +39,5 @@ export type SentPurchase = { chainId: ChainId; buyer: string; price: bigint; tok
 export function lookAtPurchase(still: Exclude<PurchaseFailure, { kind: "error" }>, { chainId, buyer, price, token, spender }: SentPurchase): Promise<TxLook> {
   if (still.kind === "pending") return token ? lookAtSale(chainId, still.txHash, token, buyer) : lookAtReceipt(chainId, still.txHash);
   if (!spender) return lookAtReceipt(chainId, still.txHash);
-  return still.clears ? lookAtClearing(chainId, still.txHash, buyer, spender) : lookAtApproval(chainId, still.txHash, buyer, spender, price);
+  return still.clears ? lookAtClearing(chainId, still.txHash, buyer, spender) : lookAtApproval(chainId, still.txHash, buyer, spender, still.allows ?? price);
 }

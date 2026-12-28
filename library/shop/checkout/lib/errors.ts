@@ -48,6 +48,9 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   const refusal = e && typeof e === "object" ? (e as Refused).refusal : undefined;
   if (!refusal) return null;
   const when = retryWhen(refusal.retryAt, now);
+  if (refusal.error === "rate_limited") {
+    return `Too many fee-free requests. ${when ? `Try again ${when}.` : "Try again later."}`;
+  }
   if (refusal.error === "quota_reached") {
     if (refusal.quota === 0) return "Fee-free transactions are currently unavailable for this account.";
     const used = typeof refusal.quota === "number" ? `all ${refusal.quota} fee-free transactions` : "all the fee-free transactions";
@@ -56,6 +59,29 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   }
   if (refusal.error === "relay_budget_spent") return `The shared fee-free limit for this operation has been reached. ${when ? `Try again ${when}.` : "Try again later."}`;
   return null;
+}
+
+/** A temporary throttle never opens a paid fallback, even after a definite refusal. */
+export function relayThrottleText(e: unknown): string | null {
+  return (e as Refused | null)?.refusal?.error === "rate_limited" ? relayLimitText(e) : null;
+}
+
+/** A rate limit gives a time for another attempt, never evidence about a previous send. */
+export function relayWaitText(e: unknown): string | undefined {
+  const refusal = (e as Refused | null)?.refusal;
+  if (refusal?.error !== "rate_limited") return undefined;
+  const when = retryWhen(refusal.retryAt, new Date());
+  return `Too many fee-free requests. ${when ? `Wait until ${when.replace(/^at /, "")} before trying again.` : "Wait before trying again."}`;
+}
+
+/**
+ * A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now. Each of the node's routes
+ * answers it in an envelope of its own, with the same sentence (services/catalyst/shop/src/reported.rs).
+ */
+export function reportedText(e: unknown): string | null {
+  const err = e as (ErrLike & { body?: unknown }) | null;
+  const said = [err?.message, (err?.body as { message?: unknown } | null | undefined)?.message];
+  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown].find((line) => said.includes(line)) ?? null;
 }
 
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
@@ -73,10 +99,13 @@ export function isInsufficient(e: unknown): boolean {
 
 export const ERROR_COPY = {
   rejected: "You cancelled the request in your wallet.",
+  otherAccount: "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.",
   walletUnauthorized: "Your wallet did not allow this request. Unlock it, reconnect this site and try again.",
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
   soldOrRemoved: "This listing was sold or removed.",
   cantBuyOwn: "You can't buy your own listing.",
+  reported: "This item was reported as stolen, so this can't be completed.",
+  reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
 } as const;
 
 export function wrongNetworkText(current: number, required: number): string {
@@ -91,7 +120,10 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;
+  const reported = reportedText(e);
+  if (reported) return reported;
   if (isWrongNetworkError(e)) return wrongNetworkText(e.current, e.required);
+  if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return ERROR_COPY.otherAccount;
   if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
     if (isInsufficient(e)) return ERROR_COPY.insufficient;

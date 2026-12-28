@@ -7,6 +7,15 @@ use chrono::NaiveDateTime;
 
 #[async_trait::async_trait]
 pub trait BanStatus: Send + Sync {
+    /// A superset of connected wallets to recheck. Without a bulk lookup
+    /// every wallet needs an individual admission decision.
+    async fn ban_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        Ok(wallets.to_vec())
+    }
+
     async fn ban(
         &self,
         actor: &Address,

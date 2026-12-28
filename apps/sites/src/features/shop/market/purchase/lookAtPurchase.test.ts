@@ -115,10 +115,11 @@ describe("lookAtPurchase", () => {
 
   it.each([
     ["a sale by the token's owner", { kind: "pending", txHash: HASH }, { owner: BOOK.buyer, allowed: 0n }, asked, "confirmed"],
-    ["an approval by what is allowed", { kind: "approval-pending", txHash: HASH, clears: false }, { owner: BOOK.reseller, allowed: 10n }, asked, "confirmed"],
-    ["a clearing by nothing being allowed", { kind: "approval-pending", txHash: HASH, clears: true }, { owner: BOOK.reseller, allowed: 0n }, asked, "confirmed"],
+    ["an approval by what is allowed", { kind: "approval-pending", txHash: HASH, clears: false, allows: null }, { owner: BOOK.reseller, allowed: 10n }, asked, "confirmed"],
+    ["an approval sent for an earlier, cheaper purchase by what that one allows", { kind: "approval-pending", txHash: HASH, clears: false, allows: 4n }, { owner: BOOK.reseller, allowed: 4n }, asked, "confirmed"],
+    ["a clearing by nothing being allowed", { kind: "approval-pending", txHash: HASH, clears: true, allows: 0n }, { owner: BOOK.reseller, allowed: 0n }, asked, "confirmed"],
     ["a sale of no token it can name by its receipt alone", { kind: "pending", txHash: HASH }, { owner: BOOK.buyer, allowed: 10n }, { ...asked, token: null }, "waiting"],
-    ["an approval of no marketplace it knows by its receipt alone", { kind: "approval-pending", txHash: HASH, clears: false }, { owner: BOOK.buyer, allowed: 10n }, { ...asked, spender: null }, "waiting"],
+    ["an approval of no marketplace it knows by its receipt alone", { kind: "approval-pending", txHash: HASH, clears: false, allows: null }, { owner: BOOK.buyer, allowed: 10n }, { ...asked, spender: null }, "waiting"],
   ] as const)("looks at %s", async (_what, still, state, sent, look) => {
     chain("none", state);
     expect(await lookAtPurchase(still, sent)).toBe(look);

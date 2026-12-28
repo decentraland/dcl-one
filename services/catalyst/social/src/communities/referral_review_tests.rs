@@ -1654,6 +1654,71 @@ async fn an_empty_reward_supply_defers_its_whole_tier() {
     database.drop().await;
 }
 
+/// Without a reward server or a tier's key, due rows wait an hour instead of
+/// taking a guard connection every pass; a stored response is still delivered.
+#[tokio::test]
+async fn unconfigured_rewards_wait_an_hour_without_a_guard() {
+    let Some(database) = reward_database().await else {
+        return;
+    };
+    let pool = database.pool.clone();
+    let (rewards, url, server) = reward_stub(json!({"ok": true, "data": []})).await;
+    let referral = |url: Option<String>, keys: &[i64]| {
+        let mut settings = Settings::for_tests();
+        settings.reward_server_url = url;
+        settings.reward_keys.retain(|tier, _| keys.contains(tier));
+        Referral::new(pool.clone(), Outbound::for_tests(), settings)
+    };
+    let minutes = async |invited: &Address| -> Option<f64> {
+        sqlx::query_scalar(
+            "SELECT (EXTRACT(epoch FROM reward_retry_at - timezone('UTC', now())) / 60)::float8 \
+             FROM social.referral_progress WHERE invited_user = $1",
+        )
+        .bind(invited)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let (five, ten) = (
+        grant_reward(&pool, 5, None).await,
+        grant_reward(&pool, 10, Some("-1 minute")).await,
+    );
+    let stored = grant_reward(&pool, 5, None).await;
+    sqlx::query("UPDATE social.referral_progress SET reward_response = $2 WHERE invited_user = $1")
+        .bind(&stored)
+        .bind(json!({"image": "https://reward.example.org/tier.png"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    referral(None, &[5, 10])
+        .drain_pending_rewards()
+        .await
+        .unwrap();
+    for invited in [&five, &ten] {
+        assert!(minutes(invited).await.is_some_and(|wait| wait > 50.0));
+    }
+    let tier: Option<i32> = sqlx::query_scalar(
+        "SELECT reward_tier FROM social.referral_progress WHERE invited_user = $1",
+    )
+    .bind(&stored)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tier, None, "the stored response is delivered");
+
+    // Only the tier without a key keeps waiting.
+    pass_time(&pool, "2 hours").await;
+    referral(Some(url), &[5])
+        .drain_pending_rewards()
+        .await
+        .unwrap();
+    assert_eq!(rewards.load(Ordering::SeqCst), 1);
+    assert!(minutes(&ten).await.is_some_and(|wait| wait > 50.0));
+    server.abort();
+    database.drop().await;
+}
+
 /// Each empty reply moves its row behind the rest of the tier, so the next
 /// hour asks another row rather than the same one.
 #[tokio::test]

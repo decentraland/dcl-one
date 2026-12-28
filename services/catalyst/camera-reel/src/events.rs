@@ -8,23 +8,19 @@
 //!   finalises an upload once both blobs are stored (the one that marks
 //!   `ranking_published` and applies the community photo counts through
 //!   `social::communities::ranking::record_photo`), so a refused or failed
-//!   upload records none and a finalisation the repair job completes records
-//!   it then. Public and private photos alike; `timestamp` is the upload's
+//!   upload records none. Repair covers pending legacy uploads. For public and
+//!   private photos alike, `timestamp` is the upload's
 //!   `created_at` in unix seconds.
 //! - `photo-privacy-changed` ([`photo_privacy_changed`]): written in the
 //!   statement that changes a photo's visibility, only when the owner's
 //!   update changed it (a request for the visibility it already has records
 //!   nothing).
 //!
-//! Trial writers can record a terminal receipt in the publication transaction.
-//! The Credits photo-goal worker reads `photo-taken` rows with a bounded
-//! cursor and periodic reconciliation for transactions that commit late.
 //! The test-only `read_after` helper checks the outbox's ordered read shape.
 //! The outbox keeps no per-consumer state.
 //! Rows older than [`RETENTION`] are deleted by the fleet-wide
 //! `camera-photo-events-retention` job ([`spawn_retention_job`]), so a
-//! consumer that falls further behind misses events. The Credits program
-//! also records its own receipt and progress transactionally.
+//! consumer that falls further behind misses events.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -115,24 +111,26 @@ pub fn photo_privacy_changed(
     })
 }
 
-/// Records one event; the caller's executor is its transaction.
+/// Use publication time. Lock waits and blob storage can take place
+/// long after the transaction started.
 pub(crate) async fn record<'e>(
     executor: impl PgExecutor<'e>,
     kind: &str,
     photo_id: Uuid,
     user_address: &str,
     payload: &Value,
-) -> Result<(i64, chrono::DateTime<chrono::Utc>, String), sqlx::Error> {
-    sqlx::query_as(
-        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload) \
-         VALUES ($1, $2, $3, $4) RETURNING id, created_at, user_address",
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload, created_at) \
+         VALUES ($1, $2, $3, $4, statement_timestamp())",
     )
     .bind(kind)
     .bind(photo_id)
     .bind(user_address.to_lowercase())
     .bind(sqlx::types::Json(payload))
-    .fetch_one(executor)
-    .await
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Up to `limit` events with an id above `after_id`, in id order. An id is

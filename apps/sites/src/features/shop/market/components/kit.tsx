@@ -3,11 +3,13 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useMemo, useState, type ReactNode } from "react";
+import { hashKey, QueryClient, QueryClientContext, QueryClientProvider, useQueryClient, type Query, type QueryKey, type UseInfiniteQueryResult } from "@tanstack/react-query";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -16,8 +18,10 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
+import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -41,6 +45,20 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   const kind = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind;
   const signs = kind === "web3" || (managed && kind === "web2");
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
+}
+
+/** Whether the host signs with the in-app signer (an email account's): nobody is asked to confirm, so no copy says so. */
+export function useSignsInApp(): boolean {
+  return useShopWallet().host?.walletKind === "managed";
+}
+
+/**
+ * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ */
+export function useRelaysOnly(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
 }
 
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
@@ -90,16 +108,11 @@ export function WalletRequired({ what }: { what: string }) {
 }
 
 /**
- * A write signs with the wallet's CURRENT account, so it only proceeds when that is the signed-in account:
- * a web2 session is told to connect a wallet, and a wallet moved to another account is an explicit
- * switch (sign in again as it, or move the wallet back), never a silent signature for someone else.
+ * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
+ * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * silent signature for someone else.
  */
-export function WalletGate({ what, managed = false, children }: { what: string; managed?: boolean; children: ReactNode }) {
-  const block = useWalletBlock(what, { managed });
-  return <>{block ?? children}</>;
-}
-
-/** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
@@ -121,10 +134,12 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
+      valueClassName={valueClassName}
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
@@ -143,18 +158,73 @@ const SOURCE_TEXT: Record<string, string> = {
   "catalyrst-fed": "federation",
 };
 
+type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
+
+/**
+ * The lists whose next page was asked for, and what it waits for: the pages shown, read again first (`pages`), or its own request
+ * (`request`). A press stays with its list until that request ends, also while another list is shown, or none.
+ */
+const pressed = new WeakMap<Query, "pages" | "request">();
+
+/**
+ * The next page of the list under `queryKey`: whether it is on its way, whether it failed (the list keeps what it shows, with
+ * the failure after it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would
+ * take that read's place. When their last read failed they are read again first, as a page after them would count them as just
+ * read. Called beside the query, so that both are of the same render.
+ */
+export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
+  const client = useQueryClient();
+  const list = client.getQueryCache().get(hashKey(queryKey)) as Query;
+  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">(() => (pressed.get(list) === "pages" ? "asked" : "none"));
+  // Another list has its own press, or none.
+  const [shown, setShown] = useState(list);
+  if (shown !== list) {
+    setShown(list);
+    setStep(pressed.get(list) === "pages" ? "asked" : "none");
+  }
+  // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
+  if (step === "failed" && !isRefetchError) setStep("none");
+  // One asked for offline waits for a connection in the list's own query, which isn't fetching then. So may the list alone, read
+  // again: only the press tells them apart.
+  const waits = fetchStatus === "paused" && pressed.get(list) === "request";
+  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
+  useEffect(() => {
+    if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
+    if (!isRefetchError) {
+      // Its request says the rest: it has begun, or waits for a connection, by the next render.
+      setStep("none");
+      pressed.set(list, "request");
+      void fetchNextPage().finally(() => pressed.delete(list));
+    } else if (step === "asked") {
+      setStep("reread");
+      void refetch();
+    } else {
+      setStep("failed");
+      pressed.delete(list);
+    }
+  }, [step, list, fetchStatus, isRefetchError, fetchNextPage, refetch]);
+  const loading = step === "asked" || step === "reread" || waits || isFetchingNextPage;
+  const load = () => {
+    pressed.set(list, "pages");
+    setStep("asked");
+  };
+  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load };
+}
+
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
+  // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
+  const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
     <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
       {outage ? (
         <p>
-          We can't load {what.toLowerCase()} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
+          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
           Nothing is missing from your account; try again later.
         </p>
       ) : (
-        <p>We could not load {what.toLowerCase()}.</p>
+        <p>We couldn't load {named}.</p>
       )}
       {onRetry ? (
         <Button size="sm" variant="secondary" onClick={onRetry}>
@@ -194,6 +264,11 @@ export type WriteState = { kind: "idle" } | { kind: "working"; label: string } |
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
+  if (error instanceof MetaTransactionError && !error.notSent) {
+    return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+  }
+  const limit = relayLimitText(error);
+  if (limit) return limit;
   if (declined(error)) return "You declined in your wallet. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
@@ -201,7 +276,11 @@ export function writeFailureText(error: unknown): string {
   return (error as Error)?.message || "Something went wrong.";
 }
 
+/** What an email account reads when its sign-in changed under a write: it has no wallet to switch. */
+export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it wasn't. Try again.";
+
 export function WriteStatus({ state }: { state: WriteState }) {
+  const inApp = useSignsInApp();
   if (state.kind === "idle") return null;
   if (state.kind === "working")
     return (
@@ -217,21 +296,31 @@ export function WriteStatus({ state }: { state: WriteState }) {
     );
   return (
     <p className="mk-write mk-write--failed" role="alert">
-      {writeFailureText(state.error)}
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
     </p>
   );
 }
 
-/** A write's lifecycle as one state value, with the owner's click as the only trigger. */
+/**
+ * How the account signs, as a failure report names it, by the wallet kind the Shop's copy follows
+ * (`@shop/checkout/lib/wallet-kind`): a browser wallet that confirms each action (web3), or the in-app signer (web2).
+ */
+export function useShopAccountKind(): ShopAccountKind {
+  const walletKind = useShopWallet().host?.walletKind;
+  return showsWalletConfirmations(walletKind) ? "web3" : walletKind ? "web2" : "unknown";
+}
+
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
  * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
- * isn't live again if that is undone.
+ * isn't live again if that is undone. `report` names the action, and its chain when it has one: a failed run is sent with
+ * its category (`failureReport`), and ends the same way whether or not that report works.
  */
-export function useWrite(ended = false) {
+export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: number }) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const attempts = useReviewAttempts(ended);
+  const accountKind = useShopAccountKind();
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {
@@ -240,6 +329,9 @@ export function useWrite(ended = false) {
       return true;
     } catch (error) {
       setState({ kind: "failed", error });
+      try {
+        if (report) void reportShopFailure({ ...report, error, account: accountKind });
+      } catch {}
       return false;
     }
   };

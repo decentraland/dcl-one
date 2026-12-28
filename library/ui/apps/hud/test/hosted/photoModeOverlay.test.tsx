@@ -5,6 +5,7 @@ import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../../features/session/useEngineSession'
 import { PhotoModeOverlay } from '../../features/photoMode/PhotoModeOverlay'
 import { setBindingsSnapshot } from '../../lib/bindingLabels'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
 
@@ -118,12 +119,50 @@ describe('photo mode overlay', () => {
     expect(keysOf('Show/Hide Name tags')).toEqual(['H'])
   })
 
-  it('a full storage replaces Shoot with the notice', () => {
+  it('a full storage replaces Shoot with the Gallery-full message, which tells a NAME holder to clear space', () => {
     render(
       <PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot({ storageCurrent: 500, storageMax: 500 }) })} onOpenGallery={vi.fn()} />
     )
     expect(screen.queryByRole('button', { name: 'Shoot' })).toBeNull()
-    expect(screen.getByRole('alert').textContent).toMatch(/storage limit/)
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent('Your Gallery is full')
+    expect(notice).toHaveTextContent('Clear space from your Gallery to keep capturing moments.')
+    expect(within(notice).queryByRole('button')).toBeNull()
+  })
+
+  it('offers a player without a NAME the photos a NAME unlocks; GET A NAME leaves the camera for the NAMEs page', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const mode = photoMode({ snapshot: snapshot({ storageCurrent: 500, storageMax: 500 }) })
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} nameExtra={500} />)
+    const notice = screen.getByRole('alert')
+    expect(notice).toHaveTextContent('GET A NAME to unlock 500 extra photos or clear space from your Gallery to keep capturing moments.')
+    await userEvent.click(within(notice).getByRole('button', { name: 'GET A NAME' }))
+    expect(mode.set).toHaveBeenCalledWith(false, 'button')
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/marketplace/names/claim'), '_blank', 'noopener')
+    open.mockRestore()
+  })
+
+  it('the camera controls panel closes on a press outside it', async () => {
+    render(<PhotoModeOverlay photoMode={photoMode()} onOpenGallery={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /camera controls/i }))
+    expect(screen.getByRole('dialog', { name: 'Camera controls' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Gallery' }))
+    expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+  })
+
+  it('Escape closes the camera controls panel before the camera', async () => {
+    const mode = photoMode()
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /camera controls/i }))
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+    expect(mode.set).not.toHaveBeenCalled()
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(mode.set).toHaveBeenCalledWith(false, 'shortcut')
   })
 
   it('a capture from before the overlay mounted is not replayed', () => {

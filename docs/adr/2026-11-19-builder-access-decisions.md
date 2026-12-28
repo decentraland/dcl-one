@@ -1,6 +1,7 @@
 # ADR: The builder decides access in one module and reads the current committee
 
 - Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md),
+  [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md),
   [The builder reads the curation committee from the node's committee index](2026-12-04-builder-committee-from-the-committee-index.md)
   and [The builder reads the third-party registry from the node's registry index](2026-12-04-builder-registry-from-the-registry-index.md)
 - Date: 2026-11-19

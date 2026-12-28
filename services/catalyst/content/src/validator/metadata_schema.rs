@@ -17,9 +17,11 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use super::error::ValidationResponse;
+use super::onchain::MAX_ITEMS_ASKED;
 use super::types::*;
 use crate::auth::is_eth_address;
 use crate::entity::is_ipfs_v2;
+use crate::entity_limits::MAX_AVATARS;
 use crate::shared::js::is_js_whitespace;
 
 type Check = Result<(), String>;
@@ -45,21 +47,45 @@ pub fn validate_metadata(entity: &Entity) -> ValidationResponse {
 }
 
 /// What a deployment made to this node meets beyond the reference schema: a
-/// wearable's `data.useVertexColor` is a boolean when present. The reference
-/// takes any value for that key, so an entity a peer serves is not asked.
+/// wearable's `data.useVertexColor` is a boolean when present, and a profile
+/// has at most [`MAX_AVATARS`], each wearing at most [`MAX_ITEMS_ASKED`]
+/// wearables and as many emotes. The reference takes any value for that key and any
+/// number of those, so an entity a peer serves is not asked.
 pub fn validate_new_deployment_metadata(entity: &Entity) -> ValidationResponse {
-    if entity.timestamp < adr_timestamps::ADR_45 || entity.entity_type != EntityType::Wearable {
+    let Some(metadata) = &entity.metadata else {
+        return ValidationResponse::Ok;
+    };
+    if entity.timestamp < adr_timestamps::ADR_45 {
         return ValidationResponse::Ok;
     }
-    let data = entity
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("data"))
-        .and_then(Value::as_object);
-    let result = data.map_or(Ok(()), |data| {
-        nullable(data, "useVertexColor", &child(ROOT, "data"), boolean)
-    });
+    let result = match entity.entity_type {
+        EntityType::Wearable => metadata
+            .get("data")
+            .and_then(Value::as_object)
+            .map_or(Ok(()), |data| {
+                nullable(data, "useVertexColor", &child(ROOT, "data"), boolean)
+            }),
+        EntityType::Profile => new_avatars(metadata),
+        _ => Ok(()),
+    };
     response(entity, result)
+}
+
+fn new_avatars(metadata: &Value) -> Check {
+    let p = child(ROOT, "avatars");
+    let Some(avatars) = metadata.get("avatars").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    max_items(avatars, MAX_AVATARS, &p)?;
+    each(avatars, &p, |avatar, p| {
+        for key in ["wearables", "emotes"] {
+            let worn = avatar.get("avatar").and_then(|body| body.get(key));
+            if let Some(items) = worn.and_then(Value::as_array) {
+                max_items(items, MAX_ITEMS_ASKED, &format!("{p}.avatar.{key}"))?;
+            }
+        }
+        Ok(())
+    })
 }
 
 fn response(entity: &Entity, result: Check) -> ValidationResponse {
@@ -1308,6 +1334,42 @@ mod tests {
         );
         for (name, values) in copied {
             assert_eq!(upstream[name], json!(values), "{name}");
+        }
+    }
+
+    /// Only a deployment made to this node has a number of avatars and worn items.
+    #[test]
+    fn a_new_profile_has_a_most_of_avatars_and_worn_items() {
+        let profile = |avatars: usize, key: &str, worn: usize| {
+            let avatar = json!({"avatar": {key: vec!["urn"; worn]}});
+            entity(
+                EntityType::Profile,
+                json!({"avatars": vec![avatar; avatars]}),
+            )
+        };
+        for (fits, past, reason) in [
+            (
+                profile(10, "wearables", 1),
+                profile(11, "wearables", 1),
+                "metadata.avatars must NOT have more than 10 items",
+            ),
+            (
+                profile(1, "wearables", 200),
+                profile(1, "wearables", 201),
+                "metadata.avatars[0].avatar.wearables must NOT have more than 200 items",
+            ),
+            (
+                profile(2, "emotes", 200),
+                profile(2, "emotes", 201),
+                "metadata.avatars[0].avatar.emotes must NOT have more than 200 items",
+            ),
+        ] {
+            assert!(validate_new_deployment_metadata(&fits).is_ok(), "{reason}");
+            let ValidationResponse::Failed { errors } = validate_new_deployment_metadata(&past)
+            else {
+                panic!("{reason}");
+            };
+            assert_eq!(errors[1], reason);
         }
     }
 

@@ -48,6 +48,8 @@ export type ItemData = {
   tags?: string[]
   blockVrmExport?: boolean
   outlineCompatible?: boolean
+  /** Draws the model's glTF vertex colours; absent or null is off. */
+  useVertexColor?: boolean | null
   /** Smart wearables only: the scene permissions declared in its scene.json. */
   requiredPermissions?: string[]
   /** Spring bone physics per representation GLB, keyed by content hash. */
@@ -93,6 +95,12 @@ export const IMAGE_WEARABLE_METRICS: ItemMetrics = {
   entities: 1
 }
 
+/**
+ * What the node answers of changes not sent to review: the changes themselves, to who edits the item; to everyone
+ * else the approved version, or, for an item never approved, its name with no files (`withheld`).
+ */
+export type UnsentChanges = 'visible' | 'approved' | 'withheld'
+
 export type Item = {
   id: string
   name: string
@@ -123,12 +131,27 @@ export type Item = {
   isMappingComplete?: boolean
   /** Linked items only: the content hash of the entity the Catalyst holds, once approved. */
   catalystContentHash?: string
+  /** Set on a published item with changes its creator hasn't sent to review: which version this is. */
+  unsentChanges?: UnsentChanges
+  /** The content hash of the approved version's thumbnail, while `unsentChanges` is `visible`. */
+  approvedThumbnail?: string
   type: ItemType
   data: ItemData
   metrics?: ItemMetrics
   contents: Record<string, string>
   createdAt: number
   updatedAt: number
+}
+
+/** What decides who reads an item's stored files. */
+export type ItemFileAccess = Pick<Item, 'isPublished' | 'unsentChanges'>
+
+/**
+ * Whether only a read signed by the session gets an item's files: the node keeps a draft's private until it is
+ * published, and an unsent change's until it is sent to review.
+ */
+export function isPrivateDraft(item: ItemFileAccess): boolean {
+  return !item.isPublished || item.unsentChanges === 'visible'
 }
 
 /** All distinct body shapes across an item's representations. */
@@ -177,9 +200,10 @@ export function getItemDisplayStatus(item: Item): CollectionDisplayStatus {
   return item.isApproved ? CollectionDisplayStatus.PUBLISHED : CollectionDisplayStatus.UNDER_REVIEW
 }
 
-// On-chain metadata string, byte-identical to the legacy builder's getMetadata (modules/item/utils.ts):
-// version:type:name:description:category:bodyShapes, plus loop/props/outcome suffixes for emotes.
-// It feeds the collection initialize calldata, which the server hashes into the contract address.
+// On-chain metadata string: version:type:name:description:category:bodyShapes, plus loop/props/outcome suffixes
+// for emotes. The legacy builder's getMetadata (modules/item/utils.ts) writes the same text, except that it marks
+// sound for .mp3 only. It feeds the collection initialize calldata, which the server hashes into the contract
+// address; the node's own copy is services/catalyst/builder/src/publication.rs.
 export function getItemMetadata(item: Item): string {
   const category = item.data.category
   if (!category) throw new Error(`Item "${item.id}" has no category`)
@@ -231,7 +255,8 @@ function getItemMetadataType(item: Item): 'w' | 'sw' | 'e' {
 
 function getEmoteAdditionalProperties(item: Item): string {
   let properties = ''
-  if (Object.keys(item.contents).some(content => content.includes('.mp3'))) properties += 's'
+  const files = Object.keys(item.contents)
+  if (files.some(file => file.includes('.mp3') || file.includes('.ogg'))) properties += 's'
   if ((item.metrics?.props ?? 0) > 0) properties += 'g'
   return properties
 }

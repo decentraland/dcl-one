@@ -14,64 +14,11 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::{JobReport, JobState, Jobs, catch_panic, instrumentation::PeriodicJob};
 
+pub use crate::hint;
+
 pub const RECOVERY: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const SIGNAL_GAP: Duration = Duration::from_secs(1);
-
-const MAX_ACTIVE_SENDS: usize = 4;
-static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_ACTIVE_SENDS);
-// A task owns its entry. Dropping a runtime must not keep its database pool alive.
-static SENDERS: Mutex<Vec<std::sync::Weak<HintSender>>> = Mutex::new(Vec::new());
-
-struct HintSender {
-    pool: PgPool,
-    topic: &'static str,
-    pending: std::sync::atomic::AtomicBool,
-}
-
-/// One sender per pool and static topic. Commits during a send request one
-/// more pass. Each pass rejoins the semaphore's FIFO queue so a burst on one
-/// topic cannot take all the slots or discard another topic's wake.
-pub fn hint(pool: &PgPool, topic: &'static str) {
-    let mut senders = SENDERS.lock();
-    senders.retain(|sender| sender.strong_count() > 0);
-    if let Some(sender) = senders
-        .iter()
-        .filter_map(std::sync::Weak::upgrade)
-        .find(|sender| sender.topic == topic && std::ptr::eq(sender.pool.options(), pool.options()))
-    {
-        sender
-            .pending
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        return;
-    }
-    let sender = Arc::new(HintSender {
-        pool: pool.clone(),
-        topic,
-        pending: std::sync::atomic::AtomicBool::new(false),
-    });
-    senders.push(Arc::downgrade(&sender));
-    drop(senders);
-    tokio::spawn(sender.run());
-}
-
-impl HintSender {
-    async fn run(self: Arc<Self>) {
-        loop {
-            let _slot = SEND_SLOTS.acquire().await.expect("send slots stay open");
-            // Commits queued before dispatch are covered by this send.
-            self.pending
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            crate::notify(&self.pool, self.topic).await;
-            // Checking for more work and retiring must be atomic with hint().
-            let mut senders = SENDERS.lock();
-            if !self.pending.load(std::sync::atomic::Ordering::Relaxed) {
-                senders.retain(|sender| !std::ptr::eq(sender.as_ptr(), Arc::as_ptr(&self)));
-                return;
-            }
-        }
-    }
-}
 
 /// The probe can only skip a read. A signal, absent marker or mismatch
 /// always checks the domain's current value before anything is installed.
@@ -84,6 +31,29 @@ pub async fn refresh_if_changed(
         return Ok(());
     }
     refresh.await
+}
+
+/// Preserve the existing worker series when moving a refresh onto demand.
+pub async fn measured_refresh(
+    name: &'static str,
+    deadline: Duration,
+    work: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let metrics = PeriodicJob::new(name);
+    let pass = metrics.begin();
+    let start = Instant::now();
+    let result = catch_panic(tokio::time::timeout(deadline, work)).await;
+    pass.finish(
+        match &result {
+            Ok(Ok(Ok(()))) => "success",
+            Ok(Ok(Err(e))) if e.is::<tokio::time::error::Elapsed>() => "timeout",
+            Ok(Ok(Err(_))) => "error",
+            Ok(Err(_)) => "timeout",
+            Err(_) => "panic",
+        },
+        start.elapsed(),
+    );
+    result.map_err(anyhow::Error::msg)??
 }
 
 /// A display cache which only checks its source when requested. The listener
@@ -229,9 +199,41 @@ pub(super) struct Caches {
 }
 
 // Also cover observers dropped before their first poll or when job-wakes exits.
-struct ReaderLifetime {
+pub(super) struct ReaderLifetime {
+    name: &'static str,
+    metrics: PeriodicJob,
     report: Arc<Mutex<JobReport>>,
     cancel: tokio_util::sync::CancellationToken,
+}
+
+impl ReaderLifetime {
+    pub(super) async fn run(&self, refresh: impl Future<Output = anyhow::Result<Option<String>>>) {
+        self.report.lock().progress = Some("running".to_owned());
+        let start = Instant::now();
+        let pass = self.metrics.begin();
+        let result = catch_panic(refresh).await;
+        let (outcome, error, detail) = match result {
+            Ok(Ok(detail)) => ("success", None, detail),
+            Ok(Err(error)) => ("error", Some(format!("{error:#}")), None),
+            Err(error) => ("panic", Some(error), None),
+        };
+        pass.finish(outcome, start.elapsed());
+        let mut state = self.report.lock();
+        if let Some(message) = &error
+            && state.last_error.as_ref() != Some(message)
+        {
+            tracing::warn!(name = self.name, %message, "observer pass failed");
+        }
+        state.passes += 1;
+        state.last_error = error;
+        let status = if outcome == "success" { "ok" } else { outcome };
+        let suffix = detail.map(|s| format!(": {s}")).unwrap_or_default();
+        state.progress = Some(format!(
+            "pass {} {status} in {} ms{suffix}",
+            state.passes,
+            start.elapsed().as_millis()
+        ));
+    }
 }
 
 impl Drop for ReaderLifetime {
@@ -364,6 +366,17 @@ async fn probe(pool: &PgPool, query: QueryBuilder<Postgres>) -> sqlx::Result<PgR
     }
 }
 
+// A queued notification can postdate a completed probe. Consume both in
+// one callback, requiring an authoritative read even if the marker matches.
+// Notifications arriving during that read remain pending for the next pass.
+fn coalesce_probe<T>(marker: Option<T>, signal: &tokio::sync::Notify) -> Option<T> {
+    if signal.notified().now_or_never().is_some() {
+        None
+    } else {
+        marker
+    }
+}
+
 impl Jobs {
     /// Register a static scalar SQL expression and the topic sent after commit.
     /// None asks the reader to check its own source after a signal or failed probe.
@@ -401,17 +414,8 @@ impl Jobs {
     {
         let signal = self.cache_signal(name);
         let cancel = self.root_token();
-        let report = Arc::new(Mutex::new(JobReport {
-            name: name.to_owned(),
-            state: JobState::Running,
-            started_at: std::time::Instant::now(),
-            progress: None,
-            last_error: None,
-            passes: 0,
-            fleet_wide: false,
-        }));
+        let lifetime = self.reader_report(name);
         let mut caches = self.caches.lock();
-        caches.reports.push(report.clone());
         // Clones of the same pool share their options by reference. Separate
         // pools can have different databases, permissions or search paths.
         let (index, mut latest) = if let Some(batch) = caches
@@ -435,14 +439,8 @@ impl Jobs {
             (0, latest)
         };
         drop(caches);
-        let lifetime = ReaderLifetime {
-            report: report.clone(),
-            cancel: cancel.clone(),
-        };
         self.observe(name, async move {
-            let _lifetime = lifetime;
             let mut warned_decode = false;
-            let metrics = PeriodicJob::new(name);
             let mut next_signal = Instant::now();
             loop {
                 // Bound bursts without pushing back the recovery deadline.
@@ -451,7 +449,7 @@ impl Jobs {
                     _ = cancel.cancelled() => break,
                     result = latest.changed() => {
                         if result.is_err() { break; }
-                        latest.borrow_and_update().clone()
+                        coalesce_probe(latest.borrow_and_update().clone(), &signal)
                     }
                     _ = async {
                         tokio::time::sleep_until(next_signal).await;
@@ -461,9 +459,7 @@ impl Jobs {
                         None
                     }
                 };
-                let start = Instant::now();
-                let pass = metrics.begin();
-                let result = catch_panic(async {
+                lifetime.run(async {
                     let marker = hint.as_ref().and_then(|row| match row.try_get::<T, _>(index) {
                         Ok(marker) => Some(marker),
                         Err(error) => {
@@ -475,32 +471,30 @@ impl Jobs {
                         }
                     });
                     refresh(marker).await
-                })
-                .await;
+                }).await;
                 next_signal = Instant::now() + SIGNAL_GAP;
-                let (outcome, error, detail) = match result {
-                    Ok(Ok(detail)) => ("success", None, detail),
-                    Ok(Err(error)) => ("error", Some(format!("{error:#}")), None),
-                    Err(error) => ("panic", Some(error), None),
-                };
-                pass.finish(outcome, start.elapsed());
-                let mut state = report.lock();
-                if let Some(message) = &error
-                    && state.last_error.as_ref() != Some(message)
-                {
-                    tracing::warn!(name, %message, "cache refresh failed");
-                }
-                state.passes += 1;
-                state.last_error = error;
-                let status = if outcome == "success" { "ok" } else { outcome };
-                let suffix = detail.map(|s| format!(": {s}")).unwrap_or_default();
-                state.progress = Some(format!(
-                    "pass {} {status} in {} ms{suffix}",
-                    state.passes,
-                    start.elapsed().as_millis()
-                ));
             }
         });
+    }
+
+    pub(super) fn reader_report(&self, name: &'static str) -> ReaderLifetime {
+        self.record_report_name(name);
+        let report = Arc::new(Mutex::new(JobReport {
+            name: name.to_owned(),
+            state: JobState::Running,
+            started_at: std::time::Instant::now(),
+            progress: None,
+            last_error: None,
+            passes: 0,
+            fleet_wide: false,
+        }));
+        self.caches.lock().reports.push(report.clone());
+        ReaderLifetime {
+            name,
+            metrics: PeriodicJob::new(name),
+            report,
+            cancel: self.root_token(),
+        }
     }
 
     /// Keep each cache visible to operators separately from the listener task.
@@ -520,6 +514,29 @@ mod tests {
     use sqlx::postgres::PgPoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn a_queued_signal_supersedes_only_the_coincident_probe() {
+        let signal = tokio::sync::Notify::new();
+        assert_eq!(coalesce_probe(Some(3), &signal), Some(3));
+        signal.notify_one();
+        assert_eq!(coalesce_probe(Some(3), &signal), None);
+        assert_eq!(coalesce_probe(Some(4), &signal), Some(4));
+        signal.notify_one();
+        assert_eq!(coalesce_probe::<i64>(None, &signal), None);
+        assert!(signal.notified().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_refresh_deadlines_reach_the_backoff_handler() {
+        let result = measured_refresh(
+            "test-refresh-deadline",
+            Duration::from_millis(10),
+            std::future::pending(),
+        )
+        .await;
+        assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+    }
+
     #[tokio::test]
     async fn matching_scalar_markers_skip_only_the_authoritative_reload() {
         let current = std::sync::atomic::AtomicI64::new(7);
@@ -534,99 +551,6 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(current.load(Ordering::Acquire), 7);
-    }
-
-    #[tokio::test]
-    async fn cache_hints_are_bounded_while_the_pool_is_busy() {
-        let all = u32::try_from(MAX_ACTIVE_SENDS).unwrap();
-        let Some(pool) = catalyst_db::scratch::pool(all).await else {
-            return;
-        };
-        // Saturate the pool under paused time, then release one warmed
-        // connection per active send so their deadlines do not stack.
-        let mut held = Vec::with_capacity(MAX_ACTIVE_SENDS);
-        for _ in 0..MAX_ACTIVE_SENDS {
-            held.push(pool.acquire().await.unwrap());
-        }
-        let listening = catalyst_db::scratch::pool(1).await.unwrap();
-        let mut listener = sqlx::postgres::PgListener::connect_with(&listening)
-            .await
-            .unwrap();
-        listener.listen("catalyst_jobs").await.unwrap();
-        async fn wait_for_active_sends(count: usize) {
-            let free = MAX_ACTIVE_SENDS - count;
-            tokio::time::timeout(Duration::from_millis(50), async {
-                while SEND_SLOTS.available_permits() != free {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("senders should start before the paused send deadline");
-        }
-        // All pool slots stay occupied until the one-second send times out.
-        tokio::time::pause();
-        hint(&pool, "cache-test-timeout");
-        wait_for_active_sends(1).await;
-        tokio::time::advance(Duration::from_millis(1100)).await;
-        let slots = tokio::time::timeout(Duration::from_millis(50), SEND_SLOTS.acquire_many(all))
-            .await
-            .expect("timeout releases the send slot")
-            .unwrap();
-        assert!(SENDERS.lock().is_empty());
-
-        // Duplicates arriving before dispatch collapse. Once in flight, even
-        // a large burst needs only one follow-up, behind the fifth topic.
-        for _ in 0..100 {
-            hint(&pool, "cache-test-hot");
-        }
-        assert_eq!(SENDERS.lock().len(), 1);
-        drop(slots);
-        wait_for_active_sends(1).await;
-        for topic in [
-            "cache-test-a",
-            "cache-test-b",
-            "cache-test-c",
-            "cache-test-denylist",
-        ] {
-            hint(&pool, topic);
-        }
-        assert_eq!(SENDERS.lock().len(), 5);
-        wait_for_active_sends(MAX_ACTIVE_SENDS).await;
-        for _ in 0..100 {
-            hint(&pool, "cache-test-hot");
-        }
-        tokio::time::resume();
-        drop(held);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !SENDERS.lock().is_empty() {
-                tokio::task::yield_now().await;
-            }
-            crate::notify(&pool, "cache-test-barrier").await;
-            let mut messages = Vec::new();
-            loop {
-                let message = listener.recv().await.unwrap();
-                match message.payload() {
-                    "cache-test-barrier" => break,
-                    topic if topic.starts_with("cache-test-") => messages.push(topic.to_owned()),
-                    _ => {}
-                }
-            }
-            messages.sort();
-            assert_eq!(
-                messages,
-                [
-                    "cache-test-a",
-                    "cache-test-b",
-                    "cache-test-c",
-                    "cache-test-denylist",
-                    "cache-test-hot",
-                    "cache-test-hot"
-                ]
-            );
-        })
-        .await
-        .unwrap();
-        assert_eq!(SEND_SLOTS.available_permits(), MAX_ACTIVE_SENDS);
     }
 
     #[tokio::test]

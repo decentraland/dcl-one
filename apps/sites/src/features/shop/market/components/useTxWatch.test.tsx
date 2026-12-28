@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
@@ -52,6 +52,22 @@ describe("useTxWatch", () => {
     look.mockResolvedValue("confirmed");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("confirmed");
+  });
+
+  it("renders its screen again after each look that ends nothing, as what it can tell may have changed, and not while nobody sees it", async () => {
+    let renders = 0;
+    renderHook(() => {
+      renders++;
+      useTxWatch(HASH, async () => "waiting", () => {}, 1_000);
+    });
+    const first = renders;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+    expect(renders).toBe(first);
+    hidden.mockRestore();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_200)));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(renders).toBe(first + 2);
   });
 
   it("looks again after a read that failed, and never takes it for an end", async () => {

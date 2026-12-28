@@ -13,6 +13,7 @@ import { primeShopPageData } from "../shop/page";
 // Only the Latin subset, one variable file for every weight: the other scripts load later, and only for text
 // that needs them.
 export const links = () => [
+  { rel: "manifest", href: "/shop/site.webmanifest" },
   { rel: "preload", as: "font", type: "font/woff2", crossOrigin: "anonymous" as const, href: "/fonts/Inter-v20-latin.woff2" },
 ];
 

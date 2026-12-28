@@ -2,7 +2,12 @@
 use chrono::{Duration, NaiveDateTime};
 use sqlx::Row;
 
-use super::{Settings, errors::ApiError, packs::PackOrder, store::Credits};
+use super::{
+    Settings,
+    errors::ApiError,
+    packs::{PackOrder, SETTLEABLE_STATUSES},
+    store::Credits,
+};
 
 #[async_trait::async_trait]
 pub trait ProfileHistory: Send + Sync {
@@ -212,6 +217,48 @@ impl Credits {
             "UPDATE credits.purchases SET stripe_payment_intent = $2 WHERE id = $1 AND (stripe_payment_intent IS NULL OR stripe_payment_intent = $2)"
         }).bind(id).bind(provider_id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Attaches the Checkout Session of a Stripe event to the order its metadata names, for one
+    /// whose answer never came back ([`Self::attach_card_provider`] did not run). Only an unpaid
+    /// order with no payment of its own takes it, and only when the wallet, amount and currency
+    /// are the order's. `true` once the order holds the session.
+    pub(crate) async fn attach_session_by_order_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        session: &serde_json::Value,
+        event_id: &str,
+    ) -> Result<bool, ApiError> {
+        let text = |path: &str| session.pointer(path).and_then(serde_json::Value::as_str);
+        let (Some(session_id), Some(order_id)) = (text("/id"), text("/metadata/orderId")) else {
+            return Ok(false);
+        };
+        let fits: Option<bool> = sqlx::query_scalar(
+            "WITH cur AS ( \
+                 SELECT id, COALESCE(stripe_checkout_session = $1 OR ( \
+                     stripe_checkout_session IS NULL AND stripe_payment_intent IS NULL \
+                     AND method = 'card' AND status = ANY($6::text[]) \
+                     AND address = $3 AND amount_cents = $4 AND lower(currency) = lower($5) \
+                     AND NOT EXISTS (SELECT 1 FROM credits.purchases WHERE stripe_checkout_session = $1) \
+                   ), false) AS fits \
+                 FROM credits.purchases WHERE order_id = $2 FOR UPDATE \
+             ), attached AS ( \
+                 UPDATE credits.purchases p SET stripe_checkout_session = $1 \
+                 FROM cur WHERE p.id = cur.id AND cur.fits AND p.stripe_checkout_session IS NULL \
+             ) \
+             SELECT fits FROM cur",
+        )
+        .bind(session_id)
+        .bind(order_id)
+        .bind(text("/metadata/address"))
+        .bind(session.get("amount_total").and_then(serde_json::Value::as_i64))
+        .bind(text("/currency"))
+        .bind(&SETTLEABLE_STATUSES[..])
+        .fetch_optional(&mut **tx)
+        .await?;
+        if fits == Some(false) {
+            tracing::error!(event_id = %event_id, checkout_session = %session_id, order_id = %order_id, "checkout.session names an order it does not match; not attached: verify the session at Stripe");
+        }
+        Ok(fits == Some(true))
     }
 
     // Advance before sending: a concurrent or uncertain earlier call may already

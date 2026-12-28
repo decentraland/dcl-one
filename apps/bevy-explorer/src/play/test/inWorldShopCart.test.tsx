@@ -25,6 +25,7 @@ import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
 import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { PREF, setPref } from '@explorer-core/lib/prefs'
 import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
@@ -504,6 +505,49 @@ describe('the in-world Shop’s cart', () => {
     await userEvent.click(await outfitBuy('Neon Night'))
     await continueToWeb()
     expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o1'), '_blank', 'noopener')
+  })
+
+  it("asks before an outfit the shell refused late goes to the web, with no Don't show this again, even when the player ticked it", async () => {
+    setPref(PREF.shopSkipWebRedirect, '1')
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      let refuse: (error: Error) => void = () => {}
+      serveCatalogue([{ id: 'o1', name: 'Neon Night', thumbnailHash: '', items: [{ contractAddress: CONTRACT, itemId: '1' }], gradientFrom: '#ff0000', gradientTo: '#0000ff' }])
+      answerShell()
+      const answered = shell.request.getMockImplementation()!
+      shell.request.mockImplementation(async (method: string, params?: unknown) =>
+        method === 'shop.buy' ? new Promise((_, reject) => { refuse = reject }) : answered(method, params))
+      renderShop()
+      await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+      await userEvent.click(await outfitBuy('Neon Night'))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+      act(() => refuse(new Error('refused')))
+      const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('checkbox')).toBeNull()
+      expect(open).not.toHaveBeenCalled()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o1'), '_blank', 'noopener')
+    } finally {
+      setPref(PREF.shopSkipWebRedirect, '0')
+    }
+  })
+
+  it("sends an outfit it can't price here straight to the web on its BUY once the player ticked Don't show this again", async () => {
+    setPref(PREF.shopSkipWebRedirect, '1')
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      serveCatalogue([lookOn('ETHEREUM')], [ethereumTwin, row])
+      answerShell()
+      renderShop()
+      await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+      await userEvent.click(await outfitBuy('Twin Look'))
+      await waitFor(() => expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o3'), '_blank', 'noopener'))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      setPref(PREF.shopSkipWebRedirect, '0')
+    }
   })
 
   for (const [busy, error] of [

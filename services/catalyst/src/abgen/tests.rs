@@ -232,7 +232,8 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
         worlds_url: "https://node.example.org/worlds-content-server".into(),
         names: Arc::new(NameDenyList::new(blocked_names)),
         denylist: Arc::new(denylist),
-        wake: Notify::new(),
+        denylist_urls: Vec::new(),
+        wake: Arc::new(Notify::new()),
         send_gap: Duration::ZERO,
         verify_gap: Duration::ZERO,
         pause: Mutex::new(Pause::default()),
@@ -355,6 +356,174 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
         worker.finish(&second, &Outcome::Sent).await.unwrap(),
         Some("sent")
     );
+}
+
+/// Run exactly one production tick and collect any error recorded by the job.
+async fn tick_error(worker: Worker) -> Option<String> {
+    let jobs = Jobs::new();
+    let (done, tick) = tokio::sync::oneshot::channel();
+    jobs.spawn(JOB, move |ctx| async move {
+        worker.tick(&ctx).await;
+        let _ = done.send(());
+        Ok(())
+    });
+    tick.await.unwrap();
+    let error = jobs.report().pop().unwrap().last_error;
+    stopped(jobs).await;
+    error
+}
+
+#[tokio::test]
+async fn an_empty_tick_skips_the_verification_query() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    // Make only the verification projection fail, even when no rows match.
+    sqlx::query("ALTER TABLE ops.abgen_conversion RENAME COLUMN answered TO hidden_answered")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    assert!(worker.verify_due(&CancellationToken::new()).await.is_err());
+    assert_eq!(tick_error(worker).await, None);
+}
+
+#[tokio::test]
+async fn a_failed_send_claim_does_not_skip_a_due_verification() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
+    let entity = id("bafyverify");
+    sent(&pool, &entity, 1, 10).await;
+    cdn.publish(&entity, "mac", 0);
+    cdn.publish(&entity, "windows", 0);
+    queue_active(&pool, &id("bafyclaim")).await;
+    sqlx::query(
+        "ALTER TABLE ops.abgen_conversion ADD CONSTRAINT reject_claim CHECK (status <> 'sending')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = tick_error(worker).await.unwrap();
+    assert!(
+        error.starts_with("send: ") && error.contains("reject_claim"),
+        "{error}"
+    );
+    assert_eq!(
+        status_of(&pool, &entity).await.as_deref(),
+        Some("converted")
+    );
+}
+
+#[tokio::test]
+async fn an_idle_tick_skips_empty_queues_and_reclaims_an_expired_send_on_the_next_tick() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    let entity = id("bafyrecover");
+    queue_active(&pool, &entity).await;
+    worker.claim().await.unwrap().unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(fake.hits(), 0);
+
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(row(&pool, &entity).await, ("sent".into(), 2, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    let cancel = CancellationToken::new();
+    queue_active(&pool, &id("bafyfuture")).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    sent(&pool, &id("bafylater"), 1, 10).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    sent(&pool, &id("bafyverify"), 1, 10).await;
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+}
+
+#[test]
+fn a_missing_denylist_can_warn_again_after_five_minutes_without_pausing_sends() {
+    let mut pause = Pause::default();
+    let first = Instant::now();
+    assert!(pause.should_warn_missing_denylist(first));
+    assert!(!pause.should_warn_missing_denylist(first + Duration::from_secs(299)));
+    assert!(pause.should_warn_missing_denylist(first + Duration::from_secs(300)));
+    assert!(pause.until.is_none());
+}
+
+#[tokio::test]
+async fn a_missing_remote_list_defers_claims_until_the_first_successful_load() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let mut worker = worker(&pool, &fake.origin);
+    worker.denylist_urls = vec!["first".into(), "second".into()];
+    worker.denylist.set_remote("first", []);
+    let denied = id("bafyblocked");
+    queue_active(&pool, &denied).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert!(worker.pause.lock().last_denylist_warning.is_some());
+    assert_eq!(row(&pool, &denied).await, ("queued".into(), 0, None));
+    sent(&pool, &id("bafychecking"), 1, 10).await;
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(fake.hits(), 0);
+
+    worker.denylist.set_remote("second", [denied.clone()]);
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(status_of(&pool, &denied).await.as_deref(), Some("skipped"));
+    assert_eq!(fake.hits(), 0);
+
+    let allowed = id("bafyallowed");
+    queue_active(&pool, &allowed).await;
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(row(&pool, &allowed).await, ("sent".into(), 1, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_later_enqueue_with_an_earlier_deadline_wakes_the_send_queue() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let delayed = id("bafyfirst");
+    let ready = id("bafysecond");
+    queue_active(&pool, &delayed).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    queue_active(&pool, &ready).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(row(&pool, &ready).await, ("sent".into(), 1, None));
+    assert_eq!(row(&pool, &delayed).await, ("queued".into(), 0, None));
+    assert_eq!(fake.hits(), 1);
 }
 
 #[tokio::test]
@@ -814,18 +983,6 @@ async fn an_entity_with_a_denied_pointer_is_skipped_and_the_operator_denylist_is
     );
 }
 
-#[tokio::test]
-async fn the_subscription_needs_a_second_connection_of_the_pool() {
-    let Some(single) = scratch_pool(1).await else {
-        return;
-    };
-    assert!(!listens(&single));
-    let Some(pair) = scratch_pool(2).await else {
-        return;
-    };
-    assert!(listens(&pair));
-}
-
 fn start_config(args: &[&str]) -> Config {
     let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
     argv.extend_from_slice(args);
@@ -880,7 +1037,7 @@ async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
 
 #[tokio::test]
 async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
-    let Some(pool) = scratch_pool(2).await else {
+    let Some(pool) = scratch_pool(1).await else {
         return;
     };
     let world = id("held-") + ".dcl.eth";
@@ -890,6 +1047,9 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     set_status(&pool, &entity, "skipped").await;
 
     // Inside the window the row stays, so the entity is not queued again.
+    let mut schedule = ReconcileSchedule::default();
+    let now = Instant::now();
+    assert_eq!(schedule.start(now, true), Some(ReconcilePass::CatchUp));
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
 
@@ -901,6 +1061,20 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     .execute(&pool)
     .await
     .unwrap();
+    // A steady stream of local deployments reconciles between sweeps.
+    // Even after the skip expires, those passes alone cannot requeue it.
+    for elapsed in [10, 20, 30, 40, 50] {
+        assert_eq!(
+            schedule.start(now + Duration::from_secs(elapsed), true),
+            Some(ReconcilePass::Early)
+        );
+        assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
+        assert_eq!(row(&pool, &entity).await.0, "skipped");
+    }
+    assert_eq!(
+        schedule.start(now + RECONCILE_EVERY, true),
+        Some(ReconcilePass::CatchUp)
+    );
     assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
     assert!(queued(&pool).await.is_empty());
     assert_eq!(
@@ -1037,9 +1211,9 @@ impl Drop for PublicationsDir {
 
 /// A converted result is published into the asset-bundle publications: each
 /// platform's manifest with the files it lists, read from the results CDN. A
-/// manifest listing no files is left unpublished, and so is the result of an
-/// entity no longer held when its publication runs (denylisted, or overwritten
-/// since its send); the row is `converted` either way.
+/// manifest listing no files is stored as well. The result of an entity no
+/// longer held when its publication runs (denylisted, or overwritten
+/// since its send) is left unpublished; the row is `converted` either way.
 #[tokio::test]
 async fn a_converted_result_is_published_with_its_files() {
     let Some(pool) = scratch_pool(4).await else {
@@ -1069,7 +1243,7 @@ async fn a_converted_result_is_published_with_its_files() {
     for entity in [&listed, &empty, &denied, &overwritten] {
         sent(&pool, entity, 1, 10).await;
     }
-    sqlx::query("UPDATE content.deployments SET deleter_deployment = id WHERE entity_id = $1")
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = -1 WHERE entity_id = $1")
         .bind(&overwritten)
         .execute(&pool)
         .await
@@ -1092,21 +1266,23 @@ async fn a_converted_result_is_published_with_its_files() {
     for _ in 0..500 {
         if stored(&pool, &format!("manifest/{listed}_mac.json")).await
             && stored(&pool, &manifest).await
+            && stored(&pool, &format!("manifest/{empty}_mac.json")).await
+            && stored(&pool, &format!("manifest/{empty}_windows.json")).await
         {
             published_all = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(published_all, "both manifests stored");
+    assert!(published_all, "both entities' manifests stored");
     assert!(!published.contains(&manifest), "a manifest is no file");
     assert_eq!(
-        published.read("v1/assets/a_mac").await.unwrap().as_deref(),
+        published.read("v49/assets/a_mac").await.unwrap().as_deref(),
         Some(&b"bundle a"[..])
     );
     assert_eq!(
         published
-            .read("v1/assets/a_windows")
+            .read("v49/assets/a_windows")
             .await
             .unwrap()
             .as_deref(),
@@ -1114,12 +1290,11 @@ async fn a_converted_result_is_published_with_its_files() {
     );
     assert!(
         published
-            .recorded("v1/assets/a_mac")
+            .recorded("v49/assets/a_mac")
             .await
             .unwrap()
             .is_some()
     );
-    assert!(!stored(&pool, &format!("manifest/{empty}_mac.json")).await);
     // The skipped entities' tasks run one at a time beside the listed one's.
     tokio::time::sleep(Duration::from_millis(300)).await;
     for entity in [&denied, &overwritten] {
@@ -1128,7 +1303,7 @@ async fn a_converted_result_is_published_with_its_files() {
             "{entity} is not held"
         );
     }
-    assert!(!published.contains("v1/assets/b_mac"));
+    assert!(!published.contains("v49/assets/b_mac"));
 }
 
 /// An entity denied after its files were placed and before its manifest is
@@ -1175,12 +1350,12 @@ async fn a_result_denied_during_its_publication_is_not_published() {
         )
         .await;
     assert!(
-        !published.contains("v1/assets/c_mac"),
+        !published.contains("v49/assets/c_mac"),
         "the bundle it placed is retired again"
     );
     assert!(
         published
-            .recorded("v1/assets/c_mac")
+            .recorded("v49/assets/c_mac")
             .await
             .unwrap()
             .is_none(),
@@ -1477,7 +1652,11 @@ async fn exactly_the_awaiting_cap_holds_back_sends_and_one_fewer_does_not() {
     }
     let waiting = id("bafywaiting");
     queue_active(&pool, &waiting).await;
-    worker.send_due(&CancellationToken::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
     assert_eq!(
         fake.hits(),
         0,
@@ -1753,7 +1932,7 @@ async fn an_unreadable_result_waits_inside_the_limit_and_fails_past_it() {
     sent(&pool, &inside, 1, 170).await;
     sent(&pool, &past, 1, 190).await;
     for entity in [&inside, &past] {
-        cdn.answer(entity, "mac", 200, r#"{"version":"v1","files":[]}"#);
+        cdn.answer(entity, "mac", 200, r#"{"version":"v49","files":[]}"#);
     }
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
@@ -1993,7 +2172,7 @@ async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked
         "bafynocode",
         "mac",
         200,
-        r#"{"version":"v1","files":["dcl"]}"#,
+        r#"{"version":"v49","files":["dcl"]}"#,
     );
     assert!(matches!(
         reader.seen("bafynocode", now()).await,
@@ -2152,9 +2331,9 @@ async fn a_result_with_a_listed_file_unavailable_publishes_no_manifest() {
     let cdn = cdn::fake::Fake::start().await;
     let (failing, missing) = (cid("bafyfailing"), cid("bafymissing"));
     cdn.publish_listing(&failing, "mac", &[("ok_mac", "ok"), ("bad_mac", "bad")]);
-    cdn.object("v1/assets/bad_mac", 500, "");
+    cdn.object("v49/assets/bad_mac", 500, "");
     cdn.publish_listing(&missing, "mac", &[("ok2_mac", "ok2"), ("lost_mac", "lost")]);
-    cdn.object("v1/assets/lost_mac", 404, "");
+    cdn.object("v49/assets/lost_mac", 404, "");
     let reader = reader_of(&cdn.origin);
     for entity in [&failing, &missing] {
         let key = format!("manifest/{entity}_mac.json");
@@ -2170,10 +2349,10 @@ async fn a_result_with_a_listed_file_unavailable_publishes_no_manifest() {
             .await;
         assert!(!stored(&pool, &key).await, "{key}");
     }
-    assert!(published.contains("v1/assets/ok_mac"));
-    assert!(published.contains("v1/assets/ok2_mac"));
-    assert!(!published.contains("v1/assets/bad_mac"));
-    assert!(!published.contains("v1/assets/lost_mac"));
+    assert!(published.contains("v49/assets/ok_mac"));
+    assert!(published.contains("v49/assets/ok2_mac"));
+    assert!(!published.contains("v49/assets/bad_mac"));
+    assert!(!published.contains("v49/assets/lost_mac"));
     assert!(
         cdn.accepted_encodings().iter().all(|e| e == "identity"),
         "{:?}",
@@ -2259,7 +2438,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
         let entity = cid(prefix);
         let file = format!("{prefix}_mac");
         let manifest =
-            serde_json::json!({ "version": "v1", "files": [file], "exitCode": 0 }).to_string();
+            serde_json::json!({ "version": "v49", "files": [file], "exitCode": 0 }).to_string();
         answers.insert(
             format!("/manifest/{entity}_mac.json"),
             raw_ok(
@@ -2268,7 +2447,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
             ),
         );
         answers.insert(
-            format!("/v1/assets/{file}"),
+            format!("/v49/assets/{file}"),
             raw_ok(headers, body.as_bytes()),
         );
         entities.push((entity, file));
@@ -2288,7 +2467,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
             )
             .await;
         assert!(!stored(&pool, &key).await, "{key}");
-        let rel = format!("v1/assets/{file}");
+        let rel = format!("v49/assets/{file}");
         assert!(!published.contains(&rel), "{rel}");
         assert!(published.recorded(&rel).await.unwrap().is_none(), "{rel}");
     }
@@ -2296,7 +2475,7 @@ async fn a_result_file_cut_short_oversized_or_compressed_is_not_published() {
     assert!(
         heads
             .iter()
-            .any(|head| head.contains(&format!("/v1/assets/{}", entities[0].1))),
+            .any(|head| head.contains(&format!("/v49/assets/{}", entities[0].1))),
         "the files were asked for"
     );
     assert!(
@@ -2331,7 +2510,7 @@ async fn a_result_whose_holding_cannot_be_read_is_not_published() {
         .await;
     assert_eq!(cdn.hits(), 0);
     assert!(!stored(&pool, &key).await);
-    assert!(!published.contains("v1/assets/u_mac"));
+    assert!(!published.contains("v49/assets/u_mac"));
 }
 
 /// An entity that stops being held between the turn's check and a later key
@@ -2384,7 +2563,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
     let cdn = cdn::fake::Fake::start().await;
     let entity = cid("bafyretired");
     let key = format!("manifest/{entity}_mac.json");
-    let old = serde_json::json!({ "version": "v1", "files": ["old_mac"], "exitCode": 0 });
+    let old = serde_json::json!({ "version": "v49", "files": ["old_mac"], "exitCode": 0 });
     let table = manifests(&pool);
     table
         .put(
@@ -2397,7 +2576,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         .await
         .unwrap();
     cdn.publish_listing(&entity, "mac", &[("late_mac", "late")]);
-    cdn.delay("v1/assets/late_mac", Duration::from_secs(2));
+    cdn.delay("v49/assets/late_mac", Duration::from_secs(2));
     let task = {
         let (published, reader, key, entity, pool) = (
             published.clone(),
@@ -2420,7 +2599,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while cdn.hits_of("v1/assets/late_mac") == 0 {
+        while cdn.hits_of("v49/assets/late_mac") == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2444,7 +2623,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     let cdn = cdn::fake::Fake::start().await;
     let (slow, fast) = (cid("bafyslow"), cid("bafyfast"));
     cdn.publish_listing(&slow, "mac", &[("slow_mac", "s")]);
-    cdn.delay("v1/assets/slow_mac", Duration::from_secs(30));
+    cdn.delay("v49/assets/slow_mac", Duration::from_secs(30));
     cdn.publish_listing(&fast, "mac", &[("fast_mac", "f")]);
     // Each entity gets the deadline, the fast one included: room for a loaded runner.
     let reader = reader_of(&cdn.origin).with_publication_deadline(Duration::from_secs(2));
@@ -2467,7 +2646,7 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
     };
     let slow_task = spawn(&slow);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while cdn.hits_of("v1/assets/slow_mac") == 0 {
+        while cdn.hits_of("v49/assets/slow_mac") == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2484,24 +2663,40 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
         .unwrap();
     assert!(stored(&pool, &format!("manifest/{fast}_mac.json")).await);
     assert!(!stored(&pool, &format!("manifest/{slow}_mac.json")).await);
-    assert!(!published.contains("v1/assets/slow_mac"));
+    assert!(!published.contains("v49/assets/slow_mac"));
 }
 
 /// The subscription wakes the job once it listens and at a scene or world
 /// notice, not at another kind's.
 #[tokio::test]
 async fn the_subscription_wakes_the_job_only_for_a_local_kind() {
-    let Some(pool) = scratch_pool(4).await else {
+    let Some(pool) = scratch_pool(1).await else {
         return;
     };
     let wake = Arc::new(Notify::new());
-    let listener = {
-        let (pool, wake) = (pool.clone(), wake.clone());
-        tokio::spawn(async move { listen(&pool, &wake).await })
-    };
+    let jobs = Jobs::new()
+        .with_wake_pool(pool.clone())
+        .with_hint_channels(crate::comms::gatekeeper::streaming::AUTHORITY_CHANNELS);
+    observe_deployments(&jobs, wake.clone());
     tokio::time::timeout(Duration::from_secs(10), wake.notified())
         .await
         .expect("woken once subscribed");
+    // A second consumer registered after subscription gets its catch-up
+    // without reserving the only serving connection.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::comms::gatekeeper::streaming::observe_authority_changes(&jobs, move |payload| {
+        tx.send(payload).unwrap();
+        std::future::ready(())
+    });
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ""
+    );
+    assert_eq!(jobs.report().len(), 1);
     let notify = |payload: &'static str| {
         sqlx::query("SELECT pg_notify('new_deployment', $1)")
             .bind(payload)
@@ -2514,11 +2709,22 @@ async fn the_subscription_wakes_the_job_only_for_a_local_kind() {
             .is_err(),
         "a profile wakes nothing"
     );
+    notify("wearable:bafy").await.unwrap();
+    tokio::time::timeout(wait, wake.notified())
+        .await
+        .expect("a wearable wakes conversion");
     notify("scene:bafy").await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), wake.notified())
         .await
         .expect("a scene wakes the job");
-    listener.abort();
+    assert_eq!(
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "scene:bafy"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
 /// The gauges are read from the table without error.
@@ -2849,7 +3055,7 @@ async fn a_verification_overtaken_by_a_resend_changes_and_publishes_nothing() {
     );
     for platform in ["mac", "windows"] {
         assert!(!stored(&pool, &format!("manifest/{stale}_{platform}.json")).await);
-        assert!(!published.contains(&format!("v1/assets/stale_{platform}")));
+        assert!(!published.contains(&format!("v49/assets/stale_{platform}")));
     }
 }
 
@@ -2861,10 +3067,10 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         return;
     };
     let wake = Arc::new(Notify::new());
-    let listener = {
-        let (pool, wake) = (pool.clone(), wake.clone());
-        tokio::spawn(async move { listen(&pool, &wake).await })
-    };
+    let jobs = Jobs::new()
+        .with_wake_pool(pool.clone())
+        .with_hint_channels(crate::comms::gatekeeper::streaming::AUTHORITY_CHANNELS);
+    observe_deployments(&jobs, wake.clone());
     let woken = || async {
         tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, wake.notified())
             .await
@@ -2887,5 +3093,5 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         .await
         .unwrap();
     assert!(woken().await, "the new session hears the channels");
-    listener.abort();
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }

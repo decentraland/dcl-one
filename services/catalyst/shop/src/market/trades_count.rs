@@ -195,11 +195,11 @@ pub async fn recount(pool: &PgPool, actor: &str) -> Result<Recounted, sqlx::Erro
     Ok(recounted)
 }
 
-/// The `trades-count-fold` job: one fleet-wide fold every [`FOLD_EVERY`].
+/// The `trades-count-fold` expiry handler: one fleet-wide fold every [`FOLD_EVERY`].
 /// The lease only spares duplicate work: a pass of a process that lost it
 /// still folds exactly.
 pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "trades-count-fold",
         crate::jobs::PeriodicCfg::every(FOLD_EVERY).with_error_backoff(FOLD_EVERY * 10),
         move |_ctx| {

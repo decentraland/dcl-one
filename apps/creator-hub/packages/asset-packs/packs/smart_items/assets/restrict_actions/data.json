@@ -4,5 +4,6 @@
   "category": "utils",
   "tags": ["block", "actions", "disable", "jump", "run", "jog", "walk", "emote"],
   "description": "A tool to block the player from jumping, running, double-jumping, gliding, etc.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

@@ -42,7 +42,7 @@ The pinned upstream Shop already reads the marketplace's aggregator for this
   - *Showing a price* (catalog, item, import): the last good round within
     `CREDITS_USD_PEGGED_FEED_MAX_AGE_SECS` (an hour by default). An RPC outage keeps prices shown
     until then.
-  - *Charging credits* (authorize, cart, top-up, reprice): the round within
+  - *Charging credits* (authorize, cart, reprice): the round within
     `MANA_PRICE_MAX_STALENESS_SECS` (900 s by default), the bound the spot had.
   - *Quoting MANA for a USD-pegged trade*: a read of the last minute, and a round at least 3 s
     inside the marketplace's tolerance on the chain's clock. Outside that, the line's MANA price is
@@ -84,5 +84,3 @@ The pinned upstream Shop already reads the marketplace's aggregator for this
 - Only the newest marketplace's feed is read. A USD-pegged trade signed for an older marketplace on
   the same chain is quoted at that rate too. On Polygon and Amoy today every marketplace points at
   the same aggregator.
-- Follow-up: the broker (`checkout/broker.rs`) still checks a broker purchase's MANA against the
-  configured aggregator (`MANA_USD_AGGREGATOR_ADDRESS`), not the marketplace's own.

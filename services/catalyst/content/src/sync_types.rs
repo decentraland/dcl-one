@@ -190,6 +190,10 @@ pub enum SyncError {
     #[error("Storage error: {0}")]
     Storage(String),
 
+    /// The database refused a value of the row, which no retry of the same batch changes.
+    #[error("Storage error: {0}")]
+    RefusedValue(String),
+
     #[error("Deployment rejected: {0}")]
     DeploymentRejected(String),
 
@@ -225,7 +229,7 @@ impl From<crate::http::SendError> for SyncError {
     fn from(e: crate::http::SendError) -> Self {
         match e {
             crate::http::SendError::Http(e) => Self::Http(e),
-            refused @ crate::http::SendError::Refused(_) => Self::Other(refused.to_string()),
+            unsent => Self::Other(unsent.to_string()),
         }
     }
 }

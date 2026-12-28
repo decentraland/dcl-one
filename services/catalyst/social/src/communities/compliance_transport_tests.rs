@@ -238,3 +238,31 @@ async fn the_whole_provider_effect_is_bounded() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn compliance_cleanup_skips_locked_rows_and_retries_after_release() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+
+    sqlx::query(
+        "INSERT INTO social.community_compliance_cache(model,input_hash,result,expires_at) VALUES \
+         ('locked',decode(repeat('ab',32),'hex'),'{}',timezone('UTC',now())-interval '2 days'), \
+         ('free',decode(repeat('bc',32),'hex'),'{}',timezone('UTC',now())-interval '1 day')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM social.community_compliance_cache WHERE model='locked' FOR UPDATE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let removed = tokio::time::timeout(std::time::Duration::from_secs(5), cleanup_expired(&pool))
+        .await
+        .expect("locked entries must not delay the batch")
+        .unwrap();
+    assert_eq!(removed, 1);
+    lock.rollback().await.unwrap();
+    assert_eq!(cleanup_expired(&pool).await.unwrap(), 1);
+}

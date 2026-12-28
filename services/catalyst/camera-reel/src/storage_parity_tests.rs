@@ -503,6 +503,7 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
         let bytes = png(12, 8, 160 + index as u8);
         let upload_path = format!("{PREFIX}/api/images");
         let mut previous_id = None;
+        let mut live_rejection = None;
         for attempt in 0..2 {
             let (form, mime) =
                 multipart(&bytes, "image/png", &metadata_json(&owner, ""), Some(true));
@@ -595,6 +596,9 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                         for hash in [&stored.image_hash, &stored.thumbnail_hash] {
                             assert_eq!(s.withheld(hash).await.as_deref(), Some(WITHHELD_REJECTED));
                         }
+                        if scenario == "deleted-rejected-reference" {
+                            live_rejection = Some(rejected.id);
+                        }
                         if scenario.ends_with("-delete") {
                             let (path, headers) = if scenario == "deleted-rejected-admin-delete" {
                                 (
@@ -678,8 +682,8 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                             "{scenario}: restart {field}"
                         );
                     }
-                    // An explicit moderator restore keeps its existing authority
-                    // to release the camera rejection, unlike a fresh upload.
+                    // Approving the new photo can clear a historical hold only
+                    // once no other rejected photo still names the bytes.
                     let path = format!("{PREFIX}/admin/images/{id}/review");
                     let (status, _, _) = send(
                         s.app(),
@@ -690,6 +694,22 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                     )
                     .await;
                     assert_eq!(status, StatusCode::OK);
+                    if let Some(rejected) = live_rejection {
+                        for hash in [&stored.image_hash, &stored.thumbnail_hash] {
+                            assert_eq!(s.withheld(hash).await.as_deref(), Some(WITHHELD_REJECTED));
+                            assert!(s.state.storage.withholds(hash));
+                        }
+                        let path = format!("{PREFIX}/admin/images/{rejected}/review");
+                        let (status, _, _) = send(
+                            s.app(),
+                            "PATCH",
+                            &path,
+                            vec![("authorization".into(), "Bearer moderator-secret".into())],
+                            Some((br#"{"reviewStatus":"ok"}"#.to_vec(), "application/json")),
+                        )
+                        .await;
+                        assert_eq!(status, StatusCode::OK);
+                    }
                     for hash in [&stored.image_hash, &stored.thumbnail_hash] {
                         assert_eq!(s.withheld(hash).await, None);
                     }
@@ -1048,9 +1068,9 @@ async fn an_upload_that_times_out_on_the_store_lock_frees_the_last_slot() {
                 multipart(&bytes, "image/png", &metadata_json(&owner, ""), Some(false));
             let headers = signed_headers(&owner_wallet, "post", &path, true).await;
             let started = std::time::Instant::now();
-            let (status, _, body) =
+            let (status, response, body) =
                 send(app, "POST", &path, headers, Some((body, &content_type))).await;
-            (status, body, started.elapsed())
+            (status, response, body, started.elapsed())
         }
     };
 
@@ -1066,16 +1086,25 @@ async fn an_upload_that_times_out_on_the_store_lock_frees_the_last_slot() {
     .await
     .expect("the upload never waited on the store lock");
     let queued = tokio::spawn(upload(second));
-    let (status, _, waited) = timing_out.await.unwrap();
+    let (status, response, body, waited) = timing_out.await.unwrap();
     collecting.rollback().await.unwrap();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response[header::RETRY_AFTER].to_str().unwrap(),
+        crate::storage::REFRESH_RETRY_AFTER_SECS.to_string()
+    );
+    assert_eq!(response[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        json_of(&body),
+        json!({"message": "the image store is being collected; retry later"})
+    );
     assert!(waited >= crate::storage::gc::SHARED_LOCK_WAIT, "{waited:?}");
     assert!(
         !s.state.storage.exist(&first_hash).await.unwrap(),
         "no blob is written before the store lock"
     );
 
-    let (status, body, _) = queued.await.unwrap();
+    let (status, _, body, _) = queued.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let body = json_of(&body);
     assert_eq!(body["currentImages"], 1);

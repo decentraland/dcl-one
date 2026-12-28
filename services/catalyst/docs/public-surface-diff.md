@@ -35,12 +35,19 @@ follow each to its public output:
 |---|---|---|
 | Statistics routes at the root, under `/comms`, `/stats` and `/archipelago-ea-stats` (also `/archipelago-ea-stats/comms`): `parcels`, `peers`, `islands` (and by id), `hot-scenes`, `core-status`, `status`, `ping`, `stats/health` | yes: GET, HEAD, an `Origin` request, a CORS preflight | `comms/src/stats/http.rs` (`structural_route`, `dispatch`) |
 | `/ws` without an upgrade; an upgrade's response headers and the server's answer to a challenge request for a fixture wallet (the challenge, decoded) | yes | `comms/src/stats/http.rs` (`socket_alias`), `comms/src/archipelago/ws.rs` |
-| `/about`, `/lambdas/explore/realms`, `/realm-provider-ea/*`: `usersCount`, `userCount`, parcels | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
+| `/about`, `/lambdas/explore/realms` and the provider's `/about`, `/main`, `/main/about` and `/realms` | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
+| `/realm-provider-ea/hot-scenes` | GET with and without `Origin` | `src/serve_routes.rs`, `comms/src/stats/http.rs` (`hot_scenes_router`) |
+| `/realm-provider-ea/health/live`, `/realm-provider-ea/health/ready`, `/realm-provider-ea/health/startup` | GET | `explore/src/api/realm_provider.rs`, `shared/src/health.rs` |
 | `/presence/current*`, `/presence/scenes/history` and `/presence/worlds/history` (the latest pass), the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
 | `/health`, `/live-data`, `/wallet/{wallet}/connected-world` (at the root and under `/worlds-content-server`) | yes | `src/serve_routes.rs`, `comms/src/presence/mod.rs` |
 | Subjects `serve` publishes on the bus | yes: the set of subjects after startup and seeding (the watcher subscribes then), payloads not compared | `comms/src/gatekeeper/bus.rs` |
 | Metric series | the `/metrics` scrape (Linux mode, or a native Linux run); on a native Windows run, the families declared in the sources of the crates `catalyst` links | `registry()` in `src/serve_lifecycle.rs` |
 | Pulse server and client protocol, `/ws` messages after the challenge, gatekeeper and social RPC | no | needs its own proof |
+
+The realm provider adds an alias for the root `/hot-scenes` route described in the
+[Pulse ADR](../../../docs/adr/2026-12-10-pulse-is-the-online-authority.md).
+Both return Genesis activity and answer 503 when the population view is unavailable.
+The provider's service probes remain independent of that view.
 
 ## Command
 
@@ -111,7 +118,7 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
   on which periodic job has run yet (their HELP and TYPE lines stay), and the HTTP request series
   of 503 answers (`POLLED_STATUS_SERIES`), which exist only in the runs whose polling or gap case
   saw a 503; each route's status is compared in its own capture. The scrape waits until the
-  connector gauges show the fed stream. As with the other surfaces, the base is scraped twice and
+  connector's island gauge shows the fed stream. As with the other surfaces, the base is scraped twice and
   must match itself; a series that differs between the two runs belongs in those lists.
 - Expected result for a PR that adds metrics: the same series plus the families `--expect-metrics`
   matches. Anything else (a removed series, a changed value or HELP line) is a difference.
@@ -127,18 +134,19 @@ normalized fields updates them. The images are floating tags (`rust:<channel>`, 
 A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`) through the whole
 update protocol, so the incremental path shows in the responses and not only the snapshot path:
 
-1. a snapshot of an earlier state (three peers, seven members), then changes that bring it to the
-   final one (peers, members, the islands, discovery); only discovery changes follow, as the
-   keepalive. None of the final counts occurs in the earlier state, so the run waits for one of them;
+1. a snapshot of an earlier state (seven members), then changes that bring it to the final one
+   (members, the islands, discovery); only discovery changes follow, as the keepalive. None of the
+   final counts occurs in the earlier state, so the run waits for one of them;
 2. after the first captures, a change that skips a revision opens a gap, so the reader must ignore
-   the peer and member changes sent during it (they would move listed Genesis members); a snapshot
-   ends it and moves a peer and a Genesis member; one more change moves them back. `/peers`,
+   the member changes sent during it (they would move listed Genesis members); a snapshot ends it
+   and moves a Genesis member; one more change moves it back. `/peers`,
    `/parcels`, `/islands` and `/core-status` are captured after each of the three steps: the first
    after a fixed two seconds (there is nothing to wait for), the others once `/peers` has changed.
    A base that does not get there stops the run (exit 3); a head that does not is captured as it is.
 
-The final state holds five peers in two islands, eight Pulse sessions in a Genesis realm (`main`),
-two World realms (one with the `.dcl.eth` suffix, one without), a custom realm, a session with no
+Every snapshot carries an empty `peers` list: a base from before the heartbeat population was
+deleted needs the field, and later revisions ignore it. The final state holds two islands and
+eight Pulse sessions in a Genesis realm (`main`), two World realms (one with the `.dcl.eth` suffix, one without), a custom realm, a session with no
 realm and one that is not placed, and two scenes seeded in `content.deployments`. Both builds
 receive the same bytes. To cover another case (a second producer, a stale stream) add it to the
 `Feeder` and to the fixture lists at the top of the script. A head that changes the bus wire stops
