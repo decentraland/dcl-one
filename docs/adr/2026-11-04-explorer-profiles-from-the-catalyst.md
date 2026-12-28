@@ -33,10 +33,11 @@ old content again or reusing a version that another peer may already have observ
 - **A sign-in asks the content server before it makes a new profile.** `POST /lambdas/profiles`
   leaves a profile out when the account has none, and also when the catalyst could not look up what
   the account owns. For an account left out, the login asks `POST /content/entities/active` on the
-  same catalyst: an empty list is a new account, and an entity is the account's own profile, which
-  the login takes as deployed. A request that fails is tried again and then fails the login. The
-  entity has no picture urls and its items and name are not checked; the lambdas' answer replaces it
-  at the next realm change.
+  same catalyst: an empty list is taken as a new account, and an entity is the account's own
+  profile, which the login takes as deployed. A catalyst that reads through to others can answer an
+  empty list while one of them does not answer. A request that fails is tried again and then fails
+  the login. The entity has no picture urls and its items and name are not checked; the lambdas'
+  answer replaces it at the next realm change.
 - **The catalyst serves the compact tier from its own deployments.**
   `POST /lambdas/profiles/metadata` answers `{"ids": [...]}` (at most 1000) with upstream's
   `ProfileMetadataDTO` (`decentraland/asset-bundle-registry@f9578d4a`, `getMetadata`): `pointer`,

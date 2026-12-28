@@ -2303,7 +2303,8 @@ pub async fn get_remote_profile(
 }
 
 /// The profile an account signs in with (before any player entities exist). One that the lambdas
-/// leave out is asked of the content server, so Ok(None) means that none is deployed there.
+/// leave out is asked of the content server, so Ok(None) means that it answered that there is none.
+/// A node that reads through to others can say so while one of them does not answer.
 pub async fn get_account_profile(
     address: Address,
     ipfs: Arc<IpfsIo>,
@@ -2330,18 +2331,18 @@ async fn fetch_deployed_profile(
     debug!("requesting a deployed profile from {url}");
 
     async {
-        let response = ipfs
-            .client()
-            .post(&url)
-            .timeout(std::time::Duration::from_secs(10))
-            .header("content-type", "application/json")
-            .body(serde_json::json!({ "pointers": [format!("{address:#x}")] }).to_string())
-            .send()
-            .await?;
+        let response = platform::TracedJsonResponse::send(
+            ipfs.client()
+                .post(&url)
+                .timeout(std::time::Duration::from_secs(10))
+                .header("content-type", "application/json")
+                .body(serde_json::json!({ "pointers": [format!("{address:#x}")] }).to_string()),
+        )
+        .await?;
         if response.status() != StatusCode::OK {
-            anyhow::bail!("bad response: {}", response.status());
+            anyhow::bail!("bad response: {}", response.discard());
         }
-        let body = platform::http::body_prefix(response, DEPLOYED_PROFILE_BYTES + 1).await?;
+        let body = response.prefix(DEPLOYED_PROFILE_BYTES + 1).await?;
         if body.len() > DEPLOYED_PROFILE_BYTES {
             anyhow::bail!("the answer is too large");
         }
@@ -2353,7 +2354,8 @@ async fn fetch_deployed_profile(
 
 /// The profile of `address` in an active-entities answer, None when it has none. An entity is as
 /// its owner deployed it, so what the lambdas set is set here: the account (the pointer's,
-/// whatever the metadata says) and the emotes, which a deployment must list. Its snapshots are
+/// whatever the metadata says), the emotes, which a deployment must list, and the urn of a body shape
+/// named in the old form. Its snapshots are
 /// file hashes where the lambdas give urls: they are left out, as in a deployment.
 fn profile_from_entities(
     body: &[u8],
@@ -2388,6 +2390,11 @@ fn profile_from_entities(
         .and_then(serde_json::Value::as_object_mut)
     {
         avatar.remove("snapshots");
+        let body = avatar.get("bodyShape").and_then(|shape| shape.as_str());
+        if let Some(body) = body.and_then(|shape| shape.strip_prefix("dcl://base-avatars/")) {
+            let urn = format!("urn:decentraland:off-chain:base-avatars:{body}");
+            avatar.insert("bodyShape".to_owned(), urn.into());
+        }
     }
     let mut content: SerializedProfile = serde_json::from_value(profile.take())?;
     content.avatar.emotes.get_or_insert_default();
@@ -3018,6 +3025,19 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(&unreadable)
             );
+        }
+    }
+
+    #[test]
+    fn a_body_shape_named_in_the_old_form_reads_as_its_urn() {
+        let address = Address::repeat_byte(7);
+        let urn = "urn:decentraland:off-chain:base-avatars:BaseMale";
+        for deployed in ["dcl://base-avatars/BaseMale", urn] {
+            let mut old = profile(1, "old").content;
+            old.avatar.body_shape = Some(deployed.to_owned());
+            let answer = profile_entity(address, serde_json::json!({ "avatars": [old] }));
+            let read = profile_from_entities(&answer, address).unwrap().unwrap();
+            assert_eq!(read.content.avatar.body_shape.as_deref(), Some(urn));
         }
     }
 
