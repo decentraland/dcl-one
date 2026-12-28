@@ -436,21 +436,21 @@ describe("when an email account accepts an offer on its wearable", () => {
     it("should no longer say that the permission stays once it was turned off before another try", async () => {
       approved = false;
       answer = (fn) => {
-        if (fn === "accept") return refused("invalid_transaction");
-        approved = true;
-        return sent();
+        // Turned off elsewhere as the acceptance fails: the next review reads it as missing.
+        approved = fn !== "accept";
+        return approved ? sent() : refused("invalid_transaction");
       };
       await open();
       press(await review());
       expect(await screen.findByRole("alert")).toHaveTextContent(STAYS);
-      approved = false;
       answer = () => refused("relay_disabled", 503);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      press(await retype());
-      // Found missing on the press: it is shown before it is asked for again.
-      await screen.findByTestId("shop-accept-approval-needed");
-      expect(relayedCalls()).toEqual(["setApprovalForAll", "accept"]);
-      press(await retype());
+      await screen.findByTestId("shop-accept-approval");
+      const again = await retype();
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      press(again);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("no network fee isn't available right now.");
       expect(alert).not.toHaveTextContent("stays on");

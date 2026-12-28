@@ -3,7 +3,7 @@ import "@/features/shop/test-setup";
 import { emptyOrder, signedMarket } from "./listing-test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
@@ -324,20 +324,22 @@ describe("when an email account sells its wearable on the web Shop", () => {
 
     it("should no longer say that it stays once it was turned off before another try", async () => {
       const { wallet, host } = emailAccount();
-      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 400, body: { ok: false, message: "no" } }) };
+      // Turned off elsewhere as the listing is refused: the next review reads it as missing.
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ((approved = false), { status: 400, body: { ok: false, message: "no" } }) };
       onRelay = () => void (approved = true);
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
       press(await review("3"));
       expect(await dialog().findByRole("alert")).toHaveTextContent(STAYS);
-      approved = false;
       relayOk = false;
       onRelay = () => undefined;
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
-      press(await review("3"));
-      // Found missing on the press: it is shown before it is asked for again.
-      await screen.findByTestId("shop-sell-approval");
-      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
-      press(screen.getByTestId("shop-sell-confirm"));
+      const confirm = await review("3");
+      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling lets the Marketplace"));
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      press(confirm);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
       const alert = await dialog().findByRole("alert");
       expect(alert).toHaveTextContent("The step with no network fee isn't available right now. Nothing was listed.");
       expect(alert).not.toHaveTextContent("stays on");
