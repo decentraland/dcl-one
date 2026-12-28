@@ -125,6 +125,10 @@ pub struct FamilyMetrics {
     pub padding: f32,
 }
 
+fn parse_face(font: &Font) -> Option<ttf_parser::Face<'_>> {
+    ttf_parser::Face::parse((*font.data).as_ref(), 0).ok()
+}
+
 /// Vertical metrics of one face, in ems.
 #[derive(Clone, Copy)]
 struct FaceMetrics {
@@ -140,7 +144,7 @@ impl FaceMetrics {
     /// Uses the same ascent / descent tables as cosmic-text so the padding matches how the
     /// glyphs are actually placed within the line box.
     fn parse(font: &Font) -> Option<Self> {
-        let face = ttf_parser::Face::parse(&font.data, 0).ok()?;
+        let face = parse_face(font)?;
         let em = face.units_per_em() as f32;
         let ascent = face.ascender() as f32 / em;
         let descent = -face.descender() as f32 / em;
@@ -278,7 +282,7 @@ impl SceneFontServer<'_, '_> {
     /// Whether `face` has a glyph of its own for `c`. A face whose file has not arrived has none.
     pub(crate) fn has_glyph(&self, face: &Handle<Font>, c: char) -> bool {
         let font = self.assets.get(face.id());
-        font.and_then(|font| ttf_parser::Face::parse(&font.data, 0).ok())
+        font.and_then(parse_face)
             .is_some_and(|face| face.glyph_index(c).is_some())
     }
 
@@ -640,8 +644,7 @@ pub(crate) mod tests {
 
     /// The weight class and the italic flag of a built-in face.
     fn style(name: FontName, weight: WeightName) -> (u16, bool) {
-        let face =
-            ttf_parser::Face::parse((*face(name, weight).data).as_ref(), 0).expect("a font file");
+        let face = parse_face(face(name, weight)).expect("a font file");
         (face.weight().to_number(), face.is_italic())
     }
 
