@@ -73,6 +73,10 @@
   gap: var(--dcl-space-16);
 }
 
+[data-layout='list'] > .panel {
+  touch-action: pan-y pinch-zoom;
+}
+
 /* Source's date bar: a dark strip with a label per visible day between two arrows. */
 /* Source's date bar: 50px tall. */
 .dates {
@@ -132,6 +136,10 @@
 }
 
 @media (max-width: 767px) {
+  [data-layout='responsive'] > .panel {
+    touch-action: pan-y pinch-zoom;
+  }
+
   .narrowList {
     display: block;
   }

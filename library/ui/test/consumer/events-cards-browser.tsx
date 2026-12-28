@@ -78,6 +78,31 @@ const day = {
   ]
 }
 
+function Calendar() {
+  const [tomorrow, setTomorrow] = useState(false)
+  return (
+    <AllEvents
+      days={[
+        tomorrow
+          ? {
+              ...day,
+              key: 'tomorrow',
+              label: 'Tomorrow',
+              fullLabel: 'Tomorrow',
+              isToday: false,
+              cards: []
+            }
+          : day
+      ]}
+      layout={window.innerWidth < 768 ? 'list' : 'columns'}
+      canGoBack={tomorrow}
+      canGoForward={!tomorrow}
+      onPrevious={() => setTomorrow(false)}
+      onNext={() => setTomorrow(true)}
+    />
+  )
+}
+
 createRoot(document.getElementById('root')!).render(
   <main>
     <LiveNow
@@ -112,13 +137,7 @@ createRoot(document.getElementById('root')!).render(
       />
     </section>
     <div data-calendar>
-      <AllEvents
-        days={[day]}
-        layout={window.innerWidth < 768 ? 'list' : 'columns'}
-        canGoBack={false}
-        onPrevious={() => {}}
-        onNext={() => {}}
-      />
+      <Calendar />
     </div>
     <div data-live-fallback>
       <LiveNow

@@ -1,9 +1,11 @@
 import {
+  useEffect,
   useId,
   useRef,
   useState,
   type CSSProperties,
   type MouseEvent,
+  type PointerEvent,
   type ReactNode,
   type Ref
 } from 'react'
@@ -14,6 +16,7 @@ import { Button } from '../../../components/Button/Button'
 import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
 import { useArrowFocusHandoff } from '../../../hooks/useArrowFocusHandoff'
 import { pressedWith } from '../../../components/ContextMenu/pressedWith'
+import { swipeStep } from '../shared/swipe'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -35,7 +38,7 @@ type AllEventsDay = {
 
 type AllEventsTab = 'all' | 'my'
 
-/** Which way the last arrow paged, so the new days slide in from that side. */
+/** Which way the last gesture or arrow paged, so the new days slide in from that side. */
 type PageDirection = 'previous' | 'next'
 
 type AllEventsProps = {
@@ -176,6 +179,40 @@ function AllEvents({
   // Keyed on the first day alone: a press moves it, while a resize that changes the columns (and so the count of days
   // or which arrow can move) does not, so it neither uses up a press's note nor moves the focus with no press.
   const noteArrowFocus = useArrowFocusHandoff(previousArrow, nextArrow, days[0]?.key)
+  const page = (side: PageDirection, keyboard: boolean) => {
+    if (side === 'next' ? !canGoForward : !canGoBack) return
+    noteArrowFocus(keyboard)
+    setDirection(side)
+    if (side === 'next') onNext()
+    else onPrevious()
+  }
+
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
+  const swiped = useRef(false)
+  const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(clickReset.current), [])
+  const singleDay = () =>
+    layout === 'list' ||
+    (layout === 'responsive' && window.matchMedia('(max-width: 767px)').matches)
+  const begin = (event: PointerEvent<HTMLDivElement>) => {
+    swiped.current = false
+    start.current =
+      event.pointerType === 'touch' && event.isPrimary && singleDay()
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+        : null
+  }
+  const finish = (event: PointerEvent<HTMLDivElement>) => {
+    const from = start.current
+    start.current = null
+    if (!from || from.id !== event.pointerId || !singleDay()) return
+    const step = swipeStep(event.clientX - from.x, event.clientY - from.y)
+    if (!step) return
+    // Even at a day limit the gesture must not activate the card underneath.
+    swiped.current = true
+    clearTimeout(clickReset.current)
+    clickReset.current = setTimeout(() => (swiped.current = false), 0)
+    page(step === 1 ? 'next' : 'previous', false)
+  }
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
@@ -205,6 +242,17 @@ function AllEvents({
           {...panel}
           aria-label={views ? text('All Events') : undefined}
           className={styles.panel}
+          onPointerDownCapture={begin}
+          onPointerCancelCapture={() => {
+            start.current = null
+          }}
+          onPointerUpCapture={finish}
+          onClickCapture={(event) => {
+            if (!swiped.current || event.detail === 0) return
+            swiped.current = false
+            event.preventDefault()
+            event.stopPropagation()
+          }}
         >
           <nav className={styles.dates} aria-label={text('Event days')}>
             <Button
@@ -215,9 +263,7 @@ function AllEvents({
               ref={previousArrow}
               disabled={!canGoBack}
               onClick={(event) => {
-                noteArrowFocus(pressedWith(event) === 'keyboard')
-                setDirection('previous')
-                onPrevious()
+                page('previous', pressedWith(event) === 'keyboard')
               }}
             >
               <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
@@ -242,9 +288,7 @@ function AllEvents({
               ref={nextArrow}
               disabled={!canGoForward}
               onClick={(event) => {
-                noteArrowFocus(pressedWith(event) === 'keyboard')
-                setDirection('next')
-                onNext()
+                page('next', pressedWith(event) === 'keyboard')
               }}
             >
               <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />

@@ -1268,6 +1268,50 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
+  it('scrolls vertically and swipes between days on a 390px phone', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await session.navigate(server.resolvedUrls!.local[0]!)
+    await session.send('Page.bringToFront')
+    const date = () =>
+      evaluate(`document.querySelector('[data-calendar] nav li span')?.textContent`)
+    await expect.poll(date).toBe('Today')
+    await evaluate('document.fonts.ready')
+    const swipe = async (selector: string, dx: number, dy: number) => {
+      await evaluate(
+        `document.querySelector('[data-calendar] ${selector}').scrollIntoView({block:'center'})`
+      )
+      const box = await rect('[data-calendar] ' + selector)
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      const start = await evaluate<number>('scrollY')
+      for (let i = 0; i <= 6; i++)
+        await session.send('Input.dispatchTouchEvent', {
+          type: i ? 'touchMove' : 'touchStart',
+          touchPoints: [{ x: x + (dx * i) / 6, y: y + (dy * i) / 6 }]
+        })
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      return start
+    }
+    expect(
+      await evaluate(
+        `getComputedStyle(document.querySelector('[data-calendar] nav').parentElement).touchAction`
+      )
+    ).toBe('pan-y pinch-zoom')
+    const start = await swipe('article', 15, -140)
+    await expect.poll(() => evaluate('scrollY')).toBeGreaterThan(start + 30)
+    expect(await date()).toBe('Today')
+    await swipe('article', -130, 10)
+    await expect.poll(date).toBe('Tomorrow')
+    await swipe('p', 120, 0)
+    await expect.poll(date).toBe('Today')
+  })
+
   it.each([360, 390, 1024])(
     'keeps the decorative icon out of the visible live actions at %ipx',
     async (width) => {
