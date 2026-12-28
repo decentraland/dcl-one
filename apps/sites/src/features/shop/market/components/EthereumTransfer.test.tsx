@@ -426,17 +426,20 @@ describe("an email account's transfer on Ethereum", () => {
         };
         open({ category: "estate" });
         await toAddress();
-        expect(await screen.findByText("We couldn't read this Estate's parcels.")).toBeInTheDocument();
+        // Reading again may work: it says to try again, in the warning box.
+        const unread = await screen.findByText("We couldn't read this Estate's parcels. Try again.");
+        expect(unread.closest('[data-tone="warning"]')).not.toBeNull();
         const button = screen.getByRole("button", { name: "Try again" });
         expect(button).not.toHaveAttribute("aria-busy", "true");
-        // Read again, and it fails again.
+        // Read again, and its parcels changed: reading again won't help, so it doesn't say to try again.
         let fail!: () => void;
-        estateHook.fingerprint = () => new Promise((_, reject) => (fail = () => reject(new EstateCheckError("This Estate's parcels changed. Check them before you send it.", true))));
+        const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
+        estateHook.fingerprint = () => new Promise((_, reject) => (fail = () => reject(new EstateCheckError(changed))));
         fireEvent.click(button);
         await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-busy", "true"));
-        expect(screen.queryByText("We couldn't read this Estate's parcels.")).toBeNull();
+        expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull();
         fail();
-        expect(await screen.findByText("This Estate's parcels changed. Check them before you send it.")).toBeInTheDocument();
+        expect(await screen.findByText(changed)).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-busy", "true");
         expect(did.refresh).not.toHaveBeenCalled();
         expect(tryAgain).not.toHaveBeenCalled();

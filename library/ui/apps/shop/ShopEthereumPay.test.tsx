@@ -1019,12 +1019,13 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
-  it('should say what a new try of a lost transfer reads first, over Try again, which waits while it is read', () => {
+  it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(
       <ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} retryNote="We couldn't read this Estate's parcels." onClose={noop} />
     )
-    expect(screen.getByText("We couldn't read this Estate's parcels.")).toBeInTheDocument()
+    // In the warning box, as what stops the new fee's screen is.
+    expect(screen.getByText("We couldn't read this Estate's parcels.").closest('[data-tone="warning"]')).not.toBeNull()
     rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} busy onClose={noop} />)
     const button = screen.getByRole('button', { name: 'Try again' })
     expect(button).toHaveAttribute('aria-busy', 'true')

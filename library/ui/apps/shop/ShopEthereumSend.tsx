@@ -731,9 +731,10 @@ function Body({
       {dismissFailed ? (
         <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
       ) : null}
+      {/* Why a new try can't go yet, in the warning box the new fee's screen uses for what stops it. */}
+      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
-        {onTryAgain && retryNote ? <p className={dialog.footnote}>{retryNote}</p> : null}
         {onTryAgain ? (
           // While what a new try reads first is being read (`busy`), it shows so, and takes no second click.
           <Button size="lg" className={dialog.wide} onClick={onTryAgain} loading={busy}>

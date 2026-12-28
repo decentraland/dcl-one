@@ -57,15 +57,16 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // An Estate goes only with the parcels its page shows: they are read again with its fingerprint, which the review needs.
   const isEstate = landCategoryOf(token.contractAddress)?.category === "estate";
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, isEstate, "transfer");
-  const [estateRead, setEstateRead] = useState<{ fingerprint: Hex } | { why: string } | null>(null);
+  // `later`: the parcels couldn't be read yet, so reading them again may work (EstateCheckError's own word).
+  const [estateRead, setEstateRead] = useState<{ fingerprint: Hex } | { why: string; later: boolean } | null>(null);
   // One read at a time: a new one only once the last has answered and was put aside (Try again).
   const reading = useRef(false);
   useEffect(() => {
     if (!isEstate || !estate.ready || estateRead !== null || reading.current) return;
     reading.current = true;
     estate.fingerprint().then(
-      (fingerprint) => setEstateRead(fingerprint ? { fingerprint } : { why: "We couldn't read this Estate's parcels." }),
-      (error: unknown) => setEstateRead({ why: error instanceof EstateCheckError ? error.why : "We couldn't read this Estate's parcels." }),
+      (fingerprint) => setEstateRead(fingerprint ? { fingerprint } : { why: "We couldn't read this Estate's parcels.", later: true }),
+      (error: unknown) => setEstateRead(error instanceof EstateCheckError ? { why: error.why, later: error.later } : { why: "We couldn't read this Estate's parcels.", later: true }),
     ).finally(() => {
       reading.current = false;
     });
@@ -200,6 +201,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
   // Its parcels or its fingerprint still being read, with no answer yet: a lost transfer's Try again waits for them.
   const estateReading = isEstate && !fingerprint && estateWhy === null;
+  // Whether that reason can pass by reading again (unread parcels, not an empty or changed Estate): a lost transfer's screen
+  // then says to try again.
+  const estateLater = estateWhy !== null && estate.empty === null && (estateRead && "why" in estateRead ? estateRead.later : true);
   // A failed transfer that a new try can send, or a lost one tried again: it reads the transfer again and lands on its review, as
   // opening the dialog again does. An Estate whose fingerprint couldn't be read is read again first, and its transfer once it
   // is (`readOnFingerprint`): without it there is no review to land on.
@@ -242,7 +246,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ? retry : undefined}
         onRetry={retryable ? retry : undefined}
-        retryNote={(retryable || (view.send.kind === "unconfirmed" && view.tryAgain)) && estateWhy ? estateWhy : undefined}
+        retryNote={!estateWhy ? undefined : retryable ? estateWhy : view.send.kind === "unconfirmed" && view.tryAgain ? (estateLater ? `${estateWhy} Try again.` : estateWhy) : undefined}
         onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || ((failed !== null || view.send.kind === "fee-moved") && waiting) || feeUnread ? () => void view.refresh() : undefined}
         onClose={close}
       />
