@@ -60,7 +60,7 @@ const DRAWN_CATCH_UP: f64 = 1.3;
 const CHORD_PAIR_MIN_SECS: f64 = 0.06;
 /// An avatar ahead of its path halts only while the velocity its sender sent brings the path to it
 /// within this, seconds ([`reach_ahead`]): a paused uplink released at once takes less. An avatar
-/// that would wait longer, its legs walking on the spot, is drawn back to its path instead.
+/// that would wait longer, frozen mid-stride, is drawn back to its path instead.
 const HALT_MAX_SECS: f64 = 0.5;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
