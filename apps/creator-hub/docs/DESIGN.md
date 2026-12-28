@@ -2454,7 +2454,7 @@ Set `21028:16819`, 2 variants (`Off` `21028:16827`, `On` `21028:16820`). Size 33
 
 ### Devices (UI Editor — PropertiesSubsections)
 
-Set `21028:16830`, 2 variants (`Off` `21028:16836`, `On` `21028:16831`). Size 332 × 143; `Off` is Fixed 292 × Hug 20, `On` Fixed 292 × Hug 45. Read October 27, 2026. Code: main · the device-variant section of `PropertyPanel` (platform variants are a recognised construct — see CLAUDE.md) · Creator Hub none.
+Set `21028:16830`, 2 variants (`Off` `21028:16836`, `On` `21028:16831`). Size 332 × 143; `Off` is Fixed 292 × Hug 20, `On` Fixed 292 × Hug 45. Read October 27, 2026. Code: main · the device-variant section of `PropertyPanel` (platform variants are a recognised construct — see `packages/inspector/docs/gotchas.md`) · Creator Hub none.
 
 Figma draws the Desktop / Mobile pair as `ToggleLabel` chips (20 tall, 6px radius, Blue Dark 3 when selected), not as the 16 × 16 `ViewModeToggle` set. The `PropertyPanel` Device Variants row follows this set as drawn; `ViewModeToggle` governs only the canvas's own device pair and the HUD / safe-area toggles.
 
@@ -4082,7 +4082,7 @@ Code that doesn't follow Figma or these conventions yet. Every row is open: no P
 | Tokens | Tokens with no consumers: `--dcl-dark`, `--dcl-hover` (Creator Hub); `--borderWidth-strong` (no ui3 equivalent, so it keeps its name) | token files | the token-naming work | open |
 | Button-Contained-Text (Buttons) | 17 raw ui2 `contained` primary buttons in 14 Creator Hub files hover to ui2's `palette.primary.dark` | Creator Hub | the `packages/ui` work (ui2 theme) | open |
 | Slider (Slider) | Creator Hub's `RangeField` is exported but never imported | `packages/creator-hub/renderer/src/components/RangeField/` | Creator Hub specialist | open |
-| AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled (CLAUDE.md → "The settings Accordion is hand-rolled on purpose") | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
+| AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled ([Conventions](#conventions)) | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
 | Scene-Card (Cards) | Creator Hub's empty-workspace Scenes card (`.no-scenes-card`) is a fixed 768px card while its column is capped at `calc(100% - 256px - 64px)`, so it overlaps the Tutorials column below a 1224px window | `SceneList/styles.css`, `Tutorials/styles.css` | Creator Hub specialist, after a Match pass | open |
 
 ### Figma-side defects (for design)

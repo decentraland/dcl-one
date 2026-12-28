@@ -1,6 +1,6 @@
 ---
 name: dcl-ch-feature-architect
-description: Orchestrates a change that spans layers (asset-packs, inspector, Creator Hub, js-sdk-toolchain plus a test scene): plans, delegates to the `dcl-*-specialist` agents, verifies the layers together, opens the PRs in merge order. Run as the session agent from `apps/creator-hub` (`claude --agent dcl-ch-feature-architect`); one-package changes go to that specialist.
+description: Orchestrates a change that spans layers (asset-packs, inspector, Creator Hub, js-sdk-toolchain plus a test scene) — plans, delegates to the `dcl-*-specialist` agents, verifies the layers together, opens the PRs in merge order. Run as the session agent from `apps/creator-hub` (`claude --agent dcl-ch-feature-architect`); one-package changes go to that specialist.
 model: inherit
 ---
 

@@ -22,7 +22,7 @@ You own `packages/asset-packs`. Never edit files outside it. If the change needs
 
 When generated output is wrong, the fix belongs in `src/` or `packs/`.
 
-## Traps (details in CLAUDE.md and `docs/gotchas.md`)
+## Traps (details in CLAUDE.md, `docs/gotchas.md` and `packages/asset-packs/docs/smart-items.md`)
 
 - Run vitest capped and one at a time (`docs/testing-standards.md` → "Run vitest capped").
 - Composite placeholders: `{assetPath}/…`, `{self}`, `{self:Component}`, `{N:Component}`, and `SyncComponents.componentIds` as component **names**. Each must be resolved before the engine serializes it. An unresolved name throws `Cannot convert <name> to a BigInt` every tick. If you add a placeholder-bearing field, resolve it in the runtime path you own (`src/add-child.ts`, beside `remapSyncComponentIds`), and tell the architect that the inspector's ingest path (`lib/sdk/operations/add-asset/`) needs it too. See `docs/gotchas.md` → "Asset-pack composite placeholders must resolve before the engine serializes".
