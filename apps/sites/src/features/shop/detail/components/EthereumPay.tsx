@@ -176,7 +176,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
   // Another account never follows what this one opened, not even for the moment the dialog takes to close.
-  const view = useEthereumPurchase(left ? null : purchase, env);
+  const view = useEthereumPurchase(left ? null : purchase, env, { onBuySent: () => removeSentToken(cart, account, token) });
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -200,11 +200,6 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
   }, [complete, qc, token, onBought]);
-  // The purchase itself, after any authorization.
-  const sent = complete || (view.send?.kind === "sending" && view.send.steps.some(({ step, state }) => step === "buy" && (state === "sent" || state === "confirmed")));
-  useEffect(() => {
-    if (sent) removeSentToken(cart, account, token);
-  }, [sent, cart, account, token]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.

@@ -113,8 +113,9 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
 7. **Enable the processor** on the production primary only:
    `BADGES_PROCESSOR_ENABLED=true` with `SOCIAL_WRITES_ENABLED=true` and
    `FLEET_JOBS_ENABLED=true` (its jobs are leased fleet jobs). Client events
-   older than `CLIENT_EVENTS_RETENTION_DAYS` are purged, so enable it well
-   within that window of step 3. With `BADGES_EVENT_MAX_AGE_SECS` set, events
+   older than `CLIENT_EVENTS_RETENTION_DAYS` (3 by default) are purged, so
+   enable it well within that window of step 3, or raise the value before
+   step 3. With `BADGES_EVENT_MAX_AGE_SECS` set, events
    older than it at catch-up pass without effect; leave it at 0 until the
    cursors have caught up.
 8. **Verify.** `GET /badges/status` answers with the expected `commitHash`

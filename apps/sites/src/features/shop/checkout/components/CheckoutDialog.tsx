@@ -11,7 +11,9 @@
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   Children,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -64,14 +66,21 @@ const TEXT = {
 } as const;
 
 /**
+ * True around a finished purchase kept on screen while its receipt's page loads: its dialog is still drawn as running, but
+ * nothing is, so the page can be left.
+ */
+export const LeaveHoldReleased = createContext(false);
+
+/**
  * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
  * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
  * stops drawing its dialog during an approval, so the cart holds only while it processes. It changes with the screen, before
  * that is drawn: a purchase shown as running already asks, and one shown as over no longer does.
  */
 export function useLeaveHold(busy: boolean) {
+  const released = useContext(LeaveHoldReleased);
   useLayoutEffect(() => {
-    if (!busy) return;
+    if (!busy || released) return;
     const hold = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       // Older Chromium and some web views prompt only when this is set.
@@ -79,7 +88,7 @@ export function useLeaveHold(busy: boolean) {
     };
     window.addEventListener("beforeunload", hold);
     return () => window.removeEventListener("beforeunload", hold);
-  }, [busy]);
+  }, [busy, released]);
 }
 
 /** Whether the focus was lost from `dialog`: to the page (a focused control removed) or onto one of its own controls disabled. */

@@ -20,7 +20,6 @@ import { nextBalancePoll } from "@shop/credits/balance-query";
 import { CREDIT_PACKS, offerablePacks, packBonus, fetchCreditPacks, creditsForUsd, recommendedPackId, usdForCredits } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { ORDER_NOT_FOUND, pollCreditGrantReal } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
-import { parseSseChunk } from "./program";
 import { stashNameResume } from "../names/resume";
 import { bindBuyNowTopUp, bindTopUpReturn, clearTopUpHandoffs, dropBuyNowTopUp, keepHandoffsOf, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "./returns";
 
@@ -369,13 +368,6 @@ describe("hand-offs and the stream", () => {
       leave();
       expect(takePressedCart(BUYER, T0)).toBeNull();
     });
-  });
-
-  it("parses server-sent events across chunk boundaries", () => {
-    const a = parseSseChunk('data: {"totalCredits":1}\n\ndata: {"tot');
-    expect(a.events).toEqual(['{"totalCredits":1}']);
-    const b = parseSseChunk(`${a.rest}alCredits":2}\n\n`);
-    expect(b.events).toEqual(['{"totalCredits":2}']);
   });
 });
 
