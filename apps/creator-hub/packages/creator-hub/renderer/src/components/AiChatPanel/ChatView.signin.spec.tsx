@@ -13,10 +13,12 @@ vi.mock('/@/modules/store/translation/utils', async importOriginal => ({
 
 window.HTMLElement.prototype.scrollIntoView = vi.fn();
 
+const cursor = { id: 'cursor' as const, label: 'Cursor', managedSignIn: false };
+
 function renderWith(provider: Partial<ChatViewProps['providers'][number]>) {
   const props: ChatViewProps = {
     providers: [
-      { id: 'claude', label: 'Claude', available: true, managedSignIn: false, ...provider },
+      { id: 'claude', label: 'Claude', available: true, managedSignIn: true, ...provider },
     ],
     provider: provider.id ?? 'claude',
     messages: [],
@@ -73,13 +75,13 @@ describe('AI chat panel', () => {
     vi.restoreAllMocks();
   });
 
-  describe('when the agent asked the user to sign in', () => {
+  describe('when an agent that signs in from its own terminal asked the user to sign in', () => {
     it('should keep the composer enabled and show the sign-out and sign-in steps with the install guide', () => {
-      renderWith({ needsLogin: true });
+      renderWith({ ...cursor, needsLogin: true });
       expect(screen.getByText('editor.ai.setup.needs_login_title')).toBeTruthy();
-      expect(screen.getAllByText(/^claude auth/).map(e => e.textContent)).toEqual([
-        'claude auth logout',
-        'claude auth login',
+      expect(screen.getAllByText(/^cursor-agent/).map(e => e.textContent)).toEqual([
+        'cursor-agent logout',
+        'cursor-agent login',
       ]);
       expect(screen.getByText('editor.ai.setup.install_guide')).toBeTruthy();
       expect(screen.getByText('editor.ai.setup.api_key_alternative')).toBeTruthy();
@@ -97,14 +99,14 @@ describe('AI chat panel', () => {
   });
 
   describe('when Claude Code is missing and Claude Desktop is installed', () => {
-    it('should show the Desktop note and the terminal steps instead of an in-app sign-in', () => {
+    it('should show the Desktop note, the in-app sign-in and the terminal steps', () => {
       vi.spyOn(ai, 'getMcpServerInfo').mockRejectedValue(new Error('no MCP in tests'));
       renderWith({ available: false, desktopInstalled: true });
       expect(screen.getByText('editor.ai.setup.desktop_detected')).toBeTruthy();
       expect(screen.getByText('curl -fsSL https://claude.ai/install.sh | bash')).toBeTruthy();
       expect(screen.getByText('claude auth login')).toBeTruthy();
       expect(screen.getByText('editor.ai.setup.install_guide')).toBeTruthy();
-      expect(screen.queryByText('editor.ai.setup.signin_button')).toBeNull();
+      expect(screen.getByText('editor.ai.setup.signin_button')).toBeTruthy();
     });
   });
 
@@ -125,7 +127,7 @@ describe('AI chat panel account actions', () => {
   describe('when the app signed in to the agent', () => {
     it('should sign out from the chat menu and detect the agents again', async () => {
       const signOut = vi.spyOn(ai, 'signOutCli').mockResolvedValue();
-      const props = renderWith({ managedSignIn: true });
+      const props = renderWith({});
 
       fireEvent.click(screen.getByRole('button', { name: 'editor.ai.new_chat' }));
       fireEvent.click(screen.getByRole('menuitem', { name: /editor\.ai\.account\.sign_out/ }));
@@ -135,7 +137,7 @@ describe('AI chat panel account actions', () => {
     });
 
     it('should say the sign-out reaches every copy of the agent on the computer', () => {
-      renderWith({ managedSignIn: true });
+      renderWith({});
 
       fireEvent.click(screen.getByRole('button', { name: 'editor.ai.new_chat' }));
 
@@ -145,7 +147,7 @@ describe('AI chat panel account actions', () => {
     it('should count a sign-out from the chat menu', async () => {
       vi.spyOn(ai, 'signOutCli').mockResolvedValue();
       const track = vi.spyOn(analytics, 'track').mockResolvedValue();
-      renderWith({ managedSignIn: true });
+      renderWith({});
 
       fireEvent.click(screen.getByRole('button', { name: 'editor.ai.new_chat' }));
       fireEvent.click(screen.getByRole('menuitem', { name: /editor\.ai\.account\.sign_out/ }));
@@ -161,7 +163,7 @@ describe('AI chat panel account actions', () => {
 
     it('should sign out on /logout without sending it to the agent', async () => {
       const signOut = vi.spyOn(ai, 'signOutCli').mockResolvedValue();
-      const props = renderWith({ managedSignIn: true });
+      const props = renderWith({});
 
       type('/logout');
 
@@ -173,7 +175,7 @@ describe('AI chat panel account actions', () => {
     it('should sign out and start a new sign-in on /login', async () => {
       const signOut = vi.spyOn(ai, 'signOutCli').mockResolvedValue();
       const signIn = vi.spyOn(ai, 'signInCli').mockReturnValue(new Promise(() => {}));
-      const props = renderWith({ managedSignIn: true });
+      const props = renderWith({});
 
       type('/login');
 
@@ -184,7 +186,7 @@ describe('AI chat panel account actions', () => {
 
     it('should show why the sign-out failed', async () => {
       vi.spyOn(ai, 'signOutCli').mockRejectedValue(new Error('claude sign-out timed out'));
-      renderWith({ managedSignIn: true });
+      renderWith({});
 
       type('/logout');
 
@@ -194,7 +196,7 @@ describe('AI chat panel account actions', () => {
     it('should count a failed sign-out typed in the composer', async () => {
       vi.spyOn(ai, 'signOutCli').mockRejectedValue(new Error('claude sign-out timed out'));
       const track = vi.spyOn(analytics, 'track').mockResolvedValue();
-      renderWith({ managedSignIn: true });
+      renderWith({});
 
       type('/logout');
 
@@ -213,7 +215,7 @@ describe('AI chat panel account actions', () => {
         new Promise<void>(resolve => (finishSignOut = resolve)),
       );
       const signIn = vi.spyOn(ai, 'signInCli').mockReturnValue(new Promise(() => {}));
-      const props = renderWith({ managedSignIn: true });
+      const props = renderWith({});
       const codex = { id: 'codex' as const, label: 'Codex', available: true, managedSignIn: true };
 
       type('/login');
@@ -228,7 +230,7 @@ describe('AI chat panel account actions', () => {
 
   describe('when the agent signs in from its own terminal', () => {
     it('should offer no sign-out in the chat menu', () => {
-      renderWith({});
+      renderWith(cursor);
 
       fireEvent.click(screen.getByRole('button', { name: 'editor.ai.new_chat' }));
 
@@ -237,14 +239,14 @@ describe('AI chat panel account actions', () => {
 
     it('should show the terminal steps on /logout instead of sending it to the agent', () => {
       const signOut = vi.spyOn(ai, 'signOutCli');
-      const props = renderWith({});
+      const props = renderWith(cursor);
 
       type('/logout');
 
       expect(screen.getByText('editor.ai.account.terminal')).toBeTruthy();
-      expect(screen.getAllByText(/^claude auth/).map(e => e.textContent)).toEqual([
-        'claude auth logout',
-        'claude auth login',
+      expect(screen.getAllByText(/^cursor-agent/).map(e => e.textContent)).toEqual([
+        'cursor-agent logout',
+        'cursor-agent login',
       ]);
       expect(signOut).not.toHaveBeenCalled();
       expect(props.onSend).not.toHaveBeenCalled();
@@ -253,7 +255,7 @@ describe('AI chat panel account actions', () => {
 
   describe('when a message only mentions /login', () => {
     it('should send it to the agent', () => {
-      const props = renderWith({ managedSignIn: true });
+      const props = renderWith({});
 
       type('how does /login work?');
 

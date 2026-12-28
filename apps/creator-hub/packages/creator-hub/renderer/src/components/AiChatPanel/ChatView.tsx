@@ -1277,7 +1277,7 @@ export function ChatView(props: ChatViewProps) {
               <>
                 <MenuSeparator />
                 <MenuItem
-                  className={styles.menuItem}
+                  className={cx(styles.menuItem, styles.signOutItem)}
                   disabled={busy || account?.kind === 'signing_out'}
                   onClick={() => {
                     setChatMenuAnchor(null);
@@ -1289,7 +1289,7 @@ export function ChatView(props: ChatViewProps) {
                     <span>
                       {t('editor.ai.account.sign_out', { provider: currentProvider.label })}
                     </span>
-                    <span className={styles.sessionWhen}>
+                    <span className={cx(styles.sessionWhen, styles.signOutHint)}>
                       {t('editor.ai.account.sign_out_hint', { provider: currentProvider.label })}
                     </span>
                   </span>

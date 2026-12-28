@@ -284,10 +284,13 @@ function ensureSpawnHelperExecutable(): void {
 //
 // Claude's fallback URL is a different flow: it redirects to Anthropic's own page, which shows
 // a code the user pastes back at the CLI's prompt (`acceptsPastedCode`, see submitSignInCode).
-async function login(provider: AiProvider, onProgress: (message: string) => void): Promise<void> {
+async function login(
+  provider: AiProvider,
+  bin: string,
+  onProgress: (message: string) => void,
+): Promise<void> {
   if (activeLogin) throw new Error('Another sign-in is already in progress');
   const spec = CLI_SPECS[provider];
-  const bin = managedBinPath(provider);
   ensureSpawnHelperExecutable();
   onProgress('Starting sign-in…');
 
@@ -371,7 +374,12 @@ async function login(provider: AiProvider, onProgress: (message: string) => void
   });
 }
 
-export async function signInCli(provider: AiProvider): Promise<void> {
+/** Signs in through `terminalBin`, the user's own install, or else through the app's copy, which
+ *  it installs or updates first. */
+export async function signInCli(
+  provider: AiProvider,
+  terminalBin: string | null = null,
+): Promise<void> {
   if (!CLI_SPECS[provider].managedSignIn) {
     throw new Error(
       `${provider} signs in from its own CLI. Run \`${AI_CLI_COMMANDS[provider].signin}\` in a terminal (or ${apiKeyAlternative(provider)}), then click Recheck.`,
@@ -379,15 +387,20 @@ export async function signInCli(provider: AiProvider): Promise<void> {
   }
   const onProgress = (message: string) => sendLoginEvent({ type: 'progress', message });
   const attempt = ++signInAttempt;
-  // Skip the update when this run already did one: a second npm run only delays the browser.
-  if (!isInstalled(provider)) await install(provider, onProgress);
-  else if (!updatedThisRun.has(provider)) await update(provider, onProgress);
-  else await whenManagedCliIdle();
+  if (terminalBin === null) {
+    // Skip the update when this run already did one: a second npm run only delays the browser.
+    if (!isInstalled(provider)) await install(provider, onProgress);
+    else if (!updatedThisRun.has(provider)) await update(provider, onProgress);
+    else await whenManagedCliIdle();
+  } else {
+    // The login runs in this folder, which only an app install would have created.
+    await fsp.mkdir(getManagedCliDir(), { recursive: true });
+  }
   // Cancel can't stop npm (there is no login to kill yet), so honour it before the login starts.
   if (attempt !== signInAttempt) throw new Error('Sign-in cancelled');
-  await login(provider, onProgress);
+  await login(provider, terminalBin ?? managedBinPath(provider), onProgress);
   setSignedIn(provider, true);
-  log.info(`[AI-CLI] signed in to ${provider} (managed CLI)`);
+  log.info(`[AI-CLI] signed in to ${provider} (${terminalBin ?? 'managed CLI'})`);
 }
 
 const SIGKILL_ESCALATION_MS = 2000;
@@ -431,9 +444,9 @@ export async function cancelSignInCli(): Promise<void> {
 
 const LOGOUT_TIMEOUT_MS = 15_000;
 
-function runLogout(provider: AiProvider, args: string[]): Promise<void> {
+function runLogout(provider: AiProvider, bin: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = crossSpawn(managedBinPath(provider), args, { env: loginEnv(), stdio: 'ignore' });
+    const child = crossSpawn(bin, args, { env: loginEnv(), stdio: 'ignore' });
     // A logout that waits on input it can never get (e.g. a keychain prompt) would hang sign-out.
     const timeout = setTimeout(() => {
       child.kill('SIGKILL');
@@ -454,17 +467,22 @@ function runLogout(provider: AiProvider, args: string[]): Promise<void> {
 // The CLI keeps its sign-in in the user's shared config (~/.codex, Claude's keychain entry), so
 // this also signs out any other copy of the same CLI on the machine. It has to: with a status
 // check deciding "connected", clearing only our marker would leave the agent connected.
-export async function signOutCli(provider: AiProvider): Promise<void> {
+// It runs through `terminalBin`, the user's own install, or else through the app's copy.
+export async function signOutCli(
+  provider: AiProvider,
+  terminalBin: string | null = null,
+): Promise<void> {
   const { logoutArgs } = CLI_SPECS[provider];
-  if (logoutArgs !== undefined && isInstalled(provider)) {
-    await whenManagedCliIdle();
+  // Before looking for the app's copy: npm removes its binary while it updates it.
+  if (terminalBin === null) await whenManagedCliIdle();
+  if (logoutArgs !== undefined && (terminalBin !== null || isInstalled(provider))) {
     try {
-      await runLogout(provider, logoutArgs);
+      await runLogout(provider, terminalBin ?? managedBinPath(provider), logoutArgs);
     } catch (error) {
       log.warn(`[AI-CLI] ${provider} sign-out failed:`, error);
       throw error;
     }
   }
   setSignedIn(provider, false);
-  log.info(`[AI-CLI] signed out of ${provider} (managed CLI)`);
+  log.info(`[AI-CLI] signed out of ${provider} (${terminalBin ?? 'managed CLI'})`);
 }

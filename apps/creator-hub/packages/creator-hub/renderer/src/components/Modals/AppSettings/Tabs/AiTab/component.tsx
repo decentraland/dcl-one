@@ -143,9 +143,7 @@ function AgentConnect({
   const recheck = useCallback(() => track(onRecheck()), [track, onRecheck]);
   const { signIn, start, cancel, submitCode } = useCliSignIn(info.id, recheck);
   const reloginInTerminal = info.needsLogin === true && !info.managedSignIn;
-  const [terminalOpen, setTerminalOpen] = useState(
-    reloginInTerminal || (info.desktopInstalled === true && !info.managedSignIn),
-  );
+  const [terminalOpen, setTerminalOpen] = useState(reloginInTerminal);
   const cmds = cliSetup(info.id, navigator.userAgent.includes('Windows'));
 
   const [signOutError, setSignOutError] = useState<string | null>(null);

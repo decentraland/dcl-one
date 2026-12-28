@@ -344,9 +344,9 @@ export interface Ipc {
   // True once while an outside agent's access request awaits the creator's answer (see
   // AI_EXTERNAL_ACCESS_REQUESTED).
   'ai.takeExternalAccessRequest': () => Promise<boolean>;
-  // AI sign-in without a CLI (#1531). signInCli installs the official CLI (if needed) and
-  // drives its subscription login, streaming steps over AI_CLI_LOGIN_EVENTS; signOutCli
-  // clears the managed sign-in; getCliState reports install/sign-in status per provider.
+  // AI sign-in (#1531). signInCli drives the subscription login of the user's own CLI, or of the
+  // official one it installs when they have none, streaming steps over AI_CLI_LOGIN_EVENTS;
+  // signOutCli runs the same CLI's logout; getCliState reports install/sign-in status per provider.
   'ai.signInCli': (provider: AiProvider) => Promise<void>;
   'ai.submitSignInCode': (code: string) => Promise<void>;
   'ai.cancelSignInCli': () => Promise<void>;

@@ -977,6 +977,17 @@
   font-size: 0.75rem;
 }
 
+/* The hint is a full sentence or two, so unlike the other rows it wraps. */
+.menu .signOutItem {
+  align-items: flex-start;
+  padding: 4px 8px;
+}
+
+.signOutHint {
+  white-space: normal;
+  line-height: 1.4;
+}
+
 /* The left inset is where the content of a menu item starts (8px margin and 8px padding), so
    the label is in line with the row icons above and below it (#1619). */
 .menuSectionLabel {

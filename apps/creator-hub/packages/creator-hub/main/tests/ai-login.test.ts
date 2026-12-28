@@ -47,7 +47,8 @@ vi.mock('../src/modules/skills', () => ({ ensureSkillsLinked: vi.fn(async () => 
 
 import type { AiEvent, AiSendParams } from '/shared/types/ai';
 
-import { aiSend, clearNeedsLogin, detectProviders } from '../src/modules/ai';
+import { aiSend, clearNeedsLogin, detectProviders, terminalInstall } from '../src/modules/ai';
+import { getManagedBinDir } from '../src/modules/ai-cli-paths';
 
 const SIGNED_OUT_LINES = [
   JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' }),
@@ -212,16 +213,34 @@ describe('when an agent answers a turn by asking the user to sign in', () => {
   });
 });
 
-describe("when Codex comes from the user's own terminal install", () => {
+describe.each([
+  { id: 'claude' as const, bin: 'claude', inApp: true },
+  { id: 'codex' as const, bin: 'codex', inApp: true },
+  { id: 'cursor' as const, bin: 'cursor-agent', inApp: false },
+  { id: 'gemini' as const, bin: 'gemini', inApp: false },
+])("when $id comes from the user's own terminal install", ({ id, bin, inApp }) => {
   beforeEach(() => {
-    const bin = path.join(binDir, 'codex');
-    fs.writeFileSync(bin, '#!/bin/sh\n');
-    fs.chmodSync(bin, 0o755);
+    fs.writeFileSync(path.join(binDir, bin), '#!/bin/sh\n');
+    fs.chmodSync(path.join(binDir, bin), 0o755);
     process.env.PATH = binDir;
   });
 
-  it("should not offer in-app sign-in or sign-out, which only reach the app's own copy", async () => {
-    const codex = (await detectProviders()).find(p => p.id === 'codex');
-    expect(codex).toMatchObject({ available: true, managedSignIn: false });
+  it(`should ${inApp ? '' : 'not '}offer in-app sign-in and sign-out`, async () => {
+    const info = (await detectProviders()).find(p => p.id === id);
+    expect(info).toMatchObject({ available: true, managedSignIn: inApp });
+  });
+
+  it('should name that install as the one to sign in and out', () => {
+    expect(terminalInstall(id)).toBe(path.join(binDir, bin));
+  });
+});
+
+describe("when turns run on the app's own copy of a CLI", () => {
+  it('should name no terminal install', () => {
+    process.env.PATH = getManagedBinDir();
+    fs.mkdirSync(getManagedBinDir(), { recursive: true });
+    fs.writeFileSync(path.join(getManagedBinDir(), 'claude'), '#!/bin/sh\n');
+    fs.chmodSync(path.join(getManagedBinDir(), 'claude'), 0o755);
+    expect(terminalInstall('claude')).toBeNull();
   });
 });
