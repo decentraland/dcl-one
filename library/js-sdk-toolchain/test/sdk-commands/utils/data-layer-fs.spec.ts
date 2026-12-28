@@ -1,9 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import {
   createFileSystemInterfaceFromFsComponent,
   pathToPosix,
+  resolveInProject,
   writeFileAtomically
 } from '../../../packages/@dcl/sdk-commands/src/commands/start/data-layer/fs'
 import { createFsComponent } from '../../../packages/@dcl/sdk-commands/src/components/fs'
@@ -258,6 +259,135 @@ describe('writeFileAtomically', () => {
     it('should say so rather than discard the failure', () => {
       expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('Could not remove the temporary file'))
       expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('locked'))
+    })
+  })
+})
+
+describe('FsInterface paths', () => {
+  let parent: string
+  let project: string
+  let elsewhere: string
+  let fsInterface: ReturnType<typeof createFileSystemInterfaceFromFsComponent>
+
+  const outside = 'outside the project folder'
+
+  beforeEach(() => {
+    parent = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'data-layer-fs-')))
+    project = path.join(parent, 'project')
+    elsewhere = path.join(parent, 'elsewhere')
+    mkdirSync(path.join(project, 'assets'), { recursive: true })
+    mkdirSync(elsewhere)
+    writeFileSync(path.join(project, 'assets', 'model.glb'), 'model')
+    writeFileSync(path.join(elsewhere, 'notes.txt'), 'notes')
+    fsInterface = createFileSystemInterfaceFromFsComponent({ fs: createFsComponent(), logger: fakeLogger() }, project)
+  })
+
+  afterEach(() => {
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  describe('when the path is inside the project folder', () => {
+    it('should read a relative path', async () => {
+      expect((await fsInterface.readFile('assets/model.glb')).toString()).toBe('model')
+    })
+
+    it('should read an absolute path', async () => {
+      expect((await fsInterface.readFile(path.join(project, 'assets', 'model.glb'))).toString()).toBe('model')
+    })
+
+    it('should read a path that goes up and stays inside', async () => {
+      expect((await fsInterface.readFile('assets/../assets/model.glb')).toString()).toBe('model')
+    })
+
+    it('should list a folder of the project, whatever the working directory is', async () => {
+      expect(await fsInterface.readdir('assets')).toEqual([{ name: 'model.glb', isDirectory: false }])
+      expect(await fsInterface.readdir('')).toEqual([{ name: 'assets', isDirectory: true }])
+    })
+
+    it('should give the size, remove the file and then the folder', async () => {
+      expect(await fsInterface.stat('assets/model.glb')).toEqual({ size: 5 })
+      await fsInterface.rm('assets/model.glb')
+      expect(await fsInterface.existFile('assets/model.glb')).toBe(false)
+      await fsInterface.rmdir('assets')
+      expect(existsSync(path.join(project, 'assets'))).toBe(false)
+    })
+  })
+
+  describe('when the path is an absolute path outside the project folder', () => {
+    let target: string
+
+    beforeEach(() => {
+      target = path.join(elsewhere, 'notes.txt')
+    })
+
+    it('should not read, write, measure or remove it', async () => {
+      await expect(fsInterface.readFile(target)).rejects.toThrow(outside)
+      await expect(fsInterface.writeFile(target, Buffer.from('new'))).rejects.toThrow(outside)
+      await expect(fsInterface.stat(target)).rejects.toThrow(outside)
+      await expect(fsInterface.rm(target)).rejects.toThrow(outside)
+      await expect(fsInterface.rmdir(elsewhere)).rejects.toThrow(outside)
+      await expect(fsInterface.readdir(elsewhere)).rejects.toThrow(outside)
+      expect(readdirSync(elsewhere)).toEqual(['notes.txt'])
+      expect((await createFsComponent().readFile(target)).toString()).toBe('notes')
+    })
+
+    it('should say the file does not exist', async () => {
+      expect(await fsInterface.existFile(target)).toBe(false)
+    })
+  })
+
+  describe('when a relative path leaves the project folder', () => {
+    it('should not read or write it', async () => {
+      await expect(fsInterface.readFile('../elsewhere/notes.txt')).rejects.toThrow(outside)
+      await expect(fsInterface.writeFile('assets/../../elsewhere/new.txt', Buffer.from('new'))).rejects.toThrow(outside)
+      expect(readdirSync(elsewhere)).toEqual(['notes.txt'])
+    })
+
+    it('should not create a folder beside the project', async () => {
+      await expect(fsInterface.writeFile('../created/new.txt', Buffer.from('new'))).rejects.toThrow(outside)
+      expect(existsSync(path.join(parent, 'created'))).toBe(false)
+    })
+  })
+
+  describe('when the path is the project folder itself', () => {
+    it('should not remove it', async () => {
+      await expect(fsInterface.rmdir('.')).rejects.toThrow(outside)
+      await expect(fsInterface.rm('')).rejects.toThrow(outside)
+      expect(existsSync(project)).toBe(true)
+    })
+  })
+
+  describe('when a link in the project points outside of it', () => {
+    beforeEach(() => {
+      symlinkSync(elsewhere, path.join(project, 'linked'), 'dir')
+      symlinkSync(path.join(elsewhere, 'missing.txt'), path.join(project, 'dangling.txt'))
+    })
+
+    it('should not read or write through the link', async () => {
+      await expect(fsInterface.readFile('linked/notes.txt')).rejects.toThrow(outside)
+      await expect(fsInterface.writeFile('linked/new.txt', Buffer.from('new'))).rejects.toThrow(outside)
+      await expect(fsInterface.rm('linked/notes.txt')).rejects.toThrow(outside)
+      await expect(fsInterface.readdir('linked')).rejects.toThrow(outside)
+      expect(readdirSync(elsewhere)).toEqual(['notes.txt'])
+    })
+
+    it('should not write through a link to a file that does not exist', async () => {
+      await expect(fsInterface.writeFile('dangling.txt', Buffer.from('new'))).rejects.toThrow()
+      expect(readdirSync(elsewhere)).toEqual(['notes.txt'])
+    })
+
+    it('should remove the link and keep what it points to', async () => {
+      await fsInterface.rm('linked')
+      expect(existsSync(path.join(project, 'linked'))).toBe(false)
+      expect(readdirSync(elsewhere)).toEqual(['notes.txt'])
+    })
+  })
+
+  describe('when the project folder is reached through a link', () => {
+    it('should resolve the paths of the project', async () => {
+      const link = path.join(parent, 'project-link')
+      symlinkSync(project, link, 'dir')
+      await expect(resolveInProject(link, 'assets/model.glb')).resolves.toBe(path.join(link, 'assets', 'model.glb'))
     })
   })
 })

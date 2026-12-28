@@ -1,4 +1,5 @@
 import type { FileSystemInterface } from '@dcl/inspector'
+import { lstat, realpath } from 'fs/promises'
 import path from 'path'
 import type { CliComponents } from '../../../components'
 import { printWarning } from '../../../logic/beautiful-logs'
@@ -55,6 +56,55 @@ export async function writeFileAtomically(
   }
 }
 
+/** Tells if `target` is `root` or a path below it. Both are absolute. */
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target)
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+/** The real path of `target`, with the links of the part of it that exists resolved. */
+async function realpathOfExisting(target: string): Promise<string> {
+  const missing: string[] = []
+  for (let current = target; ;) {
+    try {
+      return path.join(await realpath(current), ...missing)
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err
+      // a link to a file that does not exist: where a write would land is not known
+      if (await lstat(current).catch(() => undefined)) throw err
+      const parent = path.dirname(current)
+      if (parent === current) throw err
+      missing.unshift(path.basename(current))
+      current = parent
+    }
+  }
+}
+
+/**
+ * Resolves `filePath` against the project folder. The data layer serves the files of one
+ * project, so a path that leaves that folder is an error: an absolute path elsewhere, one
+ * with `..`, or one that goes through a link to a place outside. With `keepLast` the last
+ * part of the path is not followed when it is a link: removing a link removes only the link.
+ */
+export async function resolveInProject(
+  projectWorkingDirectory: string,
+  filePath: string,
+  options: { keepLast?: boolean } = {}
+): Promise<string> {
+  const root = path.resolve(projectWorkingDirectory)
+  const resolved = path.resolve(root, filePath)
+  const outside = () => new Error(`The path ${filePath} is outside the project folder`)
+  if (!isInside(root, resolved)) throw outside()
+  if (options.keepLast && resolved === root) throw outside()
+
+  const realRoot = await realpathOfExisting(root)
+  const real = options.keepLast
+    ? path.join(await realpathOfExisting(path.dirname(resolved)), path.basename(resolved))
+    : await realpathOfExisting(resolved)
+  if (!isInside(realRoot, real)) throw outside()
+  return resolved
+}
+
 export function createFileSystemInterfaceFromFsComponent(
   { fs, logger }: Pick<CliComponents, 'fs' | 'logger'>,
   projectWorkingDirectory: string = process.cwd()
@@ -70,15 +120,16 @@ export function createFileSystemInterfaceFromFsComponent(
       return path.join(...paths)
     },
     async existFile(filePath: string): Promise<boolean> {
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
-      return fs.fileExists(resolvedPath)
+      // a path outside the project folder is not one of its files
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, filePath).catch(() => undefined)
+      return resolvedPath !== undefined && fs.fileExists(resolvedPath)
     },
     async readFile(filePath: string): Promise<Buffer> {
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, filePath)
       return fs.readFile(resolvedPath)
     },
     async writeFile(filePath: string, content: Buffer): Promise<void> {
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, filePath)
       const folder = path.dirname(resolvedPath)
       if (!(await fs.directoryExists(folder))) {
         await fs.mkdir(folder, { recursive: true })
@@ -86,11 +137,11 @@ export function createFileSystemInterfaceFromFsComponent(
       await writeFileAtomically({ fs, logger }, resolvedPath, content as Uint8Array)
     },
     async rm(filePath: string) {
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, filePath, { keepLast: true })
       await fs.rm(resolvedPath)
     },
     async rmdir(dirPath: string) {
-      const resolvedPath = path.isAbsolute(dirPath) ? dirPath : path.resolve(projectWorkingDirectory, dirPath)
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, dirPath, { keepLast: true })
       await fs.rm(resolvedPath, { recursive: true })
     },
     async readdir(dirPath: string): Promise<{ name: string; isDirectory: boolean }[]> {
@@ -98,14 +149,13 @@ export function createFileSystemInterfaceFromFsComponent(
         throw new Error('The usage of /../ is not allowed')
       }
 
-      const root = dirPath === '.' || dirPath === './' || dirPath === ''
-      const resolvedPath = root ? projectWorkingDirectory : dirPath
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, dirPath)
 
       const result = await fs.readdir(resolvedPath)
       return Promise.all(
         result.map(async (name) => ({
           name: pathToPosix(name),
-          isDirectory: await fs.directoryExists(path.resolve(dirPath, name))
+          isDirectory: await fs.directoryExists(path.resolve(resolvedPath, name))
         }))
       )
     },
@@ -113,7 +163,7 @@ export function createFileSystemInterfaceFromFsComponent(
       return pathToPosix(projectWorkingDirectory)
     },
     async stat(filePath: string): Promise<{ size: number }> {
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
+      const resolvedPath = await resolveInProject(projectWorkingDirectory, filePath)
       const stats = await fs.stat(resolvedPath)
       return { size: Number(stats.size) }
     }

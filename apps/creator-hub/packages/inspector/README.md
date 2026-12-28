@@ -69,6 +69,14 @@ http://localhost:8000/?dataLayerRpcWsUrl=ws://127.0.0.1:8001/data-layer
 
 Where `http://localhost:8000` is the URL of the Inspector and `ws://127.0.0.1:8001/data-layer` is the WebSocket URL of the CLI server.
 
+With `--data-layer` the CLI server listens on `127.0.0.1` and its data layer accepts an Inspector served from this machine (`localhost`, `127.0.0.1`). These variables of the CLI server change that:
+
+- `HTTP_SERVER_HOST`: the address to listen on. With an address other machines reach, the data layer asks for a token.
+- `DATA_LAYER_TOKEN`: the token the Inspector sends, as `ws://127.0.0.1:8001/data-layer?token=<token>`. Without it, a server that other machines reach makes one and prints it.
+- `DATA_LAYER_ALLOWED_ORIGINS`: other origins an Inspector may be served from, separated by commas.
+
+The data layer reads and writes only inside the scene's folder.
+
 ## Local Development with Asset Packs
 
 To develop the Inspector with local asset-packs integration:
@@ -261,6 +269,7 @@ make test-inspector FILES="--watch packages/@dcl/inspector/src/path/to/some-test
 
    - Verify CLI server is running with `--data-layer` flag
    - Check WebSocket URL matches CLI server port
+   - Serve the Inspector from this machine, or list its origin in `DATA_LAYER_ALLOWED_ORIGINS`
    - Ensure no firewall blocking connection
 
 2. **File System Access**

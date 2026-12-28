@@ -175,7 +175,9 @@ export async function main(options: Options) {
       const metrics = createTestMetricsComponent(roomsMetrics)
       const config = createRecordConfigComponent({
         HTTP_SERVER_PORT: port.toString(),
-        HTTP_SERVER_HOST: '0.0.0.0',
+        // the data layer edits the project's files: with it the server answers only this
+        // machine, unless a phone has to reach the preview or HTTP_SERVER_HOST names an address
+        HTTP_SERVER_HOST: withDataLayer && !isMobile ? '127.0.0.1' : '0.0.0.0',
         ...process.env
       })
       const logs = await createConsoleLogComponent({})

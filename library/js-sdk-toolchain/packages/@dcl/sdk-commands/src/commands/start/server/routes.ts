@@ -5,6 +5,13 @@ import type { WebSocket } from 'ws'
 import type { Workspace } from '../../../logic/workspace-validations'
 import type { DataLayer } from '../data-layer/rpc'
 import { handleDataLayerWs } from '../data-layer/ws'
+import {
+  createDataLayerAccess,
+  DATA_LAYER_ALLOWED_ORIGINS,
+  DATA_LAYER_TOKEN,
+  refuseDataLayerRequest
+} from '../data-layer/access'
+import { printWarning } from '../../../logic/beautiful-logs'
 import type { PreviewComponents } from '../types'
 import { setupEcs6Endpoints } from './endpoints'
 import { setupRealmAndComms } from './realm'
@@ -15,8 +22,26 @@ export async function wireRouter(components: PreviewComponents, workspace: Works
   const router = new Router<PreviewComponents>()
 
   if (dataLayer) {
+    const access = createDataLayerAccess({
+      host: (await components.config.getString('HTTP_SERVER_HOST')) || '0.0.0.0',
+      token: await components.config.getString(DATA_LAYER_TOKEN),
+      allowedOrigins: await components.config.getString(DATA_LAYER_ALLOWED_ORIGINS)
+    })
+    if (access.generated) {
+      printWarning(
+        components.logger,
+        `The data layer answers other machines, so it asks for a token: connect to /data-layer?token=${access.token}`
+      )
+    }
+
     router.get('/data-layer', async (ctx, next) => {
       if (ctx.request.headers.get('upgrade') === 'websocket') {
+        const refusal = refuseDataLayerRequest(
+          access,
+          ctx.request.headers.get('origin'),
+          ctx.url.searchParams.get('token')
+        )
+        if (refusal) return refusal
         return upgradeWebSocketResponse((ws) => handleDataLayerWs(components, ws as any, dataLayer))
       }
 
