@@ -70,6 +70,8 @@ bevy_dui = { workspace = true, optional = true }
 alloy-core = { workspace = true, optional = true }
 
 [dev-dependencies]
+# measure the replication rig's actual encoded Pulse deltas
+prost = { workspace = true }
 # the embedded ghost body, for the idle-bones test
 assets = { workspace = true }
 # the headless renderer, for the GPU shader tests

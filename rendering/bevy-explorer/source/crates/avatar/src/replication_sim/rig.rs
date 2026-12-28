@@ -5,6 +5,7 @@
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
 use comms::pulse::PulseParcelGrid;
+use dcl_component::proto_components::pulse;
 
 use super::{
     sender::Sender,
@@ -15,8 +16,8 @@ use crate::{
     foreign_dynamics::PlaybackProbe,
     link_sim::SenderFrames,
     self_replica::{
-        loopback::Loopback,
-        server::{CLOCK_START_MS, TICK_SECS},
+        loopback::{DeltaBytes, Loopback},
+        server::{AnimationEncoding, SweepTier, CLOCK_START_MS, TICK_SECS},
     },
 };
 
@@ -97,7 +98,7 @@ pub fn run(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> Recording {
-    play(scenario, net, frames, seed, receiver, false).0
+    play(scenario, net, frames, seed, receiver, false, None).0
 }
 
 /// [`run`], with every delta that stops the source lost on the observer's hop besides the
@@ -109,7 +110,30 @@ pub fn run_losing_stops(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> (Recording, Probes) {
-    play(scenario, net, frames, seed, receiver, true)
+    let (recording, probes, _) = play(scenario, net, frames, seed, receiver, true, None);
+    (recording, probes)
+}
+
+/// Runs one arm of the experiment and reports the encoded deltas offered to the observer.
+pub fn run_animation_experiment(
+    scenario: &Scenario,
+    net: &Net,
+    frames: Frames,
+    seed: u64,
+    receiver: &mut impl Receiver,
+    tier: SweepTier,
+    encoding: AnimationEncoding,
+) -> (Recording, Vec<DeltaBytes>) {
+    let (recording, _, delta_bytes) = play(
+        scenario,
+        net,
+        frames,
+        seed,
+        receiver,
+        false,
+        Some((tier, encoding)),
+    );
+    (recording, delta_bytes)
 }
 
 fn play(
@@ -119,7 +143,8 @@ fn play(
     seed: u64,
     receiver: &mut impl Receiver,
     lose_stops: bool,
-) -> (Recording, Probes) {
+    experiment: Option<(SweepTier, AnimationEncoding)>,
+) -> (Recording, Probes, Vec<DeltaBytes>) {
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(
         SOURCE_WALLET,
@@ -129,6 +154,14 @@ fn play(
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    if let Some((tier, encoding)) = experiment {
+        // Vary the phase of the observer's sweep as well as the base tick's phase.
+        let adapt_message: Option<fn(&mut pulse::ServerMessage)> = match encoding {
+            AnimationEncoding::Posed => None,
+            AnimationEncoding::TimestampOnly => Some(expose_animation_ticks),
+        };
+        loopback = loopback.with_replication_sim(tier, encoding, seed as u32, adapt_message);
+    }
     if lose_stops {
         loopback.lose_stops();
     }
@@ -215,12 +248,28 @@ fn play(
             stops_lost: loopback.stops_lost(),
             at: probes,
         },
+        loopback.delta_bytes().to_vec(),
     )
+}
+
+/// Stand in for a decoder that emits each animation change at its own tick. Setting the nested
+/// position field after the link asks the existing decoder to emit those individual receipts.
+/// The timestamp-only receiver uses their animation and tick.
+fn expose_animation_ticks(message: &mut pulse::ServerMessage) {
+    if let Some(pulse::server_message::Message::PlayerStateDelta(delta)) = &mut message.message {
+        for change in &mut delta.scene_animation_changes {
+            change.position_x = Some(0);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use comms::pulse::{from_movement, PulseSampleKind};
+    use dcl_component::proto_components::kernel::comms::rfc4::Movement;
+
     use super::*;
+    use crate::self_replica::loopback::Arrival;
 
     /// The three runs of a cell, seeds 1, 2 and 3, meet the server's ticks at phases at least a
     /// fifth of a tick apart.
@@ -240,7 +289,6 @@ mod tests {
     #[test]
     fn a_standing_source_sends_nothing_after_the_join() {
         use crate::self_replica::server::Server;
-        use dcl_component::proto_components::pulse;
 
         let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
         let mut server = Server::new(SOURCE_WALLET);
@@ -261,5 +309,83 @@ mod tests {
             messages[0].0.message,
             Some(pulse::server_message::Message::PlayerJoined(_))
         ));
+    }
+
+    #[test]
+    fn the_adapter_preserves_a_historical_clip_tick_without_changing_packet_size() {
+        let state = |x, clip: bool| {
+            let movement = Movement {
+                position_x: x,
+                position_z: 8.0,
+                is_grounded: true,
+                ..Default::default()
+            };
+            let mut state =
+                from_movement(&movement, &PulseParcelGrid::default()).expect("on the Pulse grid");
+            state.scene_animation = clip.then_some(pulse::SceneAnimation {
+                clip: Some(1),
+                ..Default::default()
+            });
+            state
+        };
+        let observe = |adapter| {
+            let mut loopback = Loopback::new(&Net::N0, 1, SOURCE_WALLET, Instant::now())
+                .with_replication_sim(
+                    SweepTier::Near,
+                    AnimationEncoding::TimestampOnly,
+                    0,
+                    adapter,
+                );
+            loopback.register(
+                0.0,
+                pulse::SceneContentRegistration {
+                    index: 1,
+                    scene_hash: "scene".into(),
+                    content_hash: "Run".into(),
+                },
+            );
+            loopback.send(0.0, Some(state(0.0, false)), None);
+            loopback.tick(50.0);
+            loopback.send(60.0, Some(state(0.5, true)), None);
+            loopback.send(80.0, Some(state(1.0, true)), None);
+            loopback.tick(100.0);
+            let arrivals = loopback.deliver(120.0);
+            let [delta] = loopback.delta_bytes() else {
+                panic!("expected one delta, got {:?}", loopback.delta_bytes());
+            };
+            assert!(delta.carries_animation);
+            (arrivals, delta.bytes)
+        };
+        let (unadapted, unadapted_size) = observe(None);
+        let (arrivals, adapted_size) = observe(Some(expose_animation_ticks));
+        assert_eq!(unadapted.len(), 2, "{unadapted:?}");
+        assert_eq!(adapted_size, unadapted_size);
+        let [(_, Arrival::Movement { .. }), (
+            _,
+            Arrival::Movement {
+                movement: change,
+                timestamp: change_tick,
+                receipt: change_receipt,
+                ..
+            },
+        ), (
+            _,
+            Arrival::Movement {
+                movement: endpoint,
+                timestamp: endpoint_tick,
+                receipt: endpoint_receipt,
+                ..
+            },
+        )] = arrivals.as_slice()
+        else {
+            panic!("expected join, timestamped change and delta, got {arrivals:?}");
+        };
+        assert_eq!(change_receipt.kind, PulseSampleKind::Change);
+        assert_eq!(endpoint_receipt.kind, PulseSampleKind::Delta);
+        assert!(change_tick < endpoint_tick);
+        assert!((endpoint_tick - change_tick - 0.020).abs() < 1e-6);
+        assert!(change.scene_driven_animation.is_some());
+        assert!(endpoint.scene_driven_animation.is_none());
+        assert!((endpoint.position_x - 1.0).abs() < 0.05);
     }
 }

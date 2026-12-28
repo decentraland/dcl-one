@@ -17,8 +17,12 @@ use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
+#[cfg(test)]
+use prost::Message as _;
 
 use super::server::Server;
+#[cfg(test)]
+use super::server::{AnimationEncoding, SweepTier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
@@ -51,6 +55,14 @@ pub struct LoopbackStats {
     pub resyncs_up: LinkStats,
     pub livekit_up: LinkStats,
     pub livekit_down: LinkStats,
+}
+
+/// The encoded protobuf ServerMessage for a movement delta, before network framing.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub struct DeltaBytes {
+    pub bytes: usize,
+    pub carries_animation: bool,
 }
 
 /// `spec` as the observer's own connection has it: with its stall, and the stall's repeats.
@@ -101,6 +113,11 @@ pub struct Loopback {
     /// The server time of each state the server took (seconds) and when the sender sent it
     /// (milliseconds), oldest first.
     published: VecDeque<(f64, f64)>,
+    #[cfg(test)]
+    delta_bytes: Option<Vec<DeltaBytes>>,
+    /// An optional test receiver adapter applied after the observer's link.
+    #[cfg(test)]
+    adapt_observer_message: Option<fn(&mut pulse::ServerMessage)>,
     /// Whether the delta that stops the subject is lost on the observer's hop, whatever the
     /// link's own losses ([`Self::lose_stops`]).
     #[cfg(test)]
@@ -129,11 +146,36 @@ impl Loopback {
             clock,
             published: VecDeque::new(),
             #[cfg(test)]
+            delta_bytes: None,
+            #[cfg(test)]
+            adapt_observer_message: None,
+            #[cfg(test)]
             lose_stops: false,
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
         }
+    }
+
+    /// Run with the supplied tier and animation encoding on the usual 50 ms base ticks.
+    #[cfg(test)]
+    pub fn with_replication_sim(
+        mut self,
+        tier: SweepTier,
+        encoding: AnimationEncoding,
+        sweep_phase: u32,
+        adapt_observer_message: Option<fn(&mut pulse::ServerMessage)>,
+    ) -> Self {
+        self.server.configure(tier, encoding, sweep_phase);
+        self.delta_bytes = Some(Vec::new());
+        self.adapt_observer_message = adapt_observer_message;
+        self
+    }
+
+    /// Every movement delta offered to the observer link, including those it drops.
+    #[cfg(test)]
+    pub fn delta_bytes(&self) -> &[DeltaBytes] {
+        self.delta_bytes.as_deref().unwrap_or_default()
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -255,6 +297,15 @@ impl Loopback {
         let stop = self.lose_stops && self.server.stops();
         for (message, reliable) in self.server.tick() {
             #[cfg(test)]
+            if let (Some(bytes), Some(pulse::server_message::Message::PlayerStateDelta(delta))) =
+                (&mut self.delta_bytes, &message.message)
+            {
+                bytes.push(DeltaBytes {
+                    bytes: message.encoded_len(),
+                    carries_animation: !delta.scene_animation_changes.is_empty(),
+                });
+            }
+            #[cfg(test)]
             if stop && !reliable {
                 self.stops_lost += 1;
                 continue;
@@ -297,6 +348,14 @@ impl Loopback {
                     continue;
                 }
                 Delivered::Pulse(message, reliable) => (message, reliable),
+            };
+            #[cfg(test)]
+            let message = if let Some(adapt) = self.adapt_observer_message {
+                let mut message = message;
+                adapt(&mut message);
+                message
+            } else {
+                message
             };
             let at = self.instant(at_ms);
             for event in self.decoder.handle_received(message, at, at, reliable) {
