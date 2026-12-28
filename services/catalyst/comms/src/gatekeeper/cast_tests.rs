@@ -3418,7 +3418,9 @@ async fn a_join_whose_admin_lookup_had_no_answer_is_looked_at_again() {
             join(h.state.clone(), room.clone(), admin.clone()).await;
             h.livekit.metadata(&room)["presenters"] == wanted
         });
-        assert!(presents.await, "{case}");
+        // Half of `ADMIN_LOOKUP_TTL`: a pair that was kept would be free again after it.
+        let presents = tokio::time::timeout(std::time::Duration::from_secs(30), presents).await;
+        assert_eq!(presents, Ok(true), "{case}");
     }
 }
 
@@ -6284,6 +6286,14 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
     let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
     let joined = Address::parse(&holder).unwrap();
     assert!(!add(&h.state, &unleased.room, &joined, None).await.unwrap());
+    // Unread, the document is no "no": the next join has to look again.
+    let policy = StubPolicy::default();
+    let unread = harness_tuned(pool.clone(), None, policy, None, |state| {
+        state.settings.lease_authorizations_url = Some("http://127.0.0.1:9/leases".into());
+    })
+    .await;
+    let answer = add(&unread.state, &unleased.room, &joined, None).await;
+    assert_eq!(answer.unwrap_err().code, 503);
     lease_server.abort();
     database.drop().await;
 }

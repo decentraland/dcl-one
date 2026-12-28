@@ -2112,7 +2112,7 @@ pub async fn add_admin_presenter_on_join(
         None => None,
     }
     .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
-    match scene::scene_manager_decision(state, &place, identity).await {
+    match scene::strict_scene_manager_decision(state, &place, identity).await {
         PermissionDecision::Allowed => {
             room_metadata::finish_admission(state, room, identity.as_str(), captured).await?;
             Ok(true)
