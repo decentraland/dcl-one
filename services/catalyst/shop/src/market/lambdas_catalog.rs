@@ -1544,8 +1544,9 @@ async fn sanitize_outfits(
     } else {
         super::third_party::sanitize_third_party_urns(state, address, &worn_third_party)
             .await
+            .and_then(|checked| checked.unanswered.map_or(Ok(checked.kept), Err))
             .map_err(|e| {
-                tracing::warn!(error = %e.error, address, "outfits: third-party items could not be checked");
+                tracing::warn!(error = %e, address, "outfits: third-party items could not be checked");
                 super::lambdas_internal_error()
             })?
             .into_iter()

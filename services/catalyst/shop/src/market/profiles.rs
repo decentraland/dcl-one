@@ -16,12 +16,12 @@
 //! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
 //! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
 //! in `profiles_lookup_failures_total`. Two exceptions: a profile whose linked
-//! third-party items could not be checked is served with them as deployed,
-//! not cached and counted, since a client that saved it without them would
-//! remove them for good; and while the nft walk holds its fold for a
-//! collection it took in late (`nft_index`), that collection's items are left
-//! out until its backfill folds, within `READY_WINDOW`; past it the reads fail
-//! as above.
+//! third-party items the chain did not answer for keeps those its deployment
+//! was checked for, not cached and counted, since a client that saved it
+//! without them would remove them for good; and while the nft walk holds its
+//! fold for a collection it took in late (`nft_index`), that collection's items
+//! are left out until its backfill folds, within `READY_WINDOW`; past it the
+//! reads fail as above.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.
@@ -521,25 +521,23 @@ async fn process_profiles_observed(
         let mut names_by_address: HashMap<String, Vec<String>> = HashMap::new();
         let mut third_party_by_address: HashMap<String, (Vec<String>, bool)> = HashMap::new();
         if !addresses.is_empty() {
-            // A profile whose linked items could not be checked keeps them;
+            // A profile keeps the linked items the chain did not answer for;
             // the others in the batch are unaffected.
             let third_party_futs = addresses.iter().zip(&worn).map(|(a, worn)| async move {
                 if !collections {
-                    return (a.clone(), (Vec::new(), false));
+                    return Ok::<_, String>((a.clone(), (Vec::new(), false)));
                 }
-                match third_party::sanitize_third_party_urns(state, a, worn).await {
-                    Ok(kept) => (a.clone(), (kept, false)),
-                    Err(e) => {
-                        tracing::warn!(error = %e.error, address = %a, "profiles: linked items could not be checked; serving them as deployed");
-                        count_lookup_failure("profiles", "linked_items");
-                        (a.clone(), (e.kept, true))
-                    }
+                let checked = third_party::sanitize_third_party_urns(state, a, worn).await?;
+                if let Some(error) = &checked.unanswered {
+                    tracing::warn!(%error, address = %a, "profiles: linked items could not be checked; serving them as deployed");
+                    count_lookup_failure("profiles", "linked_items");
                 }
+                Ok((a.clone(), (checked.kept, checked.unanswered.is_some())))
             });
             // Collected first: a stream over the closure itself is not
             // `Send` for every lifetime the router asks of it.
             let third_party_futs: Vec<_> = third_party_futs.collect();
-            use futures::stream::StreamExt;
+            use futures::stream::{StreamExt, TryStreamExt};
             let (owned_res, names, third_party) = tokio::join!(
                 async {
                     if index_names {
@@ -572,7 +570,7 @@ async fn process_profiles_observed(
                 authority_names(state, &addresses),
                 futures::stream::iter(third_party_futs)
                     .buffer_unordered(THIRD_PARTY_CONCURRENCY)
-                    .collect::<HashMap<String, (Vec<String>, bool)>>()
+                    .try_collect::<HashMap<String, (Vec<String>, bool)>>()
             );
             #[cfg(test)]
             state.test_hold_after_ownership().await;
@@ -593,7 +591,7 @@ async fn process_profiles_observed(
                     }
                 }
             }
-            third_party_by_address = third_party;
+            third_party_by_address = third_party?;
         }
         let nothing = OwnedTokens::new();
         for (address, metadata) in prepared.iter_mut().flatten() {

@@ -3236,7 +3236,8 @@ async fn a_claimed_name_follows_the_ethereum_publication() {
 /// answers it as deployed and keeps no copy of that answer, so the next
 /// request checks again. What a check did answer still holds: an item whose
 /// own network says it is not held, one its collection does not map and one
-/// without its NFT are left out. The other profiles of a batch are cached.
+/// without its NFT are left out, and so is one spelled in a way its deployment
+/// was not checked for. The other profiles of a batch are cached.
 #[tokio::test]
 async fn a_failed_check_leaves_the_linked_wearables_as_deployed() {
     let Some(OwnershipFixture {
@@ -3267,7 +3268,7 @@ async fn a_failed_check_leaves_the_linked_wearables_as_deployed() {
         "bafyprofile",
         json!({ "avatars": [{ "name": "alice", "avatar": { "wearables": [
             linked("matic", 2), eyes, linked("matic", 3), TP_URN, hat, linked("matic", 9),
-            linked("mainnet", 3), linked("mainnet", 2),
+            linked("mainnet", 3), linked("mainnet", 2), linked("Matic", 3),
         ], "emotes": [] } }] }),
     )
     .await;

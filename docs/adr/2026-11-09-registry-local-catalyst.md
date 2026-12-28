@@ -32,7 +32,7 @@ read leaves out its 1000 pointers. The ownership pass runs per 128 entities.
 The first failed ownership pass in a request gets one more attempt on the
 same entities. This bounds the extra reader work during an outage to one
 chunk per request. Any chunk that still fails is omitted. A profile whose linked
-items alone could not be checked is served with them as deployed. Since
+items alone the chain did not answer for keeps those its deployment was checked for. Since
 these answers are 200s, each failure also counts in
 `profiles_lookup_failures_total{route,layer}` for alerting. Full profiles carry the entity
 timestamp as a JSON number and both answers keep the Registry's key order, as the
