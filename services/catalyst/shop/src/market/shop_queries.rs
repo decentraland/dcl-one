@@ -868,6 +868,9 @@ fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, scope: ReadScope)
         ReadScope::NarrowOnce if contracts.is_some() && !f.creator.is_empty() => {
             (None, ReadScope::Narrow)
         }
+        // The oracle reads the trades of both kinds, whichever is asked for.
+        #[cfg(test)]
+        ReadScope::All => (None, scope),
         scope => (f.listing_type, scope),
     };
     let now_p = with_scoped_trades(&mut b, clock, contracts, listing_type, &unified, scope);

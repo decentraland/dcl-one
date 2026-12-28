@@ -2,12 +2,14 @@
 //! can sell an item of theirs (`ReadScope::Narrow`), and `/v3/catalog/shop`
 //! only those of its listing type. The three feed builders against their
 //! oracles over every open trade ([`compare_all`]), with a contract that holds
-//! items of two creators, resales by a wallet that created neither, a MANA
-//! listing and a MANA resale, a store row and a creator stored in mixed case;
-//! with the trades read live, from the listing legs, and with a journaled
-//! trade beside them.
+//! items of two creators, a creator of items on both networks, an address that
+//! holds another creator's item on each network, resales by a wallet that
+//! created neither, a MANA listing and a MANA resale, a store row and a creator
+//! stored in mixed case; with the trades read live, from the listing legs, and
+//! with journaled trades beside them.
 
 use super::discounted_scope_parity::{compare_all, total};
+use super::items_by_keys_parity::seed_ethereum_item;
 use super::*;
 use crate::market::chain_walk::ChainNet;
 use crate::market::{market_tests, owned_items, trade_events, trade_listing};
@@ -16,7 +18,7 @@ use std::time::Duration;
 
 /// Items of both creators.
 const SHARED: &str = "0x00000000000000000000000000000000000000e1";
-/// One item, by [`OTHER`].
+/// One item on each network: by [`OTHER`] on Polygon, by [`CREATOR`] on Ethereum.
 const THEIRS: &str = "0x00000000000000000000000000000000000000e2";
 /// One item, by [`CREATOR`], stored in mixed case.
 const MIXED_CASE: &str = "0x00000000000000000000000000000000000000e3";
@@ -26,7 +28,7 @@ const USD: &str = "5000000000000000000";
 /// Token 1 of item 1: the item is the token's high bits.
 const TOKEN_OF_ITEM_1: &str = "105312291668557186697918027683670432318895095400549111254310977537";
 
-const QUERIES: [&str; 27] = [
+const QUERIES: [&str; 32] = [
     "creator=0xcccccccccccccccccccccccccccccccccccccccc",
     "creator=0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&sortBy=name",
     "creator=0xdddddddddddddddddddddddddddddddddddddddd",
@@ -54,6 +56,11 @@ const QUERIES: [&str; 27] = [
     "contractAddress=0x00000000000000000000000000000000000000e1",
     "contractAddress=0x00000000000000000000000000000000000000e1&listingType=primary",
     "contractAddress=0x00000000000000000000000000000000000000e1&listingType=secondary",
+    "creator=0xcccccccccccccccccccccccccccccccccccccccc&network=ETHEREUM",
+    "creator=0xcccccccccccccccccccccccccccccccccccccccc&network=ETHEREUM&listingType=primary",
+    "creator=0xcccccccccccccccccccccccccccccccccccccccc&network=ETHEREUM&listingType=secondary",
+    "creator=0xcccccccccccccccccccccccccccccccccccccccc&network=MATIC",
+    "creator=0xdddddddddddddddddddddddddddddddddddddddd&network=ETHEREUM",
 ];
 
 async fn seed(pool: &PgPool) {
@@ -69,6 +76,9 @@ async fn seed(pool: &PgPool) {
     ] {
         market_tests::seed_item_row(pool, contract, item, creator).await;
     }
+    seed_ethereum_item(pool, THEIRS, "0").await;
+    market_tests::item_listing(pool, "ETHEREUM", 1, THEIRS, "0", USD).await;
+    market_tests::backed_resale(pool, "ethereum", 1, THEIRS, "1").await;
     for (contract, item) in [
         (SHARED, "0"),
         (SHARED, "1"),
@@ -117,27 +127,31 @@ async fn a_read_of_creators_reads_the_rows_of_every_open_trade() {
     let live = compare_all(&pool, clock, &QUERIES).await;
     let of = |feed: &str, query: usize| total(&live, &format!("{feed} | {}", QUERIES[query]));
     // Items 0 (listed, resold), 2 (a MANA listing) and 3 (a store row) of the
-    // shared contract, and the mixed case one.
-    assert_eq!(of("items", 0), 4, "{live:?}");
-    assert_eq!(of("listings", 0), 5, "{live:?}");
-    assert_eq!(of("shop", 0), 3, "{live:?}");
-    assert_eq!(of("shop", 1), 3, "{live:?}");
+    // shared contract, the mixed case one, and the Ethereum one (listed, resold).
+    assert_eq!(of("items", 0), 5, "{live:?}");
+    assert_eq!(of("listings", 0), 7, "{live:?}");
+    assert_eq!(of("shop", 0), 5, "{live:?}");
+    assert_eq!(of("shop", 1), 5, "{live:?}");
     assert_eq!(of("shop", 2), 4, "{live:?}");
-    assert_eq!(of("shop", 3), 7, "{live:?}");
+    assert_eq!(of("shop", 3), 9, "{live:?}");
     assert_eq!(of("items", 4), 0, "{live:?}");
-    assert_eq!(of("shop", 5), 2, "{live:?}");
-    assert_eq!(of("shop", 6), 1, "{live:?}");
-    assert_eq!(of("listings", 9), 6, "the MANA resale: {live:?}");
+    assert_eq!(of("shop", 5), 3, "{live:?}");
+    assert_eq!(of("shop", 6), 2, "{live:?}");
+    assert_eq!(of("listings", 9), 8, "the MANA resale: {live:?}");
+    for (query, on_network) in [(27, 2), (28, 1), (29, 1), (30, 5), (31, 0)] {
+        assert_eq!(of("listings", query), on_network, "{}", QUERIES[query]);
+    }
     // The legs, built, read the same rows.
     trade_listing::drain_all(&pool).await.unwrap();
     assert_eq!(compare_all(&pool, clock, &QUERIES).await, live);
     // Trades written since the drain are read live beside the legs.
     market_tests::item_listing(&pool, "MATIC", 137, SHARED, "3", USD).await;
     market_tests::backed_resale(&pool, "matic", 137, MIXED_CASE, "1").await;
+    market_tests::backed_resale(&pool, "ethereum", 1, THEIRS, "2").await;
     let beside = compare_all(&pool, clock, &QUERIES).await;
     assert_eq!(
         total(&beside, &format!("shop | {}", QUERIES[0])),
-        5,
+        8,
         "{beside:?}"
     );
 }
