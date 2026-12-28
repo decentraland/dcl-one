@@ -114,6 +114,11 @@ Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
 
+Not yet baselined: the map panel's failed reads (`features/map/panel/FailedList.tsx`: `Couldn't load
+the results`, `the events` or `the photos`, with Retry, in place of the lists' own empty states).
+Their contract is tier-1: `library/explorer-core/test/navmap.test.ts` and
+`library/ui/apps/hud/test/hosted/map.page.test.tsx`.
+
 Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
 baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:
 `library/ui/apps/hud/test/credits.test.tsx` and `shopPanel.test.tsx`.
