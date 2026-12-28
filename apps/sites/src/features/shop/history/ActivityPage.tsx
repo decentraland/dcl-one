@@ -344,18 +344,19 @@ function ActivityScreen() {
     queryFn: ({ pageParam }) => fetchUserPurchases(account!, { all: true, first: PAGE, skip: pageParam }, client),
     getNextPageParam: nextSkip,
   });
-  const creditOrders = useQuery({
+  const creditOrders = useInfiniteQuery({
     queryKey: [SHOP_QUERY_KEYS.creditOrders, account],
     enabled: !!account && !listings && filter !== "sales",
-    queryFn: () => fetchUserCreditOrders(account!, { first: 50 }, client),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => fetchUserCreditOrders(account!, { first: 50, skip: pageParam }, client),
+    getNextPageParam: nextSkip,
   });
   const sales = useSales(account, "seller", !listings && filter !== "purchases");
   const manaPurchases = useSales(account, "buyer", !listings && filter !== "sales");
   // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
-  const paged = [...(filter === "sales" ? [] : [purchases, manaPurchases]), ...(filter === "purchases" ? [] : [sales])];
-  const reads = [...paged, ...(filter === "sales" ? [] : [creditOrders])];
+  const reads = [...(filter === "sales" ? [] : [purchases, manaPurchases, creditOrders]), ...(filter === "purchases" ? [] : [sales])];
   const unread = reads.filter((read) => read.isError);
-  const more = paged.filter((read) => read.hasNextPage);
+  const more = reads.filter((read) => read.hasNextPage);
 
   const feed = useMemo(
     () =>
@@ -364,28 +365,30 @@ function ActivityScreen() {
           buildActivityFeed({
             purchases: purchases.data?.pages.flatMap((p) => p.items) ?? [],
             sales: sales.data?.pages.flatMap((p) => p.items) ?? [],
-            creditOrders: creditOrders.data?.items ?? [],
+            creditOrders: creditOrders.data?.pages.flatMap((p) => p.items) ?? [],
             manaPurchases: manaPurchases.data?.pages.flatMap((p) => p.items) ?? [],
           }),
           filter,
         ),
         {
           ...(filter !== "sales" && purchases.hasNextPage ? { purchase: lastDate(purchases.data?.pages) } : {}),
+          ...(filter !== "sales" && creditOrders.hasNextPage ? { credit: lastDate(creditOrders.data?.pages) } : {}),
           ...(filter !== "sales" && manaPurchases.hasNextPage ? { "mana-purchase": lastDate(manaPurchases.data?.pages) } : {}),
           ...(filter !== "purchases" && sales.hasNextPage ? { sale: lastDate(sales.data?.pages) } : {}),
         },
       ),
-    [purchases.data, purchases.hasNextPage, sales.data, sales.hasNextPage, creditOrders.data, manaPurchases.data, manaPurchases.hasNextPage, filter],
+    [purchases.data, purchases.hasNextPage, sales.data, sales.hasNextPage, creditOrders.data, creditOrders.hasNextPage, manaPurchases.data, manaPurchases.hasNextPage, filter],
   );
 
-  const loadMore = () => {
-    for (const read of more) void read.fetchNextPage();
-  };
-  // A first page can hold only purchases the feed leaves out (checkouts opened and closed): it reads on until there is
-  // something to show.
-  const readOn = !!account && !listings && feed.length === 0 && more.length > 0 && !reads.some((read) => read.isFetching || read.isError);
+  const loadMore = () => Promise.all(more.map((read) => read.fetchNextPage()));
+  // A page can add nothing: only purchases the feed leaves out (checkouts opened and closed), or lines of one order. The
+  // first pages read on until there is something to show, and Load more until there is something new.
+  const list = `${account}:${filter}`;
+  const [asked, setAsked] = useState({ list, shown: 0 });
+  const askMore = () => void loadMore().then(() => setAsked({ list, shown: feed.length }));
+  const readOn = !!account && !listings && feed.length <= (asked.list === list ? asked.shown : 0) && more.length > 0 && !reads.some((read) => read.isFetching || read.isError);
   useEffect(() => {
-    if (readOn) loadMore();
+    if (readOn) void loadMore();
   });
 
   if (!account) {
@@ -422,7 +425,7 @@ function ActivityScreen() {
   }
 
   const loading = reads.some((read) => read.isLoading) || (more.length > 0 && unread.length === 0);
-  const nextPageFailed = paged.filter((read) => read.isFetchNextPageError);
+  const nextPageFailed = reads.filter((read) => read.isFetchNextPageError);
   // With rows on screen, the ones read before stay true when reading them again fails: only a first read or a next page
   // leaves some missing. With none, any failed read may be why.
   const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || nextPageFailed.some((page) => page === read));
@@ -511,7 +514,7 @@ function ActivityScreen() {
             </div>
             {more.length > 0 && nextPageFailed.length === 0 ? (
               <div className="shop-activity__more">
-                <Button variant="secondary" size="md" onClick={loadMore} disabled={loadingMore}>
+                <Button variant="secondary" size="md" onClick={askMore} disabled={loadingMore}>
                   {loadingMore ? "Loading…" : "Load more"}
                 </Button>
               </div>

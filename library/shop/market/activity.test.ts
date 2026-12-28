@@ -87,6 +87,16 @@ describe("the feed of lists read page by page", () => {
     expect(ids(completeFeed(feed, {}))).toEqual(["sale:s1", "mana-purchase:m1", "sale:s2", "mana-purchase:m2"]);
   });
 
+  it("holds back the order read last while its list has more: the next page may have more of its lines", () => {
+    const line = (id: string, createdAt: number, txHash: string) => rec({ id, createdAt, txHash });
+    const lines = [line("a", 90, "0xa"), line("b1", 81, "0xb"), line("b2", 80, "0xb")];
+    const sales = [sale({ id: "between", createdAt: 80.5 }), sale({ id: "newer", createdAt: 85 })];
+    expect(ids(completeFeed(buildActivityFeed({ purchases: lines, sales }), { purchase: 80 }))).toEqual(["purchase:0xa", "sale:newer"]);
+    const all = completeFeed(buildActivityFeed({ purchases: [...lines, line("b3", 80, "0xb")], sales }), {});
+    expect(ids(all)).toEqual(["purchase:0xa", "sale:newer", "purchase:0xb", "sale:between"]);
+    expect(all[2]).toMatchObject({ order: { lines: [{ id: "b1" }, { id: "b2" }, { id: "b3" }] } });
+  });
+
   it("only ever adds rows below the ones it already showed, also among rows of one moment", () => {
     // One block: every row has its time, and the server breaks the tie its own way.
     const sold = ["s9", "s1", "s5", "s3"].map((id) => sale({ id, createdAt: 60 }));

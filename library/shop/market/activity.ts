@@ -88,7 +88,7 @@ export function buildActivityFeed(input: {
     const sale = toActivitySale(s);
     return { kind: "sale", id: `sale:${sale.id}`, createdAt: sale.createdAt, sale };
   });
-  const creditEntries: ActivityEntry[] = (input.creditOrders ?? [])
+  const creditEntries: ActivityEntry[] = distinct(input.creditOrders ?? [])
     .filter((o) => o.status !== "failed" && o.status !== "abandoned")
     .map((order) => ({ kind: "credit", id: `credit:${order.id}`, createdAt: order.createdAt, order }));
   const creditsTxs = new Set(input.purchases.flatMap((p) => (p.txHash ? [p.txHash.toLowerCase()] : [])));
@@ -103,12 +103,17 @@ export function buildActivityFeed(input: {
 
 /**
  * The feed as far as it is complete. `readTo` holds, for each list that has more pages, the date of the last row read:
- * the next page may put a row above anything of another list that comes after it, so that waits for the page.
+ * the next page may put a row above anything of another list that comes after it, so that waits for the page. Purchases are
+ * read by line: the order read last may have more lines there, so it waits too.
  */
 export function completeFeed(feed: ActivityEntry[], readTo: Partial<Record<ActivityEntry["kind"], number>>): ActivityEntry[] {
-  const lists = Object.entries(readTo) as [ActivityEntry["kind"], number][];
-  return feed.filter((entry) =>
-    lists.every(([kind, last]) => entry.kind === kind || entry.createdAt > last || (entry.createdAt === last && entry.kind < kind)),
+  const { purchase: lastLine } = readTo;
+  const open = new Set(lastLine === undefined ? [] : feed.filter((entry) => entry.kind === "purchase" && entry.order.lines.some((line) => line.createdAt <= lastLine)));
+  const lists = (Object.entries(readTo) as [ActivityEntry["kind"], number][]).map(
+    ([kind, last]) => [kind, kind === "purchase" ? Math.max(last, ...[...open].map((order) => order.createdAt)) : last] as const,
+  );
+  return feed.filter(
+    (entry) => !open.has(entry) && lists.every(([kind, last]) => entry.kind === kind || entry.createdAt > last || (entry.createdAt === last && entry.kind < kind)),
   );
 }
 
