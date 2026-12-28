@@ -13,10 +13,14 @@ import tempfile
 # `python -I` leaves this folder off the path. Use it whenever the Web exports are downloads.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sources import CASES, HERE, PINS, SOURCE, cache, checkout, prepare_web
-from web_pair import compare, compare_held, pair, pair_held
+from jump_pair import compare_jump
+from web_pair import compare, compare_held, pair, pair_tape
 
 READY = "avatar_movement::ready_replay_test::captured_stop_is_selected_before_the_first_kcc_step"
 KEYS = {"KeyW", "KeyA", "KeyS", "KeyD", "KeyG", "cross-action"}
+
+# Tapes that repeat each case at several frame caps: the usual attempts at the main case, and the comparison.
+REPEATED = {"held": (12, compare_held), "tap-jump": (26, compare_jump)}
 
 
 def executable(name):
@@ -133,27 +137,31 @@ def main():
     modes.add_argument("--web-base", type=Path, help="Path to base dist/web")
     parser.add_argument("--web-fixed", type=Path, help="Path to fixed dist/web")
     parser.add_argument("--layers", type=int, default=0, help="Transparent planes (0 to 4096)")
-    parser.add_argument("--fps", help="Requested in-game cap: 30 or 60. The held tape takes a list (default 60,30,10)")
-    parser.add_argument("--tape", choices=("smoke", "held"), default="smoke",
-                        help="held: does the avatar stop while a movement key is physically held?")
-    parser.add_argument("--attempts", type=int, default=12, help="Held tape: release-press attempts per key and cap")
-    parser.add_argument("--rounds", type=int, default=1, help="Held tape: passes over both builds, order reversed each time")
+    parser.add_argument("--fps", help="Requested in-game cap: 30 or 60. The held and tap-jump tapes take a list (default 60,30,10)")
+    parser.add_argument("--tape", choices=("smoke", *REPEATED), default="smoke",
+                        help="held: does the avatar stop while a movement key is physically held? "
+                             "tap-jump: is a jump pressed and released between two controller reads lost?")
+    parser.add_argument("--attempts", type=int,
+                        help="Attempts at the main case per cap: 12 release-press pairs per key for held, 26 taps for tap-jump")
+    parser.add_argument("--rounds", type=int, default=1, help="Held and tap-jump tapes: passes over both builds, order reversed each time")
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--headed", action="store_true")
     args = parser.parse_args()
-    held = args.tape == "held"
-    if args.web_fixed and not args.web_base or args.web_base and not args.web_fixed and not held:
-        parser.error("--web-base and --web-fixed must be used together. Only the held tape can check one build")
-    if held and not args.web_base:
-        parser.error("--tape held needs --web-base, and --web-fixed to compare two builds")
+    repeated = args.tape in REPEATED
+    if args.attempts is None:
+        args.attempts = REPEATED[args.tape][0] if repeated else 1
+    if args.web_fixed and not args.web_base or args.web_base and not args.web_fixed and not repeated:
+        parser.error("--web-base and --web-fixed must be used together. Only the held and tap-jump tapes can check one build")
+    if repeated and not args.web_base:
+        parser.error(f"--tape {args.tape} needs --web-base, and --web-fixed to compare two builds")
     if args.web_sources:
         args.web_base = args.web_sources / "base/apps/bevy-explorer/dist/web"
         args.web_fixed = args.web_sources / "fixed/apps/bevy-explorer/dist/web"
     if not 0 <= args.layers <= 4096:
         parser.error("Use 0–4096 layers")
-    args.fps = args.fps or ("60,30,10" if held else "60")
-    if not re.fullmatch(r"[1-9]\d{0,2}(,[1-9]\d{0,2})*" if held else "30|60", args.fps):
-        parser.error("--fps is 30 or 60, or a comma-separated list with --tape held")
+    args.fps = args.fps or ("60,30,10" if repeated else "60")
+    if not re.fullmatch(r"[1-9]\d{0,2}(,[1-9]\d{0,2})*" if repeated else "30|60", args.fps):
+        parser.error("--fps is 30 or 60, or a comma-separated list with --tape held or tap-jump")
     if not (1 <= args.attempts <= 99 and 1 <= args.rounds <= 9):
         parser.error("Use 1–99 attempts and 1–9 rounds")
     if not args.web_base and (args.layers or args.headed or args.chrome or args.fps != "60"):
@@ -179,10 +187,10 @@ def main():
         if args.prepare_web:
             report["webSources"] = prepare_web(store, out)
             return 0
-        if args.web_base and held:
+        if args.web_base and repeated:
             web = report["web"] = {}
-            pair_held(args, store, out, executable("pnpm"), executable("node"), web, save)
-            return compare_held(web)
+            pair_tape(args, store, out, executable("pnpm"), executable("node"), web, save)
+            return REPEATED[args.tape][1](web)
         if args.web_base:
             args.fps = int(args.fps)
             web = report["web"] = pair(args, store, out, executable("pnpm"), executable("node"))

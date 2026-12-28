@@ -1,10 +1,10 @@
-import { ACTION, isAtCentre, isRest, isVector, planar, difference } from './observations.mjs'
+import { atEachFps, makeAttempts, quantile, tally } from './attempts.mjs'
+import { isVector, planar, difference } from './observations.mjs'
 import { rebindForward } from './tape.mjs'
 
 // One tape for both builds: every wait below is wall time, never a reaction to what the avatar does.
 const LEAD_MS = 900
 const WATCH_MS = 900
-const SETTLE_MS = 450
 const REPEAT_MS = 33
 const READ_AFTER = [250, 150]
 const ATTEMPTS_PER_TELEPORT = 3
@@ -12,36 +12,6 @@ const ATTEMPTS_PER_TELEPORT = 3
 const GAPS = [0, 0.25, 0.5]
 const STOPPED_MPS = 0.5
 const KEPT_SHARE = 0.85
-
-const quantile = (values, q) => {
-  const sorted = [...values].sort((a, b) => a - b)
-  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))] : null
-}
-const spread = values => ({ n: values.length, p50: quantile(values, 0.5), p95: quantile(values, 0.95),
-  max: values.length ? Math.max(...values) : null })
-
-// The console answers once per engine frame, so asking again on each reply gives one row per frame,
-// stamped on the clock that also stamps the DOM key events.
-const RECORDER = `(() => {
-  const parse = raw => { const outer = JSON.parse(raw); if (outer?.error) throw Error(outer.error);
-    return typeof outer?.reply === 'string' ? JSON.parse(outer.reply) : outer }
-  globalThis.__heldRecorder = {
-    start() {
-      const run = this.run = { on: true, rows: [], error: null }
-      run.done = (async () => {
-        try {
-          while (run.on) {
-            const [motion, world] = (await Promise.all([window.engine_console_command('/movement_state'),
-              window.engine_console_command('/world_state')])).map(parse)
-            run.rows.push({ t: performance.now(), requested: motion.requested, actual: motion.actual,
-              grounded: motion.grounded, position: world.position, claimed: world.keyboardClaimed })
-          }
-        } catch (error) { run.error = String(error) }
-      })()
-    },
-    async stop() { this.run.on = false; await this.run.done; return { rows: this.run.rows, error: this.run.error } },
-  }
-})()`
 
 const FOCUS_HUD = `(() => {
   const target = [...document.querySelectorAll('button')].find(node => {
@@ -56,63 +26,13 @@ const FOCUS_HUD = `(() => {
 const FOCUS_CANVAS = `document.getElementById('mygame-canvas').focus({ preventScroll: true })`
 
 export async function playHeld(probe, { fpsList, attempts, realmOrigin }, evidence, checks, metrics) {
-  const { wait, dispatch, repeat, state, readyWorld, command, pointers, readCapture, evaluate } = probe
-  await evaluate(RECORDER)
+  const { wait, dispatch, repeat, evaluate } = probe
   const rows = metrics.held = []
+  const { attempt: play, until } = await makeAttempts(probe, { realmOrigin, perTeleport: ATTEMPTS_PER_TELEPORT }, evidence, rows)
   let fps
-  let sinceTeleport = ATTEMPTS_PER_TELEPORT
 
-  async function rest(centre) {
-    const until = performance.now() + 6500
-    while (performance.now() < until) {
-      const now = await state()
-      if (isRest(now.motion.value) && (!centre || isAtCentre(now.pose.value.position))) return true
-      await wait(60)
-    }
-    return false
-  }
-  async function until(target) {
-    const left = target - performance.now()
-    if (left > 18) await wait(left - 17)
-    while (performance.now() < target) { /* a timer is coarser than a frame */ }
-  }
-
-  async function attempt(kind, code, index, drive) {
-    if (sinceTeleport >= ATTEMPTS_PER_TELEPORT) {
-      await readyWorld(realmOrigin)
-      await command('/teleport 24 44 --spawn track-centre')
-      sinceTeleport = 0
-    }
-    const cleanStart = await rest(sinceTeleport === 0)
-    sinceTeleport++
-    const id = `${kind}-${code}-${fps}-${index}`
-    const before = await pointers()
-    const watermark = before.rows.at(-1)?.ordinal ?? -1
-    const domFrom = (await readCapture()).dom.length
-    const received = new Map()
-    // The store keeps only the rows of the scene's latest input tick, so read it between the edges too.
-    const read = async () => {
-      for (const edge of (await pointers()).rows) {
-        if (edge.ordinal > watermark && edge.action === ACTION[code]) received.set(edge.ordinal, edge)
-      }
-    }
-    const data = { id, kind, code, fps, cleanStart, read: () => READ_AFTER.reduce((done, ms) => done.then(() => wait(ms)).then(read), Promise.resolve()) }
-    evidence.trials.push(data)
-    await evaluate('globalThis.__heldRecorder.start()')
-    await drive(data, id)
-    delete data.read
-    await wait(SETTLE_MS)
-    const recording = await evaluate('globalThis.__heldRecorder.stop()')
-    if (recording.error) throw Error(`Frame recorder: ${recording.error}`)
-    data.frames = recording.rows
-    await read()
-    data.received = [...received.values()].sort((a, b) => a.ordinal - b.ordinal)
-    data.dom = (await readCapture()).dom.slice(domFrom).filter(row => row.trusted)
-    const row = { id, kind, code, fps, cleanStart, received: data.received.map(edge => `${edge.down ? 'Down' : 'Up'}@${edge.tick}`),
-      frameMs: spread(data.frames.slice(1).map((frame, i) => frame.t - data.frames[i].t)) }
-    rows.push(row)
-    return { data, row }
-  }
+  const attempt = (kind, code, index, drive) => play(kind, code, fps, index, (data, id, read) =>
+    drive(data, id, () => READ_AFTER.reduce((done, ms) => done.then(() => wait(ms)).then(read), Promise.resolve())))
 
   // The player is holding the key from `from` to `to` (DOM time): did the avatar keep going?
   function motion(data, from, to) {
@@ -138,13 +58,13 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     const gap = GAPS[index % GAPS.length] * 1000 / fps
     // Whole frames of lead would put every release at the same point of a frame.
     const lead = LEAD_MS + (index % 4) / 4 * 1000 / fps
-    const { data, row } = await attempt('notch', code, index, async (data, id) => {
+    const { data, row } = await attempt('notch', code, index, async (data, id, read) => {
       const start = performance.now()
-      await Promise.all([dispatch(code, true, id), data.read()])
+      await Promise.all([dispatch(code, true, id), read()])
       await until(start + lead)
       const up = dispatch(code, false, id)
       if (gap) await until(performance.now() + gap)
-      await Promise.all([up, dispatch(code, true, id), data.read()])
+      await Promise.all([up, dispatch(code, true, id), read()])
       await until(start + lead + gap + WATCH_MS)
       await dispatch(code, false, id)
     })
@@ -168,9 +88,9 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
   }
 
   async function focusLeaves(code, index) {
-    const { data, row } = await attempt('focus', code, index, async (data, id) => {
+    const { data, row } = await attempt('focus', code, index, async (data, id, read) => {
       const start = performance.now()
-      const sent = [dispatch(code, true, id), data.read()]
+      const sent = [dispatch(code, true, id), read()]
       let next = start + 500 // the usual delay before a keyboard repeats
       const repeats = async end => {
         for (; next < end; next += REPEAT_MS) { await until(next); sent.push(repeat(code, id)) }
@@ -178,7 +98,7 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
       }
       await repeats(start + LEAD_MS)
       data.hud = await evaluate(FOCUS_HUD)
-      sent.push(data.read())
+      sent.push(read())
       await repeats(start + LEAD_MS + WATCH_MS)
       await Promise.all([...sent, dispatch(code, false, id)])
       await wait(50)
@@ -196,9 +116,9 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
   }
 
   async function ordinary(code, index) {
-    const { data, row } = await attempt('ordinary', code, index, async (data, id) => {
+    const { data, row } = await attempt('ordinary', code, index, async (data, id, read) => {
       const start = performance.now()
-      await Promise.all([dispatch(code, true, id), data.read()])
+      await Promise.all([dispatch(code, true, id), read()])
       await until(start + LEAD_MS + WATCH_MS)
       await dispatch(code, false, id)
       await wait(400)
@@ -216,15 +136,14 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
   function summarize(kind, code) {
     const cell = rows.filter(row => row.kind === kind && row.code === code && row.fps === fps)
     const good = cell.filter(row => ['one-frame', 'valid'].includes(row.validity))
-    const count = (list, key) => list.reduce((all, row) => ({ ...all, [row[key]]: (all[row[key]] ?? 0) + 1 }), {})
     const share = list => quantile(list.map(row => row.movedM / row.expectedM), 0.5)
     const observations = { kind, code, fps, attempts: cell.length, valid: good.length,
       stopped: good.filter(row => row.outcome === 'stopped').length, dipped: good.filter(row => row.outcome === 'dipped').length,
       movedShare: share(good), standingMs: quantile(good.map(row => row.standingMs), 0.5), endRequestedMps: quantile(good.map(row => row.endRequestedMps), 0.5),
-      excluded: count(cell.filter(row => !good.includes(row)), 'validity') }
+      excluded: tally(cell.filter(row => !good.includes(row)), 'validity') }
     if (kind === 'notch') {
-      observations.order = count(good, 'order')
-      observations.twoFrameOutcomes = count(cell.filter(row => row.validity === 'two-frames'), 'outcome')
+      observations.order = tally(good, 'order')
+      observations.twoFrameOutcomes = tally(cell.filter(row => row.validity === 'two-frames'), 'outcome')
     }
     if (kind === 'ordinary') observations.stopAfterMs = quantile(good.map(row => row.stopAfterMs ?? Infinity), 0.5)
     const broken = kind === 'ordinary'
@@ -238,16 +157,8 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     for (let i = 0; i < count; i++) await run(code, i)
     summarize(kind, code)
   }
-  metrics.frames = {}
-  async function eachFps(body) {
-    for (fps of fpsList) {
-      const reply = await command(`/session_graphics fps ${fps}`)
-      if (!String(reply).includes(`fps set to ${fps}`)) throw Error('Engine did not acknowledge the session FPS override')
-      await wait(1200)
-      await body()
-      metrics.frames[fps] = spread(evidence.trials.filter(trial => trial.fps === fps)
-        .flatMap(trial => trial.frames.slice(1).map((frame, i) => frame.t - trial.frames[i].t)))
-    }
+  const eachFps = async body => {
+    metrics.frames = await atEachFps(probe, fpsList, evidence, cap => { fps = cap; return body() })
   }
   const few = Math.max(3, Math.ceil(attempts / 3))
   await eachFps(async () => {
@@ -260,12 +171,4 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
   evidence.remap = await rebindForward(evaluate)
   if (!evidence.remap.supported) throw Error(`Forward was not rebound to G: ${evidence.remap.reason}`)
   await eachFps(() => cell('notch', 'KeyG', attempts, notch))
-}
-
-export function verifyHeldInput({ page, sends }) {
-  const dom = page?.dom.filter(event => event.trusted) ?? []
-  if (!sends.length || dom.length !== sends.length || dom.some((event, i) => event.code !== sends[i].code ||
-      event.type !== sends[i].type || event.repeat !== !!sends[i].repeat || !event.focused || !event.visible)) {
-    throw Error('The trusted DOM keys differ from the keys that were sent')
-  }
 }

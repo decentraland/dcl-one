@@ -81,4 +81,29 @@ An attempt is **stopped** when, at the end of the hold, the requested or the act
 
 Exit 0 means the base build stopped for every key and cap in the release-press case, the fixed build never did, and ordinary holds and releases match. Exit 2 means the fixed build stopped. Exit 3 means missing or mismatched evidence: too few valid attempts (under 3 or under a third; for ordinary holds, any missing), a base build that never stopped for some key and cap, a fixed build that stopped in an excluded attempt, or an attempt that began before the avatar was at rest. Exit 1 is a technical error. With one build, exit 0 means it never stopped and exit 2 that it did. `summary.json` has every attempt, and each run's `input-evidence.json` has its keys, scene rows and frames.
 
+### Is a short jump lost?
+
+`--tape tap-jump` answers one question about two extracted Web builds: Space goes down and up between two reads of the movement controller, so does the avatar jump? Both builds get the same key timing.
+
+```sh
+uv run --no-project --python 3.11 python -I <harness>/run.py --repo <dcl-one checkout> --tape tap-jump --web-base <base-dir> --web-fixed <fixed-dir> --out <new-directory>
+```
+
+| Case | Input | Counted when | Jumps owed |
+|---|---|---|---|
+| `tap` | On the ground, press and release 0, ¼ or ½ of a nominal frame apart, at a different point of the frame each time | Both edges carry one scene tick | 1 |
+| `air-tap` | A jump held for 380 ms, then the same short tap at 580 ms | The tap's edges carry one scene tick and the avatar is in the air | 2 |
+| `short`, `hold` | A press of 2½ frames (at least 80 ms) and of 700 ms | Every edge has its own tick | 1 |
+| `air-repress` | A jump held for 380 ms, then a 200 ms press at 580 ms | Every edge has its own tick and the avatar is in the air | 2 |
+| `air-notch` | Released and pressed again 0, ¼ or ½ of a frame apart while a held jump is in the air | The two edges carry one scene tick | 2, reported only |
+| `idle` | No key for 2.5 s after the other cases | Always | 0 |
+
+A tick is one controller read as long as the scene ticks once per engine frame. The tape compares the scene's frame and tick numbers around the keys and excludes the attempt if they drift apart. A launch is a rise of the requested vertical speed by more than 1.5 m/s. An attempt is **lost** with fewer launches than owed and **extra** with more. The count runs until after the landing, so one press that jumps twice is extra. Attempts that miss their condition are listed under `excluded` with their outcome, never as passes. `edges-not-observed` mostly means that the two edges fell into different ticks and the later one replaced the earlier in the scene store.
+
+In `air-notch` a renderer that sends a frame's presses before its releases shows the controller the wrong order. That is a separate defect from the lost press, so this case never changes the result.
+
+`--fps`, `--attempts` (taps per cap, 26 by default, with a third as many air taps and a sixth of the others), `--rounds` and one build alone work as for the held tape. The two builds need different movement scenes. The engine may be the same.
+
+Exit 0 means the base build lost presses in `tap` and `air-tap` at every cap, and the fixed build jumped exactly as often as owed in every valid attempt. Exit 2 means the fixed build lost a press or jumped too often. Exit 3 means missing or mismatched evidence: too few valid attempts (under 3 or under a third), a base build that lost nothing in `tap` or `air-tap`, a base build that failed a case that should work in both, a wrong count in an excluded attempt on the ground of the fixed build, or a normal jump whose height differs by over 15% between the builds. Exit 1 is a technical error. With one build, exit 0 means it lost nothing and exit 2 that it did.
+
 [Future work](FUTURE_WORK.md) lists the separate investigations and the evidence each would need.

@@ -7,9 +7,13 @@ import { parseArgs } from 'node:util'
 import { attachApp, inspectRenderWorkers, serveApp, startChrome } from './chrome.mjs'
 import { canvasReady, isAtCentre, makeObservations } from './observations.mjs'
 import { playTape } from './tape.mjs'
-import { playHeld, verifyHeldInput } from './held.mjs'
+import { verifyTapeInput } from './attempts.mjs'
+import { playHeld } from './held.mjs'
+import { playJumps } from './jump.mjs'
 
-const USAGE = 'node web/browser.mjs --app <absolute dist/web> --realm <local URL> --out <new directory> --fps 30 --arm base|fixed [--tape held --attempts <n>] [--chrome <absolute executable>] [--headed]'
+// The tapes that walk through several frame caps and repeat each case.
+const REPEATED_TAPES = { held: playHeld, 'tap-jump': playJumps }
+const USAGE = 'node web/browser.mjs --app <absolute dist/web> --realm <local URL> --out <new directory> --fps 30 --arm base|fixed [--tape held|tap-jump --attempts <n>] [--chrome <absolute executable>] [--headed]'
 const CID = /^baf[a-z2-7]+$/
 const CONTROLLER_ABOUT = 'movement-scene/static/MovementScene/about'
 const WARMUP_MS = 85000
@@ -23,8 +27,8 @@ function argumentsFromCli(signal) {
   } })
   if (values.help) return null
   if (!values.app || !isAbsolute(values.app) || !values.realm || !values.out ||
-      !['smoke', 'held'].includes(values.tape) || !/^[1-9]\d?$/.test(values.attempts) ||
-      !(values.tape === 'held' ? /^\d{1,3}(,\d{1,3})*$/ : /^(30|60)$/).test(values.fps) || !['base', 'fixed'].includes(values.arm)) throw Error(USAGE)
+      !['smoke', ...Object.keys(REPEATED_TAPES)].includes(values.tape) || !/^[1-9]\d?$/.test(values.attempts) ||
+      !(values.tape !== 'smoke' ? /^\d{1,3}(,\d{1,3})*$/ : /^(30|60)$/).test(values.fps) || !['base', 'fixed'].includes(values.arm)) throw Error(USAGE)
   const realm = new URL(values.realm)
   if (!['http:', 'https:'].includes(realm.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(realm.hostname) ||
       realm.username || realm.password || realm.search || realm.hash ||
@@ -197,7 +201,7 @@ async function main() {
   const report = {
     schemaVersion: 1, platform: 'web', arm: options.arm, transport: 'cdp', status: 'error',
     checks: [], metrics: { frameTimeMs: null, shortJump: null, releaseRepress: null },
-    environment: { targetFps: options.tape === 'held' ? options.fpsList : options.fps, tape: options.tape, engineVersion: null, sceneCid: null, controllerCid: null,
+    environment: { targetFps: options.tape !== 'smoke' ? options.fpsList : options.fps, tape: options.tape, engineVersion: null, sceneCid: null, controllerCid: null,
       adapter: null, viewport: null, headed: options.headed, realmProfile: options.realm.pathname.slice(1) },
     errors: [], evidence: { input: 'input-evidence.json', environment: 'environment-evidence.json', browserLog: 'chrome.log' },
   }
@@ -251,13 +255,13 @@ async function main() {
       throw Error('The configured render-worker WebGPU device is not verified hardware')
     }
     await snapshot(app.cdp, options.out, 'before.png', setup)
-    if (options.tape === 'held') {
+    if (options.tape !== 'smoke') {
       stage = 'input'
       setup.engine = await probe.command('/performance_state')
       report.environment.engineVersion = setup.engine.version ?? null
-      await playHeld(probe, { ...options, realmOrigin: options.realm.origin }, evidence, report.checks, report.metrics)
+      await REPEATED_TAPES[options.tape](probe, { ...options, realmOrigin: options.realm.origin }, evidence, report.checks, report.metrics)
       evidence.page = await probe.readCapture()
-      verifyHeldInput(evidence)
+      verifyTapeInput(evidence)
       evidence.trustedTape = true
       stage = 'postflight'
       setup.finalWorld = await probe.readyWorld(options.realm.origin)

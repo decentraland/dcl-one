@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 from sources import BASE, HERE, PINS, SOURCE, git
 
+EXIT = {"pass": 0, "fail": 2, "inconclusive": 3, "error": 1}
+
 
 def scene(store, out, layers, pnpm, node):
     workspace = out / "track"
@@ -170,13 +172,13 @@ def browse(args, node, app, url, arm, dest, *extra):
     report = json.loads((dest / "report.json").read_bytes())
     if report["arm"] != arm or report["schemaVersion"] != 1 or report["platform"] != "web":
         raise ValueError(f"Bad browser report for {arm}")
-    if code != {"pass": 0, "fail": 2, "inconclusive": 3, "error": 1}[report["status"]]:
+    if code != EXIT[report["status"]]:
         raise ValueError(f"Browser result and exit code disagree for {arm}")
     return report
 
 
-def pair_held(args, store, out, pnpm, node, web, save):
-    """Play the held-key tape on one build, or on both in alternating order."""
+def pair_tape(args, store, out, pnpm, node, web, save):
+    """Play a repeated tape on one build, or on both in alternating order."""
     apps = {"base": args.web_base.resolve(strict=True)}
     if args.web_fixed:
         apps["fixed"] = args.web_fixed.resolve(strict=True)
@@ -190,21 +192,36 @@ def pair_held(args, store, out, pnpm, node, web, save):
                     raise ValueError(f"{arm}: {name} differs from the build's own manifest")
         builds[arm].update(revision=manifest.get("build_revision"), optimized=manifest.get("optimized"))
     if len(builds) == 2:
-        if builds["base"]["engineSha256"] == builds["fixed"]["engineSha256"]:
-            raise ValueError("Both inputs have the same engine")
+        part, name = ("engineSha256", "engine") if args.tape == "held" else ("scriptSha256", "movement scene")
+        if builds["base"][part] == builds["fixed"][part]:
+            raise ValueError(f"Both inputs have the same {name}")
         if builds["base"]["optimized"] != builds["fixed"]["optimized"]:
             raise ValueError("Use the same optimization mode in both builds")
     export, cid, entity = scene(store, out, args.layers, pnpm, node)
-    web.update(tape="held", builds=builds, sceneCid=cid, layers=args.layers, targetFps=args.fps, runs=[])
+    web.update(tape=args.tape, builds=builds, sceneCid=cid, layers=args.layers, targetFps=args.fps, runs=[])
     with realm(export, cid, entity, args.layers) as url:
         for turn in range(args.rounds):
             for arm in list(apps)[::-1 if turn % 2 else 1]:
                 dest = out / f"{arm}-{turn + 1}"
-                report = browse(args, node, apps[arm], url, arm, dest, "--tape", "held", "--attempts", str(args.attempts))
+                report = browse(args, node, apps[arm], url, arm, dest, "--tape", args.tape, "--attempts", str(args.attempts))
                 # Chrome has exited. Its profile is half a gigabyte of downloaded content.
                 shutil.rmtree(dest / "chrome-profile", ignore_errors=True)
                 web["runs"].append({"arm": arm, "round": turn + 1, "report": report})
                 save()
+
+
+def setup_issues(web):
+    """Reasons the runs of a repeated tape cannot be compared with each other or with what was asked for."""
+    runs = web["runs"]
+    environments = {json.dumps([run["report"]["environment"][key] for key in
+                    ("adapter", "viewport", "headed", "chromeVersion", "sceneCid", "targetFps")]) for run in runs}
+    issues = ["The runs used different browsers, devices or scenes"] if len(environments) > 1 else []
+    for run in runs:
+        env = run["report"]["environment"]
+        if (env["sceneCid"] != web["sceneCid"] or env["targetFps"] != [int(fps) for fps in web["targetFps"].split(",")]
+                or env["controllerCid"] != web["builds"][run["arm"]]["controllerCid"]):
+            issues.append(f"{run['arm']}-{run['round']}: the scene, controller or requested caps did not match")
+    return issues
 
 
 def compare_held(web):
@@ -213,8 +230,6 @@ def compare_held(web):
     if any(run["report"]["status"] == "error" for run in runs):
         web["comparison"] = {"status": "error", "reason": "See per-run errors"}
         return 1
-    environments = {json.dumps([run["report"]["environment"][key] for key in
-                    ("adapter", "viewport", "headed", "chromeVersion", "sceneCid", "targetFps")]) for run in runs}
     rows = [{**row, "arm": run["arm"], "round": run["round"]} for run in runs for row in run["report"]["metrics"]["held"]]
     table = {}
     for row in rows:
@@ -252,12 +267,7 @@ def compare_held(web):
     totals = {arm: {key: sum(cells[arm][key] for name, cells in table.items() if name.startswith("notch") and arm in cells)
                     for key in ("attempts", "valid", "stopped", "dipped")} for arm in web["builds"]}
     tested = "fixed" if "fixed" in web["builds"] else "base"
-    issues = ["The runs used different browsers, devices or scenes"] if len(environments) > 1 else []
-    for run in runs:
-        env = run["report"]["environment"]
-        if (env["sceneCid"] != web["sceneCid"] or env["targetFps"] != [int(fps) for fps in web["targetFps"].split(",")]
-                or env["controllerCid"] != web["builds"][run["arm"]]["controllerCid"]):
-            issues.append(f"{run['arm']}-{run['round']}: the scene, controller or requested caps did not match")
+    issues = setup_issues(web)
     for name, cells in table.items():
         ordinary = name.startswith("ordinary")
         for arm, cell in cells.items():
@@ -306,7 +316,7 @@ def compare_held(web):
     web["comparison"] = {"status": status, "stoppedWhileHeld": totals, "table": table, "frameIntervalMs": frames,
                          "issues": issues}
     print("Result:", status)
-    return {"pass": 0, "fail": 2, "inconclusive": 3}[status]
+    return EXIT[status]
 
 
 def compare(web):
@@ -341,4 +351,4 @@ def compare(web):
     print("Pre-tape frame intervals (ms):", timings)
     for key, row in table.items():
         print(f"{key}: {row['base']} -> {row['fixed']}")
-    return {"pass": 0, "fail": 2, "inconclusive": 3}[status]
+    return EXIT[status]

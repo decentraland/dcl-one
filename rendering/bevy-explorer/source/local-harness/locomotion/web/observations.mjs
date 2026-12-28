@@ -202,7 +202,9 @@ export function makeObservations({ cdp, evaluate }, signal, evidence) {
     }
     const entry = sample.value['0']?.PointerEventsResult ?? sample.value['0']?.[1063] ?? []
     const raw = Array.isArray(entry) ? entry : [entry]
-    return { lo: sample.lo, hi: sample.hi, raw, rows: pointerRows(raw) }
+    const engine = sample.value['0']?.EngineInfo
+    return { lo: sample.lo, hi: sample.hi, raw, rows: pointerRows(raw),
+      clock: { t: sample.hi, frame: engine?.frameNumber ?? null, tick: engine?.tickNumber ?? null } }
   }
   async function makePointerWindow(evidenceRow) {
     const start = await pointers()
