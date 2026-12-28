@@ -2318,8 +2318,20 @@ fn handle_proximity_stream(
 }
 
 #[cfg(test)]
+fn key_event(key_code: KeyCode, state: ButtonState, repeat: bool) -> KeyboardInput {
+    KeyboardInput {
+        key_code,
+        logical_key: bevy::input::keyboard::Key::Character("key".into()),
+        state,
+        text: None,
+        repeat,
+        window: Entity::PLACEHOLDER,
+    }
+}
+
+#[cfg(test)]
 mod walk_toggle_tests {
-    use bevy::input::keyboard::{keyboard_input_system, Key, KeyboardFocusLost};
+    use bevy::input::keyboard::{keyboard_input_system, KeyboardFocusLost};
 
     use super::*;
     use crate::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
@@ -2451,14 +2463,8 @@ mod walk_toggle_tests {
     }
 
     fn walk_key(app: &mut App, state: ButtonState) {
-        app.world_mut().send_event(KeyboardInput {
-            key_code: KeyCode::ControlLeft,
-            logical_key: Key::Control,
-            state,
-            text: None,
-            repeat: false,
-            window: Entity::PLACEHOLDER,
-        });
+        app.world_mut()
+            .send_event(key_event(KeyCode::ControlLeft, state, false));
     }
 
     /// A tap of the walk key within one frame: it toggles walking.
@@ -2953,18 +2959,9 @@ mod pointer_target_tests {
         schedule: &mut Schedule,
         batches: &[&[(KeyCode, ButtonState, bool)]],
     ) {
-        use bevy::input::keyboard::Key;
-
         for &batch in batches {
             for &(key_code, state, repeat) in batch {
-                world.send_event(KeyboardInput {
-                    key_code,
-                    logical_key: Key::Character("key".into()),
-                    state,
-                    text: None,
-                    repeat,
-                    window: Entity::PLACEHOLDER,
-                });
+                world.send_event(key_event(key_code, state, repeat));
             }
             schedule.run(world);
         }

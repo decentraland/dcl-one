@@ -1548,19 +1548,12 @@ mod tests {
 
         for (modifier, expected) in [(KeyCode::ControlLeft, true), (KeyCode::AltLeft, false)] {
             let (mut world, _) = world();
-            for key_code in [modifier, KeyCode::KeyW] {
-                world.send_event(KeyboardInput {
-                    key_code,
-                    logical_key: Key::Character("key".into()),
-                    state: Pressed,
-                    text: None,
-                    repeat: false,
-                    window: Entity::PLACEHOLDER,
-                });
-            }
-            world.run_system_once(keyboard_input_system).unwrap();
-            world.run_system_once(handle_modifier_keys).unwrap();
-            let edges = world.run_system_once(scene_edges_system).unwrap();
+            let scene = world.register_system(scene_edges_system);
+            let edges = scene_frame(
+                &mut world,
+                scene,
+                &[(modifier, Pressed, false), (KeyCode::KeyW, Pressed, false)],
+            );
             assert_eq!(
                 edges.contains(&(CommonInputAction::IaForward, Pressed)),
                 expected
