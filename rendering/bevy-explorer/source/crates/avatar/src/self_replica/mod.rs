@@ -2908,12 +2908,14 @@ mod tests {
                 "{} frames past the newest state",
                 held.len()
             );
-            // a held avatar moves only by the correction that still closes under it
+            // a held avatar moves only by the correction that still closes under it, and stands
+            // once none does
             assert!(
                 held.iter().all(|(before, drawn)| {
                     let closed = before.probe.correction.unwrap_or(0.0)
                         - drawn.probe.correction.unwrap_or(0.0);
                     (drawn.pos - before.pos).length() <= closed.max(0.0) + 1e-4
+                        && (closed > 0.0 || drawn.vel.length() < 1e-3)
                 }),
                 "{held:?}"
             );
