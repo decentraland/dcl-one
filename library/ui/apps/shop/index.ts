@@ -135,13 +135,7 @@ export { ShopSaleTag } from './ShopSaleTag'
 export { ShopCartSummary, type CartSummaryProps } from './ShopCartSummary'
 export type { FlowTone } from './ShopFlowBanner'
 export { ShopPaymentCtas, type PaymentCtasProps } from './ShopPaymentCtas'
-export {
-  ShopManaGuidance,
-  type ShopManaGuidanceProps,
-  type GuidanceRevalidation
-} from './ShopManaGuidance'
 export { cardRarity } from './cardRarity'
-export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
   type ShopPaymentMethodStepProps,

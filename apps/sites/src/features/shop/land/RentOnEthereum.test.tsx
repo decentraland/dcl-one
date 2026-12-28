@@ -359,7 +359,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["somebody else rents it out", () => (s.held = { ...s.held, lessor: TENANT }), /isn't in your account anymore/],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented/],
     ["its indexes moved", () => (s.nonces = ["0", "1", "3"]), /just changed/],
-    ["the permission was taken back", () => (s.allowed = false), /isn't allowed to move your LAND yet/],
+    ["the permission was taken back", () => (s.allowed = false), /isn't authorized to move your LAND yet/],
   ])("should sign nothing when %s since", async (_, change, why) => {
     manage();
     await fill();

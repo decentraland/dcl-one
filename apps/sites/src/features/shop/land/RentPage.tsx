@@ -19,7 +19,6 @@ import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
 import { optionStateText } from "@shop/payment/copy";
-import ManaGuidance, { type GuidanceRevalidation } from "../wallet/ManaGuidance";
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
@@ -128,7 +127,6 @@ export default function RentPage(props: RentPageProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
   const now = (props.now ?? Date.now)();
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
-  const here = `${location.pathname}${location.search}`;
 
   const result = asset.data;
   const rental = result?.rental ?? null;
@@ -137,7 +135,7 @@ export default function RentPage(props: RentPageProps) {
 
   const seenPeriods = useRef<string | null>(null);
   const seenRevision = useRef(wallet.revision);
-  const [revalidation, setRevalidation] = useState<GuidanceRevalidation["status"] | null>(null);
+  const [revalidation, setRevalidation] = useState<"checking" | "current" | "changed" | "failed" | null>(null);
   useEffect(() => {
     if (wallet.revision !== seenRevision.current) {
       seenRevision.current = wallet.revision;
@@ -345,19 +343,8 @@ export default function RentPage(props: RentPageProps) {
             </section>
 
             {open && !partOfEstate && !isOwner && !unavailable && view ? (
-              wallet.session.kind !== "web3" ? (
-                <ManaGuidance
-                  guidance={view.guidance!}
-                  required={payable}
-                  reasons={view.reasons}
-                  item={{ name: result.nft.name, href: tokenHref }}
-                  returnTo={here}
-                  onSignIn={wallet.host?.onSignIn}
-                  onConnectWallet={wallet.host?.onConnectWallet}
-                  onSwitchAccount={wallet.host?.onSwitchAccount}
-                  revalidation={revalidation ? { status: revalidation, onRetry: asset.reload } : null}
-                />
-              ) : (
+              // The route lets only a web3 session in.
+              wallet.session.kind !== "web3" ? null : (
                 <section className="shop-land-box" aria-labelledby="shop-rent-pay">
                   <h2 id="shop-rent-pay">Pay with MANA</h2>
                   {wallet.accountMismatch ? (

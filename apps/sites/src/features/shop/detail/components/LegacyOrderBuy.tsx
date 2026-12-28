@@ -10,7 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
+import { Alert, CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -35,6 +35,7 @@ import {
   DialogNote,
   DialogShell,
   DialogWarning,
+  ManaShortWarning,
   ErrorBody,
   PendingBody,
   useLeaveHold,
@@ -113,6 +114,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaBalance(provider ? wallet.account : null, chainId);
+  const short = mana.data != null && mana.data < price ? (mana.data as ManaWei) : null;
   const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
   const close = () => {
     if (!busy) onClose();
@@ -222,9 +224,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          <DialogNote>
-            Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
-          </DialogNote>
+          {short !== null ? (
+            <ManaShortWarning balance={short} chainId={chainId} />
+          ) : (
+            <Alert tone="info">
+              Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
+            </Alert>
+          )}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
@@ -245,7 +251,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || short !== null} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}

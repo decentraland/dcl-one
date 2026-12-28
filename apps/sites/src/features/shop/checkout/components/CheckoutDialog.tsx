@@ -32,8 +32,9 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
+import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
@@ -280,6 +281,15 @@ export function DialogWarning({ testId, alert, title, children }: { testId?: str
     <Alert tone="warning" role={alert ? "alert" : "status"} title={title} data-testid={testId}>
       {children}
     </Alert>
+  );
+}
+
+/** Too little MANA for the price on screen: what the account holds on the network that is paid, in place of how it is paid. */
+export function ManaShortWarning({ balance, chainId }: { balance: ManaWei; chainId: ChainId }) {
+  return (
+    <DialogWarning testId="mana-short">
+      You have <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} amount={formatMana(balance, { group: true, decimals: 2 })} /> on <b>{chainLabel(chainId)}</b>, which doesn&apos;t cover this price.
+    </DialogWarning>
   );
 }
 
