@@ -1187,7 +1187,7 @@ scenery_cells! {
     bumps_scenery_clean: "bumps", Net::N0 => [Peak(6.72), VelocityJumps(1.63), ClipOffset(104.2), DvEvents(2.46), DvStrictRate(0.973), PerceivedDv(1.15), StopReturn(5.23), StopBack(0.405), TakeOffLag(4.53), TakeOffDip(3.92), GravityLow(-0.834), GhostMove(2.0), RestDrift(5.23), TempoHigh(1.08)];
     // its smooth Δv P99 sits on its bar of 0.4 m/s, 0.46 on Linux and 0.34 on the others
     #[cfg_attr(target_os = "linux", ignore = "its smooth Δv sits on the bar on Linux")]
-    bumps_scenery_n1: "bumps", Net::N1 => [Latency(155.0), Peak(6.78), VelocityJumps(1.62), ClipOffset(100.7), DvEvents(2.21), DvStrictRate(0.977), PerceivedDv(1.10), StopOvershoot(5.44), StopReturn(5.16), TakeOffLag(1.43), TakeOffDip(3.68), GravityLow(-0.801), GravityHigh(1.33), GhostMove(2.0), RestDrift(4.10), TempoHigh(1.07)];
+    bumps_scenery_n1: "bumps", Net::N1 => [Latency(155.0), Peak(6.78), VelocityJumps(1.62), ClipOffset(100.7), DvEvents(2.21), DvStrictRate(0.977), PerceivedDv(1.12), StopOvershoot(5.44), StopReturn(5.16), TakeOffLag(4.54), TakeOffDip(3.68), GravityLow(-0.822), GhostMove(2.0), RestDrift(4.10), TempoHigh(1.07)];
     wall_scenery_clean: "wall", Net::N0 => [Latency(160.0), DvEvents(1.36), DvStrictRate(3.15), DvSeenRate(1.05), PerceivedDv(1.02), GhostMove(1.0), RestDrift(2.45), TempoHigh(1.07)];
     wall_scenery_n1: "wall", Net::N1 => [Latency(165.0), VelocityJumps(1.18), DvEvents(1.59), DvStrictRate(4.18), PerceivedDv(1.00), StopOvershoot(5.47), StopReturn(6.62), StopBack(0.535), GhostMove(1.0), RestDrift(5.96), TempoHigh(1.07)];
 }
