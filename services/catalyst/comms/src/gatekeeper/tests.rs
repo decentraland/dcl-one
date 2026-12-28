@@ -2671,7 +2671,10 @@ async fn the_scene_adapter_records_the_connection_only_while_social_writes_go_th
 
 #[tokio::test]
 async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep below ends the rooms of every test in its database.
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
     let (settings, media) = webhook_voice_settings().await;
     let state = state_with(pool.clone(), settings);
     let (a, b, c) = (wallet(), wallet(), wallet());
@@ -2796,7 +2799,10 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep below ends the rooms of every test in its database.
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);
