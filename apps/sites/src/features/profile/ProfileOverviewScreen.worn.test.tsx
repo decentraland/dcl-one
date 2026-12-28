@@ -12,7 +12,11 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const net = vi.hoisted(() => ({ fetchWornCollectibles: vi.fn() }));
+const net = vi.hoisted(() => ({ profiles: vi.fn(), fetchWornCollectibles: vi.fn() }));
+vi.mock("@/data/lib/catalyst/social/member-profiles", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/member-profiles")>()),
+  fetchMemberProfiles: net.profiles,
+}));
 vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/marketplace/profile-collectibles")>()),
   fetchWornCollectibles: net.fetchWornCollectibles,
@@ -23,7 +27,8 @@ import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-co
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 
-import { ProfileOverviewScreen } from "./ProfileOverviewScreen";
+import { ProfileShell } from "./ProfileShell";
+import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const URNS = [
@@ -51,7 +56,9 @@ function show({ worn = URNS, own = false }: { worn?: string[]; own?: boolean } =
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const profile = { ...emptyProfile(A), name: "Alice", wornCollectibles: worn };
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileOverviewScreen profile={profile} hasProfile own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={profile} own={own} tabs={tabs} active="overview" onTab={vi.fn()} aside={<ProfilePortrait profile={profile} hasProfile />}>
+      <ProfileOverviewScreen profile={profile} hasProfile own={own} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}`] },
   );
   render(
@@ -71,6 +78,18 @@ afterEach(() => {
 });
 
 describe("profile overview, equipped items", () => {
+  it("uses the catalog creator for equipped items and leaves items without one alone", async () => {
+    const creator = "0x" + "2".repeat(40);
+    net.fetchWornCollectibles.mockResolvedValue([card(0, { creator }), card(1)]);
+    net.profiles.mockResolvedValue({ [creator]: { name: "Maria", claimed: true } });
+    show();
+    const [first, second] = await within(section()).findAllByRole("listitem");
+    const name = await within(first).findByText("Maria");
+    expect(name.style.getPropertyValue("--creator-color")).toBe("");
+    expect(within(second).queryByText("Maria")).toBeNull();
+    expect(net.profiles.mock.calls.map(([addresses]) => addresses)).toEqual([[creator]]);
+  });
+
   it("shows a card for each collectible the avatar wears, read by its URNs", async () => {
     net.fetchWornCollectibles.mockResolvedValue([card(0), card(1, { payment: { kind: "none" } })]);
 
@@ -104,12 +123,13 @@ describe("profile overview, equipped items", () => {
     expect(within(section()).queryByRole("link", { name: "Buy Jacket 0" })).toBeNull();
   });
 
-  it("shows the member's own items without the buy actions", async () => {
+  it("offers View instead of Buy on the member's own items", async () => {
     net.fetchWornCollectibles.mockResolvedValue([card(0)]);
 
     show({ own: true });
 
-    expect(await within(section()).findByRole("link", { name: "Jacket 0" })).toBeTruthy();
+    const cardLink = await within(section()).findByRole("link", { name: "Jacket 0" });
+    expect(within(section()).getByRole("link", { name: "View Jacket 0" }).getAttribute("href")).toBe(cardLink.getAttribute("href"));
     expect(within(section()).queryByRole("link", { name: "Buy Jacket 0" })).toBeNull();
   });
 

@@ -113,13 +113,12 @@ mod test {
             render_resource::{
                 PipelineCache, PipelineDescriptor, RenderPipelineDescriptor, ShaderDefVal,
             },
-            storage::ShaderStorageBuffer,
         },
     };
     use pipeline_test::{compile_pipelines, headless_app, render_target};
 
     use super::*;
-    use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+    use crate::{SceneBound, SceneMaterial};
 
     /// The highlight pipelines compile on this machine's adapter, and the node draws with them, in
     /// a renderer with no window: a plain cube in the scene material, a skinned cube and a
@@ -159,11 +158,7 @@ mod test {
 
         let target = render_target(&mut app);
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        crate::SceneBoundPlugin::init_buffers(world);
 
         let cube = Mesh::from(Cuboid::new(0.5, 0.5, 0.5));
         let vertex_count = cube.count_vertices();

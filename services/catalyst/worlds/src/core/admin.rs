@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::SecondsFormat;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::comms::world_identity::{Parcel, SceneId};
 use crate::policy::Ban;
@@ -150,7 +151,9 @@ pub async fn garbage_collect(
             .await;
             // Its deferral or failures do not undo the sweep: reported beside it, retried by its job.
             let expired = match (&result, options.dry_run) {
-                (Ok(_), false) => Some(super::partial::delete_expired_uploads(&state).await),
+                (Ok(_), false) => Some(
+                    super::partial::delete_expired_uploads(&state, CancellationToken::new()).await,
+                ),
                 _ => None,
             };
             if let Err(e) = run_lock.commit().await {
@@ -171,6 +174,12 @@ pub async fn garbage_collect(
         Err(catalyst_storage::gc::GcError::LockTimeout) => {
             metrics::gc_run("deferred", elapsed, 0, 0);
             return Ok(gc_deferred(GC_LOCK_BUSY_MESSAGE));
+        }
+        Err(catalyst_storage::gc::GcError::Store(catalyst_storage::StorageError::Unavailable)) => {
+            metrics::gc_run("deferred", elapsed, 0, 0);
+            return Ok(gc_deferred(
+                "Blob storage is unavailable. Retry after recovery.",
+            ));
         }
         Err(catalyst_storage::gc::GcError::EmptyReferenceSet) => {
             metrics::gc_run("error", elapsed, 0, 0);

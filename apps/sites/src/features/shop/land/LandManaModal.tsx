@@ -1,17 +1,11 @@
-import { useContext, useEffect, useState } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
-import { Button, CheckboxLabel, Modal, ShopManaMark } from "@dcl/one-ui";
-import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
-import { useManaRate } from "../credits/hooks";
-import almostEqual from "./assets/almost-equal.svg";
+import { Button, CheckboxLabel, Modal } from "@dcl/one-ui";
 import illustration from "./assets/buy-land-with-mana.webp";
 import styles from "./LandManaModal.module.css";
 
 /** Where this browser remembers "Don't show this again". */
 export const LAND_MANA_MODAL_KEY = "dcl-shop-land-mana-modal-dismissed";
-
-const ONE_MANA_WEI = 10n ** 18n;
 
 function readDismissed(): boolean {
   try {
@@ -65,32 +59,6 @@ export default function LandManaModal() {
           <CheckboxLabel className={styles.dontShow} label="Don’t show this again" checked={dontShow} onCheckedChange={setDontShow} />
         </div>
       }
-    >
-      <ManaRateLine />
-    </Modal>
-  );
-}
-
-/** "1 MANA ≈ $USD 0.10" at the reference rate; nothing until the rate is known. */
-function ManaRateLine() {
-  return useContext(QueryClientContext) ? <ManaRateRead /> : null;
-}
-
-function ManaRateRead() {
-  const rate = useManaRate();
-  if (!rate.data) return null;
-  const cents = manaWeiToUsdCents(ONE_MANA_WEI, rate.data);
-  if (!Number.isFinite(cents) || cents <= 0) return null;
-  return (
-    <p className={styles.rate}>
-      <span className={styles.rateMana}>
-        <ShopManaMark size={17} network="ethereum" />
-        <strong>1</strong> MANA
-      </span>
-      <img src={almostEqual} alt="≈" width={14} height={14} />
-      <span>
-        $USD <strong>{(cents / 100).toFixed(2)}</strong>
-      </span>
-    </p>
+    />
   );
 }

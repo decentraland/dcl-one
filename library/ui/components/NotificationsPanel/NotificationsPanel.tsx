@@ -22,7 +22,9 @@ export function NotificationsPanel({
   return (
     <div className={styles.panel} data-product={product}>
       <header className={styles.header}>
-        <h2 id={titleId} className={styles.title}>{title}</h2>
+        <h2 id={titleId} className={product === 'web' ? styles.webTitle : styles.title}>
+          {title}
+        </h2>
         {actions}
       </header>
       <div className={styles.body}>

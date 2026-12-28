@@ -68,52 +68,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.shop-ccard__copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: #cfcdd4;
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
-}
-.shop-ccard__copy:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.12);
-}
-.shop-ccard__copy:focus-visible {
-  outline: 2px solid #fcfcfc;
-  outline-offset: 2px;
-}
-.shop-ccard__glyph {
-  flex: none;
-  animation: shop-ccard-pop 0.22s ease-out;
-}
-@keyframes shop-ccard-pop {
-  0% {
-    transform: scale(0.6);
-    opacity: 0;
-  }
-  60% {
-    transform: scale(1.15);
-  }
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .shop-ccard__glyph {
-    animation: none;
-  }
-}
 .shop-ccard__view {
   display: inline-flex;
   align-items: center;

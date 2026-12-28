@@ -1,5 +1,9 @@
+export { default as AddChildIcon } from './AddChild';
+export { default as CopyNameIcon } from './CopyName';
 export { default as CopyPathIcon } from './CopyPath';
 export { default as DeleteIcon } from './Delete';
 export { default as DuplicateIcon } from './Duplicate';
+export { default as IncludeIcon } from './Include';
+export { default as LeaveOutIcon } from './LeaveOut';
 export { default as NewFolderIcon } from './NewFolder';
 export { default as RenameIcon } from './Rename';

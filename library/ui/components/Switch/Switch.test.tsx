@@ -28,6 +28,17 @@ describe('Switch', () => {
     })
   })
 
+  describe('when the label is set in capitals', () => {
+    beforeEach(() => {
+      render(<Switch label="Voice streaming" labelStyle="caps" />)
+    })
+
+    it('should keep the name as written and take the capitals style', () => {
+      expect(screen.getByRole('switch', { name: 'Voice streaming' })).not.toBeChecked()
+      expect(screen.getByText('Voice streaming').className).toMatch(/capsLabel/)
+    })
+  })
+
   describe('when the label is visually hidden', () => {
     beforeEach(() => {
       render(<Switch label="All email notifications" labelHidden />)

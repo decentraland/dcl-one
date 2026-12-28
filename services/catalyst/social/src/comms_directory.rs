@@ -13,10 +13,19 @@ const STREAMING_NS: uuid::Uuid = uuid::Uuid::from_bytes([
 
 pub struct Directory {
     pool: PgPool,
+    notifications_cdn_url: String,
 }
 impl Directory {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            notifications_cdn_url: crate::notifications::DEFAULT_CDN_URL.into(),
+        }
+    }
+
+    pub fn with_notifications_cdn_url(mut self, base: String) -> Self {
+        self.notifications_cdn_url = base;
+        self
     }
 }
 
@@ -60,11 +69,21 @@ impl SocialDirectory for Directory {
             .await?;
         }
         let refresh: Vec<_> = refresh.into_iter().map(convert).collect();
-        crate::notifications::store::insert_notifications(transaction, &refresh).await?;
+        crate::notifications::store::insert_notifications_without_wake(transaction, &refresh)
+            .await?;
         Ok(())
     }
     async fn community_members(&self, community: CommunityId) -> Result<Vec<Address>, sqlx::Error> {
         sqlx::query_scalar("SELECT member_address FROM social.community_members WHERE community_id = $1 ORDER BY member_address").bind(community).fetch_all(&self.pool).await
+    }
+    async fn community_role(
+        &self,
+        community: CommunityId,
+        wallet: &Address,
+    ) -> Result<String, sqlx::Error> {
+        let standing = crate::communities::standing::load_standing_from_database;
+        let standing = standing(&self.pool, community, wallet).await?;
+        Ok(standing.stored_role_or_none().to_owned())
     }
     async fn private_messages_privacy(&self, address: &Address) -> Result<String, sqlx::Error> {
         sqlx::query_scalar("SELECT COALESCE((SELECT private_messages_privacy FROM social.user_settings WHERE address = $1), $2)").bind(address).bind(crate::rpc::db::ABSENT_PRIVATE_MESSAGES_PRIVACY).fetch_one(&self.pool).await
@@ -76,6 +95,11 @@ impl SocialDirectory for Directory {
     ) -> Result<(), sqlx::Error> {
         sqlx::query("INSERT INTO social.user_settings (address, private_messages_privacy, updated_at) VALUES ($1, $2, $3) ON CONFLICT (address) DO UPDATE SET private_messages_privacy = EXCLUDED.private_messages_privacy, updated_at = EXCLUDED.updated_at").bind(address).bind(privacy).bind(chrono::Utc::now().naive_utc()).execute(&self.pool).await?;
         Ok(())
+    }
+    async fn community_voice_rooms_closed(&self) {
+        // The leased sweep verifies the room and generation again before
+        // sending ENDED, including if the community has already reopened.
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::VOICE).await;
     }
     async fn record_community_voice_ended(
         &self,
@@ -100,6 +124,9 @@ impl SocialDirectory for Directory {
         &self,
         notification: &StreamingNotification,
     ) -> Result<(), sqlx::Error> {
+        // A cleanup retry can carry metadata saved before the node changed its icon base.
+        let mut metadata = notification.metadata.clone();
+        crate::notifications::assets::resolve_icon(&mut metadata, &self.notifications_cdn_url);
         let notice = crate::notifications::store::NewNotification {
             id: uuid::Uuid::new_v5(
                 &STREAMING_NS,
@@ -112,7 +139,7 @@ impl SocialDirectory for Directory {
             ),
             address: notification.recipient.clone(),
             kind: notification.kind.as_str().to_string(),
-            metadata: notification.metadata.clone(),
+            metadata,
             occurred_at: notification.occurred_at,
         };
         crate::notifications::store::insert_keyed_notification(
@@ -121,6 +148,7 @@ impl SocialDirectory for Directory {
             &notice,
         )
         .await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(())
     }
 }
@@ -267,6 +295,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(streams, 1, "a replayed key ranks once");
+    }
+
+    #[tokio::test]
+    async fn a_community_role_is_the_stored_one_of_a_member_of_an_active_community() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let directory = Directory::new(pool.clone());
+        let community = CommunityId::from_uuid(uuid::Uuid::new_v4());
+        let wallet =
+            || Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let (owner, member, guest) = (wallet(), wallet(), wallet());
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'roles',$2)")
+            .bind(community)
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (address, role) in [(&owner, "owner"), (&member, "moderator")] {
+            sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) VALUES($1,$2,$3)")
+                .bind(community)
+                .bind(address)
+                .bind(role)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for active in [true, false] {
+            sqlx::query("UPDATE social.communities SET active=$2 WHERE id=$1")
+                .bind(community)
+                .bind(active)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (address, role) in [(&owner, "owner"), (&member, "moderator"), (&guest, "none")] {
+                let stored = directory.community_role(community, address).await.unwrap();
+                assert_eq!(stored, if active { role } else { "none" }, "{role}");
+            }
+        }
     }
 
     #[tokio::test]

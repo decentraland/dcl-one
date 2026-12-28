@@ -7,12 +7,14 @@ import { FakeDriver, renderSession, type Harness } from '../harness'
 // The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
   hosts: Array<LaunchHostOptions | undefined> = []
+  positions: Array<string | undefined> = []
   constructor(private readonly terms: boolean | null) {
     super()
     this.welcome = null
   }
-  launch(_realm?: string, _position?: string, host?: LaunchHostOptions): void {
+  launch(_realm?: string, position?: string, host?: LaunchHostOptions): void {
     this.hosts.push(host)
+    this.positions.push(position)
   }
   termsAccepted(): boolean | null {
     return this.terms
@@ -240,6 +242,22 @@ describe('welcome page', () => {
       h.driver.emit({ kind: 'welcomeAccepted', ok: true })
       await waitFor(() => expect(h.session().phase).toBe('entering'))
       expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 })
+    })
+  })
+
+  it('leaves a new account on the place its web link names, not at its home', async () => {
+    await withUrl('/?position=10,20', async () => {
+      const driver = new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: true })
+      act(() => h.session().welcome.accept('Newcomer'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 }))
+      // a launch for its home would be asked a moment later
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
+      expect(driver.positions).toEqual(['10,20'])
+      expect(h.driver.sentOf('teleport')).toHaveLength(1)
     })
   })
 

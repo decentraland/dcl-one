@@ -1298,7 +1298,9 @@ mod tests {
             core_pipeline::prepass::{DepthPrepass, NormalPrepass},
             render::camera::RenderTarget,
         };
-        use pipeline_test::{compile_pipelines, headless_app, render_target};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+        };
 
         let mut app = headless_app();
         add_materials(&mut app);
@@ -1434,6 +1436,15 @@ mod tests {
         world.spawn((Mesh3d(ball), MeshMaterial3d(dimmed)));
 
         let compiled = compile_pipelines(&mut app);
+        assert_web_binding_budget::<BackdropMaterial>(&app);
+        assert_web_binding_budget::<FireMaterial>(&app);
+        assert_web_binding_budget::<FloorMaterial>(&app);
+        assert_web_binding_budget::<RockMaterial>(&app);
+        assert_web_binding_budget::<PropMaterial>(&app);
+        assert_web_binding_budget::<MistMaterial>(&app);
+        assert_web_binding_budget::<DustMaterial>(&app);
+        assert_web_binding_budget::<BlobMaterial>(&app);
+        assert_web_binding_budget::<VignetteMaterial>(&app);
         assert!(compiled >= 8, "only {compiled} pipelines compiled");
     }
 

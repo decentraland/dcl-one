@@ -107,6 +107,12 @@
   background: var(--fill-3);
   overflow: hidden;
 }
+/* a Credits notification's whole picture: the type icon, round, with no frame or badge */
+.typeIcon {
+  display: block;
+  width: 50px;
+  height: 50px;
+}
 /* the kind badge overhangs the thumbnail's lower right corner */
 .kind {
   position: absolute;

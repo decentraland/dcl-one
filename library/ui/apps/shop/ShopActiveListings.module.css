@@ -1,0 +1,72 @@
+@layer dcl.components {
+  .group {
+    min-width: 0;
+    width: 100%;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+  }
+
+  .heading {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-primary);
+    padding: 0;
+    margin-bottom: var(--dcl-space-12);
+  }
+
+  .list {
+    display: grid;
+    gap: var(--dcl-space-8);
+  }
+
+  .choice,
+  .row {
+    min-width: 0;
+    padding: var(--dcl-space-12);
+    border: 1px solid var(--dcl-border-default);
+    border-radius: var(--dcl-radius-md);
+  }
+
+  .choice {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    cursor: pointer;
+  }
+
+  .choice:hover {
+    background: var(--dcl-bg-hover);
+  }
+
+  .choice:has(:checked) {
+    border-color: var(--dcl-brand-lavender);
+    background: var(--dcl-bg-pressed);
+  }
+
+  .details {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-4) var(--dcl-space-12);
+    color: var(--dcl-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .source {
+    font-weight: 600;
+  }
+
+  .price {
+    margin-inline-start: auto;
+    min-width: 0;
+  }
+
+  .expiry {
+    flex-basis: 100%;
+    color: var(--dcl-text-secondary);
+  }
+}

@@ -11,6 +11,12 @@ on:
       - 'services/catalyst/comms/src/cast_presenter/**'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
+      - 'services/catalyst/cast-relay/**'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay_lease.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_cast.rs'
+      - 'library/dcl-livekit-token/**'
+      - 'infra/packages/cast-relay.nix'
       - 'infra/packages/patched-source.nix'
       - 'rendering/bevy-explorer/patches/client-sdk-rust/**'
       - 'flake.*'
@@ -21,6 +27,12 @@ on:
       - 'services/catalyst/comms/src/cast_presenter/**'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
+      - 'services/catalyst/cast-relay/**'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay_lease.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_cast.rs'
+      - 'library/dcl-livekit-token/**'
+      - 'infra/packages/cast-relay.nix'
       - 'infra/packages/patched-source.nix'
       - 'rendering/bevy-explorer/patches/client-sdk-rust/**'
       - 'flake.*'
@@ -65,7 +77,7 @@ jobs:
           mkdir -p .cache/nix-roots
           nix develop .#ci --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Build cast-bot, its tests and livekit-server
+      - name: Build cast-bot, its tests, LiveKit and the media tools
         run: |
           # The package the APIs image carries, its test executables and the flake's livekit-server.
           nix build .#cast-bot -o .cache/cast-bot -L
@@ -73,8 +85,22 @@ jobs:
           # cast-bot is a workspace of its own, so the Development workflow's clippy never sees it.
           nix build .#cast-bot.clippy --no-link -L
           nix build --inputs-from . nixpkgs#livekit -o .cache/livekit
+          nix build --inputs-from . 'nixpkgs#ffmpeg-headless^bin' -o .cache/ffmpeg
+          test -x .cache/ffmpeg-bin/bin/ffmpeg
+          test -x .cache/ffmpeg-bin/bin/ffprobe
+          echo "CAST_FFMPEG_BIN=$PWD/.cache/ffmpeg-bin/bin/ffmpeg" >> "$GITHUB_ENV"
+          echo "CAST_FFPROBE_BIN=$PWD/.cache/ffmpeg-bin/bin/ffprobe" >> "$GITHUB_ENV"
           echo "CAST_BOT_BIN=$PWD/.cache/cast-bot/bin/cast-bot" >> "$GITHUB_ENV"
           echo "LIVEKIT_SERVER_BIN=$PWD/.cache/livekit/bin/livekit-server" >> "$GITHUB_ENV"
+      - name: Run the isolated Cast audience against livekit-server
+        run: |
+          nix build .#cast-relay -o .cache/cast-relay -L
+          nix build .#cast-relay.tests -o .cache/cast-relay-tests -L
+          "$LIVEKIT_SERVER_BIN" --dev --bind 127.0.0.1 --node-ip 127.0.0.1 --port 17880 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:17880/
+          TEST_RELAY_BIN="$PWD/.cache/cast-relay/bin/cast-relay" .cache/cast-relay-tests/bin/test-cast-relay -test.v
       - name: Run cast-bot's tests against livekit-server
         # CI=true: a test without LIVEKIT_SERVER_BIN fails instead of skipping.
         run: |

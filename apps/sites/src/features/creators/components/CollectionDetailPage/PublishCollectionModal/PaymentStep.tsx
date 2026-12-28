@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeftIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
+import { siteUrl } from '@/data/lib/catalyst/bases'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useCreditsBalance, useManaBalance } from '../../../hooks/useBalances'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
@@ -12,7 +13,7 @@ import type { Session } from '@/data/lib/creators/auth'
 import type { Collection } from '@/data/lib/creators/collections'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import type { Item } from '@/data/lib/creators/items'
-import { createCreditsCheckout, creditsCanPayPublication } from '@/data/lib/creators/credits'
+import { createCreditsCheckout } from '@/data/lib/creators/credits'
 import type { PackSelection, PackTotals } from '@/data/lib/creators/creditPacks'
 import { saveTopUpResume } from '@/data/lib/creators/creditsTopUp'
 import { openExternal, redirectExternal } from '@/data/lib/creators/navigation'
@@ -90,7 +91,7 @@ export function PaymentStep({
 
   const rarities = useRarities(address)
   const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
-  const creditsOffered = creditsFlag.enabled && !creditsUnavailable && creditsCanPayPublication()
+  const creditsOffered = creditsFlag.enabled && !creditsUnavailable
   const credits = useCreditsBalance(address, creditsOffered)
   const mana = useManaBalance(address)
   const fee = useMemo(() => getPublicationFee(rarities.data ?? [], items.length), [rarities.data, items.length])
@@ -270,10 +271,10 @@ export function PaymentStep({
               {t('publish_collection_modal.payment_step.items_count', { count: items.length })}
             </span>
             <span data-testid="publish-summary-fee-per-item">
-              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.perItem.credits)}</CurrencyAmount> : '—'}
+              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.perItem.credits, intl.locale)}</CurrencyAmount> : '—'}
             </span>
             <span className={publishModal.summaryTotal} data-testid="publish-summary-total">
-              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.total.credits)}</CurrencyAmount> : '—'}
+              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.total.credits, intl.locale)}</CurrencyAmount> : '—'}
             </span>
           </div>
         </div>
@@ -297,22 +298,18 @@ export function PaymentStep({
                 <PaymentMethodCard
                   key={method}
                   method={method}
-                  price={method === 'credits' ? formatCredits(fee.total.credits) : formatMana(fee.total.manaWei)}
-                  balance={method === 'credits' ? formatCredits(balances.credits) : formatMana(balances.manaWei)}
+                  price={method === 'credits' ? formatCredits(fee.total.credits, intl.locale) : formatMana(fee.total.manaWei, intl.locale)}
+                  balance={method === 'credits' ? formatCredits(balances.credits, intl.locale) : formatMana(balances.manaWei, intl.locale)}
                   note={
                     method === 'mana'
                       ? t('publish_collection_modal.payment_step.rate', {
-                          mana: formatMana(fee.manaPerCredit)
+                          mana: formatMana(fee.manaPerCredit, intl.locale)
                         })
                       : undefined
                   }
                   hasEnough={canPayWith(method, fee, balances)}
                   getMoreUrl={
-                    method === 'credits'
-                      ? creditsBuyable
-                        ? `${config.get('SHOP_URL')}/credits`
-                        : undefined
-                      : config.get('ACCOUNT_URL')
+                    method === 'credits' ? (creditsBuyable ? siteUrl('/shop/credits') : undefined) : siteUrl('/account')
                   }
                   onGetMore={method === 'credits' && creditsBuyable ? openBuyCredits : undefined}
                   selected={paymentMethod === method}

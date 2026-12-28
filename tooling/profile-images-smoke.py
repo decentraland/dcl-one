@@ -39,6 +39,15 @@ def docker(*args, check=True):
     return result
 
 
+def pull(image):
+    hub = docker('pull', image, check=False)
+    if hub.returncode:
+        print(f'Docker Hub refused {image}, trying ECR Public: {hub.stderr.strip()}', flush=True)
+        image = 'public.ecr.aws/docker/library/' + image
+        docker('pull', image)
+    return image
+
+
 def wait_until(check, description, timeout=90):
     deadline = time.monotonic() + timeout
     delay = .1
@@ -113,6 +122,7 @@ def main():
     parser.add_argument('--apis', help='the image that runs `catalyst serve` (default: the worker image, '
                                        'which carries the same catalyst binary)')
     parser.add_argument('--content', default='https://peer.decentraland.org/content')
+    parser.add_argument('--reuse', action='store_true', help='opt in to up to eight jobs per Bevy process')
     parser.add_argument('--cpus', default='2', help="the worker container's CPU limit, and LP_NUM_THREADS")
     parser.add_argument('--timeout', type=int, default=900, help='seconds each picture may take')
     parser.add_argument('--logs', type=Path, default=ROOT / '.cache/profile-images-smoke')
@@ -131,7 +141,7 @@ def main():
         args.worker, content, args.cpus, args.logs.resolve(), entity, avatar))
     (asked, asked_pointer, asked_metadata), (deployed, deployed_pointer, deployed_metadata) = picked
     print(f'Profiles: asked {asked}, deployed {deployed}', flush=True)
-    docker('pull', POSTGRES)
+    postgres = pull(POSTGRES)
     try:
         docker('network', 'create', name)
         for volume in volumes:
@@ -139,7 +149,7 @@ def main():
         docker('run', '-d', '--name', db, '--network', name, '--network-alias', 'db',
                '-e', 'POSTGRES_USER=foundation', '-e', f'POSTGRES_PASSWORD={password}',
                '-e', 'POSTGRES_DB=catalyst', '-e', 'POSTGRES_INITDB_ARGS=--locale=en_US.utf8',
-               '-v', f'{volumes[0]}:/var/lib/postgresql', POSTGRES)
+               '-v', f'{volumes[0]}:/var/lib/postgresql', postgres)
 
         def sql(query, *values):
             # psql substitutes :'vN' (quoted as a literal) in what it reads from stdin, not in -c.
@@ -200,9 +210,10 @@ def main():
 
         # The worker as a pod with a CPU limit runs it: the image's entrypoint and settings, lavapipe
         # told how many processors it has, the renderer's wearables from the content server.
+        reuse = ['-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8'] if args.reuse else []
         docker('run', '-d', '--name', worker, *hardened, '--tmpfs', '/tmp:rw,exec,size=2g',
                '--cpus', args.cpus, '-e', f'LP_NUM_THREADS={args.cpus}', '-e', f'CONTENT_URL={content}/',
-               args.worker)
+               *reuse, args.worker)
         wait_until(lambda: sql("SELECT count(*) FROM social.profile_image_worker") == '1', 'the worker seen')
         deploy(deployed, deployed_pointer, deployed_metadata)
         queued = sql("SELECT priority FROM social.profile_image_jobs WHERE entity_id = :'v1'", deployed)
@@ -211,9 +222,9 @@ def main():
         def worker_processes():
             # Every renderer run, drawn or not, leaves its script sidecar an orphan of the container's
             # process 1, which has to reap it: no process of the worker may be a zombie after its runs.
-            states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
+            states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', postgres, '-c',
                             'cat /proc/[0-9]*/status 2>/dev/null | grep "^State:"').stdout.splitlines()
-            first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', POSTGRES,
+            first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', postgres,
                            '/proc/1/comm').stdout.strip()
             return sum('Z' in state.split()[1] for state in states), first
 
@@ -254,25 +265,30 @@ def main():
                    "FROM social.profile_images").split()
         assert len(rows) == 4 and all(row.split(':')[2] == 'render' for row in rows), f'Stored images: {rows}'
         cids = sorted({row.split(':')[3] for row in rows})
-        found = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
+        found = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', postgres, '-c',
                        'for cid in "$@"; do find /data/content -name "$cid" -type f | grep -q . || echo "$cid"; done',
                        'sh', *cids).stdout.split()
         assert not found, f'Blobs missing from the shared volume: {found}'
         # The worker's home directory is the shared volume and Mesa's shader cache defaults to a
         # folder under it: the image points that cache at the worker's own /tmp.
-        strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
+        strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', postgres, '-c',
                         'find /data -maxdepth 3 -iname "*mesa*"').stdout.split()
         assert not strays, f'A Mesa cache on the shared volume: {strays}'
         # Evidence, not a check: the worker's /tmp is its own, read through its process's root. The
         # worker runs as another user, so the helper needs SYS_PTRACE to enter that root.
         listing = docker('run', '--rm', '--pid', f'container:{worker}', '--cap-add', 'SYS_PTRACE',
-                         '--entrypoint', 'sh', POSTGRES, '-c',
+                         '--entrypoint', 'sh', postgres, '-c',
                          'ls -A /proc/1/root/tmp && '
                          'find /proc/1/root/tmp/mesa-shader-cache -type f 2>/dev/null | wc -l',
                          check=False)
         *names, cached = listing.stdout.split() or ['']
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
+        def renderer_stopped():
+            running = docker('top', worker, '-eo', 'pid,comm').stdout.splitlines()
+            return not any(row.split()[-1] in ('avatar_render', 'dcl_deno_ipc') for row in running if row.strip())
+
+        wait_until(renderer_stopped, 'the idle worker to release its renderer and sidecar', timeout=30)
         zombies, first = worker_processes()
         assert first == 'tini', f'Process 1 of the worker container is {first}, not the image\'s init'
         assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
@@ -280,7 +296,8 @@ def main():
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
             "FROM social.profile_image_jobs").splitlines())
-        lines = ['### Profile pictures end to end (images)', '',
+        mode = 'reuse enabled' if args.reuse else 'image defaults'
+        lines = [f'### Profile pictures end to end ({mode})', '',
                  f'`serve` and `catalyst profile-images` ({args.worker}, --cpus {args.cpus}, '
                  f'LP_NUM_THREADS={args.cpus}) on one PostgreSQL and one blob volume; profiles from {content}.', '',
                  '| Profile | Queued by | Queued to stored (s) | Face bytes | Body bytes |',

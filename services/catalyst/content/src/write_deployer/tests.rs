@@ -400,7 +400,7 @@ async fn a_copy_answered_from_the_in_process_memo_proves_the_replay() {
         {"type": "ECDSA_SIGNED_ENTITY", "payload": id, "signature": "0x01"}
     ]);
     match deployer
-        .deploy_entity_anchored(files[1..].to_vec(), &id, chain.clone(), "LOCAL", None)
+        .deploy_entity_anchored(files[1..].to_vec(), &id, chain.clone(), "LOCAL", None, None)
         .await
     {
         Err(DeployFailure::Rejected(RejectionKind::Validation, errors)) => {
@@ -409,7 +409,7 @@ async fn a_copy_answered_from_the_in_process_memo_proves_the_replay() {
         other => panic!("a copy without its entity file must be refused, got {other:?}"),
     }
     match deployer
-        .deploy_entity_anchored(files.clone(), &id, unsigned, "LOCAL", None)
+        .deploy_entity_anchored(files.clone(), &id, unsigned, "LOCAL", None, None)
         .await
     {
         Err(DeployFailure::Rejected(RejectionKind::Validation, errors)) => {
@@ -422,7 +422,7 @@ async fn a_copy_answered_from_the_in_process_memo_proves_the_replay() {
     }
     assert_eq!(
         deployer
-            .deploy_entity_anchored(files, &id, chain, "LOCAL", None)
+            .deploy_entity_anchored(files, &id, chain, "LOCAL", None, None)
             .await
             .unwrap_or_else(|e| panic!("{:?}", e.errors())),
         42
@@ -449,7 +449,7 @@ async fn a_spooled_part_is_never_read_as_the_entity_file() {
         path,
     });
     match deployer
-        .deploy_entity_anchored(vec![spooled], &id, chain, "LOCAL", None)
+        .deploy_entity_anchored(vec![spooled], &id, chain, "LOCAL", None, None)
         .await
     {
         Err(DeployFailure::Rejected(_, errors)) => {
@@ -510,7 +510,7 @@ async fn a_copy_answered_from_the_memo_is_verified_unlocked() {
     )
     .unwrap();
 
-    let replay = deployer.deploy_entity_anchored(files, &id, chain, "LOCAL", None);
+    let replay = deployer.deploy_entity_anchored(files, &id, chain, "LOCAL", None, None);
     let other_copy = async {
         gate.entered.notified().await;
         let memo = tokio::time::timeout(Duration::from_secs(5), deployer.deploying.lock(&id))
@@ -709,6 +709,51 @@ async fn a_pointer_one_process_deployed_is_limited_in_another() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A client's retry reaches another process while its first copy, which holds
+/// the pointers, is about to be stored: it answers what that copy stores.
+#[tokio::test]
+async fn a_copy_refused_by_another_process_answers_what_that_process_stores() {
+    let Some(pool) = test_pool(6).await else {
+        return;
+    };
+    let (storage, tmp) = temp_storage("other-copy").await;
+    let process = || {
+        let mut deployer = WriteDeployer::with_partial_validation_for_tests(
+            pool.clone(),
+            storage.clone(),
+            Some(Arc::new(NoEip1654)),
+        );
+        deployer.rate_limiter.store_deadline = Duration::from_secs(30);
+        deployer
+    };
+    let (first, second) = (process(), process());
+    let pointers = Scope::new().pointers(&["9,11"]);
+    let (bytes, id, chain) = signed_scene(&pointers, chrono::Utc::now().timestamp_millis()).await;
+    let held = first
+        .rate_limiter
+        .reserve(&pool, "scene", &pointers, false)
+        .await
+        .unwrap();
+    // The first copy's write, past the hold it already has.
+    let writer = process();
+    writer
+        .rate_limiter
+        .shared
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let write = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        writer
+            .deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL")
+            .await
+            .unwrap()
+    };
+    let retry = second.deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL");
+    let (stored, answered) = tokio::join!(write, retry);
+    assert_eq!(answered.expect("the retry answers the stored copy"), stored);
+    drop(held);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A released reservation frees its pointers for the other processes, and the unchanged
 /// profile window is shared apart from the type's.
 #[tokio::test]
@@ -719,7 +764,7 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
     let process = || {
         let mut rl = DeployRateLimiter::with_reference_defaults();
         rl.store_deadline = Duration::from_secs(30);
-        rl.configure(&[("profile", Duration::from_millis(200), 500)]);
+        rl.configure(&[("profile", Duration::from_secs(600), 500)]);
         rl
     };
     let (first, second) = (process(), process());
@@ -737,19 +782,24 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
         Some("ttl")
     );
     held.release(&pool);
-    tokio::time::sleep(Duration::from_millis(250)).await;
     let scope = deploy_scope("profile");
-    let stored: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM ops.rate_limit_buckets \
-         WHERE scope = $1 AND key = $2 AND full_at > timezone('UTC', clock_timestamp())",
-    )
-    .bind(&scope)
-    .bind(&profile[0])
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, 0, "the release deleted the shared row");
+    let deleted = crate::shared::test_wait::until(async || {
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.rate_limit_buckets WHERE scope = $1 AND key = $2",
+        )
+        .bind(&scope)
+        .bind(&profile[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        stored == 0
+    });
+    assert!(deleted.await, "the release deletes the shared row");
 
+    // From here on the type's window passes, and only the unchanged one holds.
+    for limiter in [&first, &second] {
+        limiter.configure(&[("profile", Duration::from_millis(200), 500)]);
+    }
     drop(
         first
             .reserve(&pool, "profile", &profile, true)
@@ -1831,7 +1881,7 @@ async fn binding_sql_supersession_has_a_typed_rejection() {
     let uploads = hash_uploads(vec![bytes.clone().into()]).await.unwrap();
     // Call publication directly to exercise the binding SQL decision after preflight.
     let failure = deployer
-        .persist(&entity, &bytes, &uploads, &chain, "LOCAL")
+        .persist(&entity, &bytes, &uploads, &chain, "LOCAL", None)
         .await
         .err()
         .unwrap();
@@ -1939,7 +1989,7 @@ async fn a_scene_published_past_the_request_ttl_needs_current_access() {
         let (files, id, chain) = (files.clone(), id.clone(), chain.clone());
         async move {
             deployer
-                .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000))
+                .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000), None)
                 .await
         }
     };
@@ -1975,7 +2025,7 @@ async fn a_transfer_within_five_minutes_of_publication_is_tolerated() {
     let (files, id, chain, _) = signed_scene_at(timestamp).await;
     let deployer = deployer_over_chain(&pool, &storage, &sold, false);
     let published = deployer
-        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000))
+        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000), None)
         .await;
     assert!(published.is_ok(), "got {published:?}");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1993,7 +2043,7 @@ async fn the_current_access_check_honours_ignore_blockchain_access() {
     let (files, id, chain, _) = signed_scene_at(timestamp).await;
     let deployer = deployer_over_chain(&pool, &storage, &sold, true);
     let published = deployer
-        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000))
+        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000), None)
         .await;
     assert!(published.is_ok(), "got {published:?}");
     assert_eq!(sold.requests(), 0, "no chain request: {:?}", sold.calls());
@@ -2021,7 +2071,7 @@ async fn an_undecidable_current_access_check_is_unavailable() {
     let (files, id, chain, _) = signed_scene_at(timestamp).await;
     let deployer = deployer_over_chain(&pool, &storage, &failing, false);
     match deployer
-        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000))
+        .deploy_entity_anchored(files, &id, chain, "LOCAL", Some(timestamp + 60_000), None)
         .await
     {
         Err(DeployFailure::Unavailable(_)) => {}
@@ -2225,6 +2275,7 @@ async fn a_scene_published_past_the_request_ttl_asks_its_contract_wallet_at_late
                     serde_json::to_value(auth).unwrap(),
                     "LOCAL",
                     ttl_anchor,
+                    None,
                 )
                 .await;
             let asked = wallet.0.lock().unwrap().len();

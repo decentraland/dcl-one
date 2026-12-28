@@ -19,6 +19,7 @@ export const CastCredentialsSchema = z.object({
   url: z.string().min(1),
   token: z.string().min(1),
   roomId: z.string().min(1),
+  isolated: z.boolean().optional(),
   identity: z.string().optional(),
   placeName: z.string().optional(),
 });

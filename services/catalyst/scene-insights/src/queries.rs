@@ -20,6 +20,7 @@ pub const METRIC_NAME_PATTERN: &str = r"^dcl\.scene\.[a-z0-9_]+\.[a-z0-9_]+$";
 /// One statement and its parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
+    pub(crate) name: &'static str,
     pub sql: String,
     pub params: Vec<(&'static str, String)>,
     /// Run often (tail polls, the readiness probe): the store logs only its failures.
@@ -50,12 +51,13 @@ impl<'a> Scope<'a> {
 }
 
 impl Query {
-    fn new(scope: Scope<'_>) -> Self {
+    fn new(name: &'static str, scope: Scope<'_>) -> Self {
         let mut params = vec![("scene_key", scope.key.to_owned())];
         if let Some(entity) = scope.entity {
             params.push(("entity_id", entity.to_owned()));
         }
         Self {
+            name,
             sql: String::new(),
             params,
             quiet: false,
@@ -184,7 +186,7 @@ pub fn search_logs(
     limit: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("search_logs", scope);
     let mut sql = format!(
         "SELECT {} FROM scene_logs WHERE SceneKey = {{scene_key:String}}{} \
 AND TimestampTime >= toDateTime({{from_s:Int64}}) AND TimestampTime <= toDateTime({{to_s:Int64}}) \
@@ -192,16 +194,23 @@ AND Timestamp >= fromUnixTimestamp64Nano({{from_ns:Int64}}) AND Timestamp <= fro
         entry_columns(),
         q.entity_condition()
     );
-    q.bind("max_chars", max_chars);
-    q.bind("from_s", range.from_ms.div_euclid(1000));
-    q.bind("to_s", range.to_ms.div_euclid(1000));
-    q.bind("from_ns", range.from_ns());
-    q.bind("to_ns", range.to_ns());
-    push_filters(&mut q, &mut sql, filters);
+    let (mut from_ns, mut to_ns) = (range.from_ns(), range.to_ns());
     let (op, dir) = match order {
         Order::Asc => (">", "ASC"),
         Order::Desc => ("<", "DESC"),
     };
+    // The key holds the time alone, so the range moves to the cursor to skip the pages before it.
+    match (cursor, order) {
+        (Some(c), Order::Asc) => from_ns = from_ns.max(c.ts_ns),
+        (Some(c), Order::Desc) => to_ns = to_ns.min(c.ts_ns),
+        (None, _) => {}
+    }
+    q.bind("max_chars", max_chars);
+    q.bind("from_s", from_ns.div_euclid(1_000_000_000));
+    q.bind("to_s", to_ns.div_euclid(1_000_000_000));
+    q.bind("from_ns", from_ns);
+    q.bind("to_ns", to_ns);
+    push_filters(&mut q, &mut sql, filters);
     if let Some(c) = cursor {
         sql.push_str(&format!(
             " AND (toUnixTimestamp64Nano(Timestamp), Seq, EventId) {op} ({{c_ts:Int64}}, {{c_seq:UInt64}}, {{c_id:UUID}})"
@@ -249,7 +258,7 @@ pub fn array_literal(values: &[String]) -> String {
 
 /// The store's clock, minus the commit lag: where a new tail starts.
 pub fn tail_start(scope: Scope<'_>, commit_lag_ms: u32) -> Query {
-    let mut q = Query::new(Scope::all(scope.key));
+    let mut q = Query::new("server_time", Scope::all(scope.key));
     // Bound to the scene like every other statement, though it reads no table.
     q.sql = "SELECT toUnixTimestamp64Milli(now64(3)) - {lag_ms:UInt32} AS start_ms \
 WHERE {scene_key:String} != ''"
@@ -273,7 +282,7 @@ pub fn tail_replay(
     lines: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("replay_logs", scope);
     let mut sql = format!(
         "SELECT {} FROM scene_logs WHERE SceneKey = {{scene_key:String}}{} \
 AND TimestampTime >= toDateTime({{retention_s:Int64}}) \
@@ -305,7 +314,7 @@ pub fn tail_poll(
     batch: u32,
     max_chars: u32,
 ) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("tail_logs", scope);
     let mut sql = format!(
         "SELECT {}, toUnixTimestamp64Milli(InsertedAt) AS inserted_ms FROM scene_logs \
 WHERE SceneKey = {{scene_key:String}}{} AND TimestampTime >= toDateTime({{retention_s:Int64}}) \
@@ -351,12 +360,12 @@ fn bind_range(q: &mut Query, range: Range) {
     q.bind("to_ns", range.to_ns());
 }
 
-const METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
+const EXECUTION_METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
 AND TimeUnix <= fromUnixTimestamp64Nano({to_ns:Int64})";
 
 /// The executions with logs or metrics in the range, newest first.
 pub fn executions(scope: Scope<'_>, range: Range, service: Option<&str>, limit: u32) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("list_executions", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
     let metric = |table: &str| {
@@ -364,7 +373,7 @@ pub fn executions(scope: Scope<'_>, range: Range, service: Option<&str>, limit: 
             "SELECT ExecutionId AS execution_id, any(EntityId) AS entity_id, \
 toUnixTimestamp64Nano(min(TimeUnix)) AS first_ns, toUnixTimestamp64Nano(max(TimeUnix)) AS last_ns, \
 any(toString(InstanceId)) AS instance_id, toUInt64(0) AS lines FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE} AND ExecutionId != '' GROUP BY ExecutionId"
+WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {EXECUTION_METRIC_RANGE} AND ExecutionId != '' GROUP BY ExecutionId"
         )
     };
     q.sql = format!(
@@ -396,23 +405,28 @@ pub struct ExecutionRow {
     pub lines: u64,
 }
 
+// Catalog and chart queries share half-open time bounds and read delta sums only.
+const METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
+AND TimeUnix < fromUnixTimestamp64Nano({to_ns:Int64})";
+const DELTA_ONLY: &str = " AND AggregationTemporality = 1";
+
 /// The `dcl.scene.*` metrics with data in the range, by name.
 pub fn metric_names(scope: Scope<'_>, range: Range, service: Option<&str>, limit: u32) -> Query {
-    let mut q = Query::new(scope);
+    let mut q = Query::new("list_metric_names", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
-    let branch = |table: &str, kind: &str| {
+    let branch = |table: &str, kind: &str, filter: &str| {
         format!(
             "SELECT MetricName AS name, '{kind}' AS type, any(MetricUnit) AS unit FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE} \
+WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE}{filter} \
 AND match(MetricName, {{name_pattern:String}}) GROUP BY MetricName"
         )
     };
     q.sql = format!(
         "SELECT name, any(type) AS type, any(unit) AS unit FROM ({} UNION ALL {}) \
 GROUP BY name ORDER BY name LIMIT {{limit:UInt32}}",
-        branch("otel_metrics_gauge", "gauge"),
-        branch("otel_metrics_sum", "sum")
+        branch("otel_metrics_gauge", "gauge", ""),
+        branch("otel_metrics_sum", "sum", DELTA_ONLY)
     );
     bind_range(&mut q, range);
     q.bind("name_pattern", METRIC_NAME_PATTERN);
@@ -458,25 +472,32 @@ pub fn metric_series(scope: Scope<'_>, series: &Series<'_>) -> Query {
         service,
         max_buckets,
     } = *series;
-    let mut q = Query::new(scope);
+    let mut q = Query::new("metric_series", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
-    let (table, values) = match kind {
-        MetricKind::Gauge => ("otel_metrics_gauge", "avg(Value) AS a, max(Value) AS b"),
-        MetricKind::Sum => ("otel_metrics_sum", "sum(Value) AS a, toFloat64(0) AS b"),
-    };
     let exec = if let Some(execution) = execution {
         q.bind("execution", execution);
         " AND ExecutionId = {execution:String}"
     } else {
         ""
     };
-    q.sql = format!(
-        "SELECT intDiv(toUnixTimestamp64Nano(TimeUnix), {{step_ns:Int64}}) AS bucket, {values}, \
-any(MetricUnit) AS unit FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND MetricName = {{metric:String}} AND {METRIC_RANGE}{exec} \
-GROUP BY bucket ORDER BY bucket LIMIT {{max_buckets:UInt32}}"
+    let bucket = "intDiv(toUnixTimestamp64Nano(TimeUnix), {step_ns:Int64})";
+    let filter = format!(
+        "{svc}SceneKey = {{scene_key:String}}{entity} AND MetricName = {{metric:String}} AND {METRIC_RANGE}{exec}"
     );
+    let group = "GROUP BY bucket ORDER BY bucket LIMIT {max_buckets:UInt32}";
+    q.sql = match kind {
+        // Each overlapping execution has equal weight even if it reported more often.
+        MetricKind::Gauge => format!(
+            "SELECT bucket, avg(exec_avg) AS a, max(exec_max) AS b, any(exec_unit) AS unit FROM (\
+SELECT {bucket} AS bucket, ExecutionId, avg(Value) AS exec_avg, max(Value) AS exec_max, \
+any(MetricUnit) AS exec_unit FROM otel_metrics_gauge WHERE {filter} GROUP BY bucket, ExecutionId) {group}"
+        ),
+        MetricKind::Sum => format!(
+            "SELECT {bucket} AS bucket, sum(Value) AS a, toFloat64(0) AS b, any(MetricUnit) AS unit \
+FROM otel_metrics_sum WHERE {filter}{DELTA_ONLY} {group}"
+        ),
+    };
     q.bind("metric", metric);
     q.bind("step_ns", i64::from(step_s) * 1_000_000_000);
     bind_range(&mut q, range);
@@ -495,6 +516,7 @@ pub struct BucketRow {
 /// The readiness probe: the store answers the reader.
 pub fn ping() -> Query {
     Query {
+        name: "ping",
         sql: "SELECT 1 AS ok".into(),
         params: Vec::new(),
         quiet: true,
@@ -678,6 +700,36 @@ SETTINGS read_in_order_use_buffering = 0"
             desc.param("c_id"),
             Some("00000000-0000-0000-0000-000000000001")
         );
+    }
+
+    /// The primary key skips what earlier pages read only when the time range starts at the cursor.
+    #[test]
+    fn a_later_page_reads_from_its_cursor_on() {
+        let page = |order, ts_ns| {
+            let cursor = SearchCursor {
+                ts_ns,
+                seq: 6,
+                event_id: Uuid::from_u128(1),
+            };
+            let filters = LogFilters::default();
+            let page = search_logs(
+                Scope::all(KEY),
+                range(),
+                &filters,
+                order,
+                Some(cursor),
+                9,
+                1,
+            );
+            ["from_s", "from_ns", "to_s", "to_ns"].map(|name| page.param(name).unwrap().to_string())
+        };
+        let (from, to) = ("1000000000", "2000000000");
+        let cursor = 1_500_000_007;
+        assert_eq!(page(Order::Asc, cursor), ["1", "1500000007", "2", to]);
+        assert_eq!(page(Order::Desc, cursor), ["1", from, "1", "1500000007"]);
+        // A cursor of another range never widens this one.
+        assert_eq!(page(Order::Asc, 5), ["1", from, "2", to]);
+        assert_eq!(page(Order::Desc, 3_000_000_000), ["1", from, "2", to]);
     }
 
     /// Pages and the replay read a line stored twice once, by the cursor's own tuple and before

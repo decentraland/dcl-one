@@ -51,7 +51,7 @@ SCENE_RUNTIME_INPUTS = tuple(path for path in _artifact.SCENE_RUNTIME
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
           SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
           _artifact.COMMERCE_WIRE, _artifact.TRUSTED_REALM_CASES, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
-          'tooling/bevy-ci.py', 'tooling/bevy-dead-code-check.py', 'tooling/hud_shared_inputs.py', 'tooling/ci_paths.py', 'tooling/bevy-mtimes.py', 'tooling/bevy-target-cache.py', 'tooling/bevy-test-bin.py', PATCH_TOOL, 'tooling/play-artifact.py', 'tooling/tests/test_play_*.py',
+          'tooling/bevy-ci.py', 'tooling/hud_shared_inputs.py', 'tooling/ci_paths.py', 'tooling/bevy-mtimes.py', 'tooling/bevy-target-cache.py', 'tooling/bevy-test-bin.py', PATCH_TOOL, 'tooling/play-artifact.py', 'tooling/tests/test_play_*.py',
           'library/hashing', 'tooling/check-local-hashing.mjs', 'apps/creator-hub/packages/zip-extract',
           'rendering/avatar-preview',
           'tooling/tests/test_bevy_*.py', 'tooling/tests/test_hud_shared_inputs.py', 'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py', WORKFLOW, SCENES_WORKFLOW,
@@ -115,10 +115,13 @@ IMAGES_PACKAGING = (
     'flake.*', 'rust-toolchain*', 'infra/packages/**', 'infra/containers/**', '.cargo/**',
     'services/catalyst/rust-toolchain*', 'services/catalyst/Cargo.*', 'services/catalyst/**/Cargo.toml',
     'library/**/Cargo.toml', 'apps/dcl-scene-cli/Cargo.toml',
-    # cast-bot's lock, and the patched LiveKit SDK it builds from (infra/packages/cast-bot.nix).
+    # The media relay's Go dependencies, the presentation bot's lock and its patched LiveKit SDK.
+    'services/catalyst/cast-relay/go.mod', 'services/catalyst/cast-relay/go.sum',
     'services/catalyst/cast-bot/Cargo.lock', 'rendering/bevy-explorer/patches/client-sdk-rust/**',
     'tooling/patched-sources.py',
     'apps/sites/package.json', 'apps/sites/pnpm-lock.yaml', 'apps/sites/pnpm-workspace.yaml', 'apps/sites/.npmrc',
+    # Sites installs the rule book as a directory dependency (infra/packages/sites.nix).
+    'library/wearable-validator/package.json',
     PLAY_HOST + 'package.json', PLAY_HOST + 'pnpm-lock.yaml',
     # The UI gallery Sites serves (infra/packages/ui-gallery.nix) pins library/ui's dependency set.
     'library/ui/package.json', 'library/ui/pnpm-lock.yaml', 'library/ui/pnpm-workspace.yaml',

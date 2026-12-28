@@ -1,2 +1,4 @@
 import Modal from './Modal';
-export { Modal };
+import { ConfirmModal } from './ConfirmModal';
+import { ModalTitleBar } from './ModalTitleBar';
+export { Modal, ConfirmModal, ModalTitleBar };

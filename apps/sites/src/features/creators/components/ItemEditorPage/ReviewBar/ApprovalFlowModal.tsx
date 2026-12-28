@@ -7,7 +7,7 @@ import { Button } from '../../Button'
 import { CollectionMosaic } from '../../CollectionMosaic'
 import { ConfirmModal } from '../../ConfirmModal'
 import { BodyShapeIcon, CategoryIcon } from '../../ItemIcons'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { Modal } from '../../Modal'
 import { NoteField } from '../../NoteField'
 import { RarityPill } from '../../RarityPill'
@@ -27,7 +27,6 @@ import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { track } from '@/data/lib/creators/analytics'
 import { isSocialLogin, type Session } from '@/data/lib/creators/auth'
 import { copyToClipboard } from '@/data/lib/creators/clipboard'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Collection } from '@/data/lib/creators/collections'
 import type { CollectionCuration } from '@/data/lib/creators/curation'
 import { NOTE_MAX_LENGTH } from '@/data/lib/creators/events'
@@ -109,6 +108,17 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
               testId: 'approval-changed-review'
             }}
             testId="approval-changed"
+          />
+        )
+      }
+      if (view.step === 'unsubmitted') {
+        return (
+          <ConfirmModal
+            title={t('approval_flow.changed.title')}
+            description={t('linked_approval_flow.unsubmitted')}
+            onClose={onClose}
+            confirm={{ label: t('approval_flow.cancel'), onClick: onClose, testId: 'approval-unsubmitted-close' }}
+            testId="approval-unsubmitted"
           />
         )
       }
@@ -220,11 +230,10 @@ export function ApprovalFlowModal({ session, collection, curation, mode, items, 
 }
 
 function ItemName({ item }: { item: Item }) {
-  const thumbnail = item.contents[item.thumbnail]
   return (
     <div className={styles.nameCell}>
       <span className={publishModal.thumb}>
-        <ItemThumbnail src={thumbnail ? getContentsStorageUrl(thumbnail) : null} rarity={item.rarity} />
+        <ItemFileThumbnail item={item} hash={item.contents[item.thumbnail]} rarity={item.rarity} />
       </span>
       <span title={item.name}>{item.name}</span>
     </div>

@@ -1,4 +1,4 @@
-import type { MouseEvent, Ref } from 'react'
+import type { MouseEvent } from 'react'
 import { MarkAsFavorite } from '../MarkAsFavorite/MarkAsFavorite'
 import styles from './FavoriteCounter.module.css'
 
@@ -6,30 +6,17 @@ export type FavoriteCounterTheme = 'light' | 'dark'
 
 export type FavoriteCounterSize = 'md' | 'sm'
 
-type CountBase = {
+/**
+ * The count beside the heart: plain text, which a press on reaches the heart (its press area covers the pill) and which
+ * assistive technology does not read: the heart's `aria-label` names it.
+ */
+export type FavoriteCounterCount = {
   /** The saves as shown, formatted and localized by the caller. */
   text: string
   /** A hover hint for the count. */
   title?: string
   'data-testid'?: string
 }
-
-/**
- * The count beside the heart. Plain text by default, which a press on reaches the heart and which assistive technology
- * does not read: the heart's `aria-label` names it. With `onClick` it is its own button, such as one that lists who saved
- * the item, named by its own `aria-label`, and the heart keeps the rest of the pill.
- */
-export type FavoriteCounterCount = CountBase &
-  (
-    | { onClick?: undefined; 'aria-label'?: undefined; 'aria-haspopup'?: undefined; ref?: undefined }
-    | {
-        onClick: () => void
-        /** The count button's name, localized by the caller: what it shows and what it opens. */
-        'aria-label': string
-        'aria-haspopup'?: 'dialog'
-        ref?: Ref<HTMLButtonElement>
-      }
-  )
 
 export type FavoriteCounterProps = {
   /** The heart's action and subject, localized by the caller. */
@@ -49,10 +36,7 @@ export type FavoriteCounterProps = {
   className?: string
 }
 
-/**
- * Figma `favorite-counter`: the favorite heart and the item's saves in one pill. A press anywhere on the pill toggles the
- * heart, except on a count that has its own action.
- */
+/** Figma `favorite-counter`: the favorite heart and the item's saves in one pill. A press anywhere on it toggles the heart. */
 export function FavoriteCounter({
   'aria-label': ariaLabel,
   selected,
@@ -79,24 +63,11 @@ export function FavoriteCounter({
         size={size}
         onClick={onToggle}
       />
-      {count?.onClick ? (
-        <button
-          ref={count.ref}
-          type="button"
-          className={styles.count}
-          title={count.title}
-          aria-label={count['aria-label']}
-          aria-haspopup={count['aria-haspopup']}
-          data-testid={count['data-testid']}
-          onClick={count.onClick}
-        >
-          {count.text}
-        </button>
-      ) : count ? (
-        <span className={styles.count} title={count.title} data-testid={count['data-testid']} aria-hidden="true">
+      {count && (
+        <span title={count.title} data-testid={count['data-testid']} aria-hidden="true">
           {count.text}
         </span>
-      ) : null}
+      )}
     </span>
   )
 }

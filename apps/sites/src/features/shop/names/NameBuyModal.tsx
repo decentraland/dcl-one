@@ -2,12 +2,29 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router";
 
-import { Alert, Button, CartItem, DclLogo, GeneralExternalLink, GeneralVerified, InputWebCreatorTools, JumpInCTA, Modal, PaymentOption, ProgressBar, ShopNameCardArt } from "@dcl/one-ui";
+import {
+  Alert,
+  Button,
+  CartItem,
+  CreditsPack,
+  DclLogo,
+  GeneralExternalLink,
+  GeneralVerified,
+  InputWebCreatorTools,
+  JumpInCTA,
+  Modal,
+  PaymentOption,
+  ProgressBar,
+  ShopCreditsCardArt,
+  ShopNameCardArt,
+  Spinner,
+} from "@dcl/one-ui";
 import type { UnityCreditPack } from "@catalyst-api/credits/UnityCreditPack";
 import { isShopApiError } from "@shop/api/client";
 import { CARD_CLOSED, cardRefusal, decodeCardPurchases, type CardPurchases } from "@shop/credits/credits";
@@ -19,47 +36,84 @@ import { outageText, optionStateText } from "@shop/payment/copy";
 import { presentPayment } from "@shop/payment/present";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, TxRevertedError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useLandWallet } from "../land/useLandWallet";
 import { useResource } from "../land/useResource";
 import { metaTxProviderShim } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { useTxWatch } from "../market/components/useTxWatch";
+import { nonceKnown } from "@shop/market/lib/sent";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
+import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
   walletUseCreditsSubmitter,
   creditsChainFor,
   InsufficientManaError,
+  NameApprovalPendingError,
   NameCreditsClosedError,
   NameNotRegisteredError,
   NameRouteCostTooHighError,
   NameSettlementUnknownError,
   NameTakenError,
+  pollAcrossNameStatus,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
-  type NameRegistrationStage,
+  settlePendingRegistration,
+  type NameBuyStage,
   type UseCreditsSubmitter,
 } from "./names";
+import { lookAtName, type NameWait } from "./lookAtName";
 import { clearNameResume, stashNameResume } from "./resume";
+import { useCardSwitch } from "../credits/cardSwitch";
+import { grantedPackArt } from "../credits/packArt";
+import { bindTopUpReturn, clearTopUpHandoffs, stashTopUpReturn } from "../credits/returns";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
-type Phase = "confirm" | "topUp" | "completing" | "success" | "pending" | "error";
+/** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
+ *  (`added`); the purchase (`completing`) and how it ended, or what it still waits for: `pending`, paid and being
+ *  registered; `unconfirmed`, sent with no receipt yet, so it can still fail; `approval-pending`, only its MANA approval
+ *  was sent. Those three keep checking (`useTxWatch`) and move on by themselves. */
+type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "unconfirmed" | "approval-pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
 
 /** The account's NAMEs, where a NAME is set as the avatar's name: the dialog signs no profile update itself. */
 const MY_NAMES = "/shop/my-items?section=names";
 
+/** Where a pack checkout started here comes back to once its Credits land: this page, which reopens the dialog. */
+const NAMES_PATH = "/shop/names";
+
 /** How far the registration has got, on the Completing step's bar. The bar never fills before the step ends. */
-const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
+const STAGE_PROGRESS: Record<NameBuyStage, number> = {
   preparing: 1,
+  clearing: 1,
   "awaiting-confirmation": 2,
   approving: 2,
   confirming: 3,
   registering: 4,
 };
+
+/** Completing (Credits)'s bar: the order is being created, and the browser leaves for the checkout once it is. */
+const ORDER_PROGRESS = 4;
+
+/** The Confirm step's line once what the wallet was asked first confirmed while the dialog waited for it. */
+const STEP_CONFIRMED = {
+  approve: APPROVAL_CONFIRMED,
+  clear: ALLOWANCE_CLEARED,
+};
+
+/** How often the crossing to Ethereum is asked about: it takes minutes, and the bridge's own service answers. */
+const CROSSING_POLL_MS = 10_000;
+
+/** A pack's price, as the packs and the Total show it. */
+const usd = (amount: number) => `$${amount.toFixed(2)}`;
 
 export type NameBuyModalProps = {
   name: string;
@@ -69,7 +123,14 @@ export type NameBuyModalProps = {
   readerFor?: (chainId: number) => ChainReader;
   submitUseCredits?: UseCreditsSubmitter;
   iapMode?: boolean;
-  timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch } };
+  /**
+   * The Credits a pack checkout started from this dialog just added, for this NAME: the buyer is back from it, and the
+   * dialog opens on Credits added, whose DONE goes on to Confirm.
+   */
+  creditsAdded?: number;
+  /** DONE on Credits added: the Credits were seen, so the page doesn't open on them again. */
+  onAddedSeen?(): void;
+  timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch }; watchMs?: number };
 };
 
 function escapeName(name: string): string {
@@ -81,7 +142,7 @@ function plainClick(event: MouseEvent<HTMLElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
-export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, timing }: NameBuyModalProps) {
+export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, onAddedSeen, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
   const navigate = useNavigate();
@@ -123,7 +184,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       : null,
     [wallet.account, client],
   );
-  const cardClosed = card === "paused" ? card : null;
+  // The switch BUY CREDITS follows (`useCardSwitch`): the read's answer, or open once it has been pending for
+  // CARD_READ_BOUND_MS, so a slow read lets the pack be bought (the node refuses a payment itself while it is off). No
+  // account, or a read that failed before any answered, leaves the node's own refusal to say so.
+  const cardSwitch = useCardSwitch(!wallet.account ? "open" : (card ?? (credits.status === "error" ? "open" : undefined)), wallet.account);
+  const cardClosed = cardSwitch === "paused" ? cardSwitch : null;
+  const cardPending = cardSwitch === undefined;
   const readBalanceAgain = () => {
     balanceReads.current += 1;
     setBalanceRead("stale");
@@ -156,18 +222,25 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const manaOpt = view.options.find((o) => o.method === "mana") ?? null;
   // The rail the buyer picked; until they pick one, and whenever theirs can't pay, the dialog's own choice.
   const [chosen, setChosen] = useState<Rail | null>(null);
-  const [phase, setPhase] = useState<Phase>("confirm");
+  const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
-  const [stage, setStage] = useState<NameRegistrationStage | "approving">("preparing");
+  const [stage, setStage] = useState<NameBuyStage>("preparing");
   const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
   // step after Confirm (the price on the error step, the transaction link) is about the purchase that ran.
   const [paidWith, setPaidWith] = useState<Rail | null>(null);
+  // Who it is for, kept with it: the wallet may move to another account while the dialog waits.
+  const [buyer, setBuyer] = useState<string | null>(null);
+  // What the wallet was asked before the purchase, while that is what the dialog waits for; then, back on Confirm, done.
+  const [firstStep, setFirstStep] = useState<"clear" | "approve">("approve");
+  const [stepDone, setStepDone] = useState(false);
   const started = useRef(false);
   // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
+  // Only the purchase holds the dialog open. A Credits order being created can still be left: closing ends its attempt,
+  // so an answer that comes later opens no checkout and saves nothing.
   const busy = phase === "completing";
 
   const creditsQuote = offerQuote(offer, "credits");
@@ -201,12 +274,42 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         ? manaOpt?.state.kind === "ready" && !wrongNetwork
         : !!mixed && !!wallet.provider && !!wallet.signer;
 
+  // Buy Credits: the node's packs in its order, read while the step or its order is up, and the first that covers the
+  // shortfall picked until the buyer picks another (none when none covers it).
+  const packsUp = !iapMode && (phase === "packs" || phase === "ordering");
+  const packs = useResource<UnityCreditPack[]>(
+    packsUp ? (signal) => client.packs.list({ signal }).then((r) => [...(r.packs ?? [])].sort((a, b) => a.order - b.order)) : null,
+    [client],
+  );
+  const packList = packs.data ?? [];
+  const [pickedPack, setPickedPack] = useState<string | null>(null);
+  const activePack = packList.find((p) => p.id === pickedPack) ?? packList.find((p) => p.credits >= shortBy) ?? null;
+  // The order is for the pack and buyer it was pressed on: another pack or account, a dismissal or an unmount ends it,
+  // and a request signed or answered after that opens no checkout.
+  const orderKey = activePack && wallet.account ? `${activePack.id}|${wallet.account.toLowerCase()}` : null;
+  const [orderedFor, setOrderedFor] = useState<string | null>(null);
+  const packAttempts = useReviewAttempts(orderedFor !== null && orderedFor !== orderKey);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  // Back from the checkout through the browser's page cache, the page comes back as it was left: Completing (Credits).
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      // The order it was left on is over: the next BUY CREDITS, for any pack, starts a new one.
+      if (e.persisted) {
+        setOrderedFor(null);
+        setPhase((p) => (p === "ordering" ? "packs" : p));
+      }
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
+
   // Focus on every step change (each one unmounts the control that had it): the title is a reading position, not a
   // control. A coarse pointer starts on the title, so the phone's keyboard doesn't cover the rows and BUY.
   const titleRef = useRef<HTMLSpanElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const buyCreditsRef = useRef<HTMLButtonElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
   const stepsRef = useRef<HTMLDivElement>(null);
   const [coarse] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
   const confirmFocus = coarse ? titleRef : fieldRef;
@@ -225,29 +328,91 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     (rows?.querySelector<HTMLInputElement>("input:checked:enabled") ?? buyCreditsRef.current ?? titleRef.current)?.focus();
   }, [creditsBlocked, manaBlocked, rail]);
   const lastPhase = useRef<Phase>(phase);
+  // How Buy Credits was reached: from Confirm the selected pack takes the focus once the packs show; back from an order
+  // that failed, the title keeps it, over the error.
+  const packsFrom = useRef<Phase | null>(null);
   useLayoutEffect(() => {
     const from = lastPhase.current;
     lastPhase.current = phase;
     if (from === phase) return;
+    if (phase === "packs") packsFrom.current = from;
     const focused = document.activeElement;
     if (focused && stepsRef.current?.contains(focused)) return;
     const target =
       phase === "confirm"
-        ? from === "topUp"
+        ? from === "packs"
           ? buyCreditsRef
           : confirmFocus
-        : phase === "topUp"
-          ? { current: stepsRef.current?.querySelector<HTMLElement>('input[name="shop-namebuy-pack"]:checked') ?? titleRef.current }
-          : phase === "completing"
+        : phase === "packs"
+          ? { current: from === "ordering" ? titleRef.current : (stepsRef.current?.querySelector<HTMLElement>('input[name="shop-namebuy-pack"]:checked') ?? titleRef.current) }
+          : phase === "completing" || phase === "ordering"
             ? statusRef
-            : titleRef;
+            : phase === "added"
+              ? doneRef
+              : titleRef;
     (target.current ?? titleRef.current)?.focus();
   }, [phase, confirmFocus]);
+  // The packs show after their step does: while its title holds the focus (or nothing does), the selected pack takes it.
+  useEffect(() => {
+    if (phase !== "packs" || packs.status !== "ready" || packsFrom.current === "ordering") return;
+    const focused = document.activeElement;
+    if (focused === null || focused === document.body || focused === titleRef.current) {
+      stepsRef.current?.querySelector<HTMLElement>('input[name="shop-namebuy-pack"]:checked')?.focus();
+    }
+  }, [phase, packs.status]);
+
+  async function buyCredits() {
+    // The button's `disabled` is what stops a press; this only guards a call from anywhere else.
+    const pack = activePack;
+    if (phase !== "packs" || !pack || !wallet.account || !orderKey || cardPending || cardClosed) return;
+    const review = packAttempts.begin();
+    setOrderedFor(orderKey);
+    setOrderError(null);
+    setPhase("ordering");
+    try {
+      // The Shop client reads the review before the order is signed and right before it is sent.
+      const order = await client.packs.order({ packId: pack.id, source: "website" }, { review });
+      // A late answer for an order the buyer left opens nothing and writes nothing: the hand-offs may be a newer
+      // dialog's. They are written only for the checkout this answer opens.
+      assertReviewLive(review);
+      const { url, orderId } = order;
+      const open = url ? () => window.location.assign(url) : orderId ? () => navigate(`/shop/credits?order=${encodeURIComponent(orderId)}`) : null;
+      if (!open) throw new Error("The checkout returned neither a redirect nor an order.");
+      // The NAME first (saving it drops any other top-up's hand-offs), then the way back here, bound to this order: the
+      // credits page comes back only for the order it credited, so another pack bought later never reopens this NAME.
+      // With no NAME saved, or no order to bind it to, no way back is left, and the credits page shows its own success.
+      const saved = stashNameResume(name);
+      const back = saved && !!orderId;
+      if (back) {
+        stashTopUpReturn(NAMES_PATH);
+        bindTopUpReturn(orderId);
+      }
+      try {
+        open();
+      } catch (e) {
+        // A navigation that throws opens no checkout: what this attempt wrote would reopen the NAME on a later visit.
+        // A write that failed saved nothing, and a NAME still there is another checkout's.
+        if (saved) clearNameResume();
+        if (back) clearTopUpHandoffs();
+        throw e;
+      }
+    } catch (e) {
+      setOrderedFor(null);
+      // The node refused the order by its card switch (closed since the dialog read it): the note names the switch, as
+      // the credits page and the cart do, not a failure.
+      const refused = cardRefusal(e);
+      if (refused) setOrderError(CARD_CLOSED[refused]);
+      else if (!(e instanceof ReviewEndedError)) setOrderError("We couldn't start the Credits checkout. Nothing was charged; please try again.");
+      setPhase((p) => (p === "ordering" ? "packs" : p));
+    }
+  }
 
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
     setPaidWith(rail);
+    setBuyer(rail === "mana" ? wallet.signer : wallet.account);
+    setStepDone(false);
     const review = attempts.begin();
     setPhase("completing");
     setError(null);
@@ -266,11 +431,27 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase("success");
+        setPhase(out.status === "registered" ? "success" : out.status);
       } else {
         const managed = wallet.session.kind !== "web3";
-        const signerProvider = wallet.provider ?? wallet.host?.provider?.() ?? null;
-        const provider = signerProvider && managed ? metaTxProviderShim(signerProvider, creditsChainFor(landChainId())) : signerProvider;
+        const creditsChain = creditsChainFor(landChainId());
+        const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
+        // The NAME's useCredits is signed only as confirmed here: its price credited, no more MANA than this rail shows, and
+        // a route for this NAME and this account.
+        const confirmed =
+          manager &&
+          confirmIntent({
+            kind: "name",
+            account: wallet.account,
+            chainId: creditsChain,
+            manager,
+            priceWei: NAME_PRICE_WEI,
+            manaWei: rail === "mixed" && mixed ? mixed.manaWei : 0n,
+            name,
+          });
+        const unbound = wallet.provider ?? wallet.host?.provider?.() ?? null;
+        const signerProvider = unbound && confirmed ? intentProvider(unbound, confirmed, () => review.live()) : unbound;
+        const provider = signerProvider && managed ? metaTxProviderShim(signerProvider, creditsChain) : signerProvider;
         const submit =
           submitUseCredits ?? (signerProvider ? (managed ? relayedUseCreditsSubmitter(signerProvider) : walletUseCreditsSubmitter(signerProvider)) : null);
         if (!provider || !submit) {
@@ -293,58 +474,114 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase(out.status === "registered" ? "success" : "pending");
+        setPhase(out.status === "registered" ? "success" : out.status);
         readBalanceAgain();
       }
     } catch (e) {
+      // A purchase that was sent is answered as `unconfirmed`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
-        setPhase("pending");
-      } else {
-        const closed = e instanceof NameCreditsClosedError;
-        if (closed) setClosedCredits(true);
-        // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
-        // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
-        const creditsShort = isShopApiError(e) && e.status === 402;
-        if (creditsShort) {
-          readBalanceAgain();
-        }
-        const text =
-          e instanceof NameRouteCostTooHighError
-            ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
-            : closed
-              ? "Registering a NAME with Credits is not available right now. Nothing was charged."
-              : e instanceof NameNotRegisteredError
-                ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
-                : e instanceof NameSettlementUnknownError
-                  ? "We couldn't confirm whether the purchase went through. Check your purchase history before trying again."
-                  : e instanceof NameTakenError
-                    ? "This NAME has just been registered by someone else. Nothing was charged."
-                    : e instanceof InsufficientManaError
-                      ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
-                      : (e as { code?: number } | null)?.code === 4001
-                        ? "You declined the request in your wallet. Nothing was charged."
-                        : creditsShort
-                          ? "Your Credits balance does not cover this NAME. Top up to continue."
-                          : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
-        setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
-        setPhase("error");
-      }
+        setFirstStep(e instanceof NameApprovalPendingError ? e.step : "approve");
+        setPhase("approval-pending");
+      } else failed(e);
     } finally {
       started.current = false;
     }
   }
 
+  function failed(e: unknown) {
+    const closed = e instanceof NameCreditsClosedError;
+    if (closed) setClosedCredits(true);
+    // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
+    // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
+    const creditsShort = isShopApiError(e) && e.status === 402;
+    if (creditsShort) {
+      readBalanceAgain();
+    }
+    const text =
+      e instanceof NameRouteCostTooHighError
+        ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
+        : closed
+          ? "Registering a NAME with Credits is not available right now. Nothing was charged."
+          : e instanceof NameNotRegisteredError
+            ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
+            : e instanceof NameSettlementUnknownError
+              ? ["We couldn't confirm whether the purchase went through. Check your purchase history before trying again.", relayWaitText(e.cause)].filter(Boolean).join(" ")
+              : e instanceof NameTakenError
+                ? "This NAME has just been registered by someone else. Nothing was charged."
+                : e instanceof InsufficientManaError
+                  ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
+                  : (e as { code?: number } | null)?.code === 4001
+                    ? "You declined the request in your wallet. Nothing was charged."
+                    : creditsShort
+                      ? "Your Credits balance does not cover this NAME. Top up to continue."
+                      : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
+    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
+    setPhase("error");
+  }
+
+  const withMana = paidWith === "mana";
+  const waits: NameWait | null =
+    phase === "approval-pending"
+      ? withMana
+        ? firstStep === "clear"
+          ? "clearing"
+          : "approval"
+        : "payment-approval"
+      : phase === "unconfirmed"
+        ? withMana
+          ? "registration"
+          : "payment"
+        : phase === "pending"
+          ? "crossing"
+          : null;
+  useTxWatch(
+    waits && txHash && buyer ? `${waits}:${txHash}:${buyer}:${wallet.account}` : null,
+    () =>
+      lookAtName({
+        waits: waits!,
+        hash: txHash!,
+        name,
+        buyer: buyer!,
+        ethChain,
+        creditsChain: polygonChain,
+        across: () => pollAcrossNameStatus(txHash!, { ...timing?.acrossPoll, maxAttempts: 1, originChainId: polygonChain }),
+      }),
+    (end) => {
+      if (phase === "approval-pending") {
+        if (end !== "confirmed") return failed(new Error(end === "reverted" ? APPROVAL_REVERTED : APPROVAL_DROPPED));
+        // The purchase itself is the buyer's to confirm again, with what pays it and its price in front of them.
+        setStepDone(true);
+        return setPhase("confirm");
+      }
+      if (withMana) settlePendingRegistration(buyer!, name);
+      else readBalanceAgain();
+      if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
+      if (waits === "crossing") return failed(new NameNotRegisteredError());
+      if (end === "reverted") return failed(new TxRevertedError(txHash!));
+      // Another transaction took the place of a Credits payment: it may be the same payment, sent again, and its NAME is
+      // minutes away. Nothing read here tells that from a cancelled one.
+      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError());
+    },
+    timing?.watchMs ?? (waits === "crossing" ? CROSSING_POLL_MS : undefined),
+  );
+
+  // With no nonce to go by, one cancelled in the wallet looks as if it were still confirming. What holds the next try back
+  // is this page's memory for an approval, and this tab's storage for a registration.
+  const cancelHint = !!txHash && !nonceKnown(txHash);
+
   const titleText =
-    phase === "topUp"
+    phase === "packs" || phase === "ordering"
       ? "Buy Credits"
-      : phase === "success"
+      : phase === "success" || phase === "added"
         ? "Purchase complete!"
         : phase === "pending"
           ? "Your NAME is being registered"
-          : phase === "error"
-            ? "Something went wrong"
-            : "Buy NAME";
+          : phase === "unconfirmed"
+            ? "Waiting for confirmation"
+            : phase === "error"
+              ? "Something went wrong"
+              : "Buy NAME";
 
   // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase or a 402
   // included), so the dialog never shows a stale one.
@@ -386,7 +623,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? optionStateText("credits", creditsState)
             : null;
   const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
-  const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
   // Why the chosen rail can't pay yet, or what changed, when its row doesn't say it all (one rail, or a step to take).
   const notes = [
@@ -449,6 +685,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             if (!noFunds) void buy();
           }}
         >
+          {stepDone ? <Alert tone="info">{STEP_CONFIRMED[firstStep]}</Alert> : null}
           {noFunds ? (
             <Alert tone="warning">
               Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
@@ -501,7 +738,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                   balanceLabel="MANA Balance:"
                   balance={ethMana.status === "ready" && ethMana.data != null ? formatMana(ethMana.data as ManaWei, { group: true, decimals: 2 }) : "—"}
                   price={manaQuote !== null ? formatMana(manaQuote, { group: true }) : "—"}
-                  rate={rate !== null ? `1 Credit = ${rate} MANA` : undefined}
                 />
               ) : null}
             </fieldset>
@@ -510,16 +746,80 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         </form>
       ) : null}
 
-      {phase === "topUp" ? (
-        <TopUp shortBy={shortBy} iapMode={iapMode} name={name} client={client} navigate={navigate} account={wallet.account} focusFrom={titleRef} />
+      {phase === "packs" ? (
+        <div className={styles.packsStep}>
+          <Alert tone="warning">
+            Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.{" "}
+            {/* In a new tab: the dialog, and the NAME it holds, stay as they are. */}
+            <a className={styles.learnMore} href="/shop/credits" target="_blank" rel="noopener noreferrer">
+              Learn more<span className={styles.txLinkHint}> (opens in a new tab)</span>
+            </a>
+          </Alert>
+          {cardClosed ? (
+            <Alert tone="info" data-testid="namebuy-card-closed">
+              {CARD_CLOSED[cardClosed]}
+            </Alert>
+          ) : packs.status === "ready" && packList.length ? (
+            <>
+              <fieldset className={styles.packs}>
+                <legend className={styles.legend}>Choose a Credits pack</legend>
+                {packList.map((p) => (
+                  <CreditsPack
+                    key={p.id}
+                    name="shop-namebuy-pack"
+                    value={p.id}
+                    checked={activePack?.id === p.id}
+                    onSelect={setPickedPack}
+                    credits={p.credits.toLocaleString("en-US")}
+                    usd={usd(p.usd)}
+                  />
+                ))}
+              </fieldset>
+              {activePack ? (
+                <div className={styles.total} data-testid="namebuy-total">
+                  <span className={styles.totalLabel}>Total</span>
+                  <span className={styles.totalAmount}>
+                    <CreditsAmount credits={activePack.credits} size="md" colour full />
+                    <span className={styles.totalUsd}>{usd(activePack.usd)} USD</span>
+                  </span>
+                </div>
+              ) : null}
+            </>
+          ) : packs.status === "error" ? (
+            <Alert
+              tone="error"
+              action={
+                <a className={styles.learnMore} href="/shop/credits">
+                  Get Credits
+                </a>
+              }
+            >
+              The Credits packs couldn&apos;t be loaded.
+            </Alert>
+          ) : null}
+          {orderError ? <Alert tone="error">{orderError}</Alert> : null}
+        </div>
       ) : null}
 
-      {phase === "completing" ? (
+      {phase === "added" && creditsAdded ? (
+        <div className={styles.added}>
+          <div className={styles.addedArt}>
+            <ShopCreditsCardArt image={grantedPackArt(creditsAdded)} />
+          </div>
+          <p className={styles.doneText}>Your purchase was successful! {creditsAdded.toLocaleString("en-US")} Credits added to your account.</p>
+        </div>
+      ) : null}
+
+      {phase === "completing" || phase === "ordering" ? (
         <div className={styles.completing}>
           <DclLogo size={48} />
           <div className={styles.progress}>
             <p ref={statusRef} className={styles.statusLine} role="status" tabIndex={-1}>
-              {stage === "awaiting-confirmation"
+              {phase === "ordering"
+                ? "Completing transaction..."
+                : stage === "clearing"
+                ? CLEARING_FIRST
+                : stage === "awaiting-confirmation"
                 ? "Confirm in your wallet to continue."
                 : stage === "approving"
                   ? "Approving MANA…"
@@ -527,27 +827,43 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                     ? "Registering your NAME…"
                     : "Completing transaction..."}
             </p>
-            <ProgressBar className={styles.bar} aria-label="Purchase progress" value={STAGE_PROGRESS[stage]} max={5} />
-            {stage === "registering" ? (
+            <ProgressBar className={styles.bar} aria-label="Purchase progress" value={phase === "ordering" ? ORDER_PROGRESS : STAGE_PROGRESS[stage]} max={5} />
+            {phase === "completing" && stage === "registering" ? (
               <p className={styles.note}>Registering a NAME crosses to Ethereum and can take a few minutes. The NAME will appear in My items.</p>
             ) : null}
           </div>
         </div>
       ) : null}
 
-      {phase === "success" || phase === "pending" ? (
+      {phase === "success" || waits ? (
         <div className={styles.done}>
-          <div className={styles.doneArt}>
-            <ShopNameCardArt name={name} size="regular" />
-          </div>
+          {waits ? (
+            <Spinner variant="light" size={64} label="Checking with the network" />
+          ) : (
+            <div className={styles.doneArt}>
+              <ShopNameCardArt name={name} size="regular" />
+            </div>
+          )}
           {phase === "success" ? (
             <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+          ) : phase === "approval-pending" ? (
+            <p className={styles.doneText} role="status">
+              {APPROVAL_STILL_PENDING} You can also close this and buy it later.
+              {cancelHint && RELOAD_IF_CANCELLED}
+            </p>
+          ) : phase === "unconfirmed" ? (
+            <p className={styles.doneText} role="status">
+              Your purchase was sent, and the network hasn&apos;t confirmed it yet. We&apos;ll keep checking here. You can also close this: if it goes through, your NAME will appear in My items, so check there before
+              you buy it again.
+              {cancelHint && withMana && " If you cancelled it in your wallet, close this tab and open the Shop again to try again."}
+            </p>
           ) : (
             <p className={styles.doneText} role="status">
-              <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
+              <b>Your payment went through.</b> The NAME is still being registered on Ethereum, which can take a few minutes. We&apos;ll keep checking here. You can also close this: it will appear in My items when it
+              lands.
             </p>
           )}
-          {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
+          {/* A wallet's own transaction, on every outcome; a web2 account, whose purchase is relayed for it, gets no link. */}
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction{" "}
@@ -579,7 +895,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           Cancel
         </Button>
         {noFunds && !iapMode && !cardClosed ? (
-          <Button ref={buyCreditsRef} size="lg" viewport="responsive" onClick={() => setPhase("topUp")}>
+          <Button key="open-packs" ref={buyCreditsRef} size="lg" viewport="responsive" onClick={() => setPhase("packs")}>
             Buy Credits
           </Button>
         ) : (
@@ -588,10 +904,40 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           </Button>
         )}
       </>
-    ) : phase === "topUp" ? (
-      <Button size="lg" viewport="responsive" variant="secondary" onClick={() => setPhase("confirm")}>
-        Cancel
-      </Button>
+    ) : phase === "packs" ? (
+      <>
+        <Button
+          size="lg"
+          viewport="responsive"
+          variant="secondary"
+          onClick={() => {
+            setOrderError(null);
+            setPhase("confirm");
+          }}
+        >
+          Cancel
+        </Button>
+        {/* While the card switch is read, BUY CREDITS waits for it, up to CARD_READ_BOUND_MS. */}
+        {cardClosed ? null : (
+          <Button key="order" size="lg" viewport="responsive" disabled={!activePack || !wallet.account || cardPending} onClick={() => void buyCredits()}>
+            Buy Credits
+          </Button>
+        )}
+      </>
+    ) : phase === "added" ? (
+      <div className={styles.addedAction}>
+        <Button
+          ref={doneRef}
+          size="lg"
+          viewport="responsive"
+          onClick={() => {
+            onAddedSeen?.();
+            setPhase("confirm");
+          }}
+        >
+          Done
+        </Button>
+      </div>
     ) : phase === "success" ? (
       // Desktop: MY ITEMS then ASSIGN, the main action last. A phone stacks them with ASSIGN on top, as drawn.
       <div className={styles.doneActions}>
@@ -608,8 +954,13 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           }}
         />
       </div>
-    ) : phase === "pending" ? (
+    ) : phase === "pending" || phase === "unconfirmed" ? (
       myItems
+    ) : phase === "approval-pending" ? (
+      // No Try again: the dialog goes back to Confirm by itself once the approval confirms.
+      <Button size="lg" viewport="responsive" onClick={onClose}>
+        Close
+      </Button>
     ) : phase === "error" && error ? (
       error.retryUnsafe ? (
         <Button size="lg" viewport="responsive" onClick={onClose}>
@@ -635,115 +986,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       titleIcon={phase === "success" ? <GeneralVerified size={32} /> : undefined}
       subtitle={balance}
       actions={actions}
-      initialFocusRef={confirmFocus}
+      initialFocusRef={phase === "added" ? doneRef : confirmFocus}
       dismissible={!busy}
       closeButton={!busy}
       onClose={onClose}
     >
       {steps}
     </Modal>
-  );
-}
-
-function TopUp({
-  shortBy,
-  iapMode,
-  name,
-  client,
-  navigate,
-  account,
-  focusFrom,
-}: {
-  shortBy: number;
-  iapMode: boolean;
-  name: string;
-  client: ShopClient;
-  navigate: ReturnType<typeof useNavigate>;
-  account: string | null;
-  /** The step's title: while it holds the focus, the packs take it once they show, on the selected one. */
-  focusFrom?: RefObject<HTMLElement | null>;
-}) {
-  const packs = useResource<UnityCreditPack[]>(iapMode ? null : (signal) => client.packs.list({ signal }).then((r) => [...(r.packs ?? [])].sort((a, b) => a.order - b.order)), [iapMode, client]);
-  const closing = (packs.data ?? []).filter((p) => p.credits >= shortBy);
-  const recommended = closing[0] ?? null;
-  const [picked, setPicked] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const active = (packs.data ?? []).find((p) => p.id === picked) ?? recommended;
-  const activeRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (packs.status !== "ready" || !focusFrom) return;
-    const focused = document.activeElement;
-    if (focused === focusFrom.current || focused === document.body) activeRef.current?.focus();
-  }, [packs.status, focusFrom]);
-  // The order is for the pack and buyer it was pressed on: another pack or account, a dismissal or an unmount ends it,
-  // and a request signed or answered after that opens no checkout.
-  const orderKey = active && account ? `${active.id}|${account.toLowerCase()}` : null;
-  const [orderedFor, setOrderedFor] = useState<string | null>(null);
-  const attempts = useReviewAttempts(orderedFor !== null && orderedFor !== orderKey);
-  useEffect(() => {
-    const onShow = (e: PageTransitionEvent) => e.persisted && setBusy(false);
-    window.addEventListener("pageshow", onShow);
-    return () => window.removeEventListener("pageshow", onShow);
-  }, []);
-  const buyCredits = async () => {
-    if (!active || busy || !account || !orderKey) return;
-    const review = attempts.begin();
-    setOrderedFor(orderKey);
-    setBusy(true);
-    setError(null);
-    try {
-      // The Shop client reads the review before the order is signed and right before it is sent.
-      const order = await client.packs.order({ packId: active.id, source: "website" }, { review });
-      // A late answer for an order the buyer left opens nothing, and leaves the NAME to resume alone: it may be a
-      // newer dialog's. The NAME is saved only for the checkout this answer opens.
-      assertReviewLive(review);
-      const { url, orderId } = order;
-      const open = url ? () => window.location.assign(url) : orderId ? () => navigate(`/shop/credits?order=${encodeURIComponent(orderId)}`) : null;
-      if (!open) throw new Error("The checkout returned neither a redirect nor an order.");
-      const saved = stashNameResume(name);
-      try {
-        open();
-      } catch (e) {
-        // A navigation that throws opens no checkout: the NAME this attempt just saved would reopen on a later visit.
-        // A write that failed saved nothing, and the NAME still there is another checkout's.
-        if (saved) clearNameResume();
-        throw e;
-      }
-    } catch (e) {
-      setOrderedFor(null);
-      const refused = cardRefusal(e);
-      if (refused) setError(CARD_CLOSED[refused]);
-      else if (!(e instanceof ReviewEndedError)) setError("We couldn't start the Credits checkout. Nothing was charged; please try again.");
-      setBusy(false);
-    }
-  };
-  return (
-    <div className={styles.topUp} role="status">
-      <p>
-        <b className={styles.shortfall}>Insufficient Credits.</b> You need <b>{shortBy.toLocaleString("en-US")} more Credits</b> to purchase this NAME.
-      </p>
-      {iapMode ? null : packs.status === "ready" && packs.data.length ? (
-        <>
-          <fieldset className={styles.packs}>
-            <legend>Buy Credits</legend>
-            {packs.data.map((p) => (
-              <label key={p.id}>
-                <input ref={active?.id === p.id ? activeRef : undefined} type="radio" name="shop-namebuy-pack" checked={active?.id === p.id} onChange={() => setPicked(p.id)} />
-                <span>{p.credits.toLocaleString("en-US")} Credits</span>
-                <span>${p.usd.toLocaleString("en-US")}</span>
-                {p.id === recommended?.id ? <em>Covers this NAME</em> : null}
-              </label>
-            ))}
-          </fieldset>
-          <Button size="sm" onClick={() => void buyCredits()} disabled={!active || busy || !account}>
-            {busy ? "Opening checkout…" : "Buy Credits"}
-          </Button>
-        </>
-      ) : packs.status === "error" ? (
-        <a href="/shop/credits">Get Credits</a>
-      ) : null}
-      {error ? <p role="alert">{error}</p> : null}
-    </div>
   );
 }

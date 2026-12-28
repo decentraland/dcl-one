@@ -56,6 +56,17 @@ describe('fetchCollectionListings', () => {
     expect(listings.has('5')).toBe(false)
   })
 
+  it("is at the order's own price while a discount runs, not at what a buyer pays", async () => {
+    const other = { ...creditsItem, itemId: '6', tradeId: 'trade-6' }
+    mockServer([creditsItem, other], [
+      { itemId: '0', priceCredits: 450, compareAtCredits: 500, source: 'native' },
+      { itemId: '6', priceCredits: 500, compareAtCredits: null, source: 'native' }
+    ])
+    const listings = await fetchCollectionListings(CONTRACT)
+    expect(listings.get('0')).toMatchObject({ currency: 'credits', credits: 500 })
+    expect(listings.get('6')).toMatchObject({ currency: 'credits', credits: 500 })
+  })
+
   it('says which marketplace each order was signed for, so a discount knows which listings it reaches', async () => {
     const onV3 = { ...creditsItem, tradeContractAddress: '0xE38EF22ABE871513555CBA89ADFE45AB4F548ADA' }
     mockServer([onV3, manaItem], catalog)

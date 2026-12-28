@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { OverlayLayer, useMobileDialogMotion, useOverlayLayer, type OverlayLayerValue } from '@dcl/one-ui'
 import { portalRoot } from '../../../portalRoot'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoOutlinedIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
@@ -137,6 +138,10 @@ export function CreatorSaleModal({
   const [stripEdges, setStripEdges] = useState({ start: true, end: true })
   const whenPicker = useRef<RangePickerHandle>(null)
   const card = useRef<HTMLDivElement>(null)
+  const leave = useMobileDialogMotion(card)
+  // The tips inside draw into the scrim, above the page; Escape closes an open one before the dialog.
+  const [scrim, setScrim] = useState<HTMLDivElement | null>(null)
+  const { layer, dismissTop } = useOverlayLayer(scrim)
   const body = useRef<HTMLDivElement>(null)
   const whenTrigger = useRef<HTMLButtonElement>(null)
   // Where the calendar floats: over the page, on the trigger's box, so opening it never grows the card.
@@ -283,7 +288,8 @@ export function CreatorSaleModal({
     if (whenOpen || blocked || created || busy) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose()
+        if (dismissTop()) event.preventDefault()
+        else onClose()
         return
       }
       const dialog = card.current
@@ -309,9 +315,23 @@ export function CreatorSaleModal({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   })
+  useEffect(() => {
+    // With the calendar open, an open tip still takes the first Escape: caught on the way down, before the calendar's
+    // own listener, which leaves a press taken here alone. The next one closes the calendar, and the form stays.
+    if (!whenOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && dismissTop()) event.preventDefault()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [whenOpen, dismissTop])
 
   /** Every way out goes through here: leaving without a discount is the funnel's drop-off, and from which step. */
   function onClose() {
+    leave(finishClose)
+  }
+
+  function finishClose() {
     // With a wallet prompt still open the discount may yet be created: that is not a drop-off.
     if (!created && !unsettled.current) {
       track(DISCOUNT_ABANDONED_EVENT, {
@@ -533,7 +553,7 @@ export function CreatorSaleModal({
   if (step === 'review') {
     const shown = reviewed ?? terms
     return (
-      <div className={modal.scrim} onClick={onClose} role="presentation">
+      <SaleScrim layer={layer} scrimRef={setScrim} onClick={onClose}>
         <div
           className={styles.card}
           ref={card}
@@ -595,22 +615,22 @@ export function CreatorSaleModal({
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon currency="mana" size={14} />
-                          {formatMana(i.manaWei)}
+                          {formatMana(i.manaWei, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon currency="mana" size={16} />
-                          {formatMana(discountedManaWei(i.manaWei, pct))}
+                          {formatMana(discountedManaWei(i.manaWei, pct), intl.locale)}
                         </span>
                       </span>
                     ) : (
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon size={14} />
-                          {formatCredits(i.priceCredits as number)}
+                          {formatCredits(i.priceCredits as number, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon size={16} />
-                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number)}
+                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number, intl.locale)}
                         </span>
                       </span>
                     )}
@@ -709,7 +729,7 @@ export function CreatorSaleModal({
             </Button>
           </div>
         </div>
-      </div>
+      </SaleScrim>
     )
   }
 
@@ -731,7 +751,7 @@ export function CreatorSaleModal({
     return (
       <ConfirmModal
         title={t('creator_sale.blocked_title')}
-        icon={<CurrencyIcon size={48} />}
+        icon={<CurrencyIcon size={48} tip={false} />}
         description={tNode('creator_sale.blocked_body', { c: marked, count: review.classic.length })}
         onClose={onClose}
         confirm={{ label: t('creator_sale.blocked_dismiss'), onClick: onClose, testId: 'creator-sale-blocked-dismiss' }}
@@ -741,8 +761,9 @@ export function CreatorSaleModal({
   }
 
   return (
-    <div
-      className={modal.scrim}
+    <SaleScrim
+      layer={layer}
+      scrimRef={setScrim}
       // The calendar folds on the press, before this click lands (at once with reduced motion, or on a long press):
       // a click that started with it open only ever folds it, never the whole modal.
       onPointerDown={() => {
@@ -753,7 +774,6 @@ export function CreatorSaleModal({
         calendarOpenOnPress.current = false
         if (!foldedCalendar) onClose()
       }}
-      role="presentation"
     >
       <div
         className={styles.card}
@@ -1009,11 +1029,11 @@ export function CreatorSaleModal({
                       <span className={styles.previewPrices}>
                         <span className={styles.previewNow} data-testid="creator-sale-preview-now">
                           <CurrencyIcon size={14} inline />
-                          {formatCredits(sale)}
+                          {formatCredits(sale, intl.locale)}
                         </span>
                         {sale < price ? (
                           <span className={styles.previewWas} data-testid="creator-sale-preview-was">
-                            {formatCredits(price)}
+                            {formatCredits(price, intl.locale)}
                           </span>
                         ) : null}
                       </span>
@@ -1080,6 +1100,24 @@ export function CreatorSaleModal({
           </Button>
         </div>
       </div>
+    </SaleScrim>
+  )
+}
+
+/** The modal's scrim, which gives the tips inside it their layer (useOverlayLayer): above the page, outside the card. */
+function SaleScrim({
+  layer,
+  scrimRef,
+  children,
+  ...rest
+}: {
+  layer: OverlayLayerValue
+  scrimRef: (element: HTMLDivElement | null) => void
+  children: ReactNode
+} & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'role'>) {
+  return (
+    <div {...rest} className={modal.scrim} ref={scrimRef} role="presentation">
+      <OverlayLayer layer={layer}>{children}</OverlayLayer>
     </div>
   )
 }

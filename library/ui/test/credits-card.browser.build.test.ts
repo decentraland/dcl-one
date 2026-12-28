@@ -37,7 +37,7 @@ describe('CreditsCard recommended tag', () => {
   it('stays in the same place on a desktop card whether default, hovered or selected', async () => {
     const rest = await offset('desktop-default')
     const selected = await offset('desktop-selected')
-    expect([rest.border, selected.border]).toEqual(['1px', '4px'])
+    expect([rest.border, selected.border]).toEqual(['2px', '4px'])
     expect(place(selected)).toEqual(place(rest))
     await browser.session.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',

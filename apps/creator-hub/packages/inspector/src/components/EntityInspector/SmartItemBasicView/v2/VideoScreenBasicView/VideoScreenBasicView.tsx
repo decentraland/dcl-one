@@ -21,7 +21,6 @@ import { selectAssetCatalog } from '../../../../../redux/app';
 import { isValidVolume, isVideo } from '../../../VideoPlayerInspector/utils';
 import { type Props } from '../../../AdminToolkitView/types';
 import { type LocalAssetDrop, getNode } from '../../../../../lib/sdk/drag-drop';
-import { withAssetDir } from '../../../../../lib/data-layer/host/fs-utils';
 import { removeBasePath } from '../../../../../lib/logic/remove-base-path';
 
 import './VideoScreenBasicView.css';
@@ -111,7 +110,7 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
         if (monitor.didDrop()) return;
         const node = context.tree.get(value)!;
         const model = getNode(node, context.tree, isVideo);
-        if (model) void handleDrop(withAssetDir(model.asset.src));
+        if (model) void handleDrop(model.asset.src);
       },
       canDrop: ({ value, context }: LocalAssetDrop) => {
         const node = context.tree.get(value)!;

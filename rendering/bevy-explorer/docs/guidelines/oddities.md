@@ -11,7 +11,9 @@ than once. Check here before correcting something surprising.
   whole sky refreshes progressively over 64 frames. The sky changes slowly and this keeps the
   pass cheap. The repeated mistake is to assume the pass renders the full cubemap each frame
   and "optimise" by running it less often, which only starves the progressive update and
-  makes the sky lag. The pass must run every frame.
+  makes the sky lag. The pass must run every frame. The main world keeps the
+  `Rgba16Float` image descriptor without CPU pixels, even after a resolution change.
+  At 1024 pixels per side this avoids retaining 48 MiB of zeroes per client.
 - **Our bevy is not stock bevy.** The fork page has the detail; the differences a reader will
   trip over are: the engine runs on web workers with a multi-threaded task pool on web; the
   transparent pass has a second attachment (the focus target) when depth of field is on, and
@@ -72,6 +74,11 @@ than once. Check here before correcting something surprising.
   to declare the entry.
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
+- **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes
+  `PBParticleSystem.bursts` as a repeated field, and the engine reads one message. A burst with a
+  time makes the engine drop the entity's whole `PBParticleSystem`; one without is not seen. This
+  is accepted: such a scene runs without them, and nothing is said of it (`GONE_WITHOUT` in
+  `../scene-runtime/scene_rewrite/src/support.rs`).
 - **Avatar-attach transforms are written back to the scene** every frame, Unity-style:
   rotation player-relative, position an unrotated world-axis delta. The SDK's
   `getWorldTransform` special-cases attach, and scenes in the wild invert Unity's quirk by hand,

@@ -13,6 +13,7 @@ const place = {
   jumpHref: '#jump',
   coords: '100,91',
   live: true,
+  liveEventName: 'Live event',
   featured: true,
   rating: 87,
   players: 24,
@@ -46,7 +47,12 @@ root.render(
           <PlaceCard
             {...place}
             product={product}
-            creator={{ name: 'PlayerName', fallbackInitial: true, profileHref: '#author' }}
+            creator={{
+              name: 'PlayerName',
+              fallbackInitial: true,
+              avatarBackground: '#a1ff40',
+              profileHref: '#author'
+            }}
           />
         </div>
         <div id={`${product}-password`}>
@@ -76,6 +82,20 @@ root.render(
         title="Select a place"
         openAction={() => {
           document.getElementById('picker')!.dataset.selected = 'true'
+        }}
+      />
+    </div>
+    <div id="live" style={{ width: 405, flex: 'none', alignSelf: 'start' }}>
+      <PlaceCard
+        variant="live"
+        title="Live place"
+        href="#live-details"
+        jumpHref="#live-jump"
+        creator={{
+          name: 'Ada',
+          profileHref: '#live-profile',
+          fallbackInitial: true,
+          avatarBackground: '#a1ff40'
         }}
       />
     </div>

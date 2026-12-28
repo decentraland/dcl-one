@@ -4,12 +4,11 @@
 
 import { useLayoutEffect, useRef } from 'react'
 import { getHudScale, notifyHudScaleSubscribers, subscribeHudScale } from '@explorer-core/lib/hudScale'
-import closeIcon from '../../assets/events/close-icn-thin.png'
 import { useSession } from '../session/SessionContext'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import { useFocusTrap } from '../../lib/useFocusTrap'
 import styles from './BackpackModal.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { CloseButton } from '@dcl/one-ui'
 
 /** `page`: the Backpack's 1600×1000 frame. `wide`: the Shop's, 1740×1000, as wide as its header needs and as tall as the lobby's other modals (Events). */
 export type LobbyModalSize = 'page' | 'wide'
@@ -101,9 +100,7 @@ export function BackpackModal({ label = 'Backpack', size = 'page', onClose, chil
       >
         {children}
         {/* The lobby's modals' own close (ExploreSectionModal's, as on Events). */}
-        <Button appearance="hud" size="bare" radius="md" variant="shade" className={styles.close} aria-label="Close" onClick={onClose}>
-          <MaskIcon src={closeIcon} size={14} />
-        </Button>
+        <CloseButton className={styles.close} aria-label="Close" onClick={onClose} />
       </div>
     </div>
   )

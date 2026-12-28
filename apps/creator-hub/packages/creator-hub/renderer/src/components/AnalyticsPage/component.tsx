@@ -1,6 +1,5 @@
 import { useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import { SelectOption } from '/@/atoms/Select';
 import Text from '/@/atoms/Text';
 
 import { SortBy } from '/shared/types/place-analytics';
@@ -14,11 +13,9 @@ import { useAuth } from '/@/hooks/useAuth';
 import emptyAnalytics from '/assets/images/analytics-empty.svg';
 
 import { Container } from '../Container';
-import { FiltersBar } from '../FiltersBar';
+import { FiltersBar, SearchField, SelectField, type FilterOption } from '../FiltersBar';
 import { Loader } from '../Loader';
 import { Navbar, NavbarItem } from '../Navbar';
-import { Search } from '../Search';
-import { ToolbarSelect } from '../ToolbarSelect';
 import { SignInCard } from '../SignInCard';
 
 import { PlacesTable } from './PlacesTable';
@@ -26,10 +23,10 @@ import { formatExportDate } from './utils';
 
 import './styles.css';
 
-const SORT_OPTIONS: Array<{ label: string; value: SortBy }> = [
-  { label: t('analytics.list.sort.name_asc'), value: SortBy.NAME_ASC },
-  { label: t('analytics.list.sort.name_desc'), value: SortBy.NAME_DESC },
-  { label: t('analytics.list.sort.most_visits'), value: SortBy.MOST_VISITS },
+const SORT_OPTIONS: FilterOption<SortBy>[] = [
+  { label: 'analytics.list.sort.name_asc', value: SortBy.NAME_ASC },
+  { label: 'analytics.list.sort.name_desc', value: SortBy.NAME_DESC },
+  { label: 'analytics.list.sort.most_visits', value: SortBy.MOST_VISITS },
 ];
 
 export function AnalyticsPage() {
@@ -151,29 +148,16 @@ export function AnalyticsPage() {
                     {t('analytics.exported_at', { date: formatExportDate(exportedAt) })}
                   </Text>
                 )}
-                <Text
-                  variant="body1"
-                  className="FilterText"
-                >
-                  {t('analytics.list.sort.title')}
-                </Text>
-                <ToolbarSelect
+                <SelectField
+                  label="analytics.list.sort.title"
                   value={sortBy}
+                  options={SORT_OPTIONS}
                   onChange={handleSortChange}
-                >
-                  {SORT_OPTIONS.map(option => (
-                    <SelectOption
-                      key={option.value}
-                      value={option.value}
-                    >
-                      {option.label}
-                    </SelectOption>
-                  ))}
-                </ToolbarSelect>
-                <Search
-                  placeholder={t('analytics.list.search')}
+                />
+                <SearchField
+                  placeholder="analytics.list.search"
                   defaultValue={searchQuery}
-                  onChange={handleSearch}
+                  onSearch={handleSearch}
                 />
               </>
             </FiltersBar>
@@ -190,6 +174,7 @@ export function AnalyticsPage() {
             ) : (
               <PlacesTable
                 places={visiblePlaces}
+                sortBy={sortBy}
                 pinnedPlaceIds={pinnedPlaceIds}
                 onTogglePin={handleTogglePin}
                 onSelectPlace={handleSelectPlace}

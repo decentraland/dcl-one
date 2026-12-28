@@ -94,6 +94,16 @@
   color: #fff;
   line-height: 1.6;
 }
+.shop-creatorhero__address {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  font-size: 15px;
+  color: #fff;
+}
 .shop-creatorhero__desc {
   margin: 0;
   font-size: 15px;

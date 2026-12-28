@@ -335,7 +335,7 @@ pub(crate) async fn try_get_lease_holders_for_parcels(
     let fetched = state
         .caches
         .lease_holders
-        .get_or_fetch("leases".to_string(), || async {
+        .get_or_fetch_shared("leases".to_string(), || async {
             let resp = state
                 .http
                 .get(url)
@@ -437,7 +437,7 @@ pub async fn names_for(
         let name = state
             .caches
             .names
-            .get_or_fetch(addr.clone(), || read(addr.clone()))
+            .get_or_fetch_shared(addr.clone(), || read(addr.clone()))
             .await;
         out.insert(addr, name.unwrap_or_default());
     }
@@ -527,6 +527,38 @@ pub async fn scene_manager_decision(
         },
         Ok(None) => PermissionDecision::refused(NOT_OWNER_OR_ADMIN_MSG),
         Err(error) => undetermined("explore.place", error.to_string()),
+    }
+}
+
+/// [`scene_manager_decision`] for a caller that ends something of a wallet that
+/// is no manager: here an unreadable lease document stays undetermined too.
+pub async fn strict_scene_manager_decision(
+    state: &CommsState,
+    place: &PlaceLookup<'_>,
+    wallet: &Address,
+) -> PermissionDecision {
+    let decision = scene_manager_decision(state, place, wallet).await;
+    if !matches!(
+        decision,
+        PermissionDecision::Refused(AuthorityNotEstablished::RefusedLacksAuthority { .. })
+    ) {
+        return decision;
+    }
+    let Ok(Some(row)) = place.get().await else {
+        return decision;
+    };
+    if row.world {
+        return decision;
+    }
+    match try_get_lease_holders_for_parcels(state, &row.positions).await {
+        Ok(holders) if holders.contains(wallet.as_str()) => PermissionDecision::Allowed,
+        Ok(_) => decision,
+        Err(error) => {
+            PermissionDecision::Refused(AuthorityNotEstablished::UndeterminedStoreUnavailable {
+                store: "lease authorizations",
+                reason_for_operators: error.message,
+            })
+        }
     }
 }
 
@@ -716,6 +748,8 @@ mod tests {
         > {
             self.single
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Give a second caller a chance to join this read.
+            tokio::task::yield_now().await;
             self.refused()?;
             Ok(crate::chain_index::names::Answer {
                 value: Arc::new(Self::held(owner)),
@@ -851,6 +885,20 @@ mod tests {
                 round
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_subgraph_name_read_falls_back_for_both_callers_and_is_retried() {
+        let source = Counting::new(false, true);
+        let state = state_with(source.clone());
+        let asked = wallets(1);
+        let (a, b) = tokio::join!(names_for(&state, &asked), names_for(&state, &asked));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 1);
+        assert!(a.values().all(String::is_empty));
+        assert_eq!(source.single.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(names_for(&state, &asked).await, a);
+        assert_eq!(source.single.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A source without publications (the subgraph) keeps its per-wallet

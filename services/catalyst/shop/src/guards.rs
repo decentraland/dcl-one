@@ -22,13 +22,13 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::policy::{
-    Authoritative, Facts, MissingFact, Refusal, eligibility, guard_group_credit_spend, guard_method,
+    Authoritative, Facts, MissingFact, Refusal, guard_group_credit_spend, guard_method,
 };
 use super::policy_entry::{self, ItemFacts, item_facts_from_mirror, manager_routes};
 use super::types::{
-    AssetId, ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall,
-    ItemRecord, Lookup, ManaWei, NameLabel, Offer, PaymentMethod, Session, SettlementOperation,
-    SignedTrade, TokenRecord, TradeAssetType, TradeCoupon, UsdCents,
+    ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall, ItemRecord, Lookup,
+    ManaWei, NameLabel, Offer, PaymentMethod, Session, SettlementOperation, SignedTrade,
+    TokenRecord, TradeAssetType, TradeCoupon, UsdCents,
 };
 
 /// The `error` code of every rule refusal.
@@ -52,6 +52,7 @@ fn camel(fact: MissingFact) -> &'static str {
         MissingFact::CollectionItem => "shop-collection-items",
         MissingFact::NameRegistry => "shop-name-registry",
         MissingFact::ManaUsdRate => "mana-usd-rate",
+        MissingFact::ChainEndpoint => "chain-endpoint",
     }
 }
 
@@ -540,9 +541,10 @@ pub mod broker {
 pub mod relay {
     //! The meta-transaction relay: a `useCredits` to a CreditsManager is
     //! decoded and judged as the operation it executes (a collection's
-    //! publication by `credits::publication::guard_relayed`, anything else by
-    //! the payment rule); every other target and every other manager
-    //! function spends no credit here.
+    //! publication by `credits::publication::guard_relayed`, a NAME route by
+    //! `credits::name_route::guard_relayed`, anything else by the payment
+    //! rule); every other target and every other manager function spends no
+    //! credit here.
 
     use super::*;
     use crate::evm::abi::decode_meta_tx_full;
@@ -687,6 +689,21 @@ pub mod relay {
                     ))
                 });
         }
+        if matches!(
+            decoded.call,
+            ExternalCall::Custom {
+                effect: CustomEffect::NameRoute,
+                ..
+            }
+        ) {
+            return crate::credits::name_route::guard_relayed(pool, chain, wallet, target, &decoded)
+                .await
+                .map_err(|why| {
+                    ApiError::InvalidTransaction(format!(
+                        "useCredits to the NAME executor is relayed only for a route this node co-signed: {why}"
+                    ))
+                });
+        }
         let session = Session::Web3 { wallet };
         let lines = lines_of(pool, chain, session, &decoded.call).await?;
         let op = SettlementOperation::UseCredits {
@@ -716,21 +733,12 @@ pub mod catalog {
     }
 }
 
-/// The lines of a call as the [`eligibility`] table sees them, for tests and
-/// diagnostics: every asset the rule would offer credits for.
-pub fn credit_eligible_assets(lines: &[Authoritative]) -> Vec<AssetId> {
-    lines
-        .iter()
-        .filter(|line| eligibility(line).allows(PaymentMethod::Credits))
-        .map(|line| line.asset())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::checkout::calls::PurchaseMode;
     use crate::credits::pricing::ItemInfo;
+    use crate::types::AssetId;
     use alloy_primitives::address;
 
     const COLLECTION: &str = "0xeede64bfaf8055492aa500846ec7c6e6a9f533d5";

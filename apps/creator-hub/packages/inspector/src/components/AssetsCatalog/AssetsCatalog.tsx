@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { getAssetsByCategory, getCategory, type AssetPack } from '../../lib/logic/catalog';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { scrollOnWheel } from '../../lib/utils/wheel';
 
 import { Header } from './Header';
 import { Themes } from './Themes';
@@ -10,6 +11,9 @@ import { Categories } from './Categories';
 import type { Props } from './types';
 
 import './AssetsCatalog.css';
+
+// The wheel scrolls the list from anywhere in the catalog, the header beside the search field included.
+const handleWheel = scrollOnWheel('.assets-catalog-categories, .assets-catalog-theme-container');
 
 const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
   const [selectedTheme, setSelectedTheme] = useState<AssetPack>();
@@ -144,7 +148,10 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
   }
 
   return (
-    <div className="assets-catalog">
+    <div
+      className="assets-catalog"
+      onWheel={handleWheel}
+    >
       <Header
         search={search}
         selectedTheme={selectedTheme}

@@ -670,7 +670,8 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
     let (status, st) = node.get("/worlds/status").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(st["content"]["worldsCount"], json!({"ens": 1, "dcl": 2}));
-    assert_eq!(st["mirror"]["enabled"], true);
+    assert_eq!(st["mirror"]["enabled"], false);
+    assert!(st["mirror"]["intervalSeconds"].is_null());
     assert_eq!(st["mirror"]["source"], fake.base);
     assert_eq!(st["mirror"]["scenes"]["inProgress"], false);
     assert!(

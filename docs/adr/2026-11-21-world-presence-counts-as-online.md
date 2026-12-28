@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-21
+- Superseded in part by: [Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md), for the topology union: social reads the Pulse population view.
 
 ## Context
 

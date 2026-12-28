@@ -3,11 +3,12 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FilterSection, FilterSwitchRow, ShopFilters, ShopFiltersSheet } from './ShopFilters'
+import styles from './ShopFilters.module.css'
 
-function Section({ initialOpen = true, summary = '' }: { initialOpen?: boolean; summary?: string }) {
+function Section({ initialOpen = true }: { initialOpen?: boolean }) {
   const [open, setOpen] = useState(initialOpen)
   return (
-    <FilterSection title="Status" open={open} onToggle={() => setOpen((o) => !o)} summary={summary} divider>
+    <FilterSection title="Status" open={open} onToggle={() => setOpen((o) => !o)} divider>
       <button type="button">On sale</button>
     </FilterSection>
   )
@@ -37,9 +38,21 @@ describe('ShopFilters', () => {
 })
 
 describe('FilterSection', () => {
+  it('marks its header while a choice inside filters the list', () => {
+    const section = (selected?: boolean) => (
+      <FilterSection title="Advanced filters" open={false} onToggle={() => {}} selected={selected}>
+        rows
+      </FilterSection>
+    )
+    const view = render(section())
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).not.toHaveAttribute('data-selected')
+    view.rerender(section(true))
+    expect(screen.getByRole('button', { name: 'Advanced filters' })).toHaveAttribute('data-selected')
+  })
+
   describe('when open', () => {
     beforeEach(() => {
-      render(<Section summary="On sale" />)
+      render(<Section />)
     })
 
     it('names the content it controls and marks it expanded', () => {
@@ -50,27 +63,19 @@ describe('FilterSection', () => {
       expect(content).not.toHaveAttribute('inert')
     })
 
-    it('hides the summary, which only stands in for closed content', () => {
-      expect(screen.queryByText('On sale', { selector: 'p' })).toBeNull()
-    })
-
     it('ends with its divider, right after the section', () => {
       expect(document.querySelector('section')?.nextElementSibling?.tagName).toBe('HR')
     })
   })
 
   describe('when closed', () => {
-    it('makes its content inert and shows the summary', () => {
-      render(<Section initialOpen={false} summary="On sale" />)
+    it('makes its content inert and shows nothing under its header', () => {
+      render(<Section initialOpen={false} />)
       const head = screen.getByRole('button', { name: 'Status' })
       expect(head).toHaveAttribute('aria-expanded', 'false')
-      expect(document.getElementById(head.getAttribute('aria-controls')!)).toHaveAttribute('inert')
-      expect(screen.getByText('On sale', { selector: 'p' })).toBeInTheDocument()
-    })
-
-    it('shows no summary while nothing is picked', () => {
-      render(<Section initialOpen={false} />)
-      expect(document.querySelector('p')).toBeNull()
+      const content = document.getElementById(head.getAttribute('aria-controls')!)
+      expect(content).toHaveAttribute('inert')
+      expect(head.nextElementSibling).toBe(content)
     })
 
     it('keeps every section closed when all are collapsed', () => {
@@ -105,6 +110,64 @@ describe('FilterSection', () => {
       </FilterSection>
     )
     expect(document.querySelector('hr')).toBeNull()
+  })
+
+  it('writes its title in the section style unless asked for the label', () => {
+    render(
+      <FilterSection title="Price" open onToggle={() => {}}>
+        <span>range</span>
+      </FilterSection>
+    )
+    expect(screen.getByText('Price').className).toBe(styles.title)
+  })
+
+  describe('without onToggle', () => {
+    it('reads its title as a heading over rows that are always reachable, with nothing to expand', () => {
+      render(
+        <FilterSection title="My Items" titleStyle="label" divider>
+          <button type="button">Wearables</button>
+        </FilterSection>
+      )
+      const heading = screen.getByRole('heading', { level: 2, name: 'My Items' })
+      expect(screen.getByText('My Items').className).toBe(styles.label)
+      expect(heading.querySelector('svg')).toBeNull()
+      expect(document.querySelector('[aria-expanded]')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Wearables' }).closest('[inert]')).toBeNull()
+      // The section stays unnamed, so it is no region landmark.
+      expect(screen.queryByRole('region')).toBeNull()
+      expect(document.querySelector('hr')).not.toBeNull()
+    })
+
+    it('picks what its title names with onPick, pressed while picked', async () => {
+      const onPick = vi.fn()
+      const view = render(
+        <FilterSection title="Shop All" onPick={onPick}>
+          <span>categories</span>
+        </FilterSection>
+      )
+      const button = screen.getByRole('button', { name: 'Shop All' })
+      expect(button).toHaveAttribute('aria-pressed', 'false')
+      expect(button).not.toHaveAttribute('aria-expanded')
+      expect(button.querySelector('svg')).toBeNull()
+      expect(screen.queryByRole('heading')).toBeNull()
+      await userEvent.click(button)
+      expect(onPick).toHaveBeenCalledTimes(1)
+      view.rerender(
+        <FilterSection title="Shop All" onPick={onPick} picked>
+          <span>categories</span>
+        </FilterSection>
+      )
+      expect(screen.getByRole('button', { name: 'Shop All' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    // Checked by the typecheck, not at run time: each line fails to compile without its directive.
+    it('should not type-check with an open state or a pick on a section that toggles', () => {
+      const noop = () => undefined
+      // @ts-expect-error A section that never closes has no open state.
+      void (<FilterSection title="x" open>{null}</FilterSection>)
+      // @ts-expect-error A section that toggles picks nothing from its header.
+      void (<FilterSection title="x" open onToggle={noop} onPick={noop}>{null}</FilterSection>)
+    })
   })
 })
 
@@ -166,6 +229,16 @@ describe('ShopFiltersSheet', () => {
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Show items' }))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts a fixed section title one level under its own', () => {
+    render(
+      <ShopFiltersSheet title="Filters" closeLabel="Close filters" actionLabel="Show items" onClose={() => {}}>
+        <FilterSection title="My Items">rows</FilterSection>
+      </ShopFiltersSheet>
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Filters' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'My Items' })).toBeInTheDocument()
   })
 
   it('runs its own action instead of closing when one is given', async () => {

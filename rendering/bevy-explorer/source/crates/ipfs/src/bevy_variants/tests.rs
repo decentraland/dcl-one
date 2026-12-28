@@ -28,6 +28,7 @@ fn served_path_of(format: &str, id: &str) -> String {
     let prefix = match format {
         "glb-br" => "m2",
         "glb" => "g4",
+        "ogg-mono" => "a1",
         _ => "t2",
     };
     format!("bevy/{prefix}/{ORIGINAL_CID}_{}", &id[id.len() - 6..])
@@ -63,6 +64,7 @@ fn parses_a_v3_manifest() {
                     "bevy/m1/{ORIGINAL_CID}",
                     "bevy/g4/{ORIGINAL_CID}",
                     "bevy/g4z9e12/{ORIGINAL_CID}_0123456789abcdef",
+                    "bevy/a1/{ORIGINAL_CID}",
                     "bevy/x1/{ORIGINAL_CID}",
                     "bevy/../etc/passwd",
                     "bevy/t2/a.br",
@@ -99,6 +101,7 @@ fn parses_a_v3_manifest() {
                 "model",
                 "glb"
             ),
+            (&*format!("bevy/a1/{ORIGINAL_CID}"), "audio", "ogg-mono"),
         ]
     );
 }
@@ -183,8 +186,23 @@ fn selects_the_first_variant_this_client_takes() {
     assert_eq!(
         taken_formats(),
         "ktx2-bc (BC1/BC5/BC7, unwrapped to DDS by the image loaders), \
-         glb (embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader); not glb-br"
+         glb (embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader); not glb-br, ogg-mono"
     );
+    // `ogg-mono` is taken only by the web build, whose audio host plays one channel: native
+    // keeps the original clip. The web row stands in for the lossy containers only: a `.wav` or
+    // `.flac` clip keeps its exact length, and its seamless loop, by reading its original
+    assert_eq!(AUDIO_EXTENSIONS, ["mp3", "ogg"]);
+    let mono = [variant(VARIANT_CID, "audio", "ogg-mono")];
+    assert!(supported_format(&mono[0]).is_none());
+    for file in [
+        "sounds/a.mp3",
+        "sounds/a.ogg",
+        "sounds/a.wav",
+        "sounds/a.flac",
+    ] {
+        assert!(select_variant(&mono, file, true, none_bad).is_none());
+        assert!(!could_have_variant(file));
+    }
     assert!(could_have_variant("a.glb"));
     // the earlier mesh format is not in the schema any more
     assert!(supported_format(&variant(VARIANT_CID, "model", "glb-meshopt")).is_none());
@@ -1058,6 +1076,51 @@ fn a_variant_that_fails_to_decode_is_marked_bad_once() {
     assert!(variants
         .decode_failed(&content_path("other.png"), "x", &["ktx2-bc"])
         .is_none());
+}
+
+#[test]
+fn is_ogg_reads_the_capture_pattern() {
+    assert!(is_ogg(b"OggS\0\x02"));
+    assert!(!is_ogg(b"glTF\x02\0\0\0"));
+    assert!(!is_ogg(b"ID3\x04"));
+    assert!(!is_ogg(b"Ogg"));
+    assert!(!is_ogg(b""));
+}
+
+/// An `ogg-mono` variant that fails to decode as audio is marked bad and its cached copy handed
+/// back to drop, so the clip reloads from its original.
+#[test]
+fn an_audio_clip_that_fails_to_decode_is_reloaded_from_the_original() {
+    let variants = BevyVariants::default();
+    let path = content_path("sounds/a.mp3");
+    variants.served(
+        &path,
+        ServedVariant {
+            scene: SCENE.to_owned(),
+            file: "sounds/a.mp3".to_owned(),
+            variant: served_path_of("ogg-mono", VARIANT_CID),
+            format: "ogg-mono".to_owned(),
+            url: "https://abgen.example/bevy/a1/variant".to_owned(),
+        },
+        false,
+    );
+    // an image fallback does not take a clip
+    assert!(variants
+        .decode_failed(&path, "x", <Image as VariantAsset>::FORMATS)
+        .is_none());
+    assert!(variants.is_served(&path));
+    assert_eq!(
+        variants
+            .decode_failed(
+                &path,
+                "unsupported audio format",
+                <bevy_kira_audio::AudioSource as VariantAsset>::FORMATS
+            )
+            .as_deref(),
+        Some("https://abgen.example/bevy/a1/variant")
+    );
+    assert!(!variants.is_served(&path));
+    assert!(variants.is_bad(&served_path_of("ogg-mono", VARIANT_CID)));
 }
 
 #[test]

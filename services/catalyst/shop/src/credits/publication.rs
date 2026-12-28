@@ -241,7 +241,7 @@ fn answer(
             available_amount: amount,
             expires_at: i64::try_from(credit.expires_at)
                 .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
-            signature,
+            signature: Some(signature),
             contract: format!("{:#x}", credit.manager),
         },
         external_call_signature,
@@ -308,7 +308,9 @@ pub async fn authorize(
         ApiError::Internal("CREDITS_MANAGER_CONTRACT is not an address".to_string())
     })?;
 
-    if let Some(why) = super::settlement::shared_manager(manager.address()) {
+    if let Some(why) =
+        super::settlement::shared_manager(manager.address(), settings.usage.handover_block)
+    {
         return Err(AuthorizeError::Unavailable {
             source: super::settlement::GATE_SOURCE,
             configure: super::settlement::GATE_CONFIGURE,

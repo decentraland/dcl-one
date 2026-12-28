@@ -52,13 +52,13 @@ describe('the Shop tab over the startup lobby', () => {
     expect(menuPageRoute('lobby', 'shop', false)).toBe('webShop')
     expect(menuPageRoute('lobby', 'map', false)).toBe('toggle')
     expect(menuPageRoute('lobby', 'lobby', true)).toBe('closeAll')
-    expect(menuPageRoute('lobby', 'create', true)).toBe('drop')
+    expect(menuPageRoute('lobby', 'create', true)).toBe('toggle')
     // In the world, every tab toggles its page, the Shop's included.
     expect(menuPageRoute('world', 'shop', false)).toBe('toggle')
   })
 
-  it('opens the Shop again after another page was opened from it', () => {
-    const { result } = renderHook(() => useEngineSession(() => new FakeDriver()))
+  it('opens the Shop again after another page was opened from it', async () => {
+    const { result } = await act(async () => renderHook(() => useEngineSession(() => new FakeDriver())))
     // Shop, then Map from its top navigation, then Shop again: each a toggle the startup lobby lets through.
     for (const page of ['shop', 'map', 'shop']) expect(menuPageRoute('lobby', page, true)).toBe('toggle')
     act(() => result.current.shop.toggle())

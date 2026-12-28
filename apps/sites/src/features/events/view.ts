@@ -349,6 +349,12 @@ export function legacyEventsHref(url: URL, eventId?: string): string {
   return query ? `${EVENTS_PATH}?${query}` : EVENTS_PATH;
 }
 
+/** Keep community selection, preview flags and campaign parameters on editor links. */
+export function eventEditorHref(url: URL, eventId?: string): string {
+  const path = eventId === undefined ? "new-event" : `edit-event/${encodeURIComponent(eventId)}`;
+  return `${EVENTS_PATH}/${path}${url.search}`;
+}
+
 /**
  * A deeper What's On path. The moderation and edit links the events service still sends (Slack
  * notices) keep their target: `/whats-on/admin/*` is `/events/admin/*` and `/whats-on/edit-hangout/:id`
@@ -360,7 +366,7 @@ export function legacyWhatsOnHref(url: URL, splat: string): string {
     return `${EVENTS_PATH}/admin/${segments.slice(1).map(encodeURIComponent).join("/")}${url.search}`;
   }
   if (segments[0] === "edit-hangout" && segments.length === 2) {
-    return `${EVENTS_PATH}/edit-event/${encodeURIComponent(segments[1]!)}${url.search}`;
+    return eventEditorHref(url, segments[1]!);
   }
   return legacyEventsHref(url);
 }

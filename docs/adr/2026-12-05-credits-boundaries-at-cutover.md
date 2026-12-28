@@ -1,6 +1,6 @@
 # ADR: Credits boundaries at cutover
 
-- Status: Accepted (in-app purchases: open, see below)
+- Status: Accepted
 - Date: 2026-12-05
 
 ## Context
@@ -11,7 +11,7 @@ credits and shop data the node imports at cutover is listed step by step in
 [`tooling/migration/sources/credits-server/MAPPING.md`](../../tooling/migration/sources/credits-server/MAPPING.md)
 and
 [`tooling/migration/sources/shop-server/MAPPING.md`](../../tooling/migration/sources/shop-server/MAPPING.md).
-Apple in-app purchase records and treasury-routed seller proceeds have no
+Treasury-routed seller proceeds have no
 matching workflow in the node. Past seasons, goals and progress are excluded
 from import even though seasonal runtime exists. Without a recorded decision, "not
 migrated" in a mapping reads the same for an approved exclusion, a missing
@@ -19,34 +19,57 @@ integration and money that still needs an owner. This record separates them.
 
 ## Decision
 
-### In-app purchases are unsupported, not out of scope
+### Buying Credits
 
-The node has no App Store integration. Any request to
-`/shop-api/v1/iap/quote`, `/shop-api/v1/iap/register` or
-`/shop-api/v1/iap/verify` answers `503` with `Retry-After: 60` and
-`source: shop-credits-iap` (`shop::pending_router`), the envelope every
-unwritten Shop route uses. The credits report accepts `iap` as a source filter
-and matches no row.
+Apart from the existing in-app purchase flow, Credits are bought only with
+Stripe. Paying MANA does not buy Credits. Studio grants, scene rewards and
+on-demand grants are separate from purchases. A buyer can still pay for an
+item with MANA or cover a remainder in MANA where checkout allows it.
 
-At cutover, USD credits an Apple purchase granted import as ordinary ledger
-grants and report as source `migrated`. Apple purchase records and account
-tokens are not imported, so an Apple refund issued after cutover does not
-reverse the credits it funded. MANA-denominated credits, including in-app
-ones, stay outside the node as every MANA credit does: holders spend them on
-chain until they expire.
+### Apple consumables use one USD ledger
 
-This is the current state, not an accepted permanent scope. Whether the node
-offers in-app purchases is undecided. Either outcome needs an owner in the
-`shop` area of `ownership.json`:
+Shop owns the App Store quote, account registration and receipt verification
+routes under `/shop-api/v1/iap` and the signed notification endpoint
+`/shop-api/v1/apple/webhook`. Without Apple configuration they return 503.
+The server verifies the Apple chain, app identity, environment and product.
+Production also requires current signed certificate status from Apple
+before granting, refunding or restoring an Apple transaction. Unavailable
+evidence leaves the ledger unchanged. Historical refunds without signed
+decision ordering require individual reconciliation before restoration.
+A device receipt also needs the signed wallet matching the account token.
+The server catalogue fixes the credit value. Both delivery paths take the
+same transaction lock and grant once. Refunds record the amount recovered
+so a reversal restores only that amount.
 
-- to restore them: quote, register and verify against the App Store, and a
-  refund and revocation path that reverses the ledger grant;
-- to retire them: the decision recorded here, the three routes removed from
-  `shop::pending_router` with their clients, and a decision on Apple refunds
-  of credits already imported.
+Stop the former issuer and notification intake before the final import.
+Import the USD ledger, transaction IDs, account tokens and refund evidence
+together. Keep MANA transaction IDs as permanent replay guards. Existing
+MANA credits remain spendable on chain until expiry. Verify balances and
+reconcile refunds before routing clients and Apple notifications to Shop.
+Sandbox requires an isolated test ledger on Amoy. Production requires
+Polygon. Never promote a sandbox database into production.
 
-Until one is recorded, the routes keep answering `503` and the absence is not
-cited as approved scope.
+### One issuer per manager
+
+The Polygon `CreditsManager` can move between issuers without changing
+the contract. Stop issuance and withdraw signing and revocation access
+from the outgoing service before acknowledging the transfer. With the
+same keys, a second issuer could authorize against the same balance.
+The network cannot tell whether an off-chain signer has stopped.
+
+To acknowledge exclusive custody, set `CREDITS_MANAGER_HANDOVER_BLOCK`
+and an explicit `CREDITS_USAGE_START_BLOCK` to the same positive block.
+Use chain 137 and the Polygon registry's `CreditsManager` as
+`CREDITS_MANAGER_CONTRACT`. This is an operational fence. It cannot detect
+an old service restarting with a copy of the keys. Keep the outgoing
+service disabled. Use a fresh usage cursor and let it publish a full fold
+before issuing. Other managers cannot use this acknowledgement. The
+separate test deployment retains its own manager.
+
+A handover does not enable writes or relax the live checks. Keep secondary
+sales disabled and remove permissions for pass-through NAME executors
+before issuance. Preserve the relay's typed domain and manager routes.
+A new issuer must use the contract's existing signing domain.
 
 ### New secondary sales pay the seller in MANA
 
@@ -78,12 +101,10 @@ to the `shop` area. A successful import alone does not settle it.
 
 ### Past seasons are not migrated
 
-The product owner decided not to migrate past seasons, goals, season-goal
-assignments or per-wallet progress. The node starts with no active season and
-no seeded financial balance: a season exists once it is added to
-`credits.seasons` and `credits.season_goals`, and `shop::credits::goals` runs it. The seasonal
-runtime stays: the photo, log-in, visit-location and visit-event-and-stay
-goals, claims, signed MANA grants and reminders.
+The import excludes seasons, goal assignments and per-wallet progress.
+The program routes serve the [inactive state](../../DATABASE.md#inactive-credits-program-workload).
+No seasonal goal issues a grant. The USD ledger and its settlement path
+remain independent.
 
 Money is kept apart from that history:
 
@@ -99,12 +120,10 @@ Money is kept apart from that history:
 
 ## Consequences
 
-- A client that calls the in-app routes gets `503`, and Apple refunds after
-  cutover need manual handling until an owner decides the integration.
+- Apple activation requires a single issuer and a reconciled import.
 - Retiring the previous treasury or credits service waits for the proceeds
   reconciliation and for the last held proceeds to be imported.
-- `/shop-api/v1/credit-program/seasons` lists only seasons the node holds;
-  past seasons and their progress are not shown.
+- `/shop-api/v1/credit-program/seasons` returns three null season slots.
   `/shop-api/v2/credit-program/seasons` is still an unwritten route that
   answers `503`.
 - Changing any of these boundaries updates this record and the matching

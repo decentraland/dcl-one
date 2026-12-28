@@ -24,13 +24,14 @@
 //! of the SDK from a build of that version with its names kept (`learn`). A bundle that is
 //! not, in all of them, a version that was learnt is left as it is.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    carried,
+    carried, codecs, grammar,
     print::{CLOSE, OPEN},
     read::Form,
     seams::{is, Script},
+    support,
 };
 
 const LIBRARY: &str = "__dclCoreRetrofit";
@@ -38,8 +39,15 @@ const MODULE: &str = "@dcl/ecs/dist/engine/index.js";
 const STRICT: &str = "\"use strict\";";
 const HOST: &str = "require(\"~system/EngineApi\")";
 /// The components a bundle's React adapter writes, by the names every SDK 7 has them under.
-/// The core keeps them and the bundle's own encoders still write them, unless asked otherwise.
-const WRITTEN_BY_THE_BUNDLE: &str = r#"["core::UiTransform","core::UiText","core::UiBackground","core::UiInput","core::UiDropdown"]"#;
+/// Where that adapter renders, it makes their values in a way the core writes as other bytes
+/// than the bundle's own encoders do: the core keeps them and those encoders write them.
+const WRITTEN_BY_THE_BUNDLE: [&str; 5] = [
+    "PBUiTransform",
+    "PBUiText",
+    "PBUiBackground",
+    "PBUiInput",
+    "PBUiDropdown",
+];
 
 const FACTORY: &str = "Engine";
 const UPDATE: &str = "Engine.update";
@@ -84,6 +92,11 @@ const INPUT: &str = "createInputSystem";
 const INPUT_MODULE: &str = "@dcl/ecs/dist/engine/input.js";
 const POINTER: &str = "createPointerEventsSystem";
 const POINTER_MODULE: &str = "@dcl/ecs/dist/systems/events.js";
+/// What is in the print of a pointer-event system from before 7.6.5, which adds to an entity's
+/// `PointerEvents` only for a callback with a hover text or that asks for a hint:
+/// `opts.hoverText || opts.showFeedback`. The library's adds to them for every callback, and
+/// the engine then shows a hint where that SDK had none, so such a system is the bundle's own.
+const ONLY_WITH_A_HINT: &str = ".showFeedback)";
 /// The function that makes react-ecs's adapter of React to the engine. A bundle's is kept, and
 /// is given to the library, which renders with the core instead where the host's core can.
 const RECONCILER: &str = "createReconciler";
@@ -239,7 +252,10 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
         only(&reference, module, name).map(|index| reference.prints[index].text.clone())
     };
     let input = learnt(INPUT_MODULE, INPUT)?;
-    let pointer = learnt(POINTER_MODULE, POINTER)?;
+    let mut pointer = learnt(POINTER_MODULE, POINTER)?;
+    if pointer.contains(ONLY_WITH_A_HINT) {
+        pointer.clear();
+    }
 
     // What of its react-ecs the library's renderer for a core's user interface is given, and
     // nothing of what a reference does not have.
@@ -279,7 +295,7 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
         (CONFIG, config.clone()),
         (TWEEN, tween.clone()),
         (INPUT, input),
-        (POINTER, pointer),
+        (POINTER, pointer.clone()),
         (RECONCILER, reconciler.clone()),
         (FONT_SIZE, font_size),
         (SCALE_AT, scale_at),
@@ -290,7 +306,7 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     println!(
-        "sdk {version}: learnt; {CONTAINER} is {BEFORE}'s name {container} and has {}; config `{config}`; {}; {}",
+        "sdk {version}: learnt; {CONTAINER} is {BEFORE}'s name {container} and has {}; config `{config}`; {}; {}; {}",
         if has_number {
             "a place for the composites' last entity"
         } else {
@@ -300,6 +316,11 @@ pub fn learn(reference: &str, version: &str, tables: &str) -> Result<(), String>
             "it has no tween system"
         } else {
             "its tween system is learnt"
+        },
+        if pointer.is_empty() {
+            "its input and pointer-event systems are left to it"
+        } else {
+            "its input and pointer-event systems are learnt"
         },
         if reconciler.is_empty() {
             "its adapter of React is not learnt"
@@ -349,8 +370,8 @@ impl Known {
     }
 }
 
-/// What is known of every SDK there is a table for, and of every release of a library a
-/// scene may carry (`carried.rs`).
+/// What is known of every SDK there is a table for, and of every release of a library a scene
+/// may carry (`carried.rs`).
 pub struct Tables(Vec<Known>, Vec<carried::Known>);
 
 impl Tables {
@@ -499,7 +520,8 @@ fn one(version: String, file: impl Fn(&str) -> Result<String, String>) -> Result
 /// A bundle rewritten, and what was done to it.
 pub struct Rewritten {
     pub text: String,
-    /// the SDKs the bundle is found to be of
+    /// the SDKs the bundle is found to be of: none for one that keeps its engine, whose lines
+    /// after the first are as they were
     pub versions: Vec<String>,
     /// where its `Engine` was, and what is there now
     pub said: String,
@@ -562,8 +584,97 @@ fn carried_known(tables: &str) -> Result<Vec<carried::Known>, String> {
     Ok(all)
 }
 
+/// What is put at the start of a bundle for the core to write each of `shapes`, a component
+/// and the shape it is written in: the core `~system/EngineApi` offers, wrapped so that the
+/// protobuf message it is given for such a component is that message's shape. Any other is
+/// given as it is, which the core does not write (`js-guest/src/ecs.rs`): its encoder in the
+/// bundle does. Where nothing offers a core, it does nothing.
+fn shaped<'s>(shapes: impl IntoIterator<Item = (&'s str, &'s str)>) -> String {
+    let shapes = shapes
+        .into_iter()
+        .map(|(name, shape)| format!("\"{name}\":\"{}\"", grammar::named(name, shape)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "(function(m,s){{var c=m&&m.ecs,t=c&&c.store;if(!t)return;var h=Object.prototype.hasOwnProperty;\
+m.ecs=Object.assign({{}},c,{{store:Object.assign({{}},t,{{take:function(){{\
+var a=Array.prototype.slice.call(arguments),n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n];\
+return t.take.apply(t,a)}}}})}})}})({HOST},{{{shapes}}});"
+    )
+}
+
+/// Whether a script names a protobuf message, in a string of any quotes.
+fn names(text: &str, message: &str) -> bool {
+    ['"', '\'', '`']
+        .iter()
+        .any(|quote| text.contains(&format!("{quote}{message}{quote}")))
+}
+
+/// Whether a bundle's own transport brings its engine the host's core (`core: engineApi.ecs`),
+/// as this repository's SDK does and no stock one.
+fn offers_the_core(text: &str) -> bool {
+    text.match_indices("core:").any(|(at, says)| {
+        let given = text[at + says.len()..].trim_start();
+        let end = given
+            .find(|c: char| !(c.is_ascii_alphanumeric() || "_$.".contains(c)))
+            .unwrap_or(given.len());
+        given[..end].ends_with(".ecs")
+    })
+}
+
+/// How the error begins that a bundle is to be run as it is.
+pub const LEFT: &str = "not rewritten: ";
+
 fn refused(why: impl AsRef<str>) -> String {
-    format!("not rewritten: {}", why.as_ref())
+    format!("{LEFT}{}", why.as_ref())
+}
+
+/// What of the components a bundle defines the engine has not got, or would read as something
+/// else (`support.rs`), in at most `MAX_UNSUPPORTED_BYTES`: it names what the bundle names. It
+/// does not stop the scene: it runs, rewritten or as it is, and the player is told.
+pub(crate) fn unsupported(shapes: &codecs::Shapes) -> Option<String> {
+    const MAX_UNSUPPORTED_BYTES: usize = 1024;
+    let mut said = support::supported(&shapes.read, false).err()?;
+    if said.len() > MAX_UNSUPPORTED_BYTES {
+        const CUT: char = '…';
+        said.truncate(said.floor_char_boundary(MAX_UNSUPPORTED_BYTES - CUT.len_utf8()));
+        said.push(CUT);
+    }
+    Some(said)
+}
+
+/// The one shape of each component, for the core to write it in: an error where one could not be
+/// read, or the bundle has copies of the SDK that differ on one, since the core is not told
+/// which of them it writes for. All of such a bundle's components are its own code's to write.
+fn alike<'s>(shapes: &'s codecs::Shapes<'s>) -> Result<BTreeMap<&'s str, &'s str>, String> {
+    if let Some(why) = &shapes.unread {
+        return Err(why.clone());
+    }
+    shapes
+        .read
+        .iter()
+        .map(|(name, shapes)| match shapes.as_slice() {
+            [shape] => Ok((*name, shape.as_str())),
+            _ => Err(format!(
+                "{name}: the bundle's copies of the SDK differ on it"
+            )),
+        })
+        .collect()
+}
+
+/// Whether the engine can read all that a bundle of this repository's SDK can write, and all of
+/// it is read off the bundle.
+pub fn check(bundle: &str) -> Result<(), String> {
+    let script = Script::open(bundle)?;
+    let shapes = codecs::shapes(&script);
+    support::supported(&shapes.read, true)?;
+    match alike(&shapes)?.len() {
+        0 => Err(format!("{bundle} defines no component")),
+        components => {
+            println!("the engine reads each of the {components} components {bundle} defines");
+            Ok(())
+        }
+    }
 }
 
 /// What a bundle is found to be, as one version of the SDK has it.
@@ -756,15 +867,21 @@ pub fn rewrite(
     let library_text =
         std::fs::read_to_string(library).map_err(|error| format!("{library}: {error}"))?;
     let bundle = Script::open(bundle)?;
-    let done = rewritten(&bundle, &known, &library_text, odd)?;
+    let shapes = codecs::shapes(&bundle);
+    if let Some(why) = unsupported(&shapes) {
+        println!("the engine cannot read all of it: {why}");
+    }
+    let done = rewritten(&bundle, &shapes, &known, &library_text, odd)?;
     std::fs::write(out, &done.text).map_err(|error| format!("{out}: {error}"))?;
     println!("{}", done.said);
     Ok(())
 }
 
-/// The bundle with the library in the place of its SDK's `Engine`.
-pub fn rewritten(
+/// The bundle with the library in the place of its SDK's `Engine`, the core writing its
+/// components in `shapes`, which are read off it.
+pub(crate) fn rewritten(
     bundle: &Script,
+    shapes: &codecs::Shapes,
     known: &Tables,
     library_text: &str,
     odd: Odd,
@@ -808,6 +925,46 @@ pub fn rewritten(
         is = Some(found);
         versions.push(version.version.as_str());
     }
+    let asks = text.match_indices(HOST).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
+    });
+    // A bundle of an SDK that offers its engine the core itself (this repository's) keeps its
+    // engine, and is given the shapes of its components' codecs, or no core where the core
+    // could not write in them.
+    if is.is_none() && asks && offers_the_core(text) {
+        let (first, said) = match alike(shapes) {
+            Ok(shapes) => (
+                shaped(shapes.iter().map(|(name, shape)| (*name, *shape))),
+                format!(
+                    "components the core writes in the bundle's shapes: {}",
+                    shapes.len()
+                ),
+            ),
+            // the core would write its components as the engine has them
+            Err(why) => (
+                format!("(function(m){{if(m&&m.ecs)m.ecs=void 0}})({HOST});"),
+                format!("it is given no core: {why}"),
+            ),
+        };
+        let mut changed = text.clone();
+        changed.insert_str(STRICT.len(), &first);
+        return Ok(Rewritten {
+            said: format!(
+                "its engine left as it is; {said}\n{} bytes -> {} bytes",
+                text.len(),
+                changed.len()
+            ),
+            text: changed,
+            versions: Vec::new(),
+            tween: false,
+            pointer: false,
+            ui: false,
+            carried: Vec::new(),
+        });
+    }
     let Some(is) = is else {
         return Err(refused(format!(
             "the bundle is not of a known sdk ({})",
@@ -818,6 +975,8 @@ pub fn rewritten(
                 .join(", ")
         )));
     };
+
+    let shapes = alike(shapes).map_err(refused)?;
 
     let function = &bundle.read.functions[is.factory];
     let plain = function.form == Form::Declaration && !function.is_async && !function.generator;
@@ -837,12 +996,6 @@ pub fn rewritten(
     if argument == "require" || argument == LIBRARY {
         return Err(refused(format!("Engine's argument is called {argument}")));
     }
-    let asks = text.match_indices(HOST).any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|before| before.is_ascii_alphanumeric() || before == '_')
-    });
     if !asks {
         return Err(refused(
             "the bundle never asks for ~system/EngineApi with a plain require",
@@ -893,21 +1046,33 @@ pub fn rewritten(
             .map(str::to_owned),
     );
     // (a core that renders the user interface writes it)
-    config.push(format!(
-        "writtenByTheBundle:{}",
-        if odd.core_writes_ui || ui.is_some() {
-            "[]"
-        } else {
-            WRITTEN_BY_THE_BUNDLE
-        }
-    ));
+    let left = if odd.core_writes_ui || ui.is_some() {
+        &[][..]
+    } else {
+        &WRITTEN_BY_THE_BUNDLE
+    };
     let body = format!(
         "{{return {LIBRARY}.Engine({argument},()=>{HOST}.ecs,{{{}}})}}",
         config.join(",")
     );
 
     // what is put in the bundle, last first, so that no place moves before it is written to
-    let mut puts = vec![(start, end, body.clone())];
+    let at = STRICT.len() as u32;
+    // The library's own components the bundle has not got (those its renderer of the user
+    // interface needs, say), as this repository's SDK writes them: in the engine's shapes,
+    // which the build holds that SDK to (`support.rs`). None the bundle names in a string,
+    // which may be one of its own that was not read.
+    let library = codecs::defined(library_text).filter_map(|(name, ..)| name);
+    let library = library
+        .filter(|name| !shapes.contains_key(name) && !left.contains(name) && !names(text, name))
+        .filter_map(|name| Some((name, support::engine_shape(name)?)))
+        .collect::<BTreeMap<_, _>>();
+    let written = shapes
+        .iter()
+        .filter(|(name, _)| !left.contains(name))
+        .map(|(name, shape)| (*name, *shape))
+        .chain(library.iter().map(|(name, shape)| (*name, shape.as_str())));
+    let mut puts = vec![(start, end, body.clone()), (at, at, shaped(written))];
     puts.extend(tween.clone());
     puts.extend(pointer.iter().cloned());
     puts.extend(ui.iter().flatten().cloned());
@@ -928,8 +1093,9 @@ pub fn rewritten(
         rewritten.push('\n');
     }
     rewritten.push_str(&changed);
+    let written = shapes.keys().filter(|name| !left.contains(name)).count();
     let said = format!(
-        "Engine of sdk {} at {}..{} as `{}`\nbody {} bytes -> {} bytes: {body}\ntween system: {}\ninput and pointer-event systems: {}\nuser interface: {}\nlibraries: {}\n{} bytes -> {} bytes",
+        "Engine of sdk {} at {}..{} as `{}`\nbody {} bytes -> {} bytes: {body}\ntween system: {}\ninput and pointer-event systems: {}\nuser interface: {}\nlibraries: {}\ncomponents the core writes in the bundle's shapes: {}, left to its own codecs: {}\n{} bytes -> {} bytes",
         versions.join(", "),
         function.start,
         function.end,
@@ -969,6 +1135,8 @@ pub fn rewritten(
                 .collect::<Vec<_>>()
                 .join("; ")
         },
+        written,
+        shapes.len() - written,
         text.len(),
         rewritten.len()
     );
@@ -981,4 +1149,96 @@ pub fn rewritten(
         ui: ui.is_some(),
         carried: carried.into_iter().map(|(.., said)| said).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what the core is not given a shape of, it does not write
+    #[test]
+    fn the_core_is_given_the_shapes_it_writes_in_and_no_others() {
+        let said = shaped([("PBThing", "1:x:default:float")]);
+        assert!(
+            said.contains(r#"{"PBThing":"PBThing:1:x:default:float"}"#),
+            "{said}"
+        );
+        assert!(
+            said.contains("if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n];"),
+            "{said}"
+        );
+    }
+
+    // a script names a message in a string, and not as a part of another's name
+    #[test]
+    fn a_message_is_named_in_a_string_of_any_quotes() {
+        for text in [r#"a="PBUiInput""#, "a='PBUiInput'", "a=`PBUiInput`"] {
+            assert!(names(text, "PBUiInput"), "{text}");
+        }
+        for text in [r#"a="PBUiInputResult""#, "PBUiInput.encode(a)"] {
+            assert!(!names(text, "PBUiInput"), "{text}");
+        }
+    }
+
+    // the engine's shape of a component has no number it has retired
+    #[test]
+    fn the_engine_shape_of_a_component_has_nothing_retired() {
+        let shape = support::engine_shape("PBAnimator").unwrap();
+        let fields = shape
+            .split([grammar::MESSAGES, grammar::FIELDS])
+            .filter(|field| !field.is_empty())
+            .map(|field| grammar::Field::of(field).expect(field))
+            .collect::<Vec<_>>();
+        assert!(fields
+            .iter()
+            .all(|field| field.how != grammar::How::Retired));
+        assert!(fields.iter().any(|field| field.property.member == "states"));
+        assert_eq!(support::engine_shape("PBNothing"), None);
+    }
+
+    // the hosts name the places of a profile by the source map of such a bundle
+    #[test]
+    fn a_bundle_that_keeps_its_engine_keeps_its_lines() {
+        let built = "\"use strict\";\nvar api = require(\"~system/EngineApi\");\nvar PBGltfContainer; (function(a) { function encode(b, c = w.Writer.create()) { return b.src !== 0 && c.uint32(10).string(b.src), c; } a.encode = encode; })(PBGltfContainer || (PBGltfContainer = {}));\nvar schema = { COMPONENT_ID: 1, serialize(a) { PBGltfContainer.encode(a); }, jsonSchema: { protocolBuffer: \"PBGltfContainer\" } };\nvar transport = { core: api.ecs };\n//# sourceMappingURL=x";
+        let tables = Tables(Vec::new(), Vec::new());
+        let library = format!("{STRICT}var {LIBRARY}={{}};");
+        let rewrite = |text: &str| {
+            let bundle = Script::of(text.to_owned(), "the bundle").unwrap();
+            let shapes = codecs::shapes(&bundle);
+            assert_eq!(unsupported(&shapes), None);
+            rewritten(&bundle, &shapes, &tables, &library, Odd::default())
+        };
+        let done = rewrite(built).unwrap();
+        assert!(done.versions.is_empty());
+        let (first, rest) = done.text.split_once('\n').unwrap();
+        assert!(
+            first.starts_with(STRICT)
+                && first.contains(r#""PBGltfContainer":"PBGltfContainer:1:src:default:string""#)
+        );
+        assert_eq!(rest, built.split_once('\n').unwrap().1);
+
+        // one of an SDK the tables do not know, which does not offer its engine the core
+        let stock = built.replace("core: api.ecs", "send: api.send");
+        assert!(rewrite(&stock).err().unwrap().starts_with(LEFT));
+
+        // one with another copy of the SDK that has the component another way
+        let copy = "var Other; (function(a) { function encode(b, c = w.Writer.create()) { return b.src !== 0 && c.uint32(10).string(b.src), b.visibleMeshesCollisionMask !== void 0 && c.uint32(32).uint32(b.visibleMeshesCollisionMask), c; } a.encode = encode; })(Other || (Other = {}));\nvar other = { COMPONENT_ID: 1, serialize(a) { Other.encode(a); }, jsonSchema: { protocolBuffer: \"PBGltfContainer\" } };\n";
+        // or with an encoder that cannot be read: its own code writes all of its components
+        let unread = built.replace("b.src !== 0 && c.uint32", "c.uint32");
+        for bundle in [format!("{built}\n{copy}"), unread] {
+            let done = rewrite(&bundle).unwrap();
+            let (first, rest) = done.text.split_once('\n').unwrap();
+            assert!(first.contains("m.ecs=void 0") && !first.contains("PBGltfContainer"));
+            assert_eq!(rest, bundle.split_once('\n').unwrap().1);
+        }
+
+        // one whose particles the engine cannot read is said to be, and rewritten all the same
+        let particles = built.replace("var api", "var PBParticleSystem; (function(a) { function encode(b, c = w.Writer.create()) { return b.rate !== 0 && c.uint32(18).string(b.rate), c; } a.encode = encode; })(PBParticleSystem || (PBParticleSystem = {}));\nvar other = { COMPONENT_ID: 2, serialize(a) { PBParticleSystem.encode(a); }, jsonSchema: { protocolBuffer: \"PBParticleSystem\" } };\nvar api");
+        let bundle = Script::of(particles, "the bundle").unwrap();
+        let shapes = codecs::shapes(&bundle);
+        let said = unsupported(&shapes).unwrap();
+        assert!(said.contains("PBParticleSystem: its field 2"), "{said}");
+        let done = rewritten(&bundle, &shapes, &tables, &library, Odd::default()).unwrap();
+        assert!(done.text.contains("PBParticleSystem:2:rate:default:string"));
+    }
 }

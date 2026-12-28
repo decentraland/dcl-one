@@ -6,15 +6,15 @@
 // A friend request, an accepted one, a badge, a completed Credits goal and a gift each show with a
 // sound of their own; the other toasts are silent.
 
-import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
 import { useEffect, useSyncExternalStore } from 'react'
 import type { AppNotification, UiSound } from '@explorer-core/engine/protocol'
-import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
+import type { NotificationsState } from '../session/useEngineSession'
 import { useOptionalSession } from '../session/SessionContext'
-import type { OpenExternalUrl } from '../gallery/reelActions'
 import { giftOf } from '../gifting/GiftReceivedPopup'
 import { GiftToast } from '../gifting/GiftToast'
-import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, isCredits, summarize } from './summary'
+import { notificationTarget, type NotificationClickContext } from './notificationTarget'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -68,21 +68,7 @@ const subscribe = (cb: () => void): (() => void) => {
 }
 const getSnapshot = (): AppNotification | null => current
 
-export function NotificationToastHost({
-  notifications,
-  friends,
-  voiceChat,
-  chat,
-  platformBan,
-  openExternalUrl
-}: {
-  notifications: NotificationsState
-  friends?: FriendsState
-  voiceChat?: VoiceChatSession
-  chat?: ChatState
-  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
-  openExternalUrl?: OpenExternalUrl
-}): React.JSX.Element | null {
+export function NotificationToastHost({ notifications, ...click }: { notifications: NotificationsState } & NotificationClickContext): React.JSX.Element | null {
   const n = useSyncExternalStore(subscribe, getSnapshot)
   const playSound = useOptionalSession()?.playSound
   const shown = n?.id
@@ -93,7 +79,7 @@ export function NotificationToastHost({
   }, [shown, sound, playSound])
   if (n == null) return null
   const { title, body, image, fitImage } = summarize(n)
-  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n) ?? banTarget(n, platformBan, openExternalUrl)
+  const target = notificationTarget(n, click)
   const open = (): void => {
     showNext()
     if (target != null) target()
@@ -136,7 +122,11 @@ export function NotificationToastHost({
         aria-label={label}
         onClick={open}
       >
-        <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        {!image && isCredits(n) ? (
+          <NotificationsReward className={styles.typeIcon} size={40} aria-hidden="true" />
+        ) : (
+          <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        )}
         <span className={styles.info}>
           <span className={styles.title}>{title}</span>
           {body && <span className={styles.body}>{body}</span>}

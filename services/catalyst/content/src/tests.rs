@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::SyncState;
+use super::queries::{DeploymentQueryOptions, get_deployments};
 use crate::testing::conformance::diff::compare_json;
 use crate::testing::conformance::fixture::{
     Fixture, RecordedRequest, VOLATILE_HEADERS, apply_volatile_paths, media_type,
@@ -646,6 +647,37 @@ async fn about_carries_the_comms_block_and_its_health_gates_the_realm() {
         "a stale core heartbeat takes the realm down, as the old probe did"
     );
     assert_eq!(body["comms"]["healthy"], false);
+}
+
+/// A core whose population is unavailable: the count is unknown.
+struct UnknownCore;
+impl super::about_comms::CommsCore for UnknownCore {
+    fn core_status(&self) -> (bool, u64) {
+        (true, 0)
+    }
+    fn core_probe(&self) -> (bool, u64, bool) {
+        (true, 0, false)
+    }
+}
+
+/// An unavailable population keeps the integer shapes: `usersCount` 0, no `userParcels`,
+/// the block healthy, and a `MAX_USERS` of zero does not refuse on an unknown count.
+#[tokio::test]
+async fn an_unknown_count_keeps_the_integer_shapes_and_does_not_refuse() {
+    let node = TestNode::without_db("about-comms-unknown").await;
+    node.state.sync.set_state(SyncState::Syncing);
+    let about = about_comms_state(Some(0), None);
+    about.attach_core(std::sync::Arc::new(UnknownCore));
+    node.state.attach_about_comms(about);
+    let (status, body) = get_json(node.router(), "/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["comms"]["usersCount"], 0);
+    assert_eq!(body["comms"]["healthy"], true);
+    assert_eq!(body["acceptingUsers"], true);
+    let (status, body) = get_json(node.router(), "/lambdas/explore/realms").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["usersCount"], 0);
+    assert_eq!(body[0]["userParcels"], json!([]));
 }
 
 /// The old conformance suite's `example/about-golden.json`, the one stage-1
@@ -1745,6 +1777,44 @@ async fn a_remote_listed_entity_is_hidden_from_the_reads() {
     unseed(&pool, tag).await;
 }
 
+/// A history page is kept under what the route read from the query.
+#[tokio::test]
+async fn a_history_page_is_kept_once_however_its_query_is_written() {
+    require_test_db!(Some(node) = TestNode::with_db("historykey").await);
+    let memo = &node.state.deployments_cache;
+    for route in ["deployments", "pointer-changes"] {
+        memo.clear();
+        let mut bodies = Vec::new();
+        for query in [
+            "entityType=scene&limit=1&from=5",
+            "from=5&limit=1&entityType=scene",
+            "entityType[0]=scene&limit=1&from=5&other=1",
+            "entityType=scene&limit=1&from=5&other=2",
+        ] {
+            let (status, body) =
+                get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{route} {query}: {body}");
+            bodies.push(body);
+        }
+        assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]), "{route}");
+        assert_eq!(memo.len(), 1, "{route}");
+        assert!(memo.bytes() > 2 * bodies[0].to_string().len(), "{route}");
+        for (query, kept) in [
+            ("entityType=scene&limit=2&from=5", 2),
+            ("entityType=profile&limit=1&from=5", 3),
+        ] {
+            get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(memo.len(), kept, "{route} {query}");
+        }
+        let refused = format!("/content/{route}?entityType=scene&sortingField=bad");
+        assert_eq!(
+            get_json(node.router(), &refused).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(memo.len(), 3, "{route}");
+    }
+}
+
 /// An entity id imported from the old content server's denylist file is
 /// hidden from the active-entity, `/pointer-changes` and `/deployments`
 /// reads once the projection loads the table (boot, or the reload job).
@@ -2061,6 +2131,58 @@ async fn history_reads_over_seeded_rows() {
     assert!(body.as_array().unwrap().len() <= 1);
 
     unseed(&pool, tag).await;
+}
+
+/// A page past the first lists the same rows and files as the whole list does
+/// there, and reads the files of its own rows only.
+#[tokio::test]
+async fn a_later_history_page_reads_only_its_own_files() {
+    async fn file_lists_read(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_scan + idx_scan FROM pg_stat_user_tables
+             WHERE relid = 'content.content_files'::regclass",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    // One connection, so the counts are this test's own.
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(1).await);
+    for n in 1..=9 {
+        // Two rows share each time, so the id decides their order.
+        let (pointer, time) = (format!("{n},7100"), 1_600_000_000_000 + i64::from(n / 2));
+        seed_deployment(&pool, "later-page", n, "scene", &pointer, time).await;
+    }
+    for field in ["local_timestamp", "entity_timestamp"] {
+        for order in ["ASC", "DESC"] {
+            let page = async |offset, limit| {
+                let options = DeploymentQueryOptions {
+                    fields: ["content", "auditInfo"].map(String::from).to_vec(),
+                    sorting_field: Some(field.into()),
+                    sorting_order: Some(order.into()),
+                    offset: Some(offset),
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let read = get_deployments(&pool, &options).await.unwrap();
+                let rows = json!(read.deployments).as_array().unwrap().clone();
+                (rows, read.pagination.more_data)
+            };
+            let (all, _) = page(0, 9).await;
+            assert_eq!(all.len(), 9);
+            for (offset, limit, own, read) in [(5, 3, 5..8, 4), (5, 4, 5..9, 4), (9, 3, 9..9, 0)] {
+                let case = format!("{field} {order}, {limit} rows from {offset}");
+                let before = file_lists_read(&pool).await;
+                let (rows, more) = page(offset, limit).await;
+                assert_eq!(file_lists_read(&pool).await - before, read, "{case}");
+                assert_eq!((more, &rows[..]), (own.end < 9, &all[own]), "{case}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

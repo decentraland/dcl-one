@@ -12,7 +12,10 @@ use bevy::{
     ui::{CameraCursorPosition, RelativeCursorPosition, UiSystem},
 };
 use bevy_console::ConsoleCommand;
-use comms::global_crdt::ForeignPlayer;
+use comms::{
+    global_crdt::{CrdtContexts, ForeignPlayer, GlobalCrdtState},
+    BlockedOrBanned,
+};
 use console::{reply, DoAddConsoleCommand};
 use serde::Serialize;
 use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
@@ -116,7 +119,7 @@ pub struct PointerResultPlugin;
 
 impl Plugin for PointerResultPlugin {
     fn build(&self, app: &mut App) {
-        // AvatarColliders and PointerRay are owned by SceneRunnerPlugin: they are also read
+        // AvatarColliderSet and PointerRay are owned by SceneRunnerPlugin: they are also read
         // by trigger areas and the avatar crate, which must work without this plugin.
         app.init_resource::<PointerTarget>()
             .init_resource::<PointerActionTarget>()
@@ -340,10 +343,39 @@ impl UiPointerTargetValue {
     }
 }
 
-#[derive(Resource, Default)]
-pub struct AvatarColliders {
+/// The player colliders of a crdt context, on the context's entity: a context allocates its players'
+/// scene entity ids, so a scene's trigger areas test only its own context's set. A client has the
+/// shared one alone.
+#[derive(Component, Default)]
+pub struct AvatarColliderSet {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
+}
+
+/// Gives every crdt context, spawned already or later, its [`AvatarColliderSet`]. An observer
+/// rather than a required component: the shared context may exist before this builds.
+pub struct AvatarColliderSetsPlugin;
+
+impl Plugin for AvatarColliderSetsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(
+            |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
+                commands
+                    .entity(trigger.target())
+                    .insert_if_new(AvatarColliderSet::default());
+            },
+        );
+        let world = app.world_mut();
+        let contexts = world
+            .query_filtered::<Entity, With<GlobalCrdtState>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        for context in contexts {
+            world
+                .entity_mut(context)
+                .insert_if_new(AvatarColliderSet::default());
+        }
+    }
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -391,7 +423,13 @@ fn update_pointer_target(
     windows: Query<&Window>,
     containing_scenes: ContainingScene,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
-    mut avatar_colliders: ResMut<AvatarColliders>,
+    // `moderated`: hidden by moderation (blocked either way, or banned from the scene); the pointer
+    // passes through them, while trigger areas still see their collider.
+    (mut avatar_colliders, crdt_contexts, moderated): (
+        Query<&mut AvatarColliderSet>,
+        Res<CrdtContexts>,
+        Query<(), With<BlockedOrBanned>>,
+    ),
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
     mut from_screen_center: ResMut<PointerRayFromScreenCenter>,
@@ -492,33 +530,46 @@ fn update_pointer_target(
             },
         );
 
+    // only a client picks players, and all of them are in its shared context;
     // the player's own avatar is no pointer target: it must not hide what is behind it
     let own_avatar = ColliderId::new(SceneEntityId::PLAYER, None, 0);
-    let maybe_nearest_avatar = avatar_colliders.collider_data.cast_ray_nearest(
-        ray.origin,
-        ray.direction.into(),
-        maybe_nearest_hit
-            .as_ref()
-            .map(|(_, hit)| hit.toi)
-            .unwrap_or(f32::MAX),
-        u32::MAX,
-        true,
-        false,
-        Some(&own_avatar),
-    );
+    let maybe_nearest_avatar = avatar_colliders
+        .get_mut(crdt_contexts.shared())
+        .ok()
+        .and_then(|mut avatars| {
+            let avatars = &mut *avatars;
+            let avatar_hit = avatars.collider_data.cast_ray_nearest(
+                ray.origin,
+                ray.direction.into(),
+                maybe_nearest_hit
+                    .as_ref()
+                    .map(|(_, hit)| hit.toi)
+                    .unwrap_or(f32::MAX),
+                u32::MAX,
+                true,
+                false,
+                std::iter::once(&own_avatar).chain(
+                    avatars
+                        .lookup
+                        .iter()
+                        .filter(|(_, entity)| moderated.contains(**entity))
+                        .map(|(id, _)| id),
+                ),
+            )?;
+            let nearest_point = avatars
+                .collider_data
+                .closest_point_to(player_translation, &avatar_hit.id)
+                .unwrap_or(player_translation);
+            let avatar = *avatars.lookup.get(&avatar_hit.id).unwrap();
+            Some((avatar_hit, nearest_point, avatar))
+        });
 
     world_target.0 = None;
-    if let Some(avatar_hit) = maybe_nearest_avatar {
-        let nearest_point = avatar_colliders
-            .collider_data
-            .closest_point_to(player_translation, &avatar_hit.id)
-            .unwrap_or(player_translation);
+    if let Some((avatar_hit, nearest_point, avatar)) = maybe_nearest_avatar {
         let distance = (nearest_point - player_translation).length();
 
-        let avatar = avatar_colliders.lookup.get(&avatar_hit.id).unwrap();
-
         world_target.0 = Some(PointerTargetInfo {
-            container: *avatar,
+            container: avatar,
             mesh_name: None,
             distance: FloatOrd(distance),
             camera_distance: FloatOrd(avatar_hit.toi),
@@ -1350,6 +1401,16 @@ pub fn action_event_type(event_type: i32) -> Option<PointerEventType> {
     }
 }
 
+/// Whether an entry takes this button: it names it, names `IA_ANY`, or names none.
+pub fn entry_takes_button(entry: &Entry, action: InputAction) -> bool {
+    let button = entry
+        .event_info
+        .as_ref()
+        .and_then(|info| info.button)
+        .unwrap_or(InputAction::IaAny as i32);
+    button == InputAction::IaAny as i32 || button == action as i32
+}
+
 fn filtered_events<'a>(
     pointer_requests: &'a Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     info: &PointerTargetInfo,
@@ -1373,12 +1434,7 @@ fn filtered_events<'a>(
         if !mode.matches_entry(f) {
             return false;
         }
-        let event_button = f
-            .event_info
-            .as_ref()
-            .and_then(|info| info.button)
-            .unwrap_or(InputAction::IaAny as i32);
-        event_button == InputAction::IaAny as i32 || event_button == action as i32
+        entry_takes_button(f, action)
     })
 }
 
@@ -1433,13 +1489,16 @@ fn write_pointer_result(
     );
 }
 
+/// The id the scenes know the target by: `None` for a foreign player without a scene slot,
+/// whom no scene sees.
 fn resolve_scene_entity_id(
     maybe_scene_entity: Option<&SceneEntity>,
     maybe_foreign_player: Option<&ForeignPlayer>,
-) -> SceneEntityId {
-    maybe_scene_entity
-        .map(|se| se.id)
-        .unwrap_or_else(|| maybe_foreign_player.unwrap().scene_id)
+) -> Option<SceneEntityId> {
+    match maybe_scene_entity {
+        Some(se) => Some(se.id),
+        None => maybe_foreign_player.unwrap().scene_id,
+    }
 }
 
 /// Walks all pointer-event entries on the target. Returns the first in-range
@@ -1477,6 +1536,11 @@ fn send_hover_event(
             continue;
         }
 
+        let Some(scene_entity_id) =
+            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)
+        else {
+            continue;
+        };
         let Ok((mut context, scene_transform)) = scenes.get_mut(scene) else {
             continue;
         };
@@ -1485,7 +1549,7 @@ fn send_hover_event(
             &mut context,
             scene_transform,
             info,
-            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player),
+            scene_entity_id,
             InputAction::IaPointer,
             ev_type,
             None,
@@ -1527,7 +1591,7 @@ fn send_action_event(
     potential_entries.peek()?;
 
     let mut consumer = None;
-    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player);
+    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)?;
     for (scene, ev) in potential_entries {
         if !info.in_scene {
             continue;
@@ -1584,12 +1648,7 @@ fn bucket_max_priority(
             if !mode.matches_entry(e) {
                 return false;
             }
-            let event_button = e
-                .event_info
-                .as_ref()
-                .and_then(|i| i.button)
-                .unwrap_or(InputAction::IaAny as i32);
-            if event_button != InputAction::IaAny as i32 && event_button != action as i32 {
+            if !entry_takes_button(e, action) {
                 return false;
             }
             mode.passes_distance(
@@ -2787,7 +2846,10 @@ mod pointer_target_tests {
         world.insert_resource(pointers);
         world.insert_resource(live);
         world.init_resource::<PortableScenes>();
-        world.init_resource::<AvatarColliders>();
+        let shared = world.spawn(AvatarColliderSet::default()).id();
+        world.insert_resource(CrdtContexts(
+            [(String::new(), shared)].into_iter().collect(),
+        ));
         world.init_resource::<WorldPointerTarget>();
         world.init_resource::<PointerRay>();
         world.init_resource::<PointerRayFromScreenCenter>();
@@ -2998,13 +3060,51 @@ mod pointer_target_tests {
     }
 
     #[test]
+    fn the_pointer_passes_through_a_player_hidden_by_moderation() {
+        let (mut world, behind_the_notch) = notch_world();
+        // a remote player standing between the camera and the post
+        let player = world.spawn(BlockedOrBanned).id();
+        let id = ColliderId::new(
+            SceneEntityId {
+                id: 600,
+                generation: 0,
+            },
+            None,
+            0,
+        );
+        let shared = world.resource::<CrdtContexts>().shared();
+        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
+        avatars.collider_data.set_collider(
+            &id,
+            ColliderBuilder::capsule_y(0.5, 0.4).build(),
+            Some(player),
+        );
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
+        avatars.lookup.insert(id, player);
+
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert_eq!(hit.ty, PointerTargetType::World);
+
+        world.entity_mut(player).remove::<BlockedOrBanned>();
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, player);
+        assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    #[test]
     fn the_players_own_avatar_does_not_hide_what_is_behind_it() {
         let (mut world, behind_the_notch) = notch_world();
         // the player's capsule across the ray, in front of the post
         let own_avatar = world.spawn_empty().id();
         let id = ColliderId::new(SceneEntityId::PLAYER, None, 0);
         let capsule = ColliderBuilder::capsule_y(0.5, 0.3).build();
-        let mut avatars = world.resource_mut::<AvatarColliders>();
+        let shared = world.resource::<CrdtContexts>().shared();
+        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
         avatars
             .collider_data
             .set_collider(&id, capsule, Some(own_avatar));

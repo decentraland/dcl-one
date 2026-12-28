@@ -39,7 +39,15 @@ and a scene's own module has to do to start on either platform. Natively its was
 at 4 MiB; a trap, or a panic on the scene's thread, ends the scene; and a
 scene that does not answer within the engine's limit is killed at the next check of its kill
 flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_guest.rs`,
-`crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Nothing bounds what the
+`crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Of what the host keeps for
+a guest outside its memory, the calls it has open stop at 16,384 (past that the scene ends, even
+when those calls are only waiting on the host: refusing the next call instead would keep an
+answer for each refusal, which a guest calling on in one turn would grow without bound),
+what it cancels is kept only for those, and what it hands over to compile stops at 256 MiB in
+all. The bytes a queued call's request holds, and answers and stream items the guest has not
+taken, have no bound of their own yet. A scene's bundle is
+rewritten in a wasm instance of its own, natively held to 512 MiB and 5 s, so a bundle that
+breaks the rewrite only runs as built. Nothing bounds what the
 scenes of one sidecar use together: on a scene server that is the orchestrator's, by where it
 places scenes, and a client sets no limit on how many scenes it runs.
 
@@ -83,8 +91,8 @@ checked ranges.** A scene chooses every pointer, length and message its guest ha
 `deploy/web/engine/scene_guest.js`). A panic there ends the scene; an abort ends the sidecar
 and every scene in it. A module the guest hands the host to compile (`jit_compile`) is given
 the guest's own memory, table and exports and nothing else. Neither host takes one over 4 MiB
-or one that brings a memory of its own, or more than 1,024 from one guest; a module refused
-leaves its functions interpreted.
+or one that brings a memory of its own, more than 1,024 from one guest, or more than 256 MiB
+from it in all; a module refused leaves its functions interpreted.
 
 **The signing key stays in a process that runs no scene code, and signing stays in the
 engine.** On native the wallet lives in the engine process and never goes to the sidecar. On web
@@ -133,11 +141,12 @@ existing scenes; V8 on native does not install them as globals.
 hashes, content-map keys, entity ids, scene file names, URLs, RPC arguments: anything that
 arrived from a content server or a scene. `join` replaces the base when the right side is
 absolute, no `..` needed, and `Path::is_absolute` is not a sufficient guard on Windows (`C:x`
-and `\x` both discard the base). Use `JoinRelativeExt::join_relative` from `common::util`,
-which returns `None` for prefix, root and parent components. Asset paths are contained by
-`content_file_path` and `resolve_content_uri` in `crates/ipfs/src/ipfs_path.rs`; bevy's own
-`UnapprovedPathMode` is set to `Allow` deliberately, because its check only admits paths under
-the executable's assets directory and the ipfs cache lives elsewhere.
+and `\x` both discard the base). Use `JoinRelativeExt::join_relative` (in `platform`, also
+exported by `common::util`), which returns `None` for prefix, root and parent components.
+Asset paths are contained by `content_file_path` and `resolve_content_uri` in
+`crates/ipfs/src/ipfs_path.rs`; bevy's own `UnapprovedPathMode` is set to `Allow` deliberately,
+because its check only admits paths under the executable's assets directory and the ipfs cache
+lives elsewhere.
 
 **Always ask whether new functionality should exist in headless mode.** The headless build is
 the authoritative scene server. It runs scene code with no user present, and it is never a
@@ -190,6 +199,16 @@ routed web Fetch uses the [guarded `dcl-http` client](../../../../library/dcl-ht
 Check the addresses each Rust transport actually dials, including addresses selected after a
 redirect where supported. Keep link-local and metadata addresses blocked. State the scope of each
 transport and platform in the [running guide](running.md).
+
+A scene cannot name an address in `readFile`. On desktop, on the web and on the authoritative
+server it reads only the files the calling scene's own content map names
+([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
+URL, a name the map lacks, and a file whose asset path reads back under another scene, which a
+separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
+On desktop and on the web, asset loads may still fetch a URL named in place of a missing content
+file, for example a remote LOD mesh; the authoritative server and offline captures refuse it. The
+files a map names are downloaded from the scene's content server by the general content client,
+which follows redirects and does not apply the Fetch address checks.
 
 Scene connections may reach `198.18.0.0/15`, because fake-IP proxies (Clash, sing-box, Surge)
 resolve every hostname into it. On a machine running one, the proxy resolves and dials the real
@@ -309,7 +328,12 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **Limits and containment.** Check the store's limits, the wasm stack, the epoch check and the
   kill flag, and that a trap, a refused allocation and a kill each end one scene and leave the
   others running. For a module the guest hands over to compile, check what it is linked to and
-  what bounds the host's work on it.
+  what bounds the host's work on it. Check that what the host keeps per call, per cancel and
+  per compiled module is bounded by something the scene cannot raise.
+- **What a scene ships, parsed outside the guest.** Code that parses a scene's bundle or files
+  in the host process can be made to recurse without bound, and a Rust stack overflow aborts
+  the whole sidecar, which `catch_unwind` does not stop. Run such a parser in a wasm instance
+  of its own, as the rewrite is (`rewritten_by` in the native host).
 - **The scene API.** For a method of [`dcl_js::guest_api`](../../source/crates/dcl_js/src/guest_api),
   read the request as the scene's own: identity and permission come from engine state, the
   network goes through `request_policy` and `socket_policy`, and a service only the guest's

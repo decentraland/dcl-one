@@ -9,13 +9,15 @@ import { useSyncSceneRunWithMode } from '../../hooks/useSyncSceneRunWithMode';
 import { useAutosaveAlwaysOn } from '../../hooks/useAutosaveAlwaysOn';
 import { useRestorePersistedMode } from '../../hooks/useRestorePersistedMode';
 import { useWindowSize } from '../../hooks/useWindowSize';
+import { useActiveTool } from '../../lib/tools/active';
 import { getConfig } from '../../lib/logic/config';
 import { useAppSelector } from '../../redux/hooks';
-import { selectDataLayerError, selectSceneInfo } from '../../redux/data-layer';
+import { isConnectionError, selectDataLayerError, selectSceneInfo } from '../../redux/data-layer';
 import { selectEngines } from '../../redux/sdk';
 import { getHiddenPanels } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
 
+import { EditorToolPanel } from '../EditorTools';
 import { EntityInspector } from '../EntityInspector';
 import { Hierarchy } from '../Hierarchy';
 import { Loading } from '../Loading';
@@ -26,6 +28,7 @@ import { Toolbar } from '../Toolbar';
 import Assets from '../Assets';
 import ImportAsset from '../ImportAsset';
 import { SceneInfoPanel } from '../SceneInfoPanel';
+import { SmartItemUpdates } from '../SmartItemUpdates';
 import UIDesigner from '../UIDesigner/UIDesigner';
 import { SdkUpgradeNotice } from '../UIDesigner/SdkUpgradeNotice';
 import { LeftPanel } from '../UIDesigner/LeftPanel';
@@ -37,12 +40,13 @@ import './App.css';
 
 const App = () => {
   const selectedEntity = useSelectedEntity();
+  const activeTool = useActiveTool();
   const { height } = useWindowSize();
 
   const sdkInitialized = useAppSelector(selectEngines).inspector;
   const hiddenPanels = useAppSelector(getHiddenPanels);
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
-  const disconnected = useAppSelector(selectDataLayerError);
+  const disconnected = isConnectionError(useAppSelector(selectDataLayerError));
   const [uiState] = useInspectorUIState();
   const isUIDesigner = !hiddenPanels[PanelName.UI_DESIGNER];
   const uiEditorSupported = useMemo(() => getConfig().uiEditorSupported, []);
@@ -150,20 +154,28 @@ const App = () => {
                 </Panel>
               </>
             )}
-            {!hiddenPanels[PanelName.COMPONENTS] && (isUIDesigner || selectedEntity !== null) && (
-              <>
-                <PanelResizeHandle className="horizontal-handle" />
-                <Panel
-                  defaultSize={25.5}
-                  minSize={20}
-                  order={4}
-                >
-                  <Box className="entity-inspector">
-                    {isUIDesigner ? <RightPanel /> : <EntityInspector />}
-                  </Box>
-                </Panel>
-              </>
-            )}
+            {!hiddenPanels[PanelName.COMPONENTS] &&
+              (isUIDesigner ||
+                (activeTool !== null ? !activeTool.tool.Overlay : selectedEntity !== null)) && (
+                <>
+                  <PanelResizeHandle className="horizontal-handle" />
+                  <Panel
+                    defaultSize={25.5}
+                    minSize={20}
+                    order={4}
+                  >
+                    <Box className="entity-inspector">
+                      {isUIDesigner ? (
+                        <RightPanel />
+                      ) : activeTool ? (
+                        <EditorToolPanel />
+                      ) : (
+                        <EntityInspector />
+                      )}
+                    </Box>
+                  </Panel>
+                </>
+              )}
           </PanelGroup>
         </Panel>
         {!hiddenPanels[PanelName.ASSETS] && (
@@ -198,6 +210,7 @@ const App = () => {
         )}
       </PanelGroup>
       {isUIDesigner && modeResolved && !uiEditorSupported && <SdkUpgradeNotice />}
+      {isReady && <SmartItemUpdates />}
     </div>
   );
 };

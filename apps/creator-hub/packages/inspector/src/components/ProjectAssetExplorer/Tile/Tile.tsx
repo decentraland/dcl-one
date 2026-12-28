@@ -3,17 +3,14 @@ import { AiOutlineSound as AudioIcon } from 'react-icons/ai';
 import { IoIosImage as ImageIcon } from 'react-icons/io';
 import { IoCubeOutline as ModelIcon, IoVideocamOutline as VideoIcon } from 'react-icons/io5';
 import { FaFile as OtherIcon } from 'react-icons/fa';
-import { MdContentCopy as CopyNameIcon, MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
+import { MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { SiTypescript as ScriptIcon } from 'react-icons/si';
 import { useDrag, useDrop } from 'react-dnd';
 import { cx } from '../../../lib/utils/cx';
 
 import { LoadingSpinner } from '../../Loading';
-import {
-  transformBinaryToBase64Resource,
-  withAssetDir,
-} from '../../../lib/data-layer/host/fs-utils';
+import { transformBinaryToBase64Resource } from '../../../lib/data-layer/host/fs-utils';
 import {
   copyBuiltInEmoteName,
   notifyBuiltInEmoteNotDraggable,
@@ -22,7 +19,15 @@ import { getDataLayerInterface, selectDataLayerRemovingAsset } from '../../../re
 import { useAppSelector } from '../../../redux/hooks';
 import { ContextMenu as Menu } from '../../ContexMenu';
 import FolderIcon from '../../Icons/Folder';
-import { CopyPathIcon, DeleteIcon, DuplicateIcon, RenameIcon } from '../../Icons/ContextMenu';
+import {
+  CopyNameIcon,
+  CopyPathIcon,
+  DeleteIcon,
+  DuplicateIcon,
+  IncludeIcon,
+  LeaveOutIcon,
+  RenameIcon,
+} from '../../Icons/ContextMenu';
 import { Input } from '../../Input';
 import { withContextMenu } from '../../../hoc/withContextMenu';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
@@ -67,7 +72,7 @@ function useImageUrl(path: string, enabled: boolean) {
     setUrl(null);
     const dataLayer = getDataLayerInterface();
     dataLayer
-      ?.getFile({ path: withAssetDir(path) })
+      ?.getFile({ path })
       .then(({ content }) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(
@@ -102,6 +107,9 @@ export const Tile = withContextMenu<Props>(
     onDropItems,
     selected,
     readOnly,
+    acceptsDrops = !readOnly,
+    unpublished,
+    getPublishAction,
     contextMenuId,
     dndType,
     thumbnail,
@@ -131,10 +139,7 @@ export const Tile = withContextMenu<Props>(
       }
     }, [value, getAnimatedThumbnail]);
 
-    const isLoading = useMemo(() => {
-      const path = withAssetDir(valueId);
-      return !!isRemovingAsset[path];
-    }, [valueId, isRemovingAsset]);
+    const isLoading = !!isRemovingAsset[valueId];
 
     const builtInEmote =
       value?.type === 'asset' ? (value as AssetNodeItem).asset.builtInEmote : undefined;
@@ -157,7 +162,7 @@ export const Tile = withContextMenu<Props>(
         accept: dndType,
         canDrop: (item: { value?: string; items?: string[] }) => {
           const items = item.items ?? (item.value ? [item.value] : []);
-          return isFolder && !readOnly && !items.includes(valueId);
+          return isFolder && acceptsDrops && !items.includes(valueId);
         },
         drop: (item: { value?: string; items?: string[] }, monitor) => {
           if (monitor.didDrop()) return;
@@ -165,7 +170,7 @@ export const Tile = withContextMenu<Props>(
         },
         collect: monitor => ({ isDropTarget: monitor.isOver() && monitor.canDrop() }),
       }),
-      [isFolder, readOnly, valueId, onDropItems],
+      [isFolder, acceptsDrops, valueId, onDropItems],
     );
 
     const setCardRef = useCallback(
@@ -257,13 +262,14 @@ export const Tile = withContextMenu<Props>(
     };
 
     const renderMenu = () => {
+      const publishAction = builtInEmote ? undefined : getPublishAction?.(valueId);
       if (builtInEmote) {
         return (
           <MenuItem
             id="copy-name"
             onClick={handleAction(() => copyBuiltInEmoteName(builtInEmote.name))}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             Copy name
           </MenuItem>
         );
@@ -288,6 +294,15 @@ export const Tile = withContextMenu<Props>(
               {isMultiple ? `Duplicate ${actionCount} items` : 'Duplicate'}
             </MenuItem>
           )}
+          {publishAction && (
+            <MenuItem
+              id="publish-toggle"
+              onClick={handleAction(() => void publishAction.run())}
+            >
+              {publishAction.published ? <IncludeIcon /> : <LeaveOutIcon />}
+              {publishAction.label}
+            </MenuItem>
+          )}
           <MenuItem
             id="copy-relative-path"
             onClick={handleAction(handleCopyPath)}
@@ -299,7 +314,7 @@ export const Tile = withContextMenu<Props>(
             id="copy-file-name"
             onClick={handleAction(handleCopyName)}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             {isMultiple ? 'Copy file names' : 'Copy file name'}
           </MenuItem>
           {!readOnly && (
@@ -320,14 +335,14 @@ export const Tile = withContextMenu<Props>(
         <Menu id={contextMenuId}>{renderMenu()}</Menu>
         <div
           ref={setCardRef}
-          className={cx('Tile', { selected, 'drop-target': isDropTarget })}
+          className={cx('Tile', { selected, unpublished, 'drop-target': isDropTarget })}
           key={value.name}
           onClick={onClick}
           onDoubleClick={onSelect}
           onDragStart={builtInEmote ? () => notifyBuiltInEmoteNotDraggable(value.name) : undefined}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
-          title={value.name}
+          title={unpublished ? `${value.name} (left out of the published scene)` : value.name}
           data-test-id={valueId}
           data-test-label={value.name}
         >

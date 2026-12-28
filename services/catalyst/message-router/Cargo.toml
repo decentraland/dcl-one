@@ -26,13 +26,14 @@ required-features = ["livekit"]
 [features]
 # The LiveKit participant (libwebrtc). Off by default so a workspace build or test compiles
 # the routing, membership and token code without downloading libwebrtc.
-livekit = ["dep:livekit"]
+livekit = ["dep:livekit", "dep:livekit-signaling"]
 
 [dependencies]
 catalyst-db = { path = "../db" }
 catalyst-shared = { path = "../shared" }
 catalyst-config = { path = "../config" }
 livekit = { workspace = true, optional = true }
+livekit-signaling = { workspace = true, optional = true }
 tokio.workspace = true
 axum.workspace = true
 sqlx.workspace = true

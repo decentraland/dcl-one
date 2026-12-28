@@ -41,6 +41,25 @@ function Fixture() {
       >
         A long action label that should remain named without covering either icon
       </Button>
+      <Button
+        data-case="center"
+        contentLayout="center"
+        size="md"
+        style={{ width: 230 }}
+        leadingIcon={leading}
+      >
+        Action
+      </Button>
+      <Button
+        data-case="center-long"
+        contentLayout="center"
+        size="md"
+        style={{ width: 230 }}
+        leadingIcon={leading}
+        trailingIcon={trailing}
+      >
+        A long action label that should remain named without covering either icon
+      </Button>
       <Button data-case="compact" contentLayout="fill" size="md" iconOnly aria-label="Open">
         {leading}
       </Button>

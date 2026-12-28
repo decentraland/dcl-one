@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use bevy::ecs::system::RunSystemOnce;
+use bevy::{diagnostic::DiagnosticsStore, ecs::system::RunSystemOnce};
 use common::bounds_calc::scene_regions;
+use dcl_component::proto_components::sdk::components::ColliderLayer;
 use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
 use scene_material::BoundRegion;
 use scene_runner::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
@@ -106,6 +107,8 @@ fn world_with_player(position: Vec3, velocity: Vec3) -> (World, Entity) {
     world.init_resource::<ScenePointers>();
     world.init_resource::<LiveScenes>();
     world.init_resource::<PortableScenes>();
+    world.init_resource::<FrameCount>();
+    world.init_resource::<DiagnosticsStore>();
 
     let player = world
         .spawn((

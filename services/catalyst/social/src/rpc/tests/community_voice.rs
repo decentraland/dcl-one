@@ -1172,8 +1172,7 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     voice_updates(&mut to_member);
     voice_updates(&mut to_guest);
-    let id = crate::CommunityId::from_uuid(rig.community);
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     assert!(voice_updates(&mut to_member).is_empty());
     assert!(voice_updates(&mut to_guest).is_empty());
     assert!(
@@ -1184,8 +1183,35 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
             .unwrap()
             .is_some()
     );
+    // Start the actual dispatcher while the room is still active. Only a
+    // committed close signal should advance the next check before its timer.
+    let jobs = crate::jobs::Jobs::new().with_wake_pool(rig.pool.clone());
+    crate::rpc::register_voice_notifications(&jobs, rig.ctx.clone(), 60_000);
+    jobs.start_notification_dispatcher();
+    async fn wait_for_dispatch(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let reports = jobs.report();
+                if reports.iter().any(|job| {
+                    job.name == "job-wakes" && job.progress.as_deref() == Some("listening")
+                }) && let Some(job) = reports
+                    .iter()
+                    .find(|job| job.name == "notification-dispatch" && job.passes > after)
+                {
+                    assert_eq!(job.last_error, None);
+                    return job.passes;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let initial = wait_for_dispatch(&jobs, 0).await;
+    assert!(voice_updates(&mut to_member).is_empty());
     rig.voice.live.lock().clear();
-    rig.ctx.poll_community_voice_notifications().await.unwrap();
+    directory.community_voice_rooms_closed().await;
+    let closed = wait_for_dispatch(&jobs, initial).await;
     for rx in [&mut to_member, &mut to_guest] {
         let ended = voice_updates(rx);
         assert_eq!(ended.len(), 1, "{ended:?}");
@@ -1195,15 +1221,20 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
         );
         assert!(ended[0].ended_at.is_some());
     }
-    directory.community_voice_room_closed(id).await;
-    rig.ctx.poll_community_voice_notifications().await.unwrap();
+    directory.community_voice_rooms_closed().await;
+    wait_for_dispatch(&jobs, closed).await;
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
     assert!(voice_updates(&mut to_member).is_empty(), "once");
 
     // ended by the procedure: the runtime's closed-room report adds nothing
     rig.voice.live.lock().clear();
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     assert_eq!(rig.end(&rig.owner).await, "Ok");
-    directory.community_voice_room_closed(id).await;
+    directory.community_voice_rooms_closed().await;
     let seen = voice_updates(&mut to_member);
     assert_eq!(seen.len(), 2, "STARTED and one ENDED: {seen:?}");
     rig.drop().await;
@@ -1329,5 +1360,108 @@ async fn bans_override_retained_roles_without_preventing_revocation() {
         "ForbiddenError"
     );
     assert!(rig.voice.calls.lock().is_empty());
+    rig.drop().await;
+}
+
+/// A suspended community opens no room and lets no one into a live one; its
+/// hosts still moderate and end the room that was already open.
+#[tokio::test]
+async fn a_suspended_community_opens_no_room_and_its_hosts_still_end_a_live_one() {
+    let Some(rig) = Rig::new(false).await else {
+        return;
+    };
+    let suspend = async |suspended: bool| {
+        sqlx::query(
+            "UPDATE social.communities SET suspended = $2, \
+                    suspended_at = CASE WHEN $2 THEN timezone('UTC', now()) END, \
+                    suspended_by = CASE WHEN $2 THEN 'op' END WHERE id = $1",
+        )
+        .bind(rig.community)
+        .bind(suspended)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    };
+    let mut to_guest = rig.ctx.pubsub().subscribe(&rig.guest);
+    suspend(true).await;
+    assert_eq!(rig.start(&rig.owner).await, "ForbiddenError");
+    assert!(voice_updates(&mut to_guest).is_empty(), "no STARTED");
+
+    suspend(false).await;
+    assert_eq!(rig.start(&rig.owner).await, "Ok");
+    assert_eq!(rig.join(&rig.member).await, "Ok");
+    suspend(true).await;
+    assert_eq!(rig.join(&rig.guest).await, "NotFoundError");
+    assert_eq!(rig.mute(&rig.owner, &rig.member, true).await, "Ok");
+    assert_eq!(rig.kick(&rig.owner, &rig.member).await, "Ok");
+    assert_eq!(rig.end(&rig.owner).await, "Ok");
+    rig.drop().await;
+}
+
+/// An update that crossed the suspension of its community announces nothing.
+#[tokio::test]
+async fn a_suspended_community_announces_no_room() {
+    let Some(rig) = Rig::new(false).await else {
+        return;
+    };
+    let mut to_guest = rig.ctx.pubsub().subscribe(&rig.guest);
+    let announce = async || {
+        let started = CommunityVoiceChatUpdate {
+            community_id: rig.cid.clone(),
+            status: CommunityVoiceChatStatus::CommunityVoiceChatStarted as i32,
+            ..Default::default()
+        };
+        let everyone = crate::rpc::fanout::Scope::All;
+        rig.ctx
+            .pubsub()
+            .deliver_community_voice(&rig.pool, everyone, None, started)
+            .await;
+    };
+    announce().await;
+    assert_eq!(voice_updates(&mut to_guest).len(), 1);
+    sqlx::query("UPDATE social.communities SET suspended = TRUE, suspended_at = now(), suspended_by = 'op' WHERE id = $1")
+        .bind(rig.community)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    announce().await;
+    assert!(voice_updates(&mut to_guest).is_empty());
+    rig.drop().await;
+}
+
+/// A community suspended while its room opened: the room is there, and nobody is told.
+#[tokio::test]
+async fn a_start_that_crossed_a_suspension_notifies_nobody() {
+    let Some(rig) = Rig::new(false).await else {
+        return;
+    };
+    rig.ctx
+        .topology()
+        .set_members_for_tests([rig.member.as_str()]);
+    let notified = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT address FROM social.notifications \
+             WHERE type = 'community_voice_chat_started' AND metadata->>'communityId' = $1",
+        )
+        .bind(&rig.cid)
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap()
+    };
+    let mut to_member = rig.ctx.pubsub().subscribe(&rig.member);
+    *rig.voice.suspend_during_start.lock() = true;
+    assert_eq!(rig.start(&rig.owner).await, "ForbiddenError");
+    assert_eq!(notified().await, Vec::<String>::new());
+    assert!(voice_updates(&mut to_member).is_empty());
+
+    // the gatekeeper's call ends with its only seat; the fake's does not
+    rig.voice.live.lock().clear();
+    sqlx::query("UPDATE social.communities SET suspended = FALSE, suspended_at = NULL, suspended_by = NULL WHERE id = $1")
+        .bind(rig.community)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    assert_eq!(rig.start(&rig.owner).await, "Ok");
+    assert_eq!(notified().await, [rig.member.as_str()]);
     rig.drop().await;
 }

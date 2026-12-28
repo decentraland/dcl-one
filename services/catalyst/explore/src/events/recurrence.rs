@@ -8,14 +8,14 @@
 //! ten (`events::MAX_EVENT_RECURRENT`). `count` and `until` may coexist as
 //! upstream accepted them (`toRRule`, `:152-166`): the series stops at
 //! whichever comes first. A rule bounded by `until` can outlive the stored
-//! window; [`run_once`], the pass [`spawn`] schedules, expands such a local
+//! window. The shared expiry dispatcher calls [`run_once`] to expand such a local
 //! series again from the present before its stored window runs out (upstream's
 //! `updateNextStartAt` cron, `cron.ts:23-48`).
 
 use crate::shared::postgres::write_connection_unavailable;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 
 use super::json_date;
 use super::moderation::{finish_at_of, parse_rfc3339};
@@ -193,9 +193,18 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
             let anchor = now
                 - Duration::milliseconds(duration)
                 - Duration::hours(ENDED_OCCURRENCE_GRACE_HOURS);
-            let future = set.after(anchor.with_timezone(&rrule::Tz::UTC)).all(budget);
-            if !future.dates.is_empty() {
-                result = future;
+            // A new schedule usually starts in the future. An after-filter
+            // cannot discard any dates in this case, so avoid a second
+            // expansion. Compare before restoring fractional seconds.
+            if result
+                .dates
+                .first()
+                .is_some_and(|first| first.with_timezone(&Utc) < anchor)
+            {
+                let future = set.after(anchor.with_timezone(&rrule::Tz::UTC)).all(budget);
+                if !future.dates.is_empty() {
+                    result = future;
+                }
             }
         }
         if !result.dates.is_empty() {
@@ -249,7 +258,11 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
     let mut changed = 0;
     let mut failed = 0;
     for id in due_series(pool, now).await? {
-        match reroll(pool, &id, now).await {
+        // SQLx queues rollback on the connection when a transaction drops.
+        // Keep the failure stamp on that same connection so SKIP LOCKED
+        // cannot race our own failed write from a second session.
+        let mut connection = pool.acquire().await?;
+        match reroll(&mut connection, &id, now).await {
             Ok(true) => changed += 1,
             Ok(false) => {}
             Err(error) if write_connection_unavailable(&error) => return Err(error.into()),
@@ -259,10 +272,11 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
                 // The failing write rolled back its check time. Rotate this series
                 // independently so later pages can advance across restarts.
                 if let Err(stamp_error) = sqlx::query(
-                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1 AND origin='local'",
+                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id IN \
+                     (SELECT id FROM explore.event WHERE id=$1 AND origin='local' FOR UPDATE SKIP LOCKED)",
                 )
                 .bind(&id)
-                .execute(pool)
+                .execute(&mut *connection)
                 .await
                 {
                     if write_connection_unavailable(&stamp_error) {
@@ -289,19 +303,22 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
         "{}(raw->>'recurrent_until')",
         crate::schema_functions::UTC_TIMESTAMP.name
     );
+    // Exclude busy rows before counting against the limit. This statement
+    // releases its locks before expansion. An editor can still win afterward,
+    // so reroll independently locks and re-reads each selected event.
+    // Match event_window_expiry_idx even with a generic prepared plan.
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM explore.event \
          WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted \
            AND (jsonb_typeof(raw->'recurrent_count') IS DISTINCT FROM 'number' OR (raw->>'recurrent_count')::float8 = 0) \
            AND finish_at < $1::timestamptz AT TIME ZONE 'UTC' AND {until} > finish_at \
            AND {until} > $3::timestamptz AT TIME ZONE 'UTC' \
-           AND jsonb_typeof(raw->'recurrent_dates') = 'array' AND jsonb_array_length(raw->'recurrent_dates') >= $4 \
-         ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2"
+           AND raw->>'recurrent_until' IS NOT NULL AND cardinality(recurrence_dates) >= {MAX_OCCURRENCES} \
+         ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2 FOR UPDATE SKIP LOCKED"
     )))
     .bind(now + Duration::days(REROLL_HORIZON_DAYS))
     .bind(REROLL_BATCH)
     .bind(now)
-    .bind(i32::from(MAX_OCCURRENCES))
     .fetch_all(pool)
     .await?)
 }
@@ -311,11 +328,11 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
 /// delete: `raw` changes, the series does not) lands before or after this
 /// one, never under it, and a row rejected or deleted since the batch was
 /// read is left alone. Answers whether the row changed.
-async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+async fn reroll(connection: &mut PgConnection, id: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
+    let mut tx = connection.begin().await?;
     let raw: Option<Value> = sqlx::query_scalar(
         "SELECT raw FROM explore.event \
-         WHERE id = $1 AND origin = 'local' AND NOT rejected AND NOT deleted FOR UPDATE",
+         WHERE id = $1 AND origin = 'local' AND NOT rejected AND NOT deleted FOR UPDATE SKIP LOCKED",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -323,7 +340,9 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
     let Some(Value::Object(mut raw)) = raw else {
         return Ok(false);
     };
-    let before = raw.get("recurrent_dates").cloned().unwrap_or(Value::Null);
+    // The date array is output only. Keep the old allocation for comparison
+    // without cloning up to 1,000 strings while holding the row lock.
+    let before = raw.remove("recurrent_dates");
     let changed = if estimate_past_iterations(&raw, now) > MAX_RECURRENT_PAST_ITERATIONS {
         tracing::warn!(event = %id, "recurrence rule walks too many past steps; series kept as stored");
         false
@@ -331,7 +350,7 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
         tracing::warn!(event = %id, "stored recurrence rule does not expand; series kept as stored");
         false
     } else {
-        raw.get("recurrent_dates") != Some(&before)
+        raw.get("recurrent_dates") != before.as_ref()
     };
     if !changed {
         // Rotate the skipped row behind untouched series, including after a restart.
@@ -362,13 +381,13 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
     Ok(true)
 }
 
-/// Runs [`run_once`] every hour (the first pass jittered), waiting longer
-/// after a failed pass.
+/// The shared expiry dispatcher handles only windows that can run out.
+/// Keep the existing lease during rolling upgrades with older API replicas.
 pub(crate) fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
     let cfg = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600))
         .with_jitter(std::time::Duration::from_secs(30))
         .with_error_backoff(std::time::Duration::from_secs(3600));
-    jobs.spawn_periodic_leased("explore-event-recurrence", cfg, move |_ctx| {
+    jobs.register_expiry("explore-event-recurrence", cfg, move |_ctx| {
         let pool = pool.clone();
         async move {
             run_once(&pool, Utc::now()).await?;
@@ -515,6 +534,96 @@ mod tests {
         .await
         .unwrap();
     }
+
+    #[tokio::test]
+    async fn window_extension_uses_the_shared_dispatcher() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        spawn(pool, &jobs);
+        assert_eq!(jobs.expiry_names(), ["explore-event-recurrence"]);
+        assert!(jobs.report().is_empty());
+    }
+
+    #[test]
+    fn the_window_index_matches_the_expansion_limit() {
+        let schema = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/10_explore.sql"));
+        let index = schema
+            .split_once("CREATE INDEX event_window_expiry_idx")
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap();
+        assert!(index.trim_end().ends_with(&format!(
+            "cardinality(recurrence_dates) >= {MAX_OCCURRENCES}"
+        )));
+    }
+
+    /// Run with --ignored --nocapture against a disposable database. The write samples
+    /// include PostgreSQL's generated columns and triggers, but exclude HTTP.
+    #[tokio::test]
+    #[ignore = "prints measurements; run with --ignored --nocapture"]
+    async fn measure_schedule_materialization() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let now = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let mut counted = event();
+        counted.insert("recurrent_count".into(), json!(1000));
+        for (name, mut raw, expected) in [
+            ("weekly", event(), 3),
+            ("weekly-count", counted, 1000),
+            ("hourly-year", hourly_year(), 1000),
+        ] {
+            let mut compute = Vec::new();
+            let mut write = Vec::new();
+            let mut edit = Vec::new();
+            for i in 0..=20 {
+                let started = std::time::Instant::now();
+                recompute(&mut raw, now).unwrap();
+                let elapsed = started.elapsed();
+                assert_eq!(raw["recurrent_dates"].as_array().unwrap().len(), expected);
+                let id = format!("{name}-{i}");
+                let started = std::time::Instant::now();
+                insert(&pool, &id, "local", &raw).await;
+                let inserted = started.elapsed();
+                let mut edited = raw.clone();
+                edited.insert("start_at".into(), json!("2099-06-02T18:00:00Z"));
+                recompute(&mut edited, now).unwrap();
+                assert_ne!(edited["recurrent_dates"], raw["recurrent_dates"]);
+                let started = std::time::Instant::now();
+                let result = sqlx::query(
+                    "UPDATE explore.event SET raw=$2,
+                    start_at=($2::jsonb->>'start_at')::timestamptz AT TIME ZONE 'UTC',
+                    finish_at=($2::jsonb->>'finish_at')::timestamptz AT TIME ZONE 'UTC',
+                    next_start_at=($2::jsonb->>'next_start_at')::timestamptz AT TIME ZONE 'UTC',
+                    next_finish_at=($2::jsonb->>'next_finish_at')::timestamptz AT TIME ZONE 'UTC'
+                    WHERE id=$1",
+                )
+                .bind(&id)
+                .bind(Value::Object(edited))
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(result.rows_affected(), 1);
+                if i != 0 {
+                    compute.push(elapsed);
+                    write.push(inserted);
+                    edit.push(started.elapsed());
+                }
+            }
+            compute.sort_unstable();
+            write.sort_unstable();
+            edit.sort_unstable();
+            eprintln!(
+                "{name} {expected} dates, 20 samples, expansion p50/p95 {:?}/{:?}, insert p50/p95 {:?}/{:?}, update p50/p95 {:?}/{:?}",
+                compute[9], compute[18], write[9], write[18], edit[9], edit[18]
+            );
+        }
+    }
+
     async fn stored(pool: &PgPool, id: &str) -> (String, String, String) {
         sqlx::query_as(
             "SELECT raw->'recurrent_dates'->>0, next_start_at::text, finish_at::text FROM explore.event WHERE id = $1",
@@ -634,11 +743,53 @@ mod tests {
             due_series(&pool, now).await.unwrap(),
             ["a-too-old", "b-valid"]
         );
-        assert!(!reroll(&pool, "a-too-old", now).await.unwrap());
+        assert!(
+            !reroll(&mut pool.acquire().await.unwrap(), "a-too-old", now)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             due_series(&pool, now).await.unwrap(),
             ["b-valid", "a-too-old"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_full_page_of_locked_series_does_not_hide_the_next_one() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let written = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let mut raw = hourly_year();
+        recompute(&mut raw, written).unwrap();
+        insert(&pool, "b-ready", "local", &raw).await;
+        // The locked rows sort first and would exhaust a pre-lock LIMIT.
+        sqlx::query(
+            "INSERT INTO explore.event (id, name, origin, recurrent, finish_at, raw)
+             SELECT 'a-' || n, name, origin, recurrent, finish_at, raw
+             FROM explore.event CROSS JOIN generate_series(1, $1::bigint) AS n
+             WHERE id = 'b-ready'",
+        )
+        .bind(REROLL_BATCH)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut editor = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM explore.event WHERE id LIKE 'a-%' FOR UPDATE")
+            .execute(&mut *editor)
+            .await
+            .unwrap();
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(5), run_once(&pool, now))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(due_series(&pool, now).await.unwrap().is_empty());
+        editor.rollback().await.unwrap();
+        let remaining = due_series(&pool, now).await.unwrap();
+        assert_eq!(i64::try_from(remaining.len()).unwrap(), REROLL_BATCH);
+        assert!(remaining.iter().all(|id| id.starts_with("a-")));
     }
 
     #[tokio::test]
@@ -653,11 +804,33 @@ mod tests {
         for id in ["a-broken", "b-valid"] {
             insert(&pool, id, "local", &raw).await;
         }
-        sqlx::raw_sql("CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN IF NEW.id='a-broken' THEN RAISE EXCEPTION 'failed expansion'; END IF; RETURN NEW; END $$;
-            CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
-            FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion()")
-            .execute(&pool).await.unwrap();
+        // The sequence keeps the failing backend's ID across rollback.
+        // Require the independent check-time update to use that backend.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE explore.failure_backend;
+             CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.id='a-broken' THEN
+                     PERFORM setval('explore.failure_backend', pg_backend_pid());
+                     RAISE EXCEPTION 'failed expansion';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
+             FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion();
+             CREATE FUNCTION explore.check_backend() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.id='a-broken' AND pg_backend_pid() <> (SELECT last_value FROM explore.failure_backend) THEN
+                     RAISE EXCEPTION 'rotation switched sessions';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER verify_rotation AFTER UPDATE OF recurrence_checked_at ON explore.event
+             FOR EACH ROW EXECUTE FUNCTION explore.check_backend()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let error = run_once(&pool, now).await.unwrap_err();
         assert!(
             error
@@ -723,7 +896,9 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !reroll(&pool, &id, now).await.unwrap(),
+            !reroll(&mut pool.acquire().await.unwrap(), &id, now)
+                .await
+                .unwrap(),
             "the row rejected meanwhile is left alone"
         );
         let (first, rejected): (String, bool) = sqlx::query_as(

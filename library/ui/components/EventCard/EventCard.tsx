@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type {
   AnchorHTMLAttributes,
   ButtonHTMLAttributes,
@@ -13,6 +14,9 @@ import {
 } from '../../foundations/icons/general'
 import { CardActionButton, CardActionLink } from '../CardActionButton/CardActionButton'
 import { CardImage } from '../CardImage/CardImage'
+import { ProfilePic } from '../ProfilePic/ProfilePic'
+import { Skeleton } from '../Skeleton/Skeleton'
+import { Tooltip } from '../Tooltip/Tooltip'
 import styles from './EventCard.module.css'
 
 /** The router's link, passed in so the card opens its event under any router. */
@@ -31,20 +35,75 @@ export type EventCardCreator = {
 export type EventCardTime = { label: string; dateTime?: string }
 
 type EventCardPresentation =
-  | { variant?: 'small' | 'day'; appearance?: never }
+  | {
+      variant?: 'small'
+      appearance?: never
+      /**
+       * Where a small card's cover sits: after the text (`end`, the default: the design's `size=small`)
+       * or before it (`start`: `size=small-mobile`). `start-on-mobile` puts the cover before the
+       * text below 768px. The text stays first in reading order for every layout.
+       */
+      coverPosition?: 'start' | 'end' | 'start-on-mobile'
+      community?: never
+    }
+  | { variant: 'day'; appearance?: never; coverPosition?: never; community?: EventCardCommunity }
   | {
       variant: 'day'
       /** Use the Live Now surface without claiming that the card is an active event. */
       appearance: 'live'
       live?: false
+      coverPosition?: never
+      community?: EventCardCommunity
     }
 
-export type EventCardProps = EventCardPresentation & {
+/**
+ * The community that hosts the event, drawn as its 36px logo over the lower left corner of a day card's
+ * cover. Hovering the logo shows the name; the name is also the card's text for assistive technology.
+ */
+export type EventCardCommunity = { name: string; thumbnail?: string | null }
+
+/**
+ * What opens the event: a link to its page (`href`, the default), or, for a host without routes,
+ * a button that calls `onOpen` (no `href`). Either covers the whole card.
+ */
+export type EventCardOpenProps =
+  | {
+      /** The event's page. The whole card is the title link's target. */
+      href: string
+      /** Runs on a click of the title link, before `href` is followed, e.g. to open the event in place. */
+      onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
+      /** Renders `href` (a router link); a plain anchor without it. */
+      linkComponent?: EventCardLinkComponent
+    }
+  | {
+      href?: undefined
+      /** The title is a button over the whole card that calls this; for a host with no page to link to. */
+      onOpen: (event: MouseEvent<HTMLButtonElement>) => void
+      linkComponent?: never
+    }
+
+/** Someone going to the event, shown as a face beside the count. */
+export type EventCardAttendee = { id: string; name: string; avatarUrl: string }
+
+/**
+ * The design's `size=web`: a recurring event's artwork alone (its text is part of the picture), 16:9
+ * inside an 8px frame that takes a Cerise ring on hover. The whole card is the link.
+ */
+export type EventCardWebProps = {
+  variant: 'web'
+  /** Names the link and the artwork for assistive technology. */
   title: string
-  /** The event's page. The whole card is the title link's target. */
   href: string
-  /** Runs on a click of the title link, before `href` is followed, e.g. to open the event in place. */
+  image: string
   onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
+  priority?: boolean
+  linkComponent?: EventCardLinkComponent
+}
+
+export type EventCardProps = EventCardWebProps | EventCardDetailProps
+
+export type EventCardDetailProps = EventCardPresentation & EventCardOpenProps & {
+  title: string
   image?: string | null
   /** Loads the cover eagerly, for the first card of a page. */
   priority?: boolean
@@ -69,6 +128,13 @@ export type EventCardProps = EventCardPresentation & {
   /** Names the count for assistive technology, e.g. "12 online". */
   playersLabel?: string
   /**
+   * Faces of people going, beside the count: the first three, then "+N" for the rest. `label` names the
+   * group for assistive technology.
+   */
+  attendees?: { label: string; people: readonly EventCardAttendee[] }
+  /** Hovering a face shows the person's name in a tooltip (the name stays readable by assistive technology). */
+  attendeeNames?: boolean
+  /**
    * The caller's actions, usually `EventCardAction` and `EventCardActionLink`; a live small card takes
    * the public `JumpInCTA` (size `sm`) and a share action.
    */
@@ -77,12 +143,15 @@ export type EventCardProps = EventCardPresentation & {
   announcement?: string
   /** Show the announcement inside the card as well. */
   showAnnouncement?: boolean
-  /** Renders `href` (a router link); a plain anchor without it. */
-  linkComponent?: EventCardLinkComponent
   /** The title's heading level. */
   headingLevel?: 2 | 3 | 4 | 5 | 6
   /** Fades the cover alone (an event still in review); the text keeps its contrast. */
   dimmed?: boolean
+  /**
+   * A small card turns to the Remind Me surface, as the day card does, while its pressed reminder action
+   * is inside it. Sites Events sets it; other hosts of the small card keep the plain one.
+   */
+  reminderSurface?: boolean
 }
 
 function Anchor(props: EventCardLinkProps) {
@@ -99,40 +168,71 @@ function Anchor(props: EventCardLinkProps) {
  * The title is the card's link (its hit area covers the card); the host link and the actions stay
  * separate controls above it.
  */
-export function EventCard({
-  variant = 'small',
-  appearance,
+export function EventCard(props: EventCardProps) {
+  return props.variant === 'web' ? <WebCard {...props} /> : <DetailCard {...props} />
+}
+
+function WebCard({
   title,
   href,
-  onOpen,
   image,
+  onOpen,
   priority = false,
-  creator,
-  byLabel = 'by',
-  time,
-  live = false,
-  liveLabel = 'LIVE',
-  players,
-  playersLabel,
-  actions,
-  announcement,
-  showAnnouncement = false,
-  linkComponent: Link = Anchor,
-  headingLevel = 3,
-  dimmed = false
-}: EventCardProps) {
-  const Heading = `h${headingLevel}` as const
-  const hasActions = actions !== undefined && actions !== null && actions !== false
-  const hasBadges = live || players !== undefined
-  const heading = (
-    <Heading className={variant === 'small' ? styles.smallTitle : styles.title}>
-      <Link className={styles.link} href={href} onClick={onOpen}>
-        {title}
+  linkComponent: Link = Anchor
+}: EventCardWebProps) {
+  return (
+    <article className={[styles.card, styles.web].join(' ')}>
+      <Link className={styles.link} href={href} onClick={onOpen} draggable={false}>
+        <CardImage className={styles.webImage} src={image} alt={title} priority={priority} />
       </Link>
+    </article>
+  )
+}
+
+function DetailCard(props: EventCardDetailProps) {
+  const {
+    variant = 'small',
+    appearance,
+    coverPosition = 'end',
+    community,
+    image,
+    priority = false,
+    creator,
+    byLabel = 'by',
+    time,
+    live = false,
+    liveLabel = 'LIVE',
+    players,
+    playersLabel,
+    attendees,
+    attendeeNames = false,
+    actions,
+    announcement,
+    showAnnouncement = false,
+    headingLevel = 3,
+    dimmed = false,
+    reminderSurface = false
+  } = props
+  const Heading = `h${headingLevel}` as const
+  // the card is an article named by its title
+  const headingId = useId()
+  const hasActions = actions !== undefined && actions !== null && actions !== false
+  const faces = attendees?.people.length ? attendees : undefined
+  const hasBadges = live || players !== undefined || faces !== undefined
+  const heading = (
+    <Heading id={headingId} className={variant === 'small' ? styles.smallTitle : styles.title}>
+      <OpenTarget {...props} />
     </Heading>
   )
   const badges = hasBadges ? (
-    <Badges live={live} liveLabel={liveLabel} players={players} playersLabel={playersLabel} />
+    <Badges
+      live={live}
+      liveLabel={liveLabel}
+      players={players}
+      playersLabel={playersLabel}
+      attendees={faces}
+      attendeeNames={attendeeNames}
+    />
   ) : null
   const status =
     announcement !== undefined ? (
@@ -146,10 +246,14 @@ export function EventCard({
   if (variant === 'small')
     return (
       <article
+        aria-labelledby={headingId}
         className={[
           styles.card,
           styles.small,
+          coverPosition === 'start' && styles.coverStart,
+          coverPosition === 'start-on-mobile' && styles.mobileCoverStart,
           live ? styles.isLive : undefined,
+          reminderSurface ? styles.reminderSurface : undefined,
           hasActions ? styles.hasActions : undefined
         ]
           .filter(Boolean)
@@ -199,6 +303,7 @@ export function EventCard({
   const liveAppearance = live || appearance === 'live'
   return (
     <article
+      aria-labelledby={headingId}
       className={[
         styles.card,
         styles[variant],
@@ -218,6 +323,7 @@ export function EventCard({
           {badges}
         </div>
       ) : null}
+      {showMedia && community ? <CommunityThumbnail community={community} /> : null}
       <div className={styles.body}>
         <div className={styles.heading}>
           {heading}
@@ -258,10 +364,45 @@ export function EventCard({
   )
 }
 
-type BadgesProps = Pick<EventCardProps, 'live' | 'liveLabel' | 'players' | 'playersLabel'>
+/** The title's link to `href`, or with no `href` a button that calls `onOpen`. */
+function OpenTarget(props: EventCardDetailProps) {
+  if (props.href === undefined)
+    return (
+      <button type="button" className={[styles.link, styles.openButton].join(' ')} onClick={props.onOpen}>
+        {props.title}
+      </button>
+    )
+  const Link = props.linkComponent ?? Anchor
+  return (
+    <Link className={styles.link} href={props.href} onClick={props.onOpen}>
+      {props.title}
+    </Link>
+  )
+}
+
+/** The hosting community's logo over the cover's lower left corner, named by the community; hovering it shows the name. */
+function CommunityThumbnail({ community }: { community: EventCardCommunity }) {
+  return (
+    <span className={styles.community}>
+      <Tooltip label={community.name} side="top" gap={4} portal keepInViewport tipClassName={styles.toast}>
+        <span className={styles.communityThumb} role="img" aria-label={community.name}>
+          {community.thumbnail ? <img src={community.thumbnail} alt="" loading="lazy" draggable={false} /> : null}
+        </span>
+      </Tooltip>
+    </span>
+  )
+}
+
+type BadgesProps = Pick<
+  EventCardDetailProps,
+  'live' | 'liveLabel' | 'players' | 'playersLabel' | 'attendees' | 'attendeeNames'
+>
+
+const SHOWN_FACES = 3
 
 /** LIVE and the count of people over the cover. A small card shows LIVE as its glyph only. */
-function Badges({ live, liveLabel, players, playersLabel }: BadgesProps) {
+function Badges({ live, liveLabel, players, playersLabel, attendees, attendeeNames }: BadgesProps) {
+  const more = attendees ? attendees.people.length - SHOWN_FACES : 0
   return (
     <div className={styles.badges}>
       {live ? (
@@ -276,6 +417,34 @@ function Badges({ live, liveLabel, players, playersLabel }: BadgesProps) {
           <GeneralPlayers size={14} aria-hidden="true" />
           <span aria-hidden={playersLabel ? true : undefined}>{players}</span>
           {playersLabel ? <span className={styles.visuallyHidden}>{playersLabel}</span> : null}
+        </span>
+      ) : null}
+      {attendees ? (
+        <span
+          className={[styles.attendees, attendeeNames ? styles.namedAttendees : undefined]
+            .filter(Boolean)
+            .join(' ')}
+          role="group"
+          aria-label={attendees.label}
+        >
+          {attendees.people.slice(0, SHOWN_FACES).map((attendee) =>
+            attendeeNames ? (
+              <Tooltip
+                key={attendee.id}
+                label={attendee.name}
+                side="top"
+                gap={4}
+                portal
+                keepInViewport
+                tipClassName={styles.toast}
+              >
+                <ProfilePic name={attendee.name} src={attendee.avatarUrl} size={24} />
+              </Tooltip>
+            ) : (
+              <ProfilePic key={attendee.id} name={attendee.name} src={attendee.avatarUrl} size={24} />
+            )
+          )}
+          {more > 0 ? <span className={styles.moreFaces}>+{more}</span> : null}
         </span>
       ) : null}
     </div>
@@ -361,5 +530,59 @@ export type EventCardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorEleme
 export function EventCardActionLink({ icon, className, ...rest }: EventCardActionLinkProps) {
   return (
     <CardActionLink {...rest} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
+  )
+}
+
+export type EventCardEmptySlotProps = {
+  /**
+   * Makes the slot a button that creates an event: at rest it is the empty slot, and hover or keyboard focus
+   * shows the plus and `createLabel` (always shown on a device that does not hover). Without it the slot is
+   * a plain, decorative placeholder.
+   */
+  onCreate?: (event: MouseEvent<HTMLButtonElement>) => void
+  /** The create slot's visible text, in capitals. */
+  createLabel?: string
+  /** The create slot's accessible name, when it should say more than `createLabel`, e.g. the day. */
+  'aria-label'?: string
+}
+
+/**
+ * The design's `size=large` slot with no event, the day card's size, that fills a short day column:
+ * `state=empty` and, with `onCreate`, `state=empty-hover` (a plus and "CREATE HANGOUT").
+ */
+export function EventCardEmptySlot({
+  onCreate,
+  createLabel = 'Create hangout',
+  'aria-label': ariaLabel
+}: EventCardEmptySlotProps) {
+  if (!onCreate) return <div className={styles.slot} aria-hidden="true" />
+  return (
+    <button
+      type="button"
+      className={[styles.slot, styles.createSlot].join(' ')}
+      aria-label={ariaLabel}
+      onClick={onCreate}
+    >
+      <span className={styles.slotContent}>
+        <span className={styles.plus} aria-hidden="true" />
+        <span className={styles.createLabel}>{createLabel}</span>
+      </span>
+    </button>
+  )
+}
+
+/**
+ * The design's `size=large` loading card: the day card's size, a skeleton in place of the cover and two
+ * of the text. Decorative: the region that loads states its busy state (`aria-busy`).
+ */
+export function EventCardSkeleton() {
+  return (
+    <div className={styles.skeleton} aria-hidden="true">
+      <Skeleton className={styles.skeletonCover} />
+      <div className={styles.skeletonBody}>
+        <Skeleton className={styles.skeletonTitle} />
+        <Skeleton className={styles.skeletonLine} />
+      </div>
+    </div>
   )
 }

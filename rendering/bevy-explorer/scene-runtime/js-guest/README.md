@@ -18,6 +18,9 @@ handed where the scene's time went. How the hosts run it and what it can call is
   the components the core writes that have anything to tell, so an SDK's send loop asks once
   and passes over the rest where it would have asked each: both of the SDK's CRDT systems do
   (`systems/crdt/listed.ts` in `@dcl/ecs`, for `index.ts` and `authoritative.ts`).
+- `src/shape.rs`: a component's message in the shape the scene's own SDK has it, which the
+  rewrite of its bundle hands the core with the component (`../scene_rewrite/src/codecs.rs`),
+  as a descriptor for the writer and the reader to use in place of the guest's own.
 - `src/store.rs`: the components' own collections, kept by that core (`store` on it;
   `NativeStore` in `@dcl/ecs`). Every last-write-wins component's values and its set of changed
   entities are tables here, a scene's own components included, and the accessors a scene calls
@@ -63,8 +66,9 @@ handed where the scene's time went. How the hosts run it and what it can call is
   Transform of fewer than forty-four bytes; a key of 0, a group, a field cut short or running
   past the message it is in; a 32-bit number in more than five bytes (which is how an encoder
   writes one below zero); a known field written as another kind; text that is not UTF-8. The
-  messages' descriptors are the guest's own, as the writer's are: an SDK whose generated types
-  have a field the guest does not know would read a value without it, and nothing checks.
+  messages' descriptors are those the writer has: in the shape of the scene's SDK where the
+  rewrite gave one, and otherwise the guest's own, with which an SDK whose generated types have
+  a field the guest does not know would read a value without it, and nothing checks.
 - `src/ui.rs`, `src/ui_props.rs`: the user interface rendered by that core (`ui` on it;
   `NativeUi` in `@dcl/ecs`), which `@dcl/react-ecs` uses in place of React's reconciler when it
   is there. `ui.rs` is what a scene's JavaScript needs: it matches React's elements against

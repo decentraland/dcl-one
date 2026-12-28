@@ -36,3 +36,25 @@ textarea::selection {
   max-height: calc(30vh);
   overflow-y: auto;
 }
+
+/* The DCL-ONE Design System "regular/menu" (the values are in vars.css): a 1px White 5 outline,
+   and sm rows of 26px with a 12px label and a 16px Silver icon, 8px apart. */
+.contexify {
+  border: 1px solid var(--palette-whiteTransparent-faint);
+}
+
+.contexify .contexify_itemContent {
+  gap: 8px;
+  min-height: 26px;
+  font-family: var(--font-family);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.contexify .contexify_itemContent > svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+}
