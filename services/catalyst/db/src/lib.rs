@@ -27,8 +27,14 @@ pub const MIGRATIONS_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/migrati
 pub const RELEASE_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/release.sql"));
 
 /// Every connection runs with this path and clock; application SQL is
-/// schema-qualified anyway, and no request ever changes either.
-const SESSION_OPTIONS: &[(&str, &str)] = &[("search_path", "content,meta"), ("TimeZone", "UTC")];
+/// schema-qualified anyway, and no request ever changes either. PostgreSQL
+/// compiles no statement: it decides by the estimated cost, far above what the
+/// listing reads take, and compiling took longer than running them.
+const SESSION_OPTIONS: &[(&str, &str)] = &[
+    ("search_path", "content,meta"),
+    ("TimeZone", "UTC"),
+    ("jit", "off"),
+];
 
 /// Missing function signatures in input order, checked in one catalog query.
 /// Signatures use PostgreSQL's `to_regprocedure` spelling; query errors remain
@@ -1853,5 +1859,26 @@ mod tests {
     fn session_options_pin_path_and_clock() {
         assert!(SESSION_OPTIONS.contains(&("search_path", "content,meta")));
         assert!(SESSION_OPTIONS.contains(&("TimeZone", "UTC")));
+        assert!(SESSION_OPTIONS.contains(&("jit", "off")));
+    }
+
+    /// A pool's connection, and one opened beside it with the same options (a
+    /// lease or a listener).
+    #[tokio::test]
+    async fn no_connection_compiles_its_statements() {
+        use sqlx::{ConnectOptions, Connection};
+        let Some(pool) = scratch::pool(1).await else {
+            return;
+        };
+        let mut own = pool.acquire().await.unwrap();
+        let mut beside = pool.connect_options().connect().await.unwrap();
+        for conn in [&mut *own, &mut beside] {
+            let jit: String = sqlx::query_scalar("SHOW jit")
+                .fetch_one(conn)
+                .await
+                .unwrap();
+            assert_eq!(jit, "off");
+        }
+        beside.close().await.unwrap();
     }
 }

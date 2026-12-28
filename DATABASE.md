@@ -3470,6 +3470,19 @@ took 82 ms with the totals and 3.28 ms with latest sightings alone.
 These are reduced SQL probes. Larger places, multi-parcel deduplication,
 many simultaneous expirations or competing writes can increase costs.
 
+## Connection settings
+
+Every connection of a pool `connect_pool` builds, and of a lease or a listener
+opened with that pool's options, starts with `search_path = content,meta`,
+`TimeZone = UTC` and `jit = off` (`SESSION_OPTIONS`).
+
+PostgreSQL compiles a statement (JIT) when its estimated cost is above 100,000.
+The listing reads are estimated far above what they take, so a page of NAMEs by
+price that needs 10 to 20 ms took over 100 ms at each of the first five runs on
+a connection. The read behind a whole rebuild of the item offers is estimated
+below that limit, and compiling it made it slower. A statement that gains from
+compiling can turn it on with `SET LOCAL jit = on`.
+
 ## Read request statement bound
 
 Every pool `connect_pool` builds runs one statement on each acquire, in place
