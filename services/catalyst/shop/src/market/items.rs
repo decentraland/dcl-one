@@ -1109,10 +1109,10 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 
 /// Whether `/v3/catalog/items`' statement for `f` reads the open item
 /// orders of more items than its page: where the order decides membership
-/// (and the total), the price sorts, or the search relevance, which no index
-/// gives. Each filtered item's order is then read before the LIMIT, and
-/// [`ItemOffers::Winners`] reads them all once. The other pages stop at their
-/// LIMIT on an index after one lateral per row, and keep it. So does a
+/// (and the total), or a price sort. Each filtered item's order is then read
+/// before the LIMIT, and [`ItemOffers::Winners`] reads them all once. The
+/// other pages read an order per row they answer: they stop at their LIMIT on
+/// an index, or choose the page of a search by its relevance first. So does a
 /// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
 /// read whose members or order depend on the orders, or that names
 /// contracts, takes them once too ([`read_newest_offers`]), unless it reaches
@@ -1138,9 +1138,6 @@ pub(crate) fn reads_winners(
         matches!(
             catalog.sort_by,
             Some(ShopSortBy::Cheapest | ShopSortBy::MostExpensive)
-        ) || ranks_by_relevance(
-            catalog.sort_by.map(|s| s == ShopSortBy::Relevance),
-            f.search.as_deref(),
         )
     };
     f.ids.is_empty()
@@ -1431,7 +1428,7 @@ pub(crate) fn build_items_query_over(
     );
     let order_by = match (catalog, credits_expr.as_deref()) {
         _ if relevance.is_some() => {
-            format!("ORDER BY {}, items.created_at DESC, items.contract_address ASC, items.item_id ASC", relevance.unwrap_or_default())
+            format!("ORDER BY {}, items.created_at DESC, items.contract_address ASC, items.item_id ASC", relevance.as_deref().unwrap_or_default())
         }
         (Some(catalog), Some(expr)) => match catalog.sort_by {
             Some(ShopSortBy::Cheapest) => format!("ORDER BY NULLIF({expr}, 0) ASC NULLS LAST, items.contract_address ASC, items.item_id ASC"),
@@ -1488,6 +1485,10 @@ pub(crate) fn build_items_query_over(
     let limit_p = b.bind_i64(clamp_first(f.first, DEFAULT_LIMIT));
     let offset_p = b.bind_i64(clamp_skip(f.skip));
     let (from, tail, hydrate_offer) = if keyed
+        || (catalog.is_some()
+            && relevance.is_some()
+            && !reads_trade
+            && matches!(offers, ItemOffers::PerItem))
         || (catalog.is_none()
             && rate.is_none()
             && !reads_trade
@@ -1736,6 +1737,19 @@ pub(crate) async fn items_rows(
         }
         _ => ItemOffers::PerItem,
     };
+    let ranks = ranks_by_relevance(
+        catalog
+            .and_then(|c| c.sort_by)
+            .map(|s| s == ShopSortBy::Relevance),
+        f.search.as_deref(),
+    );
+    if catalog.is_some() && ranks && matches!(offers(false), ItemOffers::PerItem) {
+        // The planner prices the rank of every name found high enough to
+        // compile the statement, which takes longer than the read.
+        sqlx::query("SET LOCAL jit = off")
+            .execute(&mut *conn)
+            .await?;
+    }
     let statement = build_items_query_over(
         page,
         served,
@@ -3185,7 +3199,7 @@ mod tests {
             "first=48&sortBy=newest&minPriceCredits=1&maxPriceCredits=500",
             "first=48&sortBy=newest&maxPrice=5000000000000000000",
             "first=48&sortBy=newest&minPriceCredits=100000",
-            "first=48&search=hat",
+            "first=48&search=hat&isOnSale=true",
             "first=48&creator=0x0000000000000000000000000000000000000001&sortBy=cheapest",
         ] {
             let raw: Vec<(String, String)> = query

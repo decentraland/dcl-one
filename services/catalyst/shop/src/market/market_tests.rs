@@ -5247,8 +5247,8 @@ async fn assert_grid_reads_its_winners(
     phase: &str,
 ) -> GridRun {
     use super::items::{
-        OffersOf, items_rows, parse_catalog_items_params, parse_filters, read_item_winners,
-        reads_winners,
+        ItemOffers, OffersOf, build_items_query_over, items_rows, parse_catalog_items_params,
+        parse_filters, read_item_winners, reads_winners,
     };
     use sqlx::Row;
     let _legs = super::trade_listing::test_support::reads_on(legs);
@@ -5281,6 +5281,24 @@ async fn assert_grid_reads_its_winners(
             expected,
             "{phase}, legs {legs}, floor {since:?}, rate {rate}: {query}"
         );
+        if query.contains("search=") {
+            // The lateral reads a search by relevance page first, as the
+            // grid does; the winners' form sorts every item with its order.
+            let offers = ItemOffers::Winners(&winners);
+            let catalog = Some(&catalog);
+            let (sql, args) =
+                build_items_query_over(&f, served, Some(rate), catalog, now, since, false, offers);
+            let sorted = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(
+                raw_rows(&rows),
+                raw_rows(&sorted),
+                "{phase}, legs {legs}: {query}"
+            );
+        }
         // The read's next statement plans with nested loops again.
         let nested: String = sqlx::query_scalar("SELECT current_setting('enable_nestloop')")
             .fetch_one(&mut *tx)
@@ -5324,11 +5342,11 @@ async fn assert_grid_reads_its_winners(
 
 /// `/v3/catalog/items` reads each open item order once where the orders
 /// decide which items pass or their order: the price sorts, on sale or not,
-/// the price ranges in credits and in MANA, and the search relevance. Every
-/// request answers byte for byte as the per-item lateral does, page and
-/// total, on one snapshot: with the listing legs off, and on before the
-/// drain (every trade live), after it (the legs) and with a trade the
-/// journal names; with no trades floor and with one. The states: two orders
+/// and the price ranges in credits and in MANA. Every request answers byte
+/// for byte as the per-item lateral does, page and total, on one snapshot, and
+/// a search as the winners' form does too: with the listing legs off, and on
+/// before the drain (every trade live), after it (the legs) and with a trade
+/// the journal names; with no trades floor and with one. The states: two orders
 /// of equal credit price, MANA against USD-pegged, broken by `created_at`;
 /// one trade paying two beneficiaries the same; a sold-out item with an
 /// open order; expired, not yet effective, cancelled and sold orders; a
@@ -5573,7 +5591,8 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         ("first=48&sortBy=newest&isOnSale=false".to_owned(), true),
         ("first=48&sortBy=name&maxPriceCredits=5".to_owned(), true),
         ("first=48&minPrice=1".to_owned(), true),
-        ("first=3&search=hat".to_owned(), true),
+        ("first=3&search=hat".to_owned(), false),
+        ("first=3&search=hat&isOnSale=true".to_owned(), true),
     ] {
         let pairs: Vec<(String, String)> = query
             .split('&')
@@ -5675,6 +5694,69 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             "testnet, legs {legs}: an unproven item served: {:?}",
             run.shown
         );
+    }
+    own.drop().await;
+}
+
+/// A search in the order of its relevance chooses its page from the items and
+/// then reads the orders of that page, without compiling the statement.
+#[tokio::test]
+async fn a_search_page_reads_the_orders_of_its_items_alone() {
+    use super::items::{
+        ServedItems, build_items_query, items_rows, parse_catalog_items_params, parse_filters,
+    };
+    fn most_loops(node: &Value) -> f64 {
+        let own = match node["Node Type"].as_str() {
+            Some("Limit") => node["Actual Loops"].as_f64().unwrap(),
+            _ => 0.0,
+        };
+        let below = node["Plans"].as_array().into_iter().flatten();
+        below.map(most_loops).fold(own, f64::max)
+    }
+    let Some(own) = super::tests::support::OwnDb::create("items_search_page").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let a = contract_of(&tag(), 1);
+    for id in 0..12 {
+        let id = id.to_string();
+        seed_item_row(pool, &a, &id, CREATOR).await;
+        item_listing(pool, "MATIC", 137, &a, &id, "3000000000000000000").await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET name = 'Red Hat ' || item_id, search_is_collection_approved = true",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let pairs = [("search", "hat"), ("first", "3")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let f = parse_filters(&pairs).unwrap();
+    let catalog = parse_catalog_items_params(&pairs);
+    let (served, now) = (ServedItems::mainnets(), chrono::Utc::now().naive_utc());
+    for legs in [false, true] {
+        let _legs = super::trade_listing::test_support::reads_on(legs);
+        let mut tx = pool.begin().await.unwrap();
+        let (rows, total) =
+            items_rows(&mut tx, &f, &served, Some("0.5"), Some(&catalog), now, None)
+                .await
+                .unwrap();
+        assert_eq!((rows.len(), total), (3, 12), "legs {legs}");
+        let jit: String = sqlx::query_scalar("SHOW jit")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(jit, "off", "legs {legs}");
+        let (sql, args) =
+            build_items_query(&f, &served, Some("0.5"), Some(&catalog), now, None, false);
+        let plan: Value = sqlx::query_scalar_with(
+            sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}")),
+            args,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(most_loops(&plan[0]["Plan"]), 3.0, "legs {legs}: {plan}");
     }
     own.drop().await;
 }

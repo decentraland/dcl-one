@@ -13019,9 +13019,8 @@ builder (`market::items::build_items_query`).
     `cheapest` sorts by the price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
-  `isOnSale`, a price range in credits or in MANA, and the search relevance,
-  which `/v1/search`'s items section reads too. For them, a lateral per
-  item would verify every filtered item's orders before the LIMIT.
+  `isOnSale`, and a price range in credits or in MANA. For them, a lateral
+  per item would verify every filtered item's orders before the LIMIT.
   Instead the read runs up to three statements on its snapshot, at its clock
   and trades floor (`items::items_rows`):
   1. **The winners:** each item key's order, as the lateral picks it, from
@@ -13052,7 +13051,12 @@ builder (`market::items::build_items_query`).
   reads `shop.items` and `shop.collections` once.
 
   The other pages stop at their LIMIT after one lateral per row, and keep
-  it: newest, name, `ids=`, and one contract with one item id.
+  it: newest, name, `ids=`, and one contract with one item id. So does a
+  search in the order of its relevance, which `/v1/search`'s items section
+  reads too: its statement chooses the page from the items, then reads the
+  orders of that page. JIT is off for it (`SET LOCAL jit = off`), since the
+  planner prices the relevance of every name high enough for PostgreSQL to
+  compile the statement on each request.
 - **Known limit:** each such request that names no creator and no contract
   re-verifies every open item order, and its page and total read every
   filtered item.
