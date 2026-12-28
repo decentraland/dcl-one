@@ -360,6 +360,29 @@ fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
 }
 
 #[test]
+fn an_item_dropped_from_one_collection_keeps_the_urn_another_now_registers() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut from = entry(granted(), CollectionState::Registered, None);
+    apply_items(&mut from, API, &mut drafts, |_| false, &[]);
+    let mut to = entry(granted(), CollectionState::Registered, None);
+    to.id = "33333333-3333-4444-8555-666666666666".to_owned();
+    apply_items(&mut to, API, &mut drafts, |_| false, &[]);
+    from.items.clear();
+    apply_items(&mut from, API, &mut drafts, |_| false, &[]);
+    let urn =
+        collectibles::urn::CollectibleUrn::<Wearable>::new(&builder_preview_urn(ITEM)).unwrap();
+    assert_eq!(
+        drafts.wearables.inline_hash(&urn),
+        to.registered
+            .iter()
+            .find(|h| h.id == ITEM)
+            .map(|h| h.hash.as_str())
+    );
+}
+
+#[test]
 fn an_unchanged_item_is_not_registered_again() {
     let mut world = drafts_world();
     let mut system = SystemState::<Drafts>::new(&mut world);

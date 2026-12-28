@@ -1,4 +1,5 @@
 import { parseEvmAddress } from "../../model/address";
+import { listingTypeFor } from "../../market/access-rule";
 import { fetchCatalogItems, fetchShopItems, type EmoteAttributeFilters, type ShopSort } from "../api";
 import type { CatalogNetwork } from "./catalogItem";
 import { CATEGORIES, SUBCAT_MAP } from "./categories";
@@ -64,7 +65,6 @@ export function itemsFilterDefaults(q: string, dealsRequested: boolean, network 
     subCategory: null as string | null,
     rarities: [] as string[],
     bodyShape: "all",
-    listingType: "all",
     network: "all",
     priceMin: "",
     priceMax: "",
@@ -98,9 +98,6 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const network = !contracts && Object.hasOwn(NETWORKS, filterState.network) ? filterState.network : "all";
   const defaultStatus = defaultStatusFor(!!q, network);
   const bodyShape = ["male", "female", "unisex"].includes(filterState.bodyShape) ? filterState.bodyShape : "all";
-  // Without the Marketplace there is no listing-type choice: a `?listingType=` in the URL selects nothing, and the
-  // reads ask for primary sales only.
-  const listingType = marketplace && (filterState.listingType === "primary" || filterState.listingType === "secondary") ? filterState.listingType : undefined;
   const deals = creatorSales && filterState.deals;
   const offered = CATEGORIES.map((c) => c.key).filter((key) => !(hideNames && key === "names"));
   const category = offered.includes(filterState.category) ? filterState.category : "all";
@@ -135,7 +132,7 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     isSmart: smart || undefined,
     onSale: true,
     discounted: deals || undefined,
-    listingType: (marketplace ? listingType : "primary") as "primary" | "secondary" | undefined,
+    listingType: listingTypeFor(marketplace),
     contractAddresses: selectedContracts?.length ? selectedContracts : undefined,
     // The feed unions them with the contracts' items.
     itemIds: itemIds?.length ? itemIds : undefined,
@@ -165,5 +162,5 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", { ...unifiedFilters, creatorSales }] : ["catalog-items", { ...catalogFilters, creatorSales }];
   const fetchPage = (skip: number, opts: Parameters<typeof fetchShopItems>[1]) =>
     isUnified ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts) : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
-  return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
+  return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, network, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
 }

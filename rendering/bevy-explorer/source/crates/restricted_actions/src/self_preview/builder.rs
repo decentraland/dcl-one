@@ -487,7 +487,16 @@ fn unregister_item<T: CollectibleType>(
     for hash in hashes {
         drop_files(ipfs, hash);
     }
-    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
+    let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id))
+    else {
+        return;
+    };
+    // an item moved to another collection keeps the urn under that collection's registration, and
+    // one this collection never registered is another's
+    if collectibles
+        .inline_hash(&urn)
+        .is_none_or(|current| hashes.iter().any(|hash| hash == current))
+    {
         collectibles.remove_inline(urn);
     }
 }

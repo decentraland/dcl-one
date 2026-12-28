@@ -1,5 +1,5 @@
 /** M-08 Bounding box — anything larger than the avatar's slot bounds clips through the world and other players. */
-import { computeAabb, formatDimensions } from "../../../logic/gltf.js";
+import { computeAabb, formatDimensions, TooManyVerticesError } from "../../../logic/gltf.js";
 import { wearableGeometryOnly } from "../../../logic/wearable-only.js";
 import { finding, type CheckDefinition, type CheckMeta, type Finding } from "../../../types.js";
 import { WEARABLES } from "../../docs.js";
@@ -12,7 +12,7 @@ export const boundingBox: CheckDefinition = {
   describe: "The rest-pose model fits inside the maximum avatar-slot dimensions.",
   explanation: "The model must fit within the avatar's bounds: 2.42 m high, 2.42 m wide, 1.4 m deep.",
   fix: "Scale the model down to fit the avatar bounds (2.42 × 2.42 × 1.4 m) and apply the scale (Ctrl+A in Blender). Check your export units are meters.",
-  details: "Computes rest-pose world-space bounds from transformed mesh bounds, excluding colliders. Compares dimensions at glTF float32 precision against 2.42 × 2.42 × 1.4 m before formatting them for display.",
+  details: "Computes rest-pose world-space bounds from transformed mesh bounds, excluding colliders. Quantized positions are decoded first, those of a skinned mesh through its joints and inverse bind matrices; more than 100,000 of those vertices fail. Compares dimensions at glTF float32 precision against 2.42 × 2.42 × 1.4 m before formatting them for display.",
   appliesTo: wearableGeometryOnly,
   measure: (ctx) => {
     const bounds = ctx.models.flatMap(model => {
@@ -26,7 +26,19 @@ export const boundingBox: CheckDefinition = {
     const findings: Finding[] = [];
     const box = ctx.manifest.boundingBox;
     for (const model of ctx.models) {
-      const aabb = computeAabb(model.doc);
+      let aabb: ReturnType<typeof computeAabb>;
+      try {
+        aabb = computeAabb(model.doc);
+      } catch (error) {
+        if (!(error instanceof TooManyVerticesError)) throw error;
+        const limit = ctx.manifest.skinDeformation.maxVertices;
+        findings.push(
+          finding(meta, "error",
+            `"${model.mainFile}" has more than ${limit.toLocaleString("en-US")} skinned vertices, too many to measure its size. Reduce the mesh and validate again.`,
+            { where: model.mainFile, limit })
+        );
+        continue;
+      }
       if (!aabb) continue;
       // Compare at glTF POSITION's float32 precision, without centimetre rounding.
       if (Math.fround(aabb.width) > Math.fround(box.width) || Math.fround(aabb.height) > Math.fround(box.height) || Math.fround(aabb.depth) > Math.fround(box.depth)) {

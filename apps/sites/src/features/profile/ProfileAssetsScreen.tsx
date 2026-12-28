@@ -29,8 +29,8 @@ import {
 } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { catalogueTotal, listText, loadedRows, loadMore, tokenHref, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
-import { useProfileAssetCategories, useProfileAssets } from "./hooks";
+import { catalogueTotal, itemCreator, listText, loadedRows, loadMore, tokenHref, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
+import { useAssetCreators, useProfileAssetCategories, useProfileAssets } from "./hooks";
 import { GET_A_NAME_HREF } from "./ProfileShell";
 
 /** Where the owner's empty Assets sends them: the Shop. */
@@ -77,6 +77,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const category = categories.some(({ value }) => value === selectedCategory) ? selectedCategory : null;
   if (category !== selectedCategory) setCategory(category);
   const query = useProfileAssets(profile.address, category);
+  const { wallets, members } = useAssetCreators(query.data?.pages);
   const rows = query.data ? loadedRows(query.data) : [];
   const focus = useFocusNewRows(rows.length, query.dataUpdatedAt + query.errorUpdatedAt);
   const routerClick = useRouterClick();
@@ -154,6 +155,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
               ) : (
                 <AssetCard
                   asset={asset}
+                  creator={itemCreator(asset.urn && wallets.get(asset.urn), members)}
                   href={tokenHref(asset)}
                   navigate={routerClick}
                   linkComponent={ShopCardRouterLink}

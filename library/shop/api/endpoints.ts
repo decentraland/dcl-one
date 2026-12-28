@@ -51,6 +51,7 @@ export const ENDPOINTS = {
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
   topOwners: mk("GET", "/v1/owners/top"),
+  reportedToken: e("GET", "/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}", null),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
   salesRoyalties: mk("GET", "/v1/sales/royalties"),
@@ -143,6 +144,7 @@ export const ENDPOINTS = {
   deleteNotifyRequest: e("DELETE", "/v1/notify-requests", null, "signed"),
 
   rentalListings: e("GET", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings"),
+  walletRentals: e("GET", "/v1/rentals/{address}", "/signatures-api/v1/rentals/{address}"),
   createRentalListing: e("POST", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings", "signed"),
   updateRentalListing: e("PATCH", "/v1/rentals-listings/{id}", "/signatures-api/v1/rentals-listings/{id}", "signed"),
   rentalListingPrices: e("GET", "/v1/rental-listings/prices", "/signatures-api/v1/rental-listings/prices"),

@@ -8,7 +8,7 @@
 // | a collection that answers 403 adds a line to the notice; the other one loads          | New, native only |
 // | an equipped draft renders, and a read refused as expired is followed by a new token   | New, native only |
 // | an equipped draft edited in the builder reloads, and one deleted comes off the avatar  | New, native only |
-// | a read refused as invalid fails the collection with the clock line and no new token   | New, native only |
+// | a read refused as invalid is signed once more, then fails as unreachable              | New, native only |
 //
 // The builder is `driver/builder-stub.ts` on loopback (`--builder-api`), the one overridden
 // builder the engine signs a grant for. On the web a service override stops the boot at the
@@ -25,6 +25,7 @@ import {
   commitBackpack,
   emoteCards,
   equipCard,
+  hoverCard,
   openBackpack,
   sameUrn,
   startLook,
@@ -57,7 +58,9 @@ function session(collections: string[]) {
       launch: { selfPreviewBuilderCollections: collections.join(','), forceOpenBackpack: true as const }
     },
     noEscape: true,
-    timeoutMs: 240_000
+    timeoutMs: 240_000,
+    // each scenario starts from a fresh client with the Backpack open and nothing of its drafts on
+    closeSession: true
   }
 }
 
@@ -182,25 +185,27 @@ scenario(
 )
 
 scenario(
-  'a read refused as invalid fails the collection with the clock line and no new token',
+  'a read refused as invalid is signed once more, then fails as unreachable',
   async ({ explorer }) => {
     assert.ok(stub)
     const before = stub.tokens.get(OPEN)?.size ?? 0
     stub.refuseGrants('invalid')
     const [card] = await waitForCards(explorer, wearableCards)
     assert.equal(card?.name, HAT_NAME)
-    const start = await startLook(explorer)
-    await equipCard(explorer, card)
-    await commitBackpack(explorer, start, `equipping the draft "${HAT_NAME}"`)
-    const notice = await until(
+    // equipping reads the file at once, and the failed collection's card may leave before it flips,
+    // so the notice is awaited with the Backpack still open, where it shows
+    const { action } = await hoverCard(explorer, card)
+    assert.equal(action?.label, 'EQUIP')
+    await explorer.hud.click(action.selector)
+    // the bridge loads the collection again only 30 s later, so the failure holds meanwhile
+    await until(
       () => explorer.hud.text(PREVIEW_NOTICE),
-      (text) => /date and time/.test(text),
-      { timeoutMs: 60_000, what: 'the notice to ask for the device clock' }
+      (text) => /the Builder could not be reached/.test(text),
+      { timeoutMs: 60_000, what: 'the notice to say the Builder could not be reached' }
     )
-    assert.match(notice, /Check your device's date and time, then reopen the preview\./)
-    assert.equal((stub.tokens.get(OPEN)?.size ?? 0) - before, 1, 'an invalid grant should not be signed again')
+    assert.ok((stub.tokens.get(OPEN)?.size ?? 0) - before >= 2, 'an invalid grant should be signed once more')
     const state = await explorer.json<{ collections: Array<[string, string, number]> }>('/self_preview_state')
-    assert.equal(state.collections[0]?.[1], 'failed:clock')
+    assert.equal(state.collections[0]?.[1], 'failed:unavailable')
     assert.doesNotMatch(JSON.stringify(state), TOKEN_LIKE, 'the state should hold no grant')
   },
   native ? session([OPEN]) : WEB_TODO

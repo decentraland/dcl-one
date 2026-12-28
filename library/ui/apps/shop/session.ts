@@ -11,7 +11,8 @@ export type ShopWalletHost = {
   identity: AuthIdentity | null;
   walletKind: WalletKind | null;
   provider?: (() => Eip1193Provider | null) | null;
-  onSignIn?(): void;
+  /** `returnTo`: where on this site a sign-in that leaves the page comes back to, when not to the page as it is. */
+  onSignIn?(opts?: { returnTo?: string }): void;
   onConnectWallet?(): void;
   onSwitchAccount?(): void;
   resolving?: boolean;

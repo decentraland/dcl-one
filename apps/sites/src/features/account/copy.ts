@@ -6,7 +6,6 @@ export const ACCOUNT_COPY = {
   sections: {
     wallets: "Wallets",
     notifications: "Notifications",
-    credits: "Credits Settings",
     security: "Security",
     delete: "Delete account",
   },
@@ -167,21 +166,3 @@ export const TYPE_LABELS: Record<string, string> = {
   referral_invited_users_accepted: "Referral Completed",
   referral_new_tier_reached: "Referral Reward Unlocked",
 };
-
-export const CREDITS_COPY = {
-  title: "Marketplace Credits Program",
-  statusLabel: "Status:",
-  status: { enrolled: "Enrolled", opted_out: "Opted Out", not_registered: "Not Registered" },
-  description: "Earn weekly credits by completing in-world goals.",
-  learnMore: "Learn more",
-  learnMoreHref: "/docs/player/decentraland-in-world/earning-rewards/#weekly-marketplace-credits-rewards",
-  loadError: "We couldn't load your credits status. Please try again later.",
-  retry: "Try again",
-  join: "Join Program",
-  leave: "Leave Program",
-  confirmTitle: "Leave Marketplace Credits?",
-  confirmDescription: "You'll stop earning weekly credits. You can rejoin at any time.",
-  cancel: "Cancel",
-  close: "Close",
-  confirm: "Leave Program",
-} as const;

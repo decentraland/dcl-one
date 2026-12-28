@@ -23,6 +23,7 @@ use super::types::{
 use crate::identity::Address;
 use crate::notifications::admin::RequireAdmin;
 use crate::notifications::errors::ApiError;
+use crate::shared::query_params::parse_int_js;
 
 type AppState = Arc<super::State>;
 
@@ -71,34 +72,20 @@ pub async fn get_badge(
     })
 }
 
-/// JavaScript `parseInt` of a decimal: leading whitespace, an optional
-/// sign, then the longest run of digits; `None` when there are none.
-fn parse_int(raw: &str) -> Option<i64> {
-    let s = raw.trim_start();
-    let (negative, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let end = digits
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(digits.len());
-    let value: i64 = digits[..end].parse().ok()?;
-    Some(if negative { -value } else { value })
-}
-
 /// `@dcl/http-commons` `getPaginationParams` after the preview handler's
 /// default: an absent or empty limit is 5, an unusable one (not a number,
 /// not positive, above 100) is 100; an unusable offset is 0.
 pub fn preview_page(limit: Option<&str>, offset: Option<&str>) -> (i64, i64) {
     let limit = match limit.filter(|l| !l.is_empty()) {
         None => 5,
-        Some(raw) => parse_int(raw)
+        Some(raw) => parse_int_js(raw)
             .filter(|l| (1..=100).contains(l))
             .unwrap_or(100),
     };
-    let offset = offset.and_then(parse_int).filter(|o| *o >= 0).unwrap_or(0);
+    let offset = offset
+        .and_then(parse_int_js)
+        .filter(|o| *o >= 0)
+        .unwrap_or(0);
     (limit, offset)
 }
 
@@ -362,6 +349,8 @@ mod normalize_address_tests {
         assert_eq!(preview_page(Some("101"), Some("x")), (100, 0));
         assert_eq!(preview_page(Some("x"), None), (100, 0));
         assert_eq!(preview_page(Some("100"), None), (100, 0));
+        let past_i64 = Some("99999999999999999999");
+        assert_eq!(preview_page(past_i64, past_i64), (100, i64::MAX));
     }
 
     #[test]

@@ -154,12 +154,7 @@ fn delegation(
 
 /// When a login delegation's payload says it expires, in Unix seconds.
 fn login_expiration(payload: &str) -> Option<i64> {
-    let at = payload
-        .lines()
-        .find_map(|line| line.strip_prefix("Expiration: "))?;
-    chrono::DateTime::parse_from_rfc3339(at.trim())
-        .ok()
-        .map(|at| at.timestamp())
+    crate::payload_expiration(payload).map(|at| at.timestamp())
 }
 
 /// Whether `wallet`'s identity has the shape a grant carries and its login still holds at `now`

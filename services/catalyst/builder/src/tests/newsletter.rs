@@ -318,10 +318,8 @@ async fn a_failing_newsletter_service_answers_502_and_keeps_its_answer_to_itself
         "the key never follows a redirect"
     );
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = format!("http://{}/v2", listener.local_addr().unwrap());
-    drop(listener);
-    let Some(down) = node_with(Some(closed)).await else {
+    let closed = crate::shared::test_http::ClosedPort::take().await;
+    let Some(down) = node_with(Some(format!("{}/v2", closed.url()))).await else {
         return;
     };
     let (status, answer, _) =
