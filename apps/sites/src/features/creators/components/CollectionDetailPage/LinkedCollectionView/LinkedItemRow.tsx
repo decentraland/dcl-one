@@ -11,7 +11,7 @@ import {
 } from '@/data/lib/creators/mappings'
 import { decodeLinkedUrn, type LinkedContract } from '@/data/lib/creators/thirdParty'
 import { CategoryIcon } from '../../ItemIcons'
-import { Button, Checkbox, ItemThumb, Spinner } from '@dcl/one-ui'
+import { Button, Checkbox, ItemThumb, Spinner, Tag } from '@dcl/one-ui'
 import { isRarity } from '@/data/lib/creators/rarities'
 import { ItemFileImage } from '../../ItemThumbnail'
 import { MappingEditor } from '../../MappingEditor'
@@ -204,9 +204,9 @@ export function LinkedItemRow({
       </div>
       <div className={row.cell} data-testid="linked-item-status-cell">
         {status ? (
-          <span className={pill.pill} data-testid="linked-item-status" data-status={status}>
+          <Tag variant="outlined" className={pill.pill} data-testid="linked-item-status" data-status={status}>
             {t(`linked_collection.item_status.${status}`)}
-          </span>
+          </Tag>
         ) : (
           EMPTY
         )}

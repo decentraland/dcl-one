@@ -42,7 +42,7 @@ export function PendingModal({ label, title, steps, onCancel, testId }: Props) {
           {label}
         </p>
         {onCancel && (
-          <Button variant="text" size="md" data-testid={`${testId}-cancel`} onClick={onCancel}>
+          <Button variant="text" size="md" viewport="responsive" data-testid={`${testId}-cancel`} onClick={onCancel}>
             {t('sell_item_modal.cancel')}
           </Button>
         )}

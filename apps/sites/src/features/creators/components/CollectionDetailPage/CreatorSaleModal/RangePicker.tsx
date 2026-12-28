@@ -199,12 +199,13 @@ export function RangePicker({
       <div className={styles.foot}>
         <span data-testid={`${testId}-summary`}>{summary}</span>
         <div className={styles.actions}>
-          <Button variant="outlineOnLight" size="sm" onClick={close}>
+          <Button variant="outlineOnLight" size="sm" viewport="responsive" onClick={close}>
             {t('creator_sale.range_cancel')}
           </Button>
           <Button
             variant="primary"
             size="sm"
+            viewport="responsive"
             disabled={!start || !end}
             onClick={() => start && end && leave(() => onApply(start.getTime(), end.getTime()))}
             data-testid={`${testId}-apply`}

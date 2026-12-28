@@ -102,6 +102,7 @@ export function ManageRolesModal({
           className={styles.addRole}
           variant="text"
           size="sm"
+          viewport="responsive"
           leadingIcon={<AddIcon fontSize="small" />}
           disabled={showInput}
           data-testid="role-add"
