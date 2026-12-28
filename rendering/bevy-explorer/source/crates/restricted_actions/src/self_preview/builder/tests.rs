@@ -42,6 +42,7 @@ fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
         collection_id: COLLECTION.to_owned(),
         items,
         failed: None,
+        uploaded: None,
     }
 }
 
@@ -1002,6 +1003,7 @@ fn diagnostics_hold_no_grant() {
         retired: None,
         failed: false,
         missing_tries: 0,
+        missing_skips: 0,
         smart: false,
     })
     .into();
@@ -1422,6 +1424,27 @@ fn a_file_that_stays_missing_registers_an_unchanged_draft_again_only_a_few_times
     missing(&mut app);
     repeat(&mut app, item());
     assert_eq!(hash(&mut app), before, "the wearer is left alone");
+    // a late upload is still found, on a later repeat
+    repeat(&mut app, item());
+    assert_ne!(hash(&mut app), before, "registered again two repeats later");
+    let before = hash(&mut app);
+    missing(&mut app);
+    for _ in 0..3 {
+        repeat(&mut app, item());
+        assert_eq!(hash(&mut app), before, "then four repeats apart");
+    }
+    repeat(&mut app, item());
+    assert_ne!(hash(&mut app), before);
+    // an upload that ended is tried at once
+    let before = hash(&mut app);
+    missing(&mut app);
+    let (sender, _) = RpcResultSender::channel();
+    let mut uploaded = collection(vec![item()]);
+    uploaded.uploaded = Some(true);
+    app.world_mut()
+        .send_event(SystemApi::SetPreviewCollection(uploaded, sender));
+    app.update();
+    assert_ne!(hash(&mut app), before, "an upload resets the tries");
 
     // an edit is a new version, with its own tries
     let mut edited = item();
@@ -1443,6 +1466,7 @@ fn a_failed_collection_does_not_keep_an_item_held_for_another() {
         retired: None,
         failed: false,
         missing_tries: 0,
+        missing_skips: 0,
         smart: false,
     };
     let mut failed = entry(

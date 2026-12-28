@@ -4,7 +4,8 @@
 // it was served from), NOT the world realm the engine is connected to — so it can't be used
 // to locate the catalyst. Every service base comes from the ENGINE via
 // `BevyApi.getServiceUrls()`: its override, else its composition from the base domain.
-import { headerValue, populationState, type PopulationState } from '@explorer-core/features/places/population'
+import { headerValue } from '@explorer-core/lib/headers'
+import { populationState, type PopulationState } from '@explorer-core/features/places/population'
 import { BevyApi } from './bevy-api'
 
 /** The services the bridge calls, by their web param (crates/system_api_types/src/services.rs). */

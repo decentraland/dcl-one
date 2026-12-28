@@ -6357,7 +6357,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const selfPreviewAnnounced = useRef(false)
   useEffect(() => {
     // a loading screen keeps it; the login screen or lobby a sign-out leads back to does not
-    if (phase !== 'world' && phase !== 'entering') dismissToast(SELF_PREVIEW_TOAST)
+    if (phase !== 'world' && phase !== 'entering') {
+      dismissToast(SELF_PREVIEW_TOAST)
+      dismissToast(SELF_PREVIEW_UNREACHABLE_TOAST)
+    }
     if (!selfPreview.active || phase !== 'world' || selfPreviewAnnounced.current) return
     selfPreviewAnnounced.current = true
     showToast(SELF_PREVIEW_NOTICE, { key: SELF_PREVIEW_TOAST, duration: null, dismissible: true })

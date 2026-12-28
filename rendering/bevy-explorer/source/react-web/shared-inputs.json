@@ -742,6 +742,10 @@
           "kind": "regular"
         },
         {
+          "name": "headers.ts",
+          "kind": "regular"
+        },
+        {
           "name": "holeClip.ts",
           "kind": "regular"
         },
@@ -14134,7 +14138,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "1f0eafceb08a96d0537ab3feade2f5991a8b88c8eddadbc3bc932f854826f971"
+      "sha256": "c88a20b3c27477da1c30b202e127f54bee49c3ffbdf7065f0e424b57cffe0468"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14314,7 +14318,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
-      "sha256": "c3cb2fa842e173fd395802907c0ceab9daf69c18b55dc85f2b5876030c3a1913"
+      "sha256": "d43b2c0729e019a5d2795a94cadbfe690e768a65c2affe544643fcc14d018a4f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/identity.ts",
@@ -14490,7 +14494,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "be72c31155c5d9e28191049b0265cd04157a8e6c568380099d4d72f20acd9a15"
+      "sha256": "88b88a9fdfa44f37b5805ee4f0e4f17351dc927085aef5691d94d5de7b299df5"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -15381,7 +15385,7 @@
     },
     {
       "path": "library/explorer-core/features/places/population.ts",
-      "sha256": "27b10a5573f58995cf7c576037df4edfd3b9eb2450efaef6b563298e0eb7fbc6"
+      "sha256": "88ef72363a851fd84793d3a1bae520ce1aa0aa507ada75ceea0c2cbd716ad290"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -15478,6 +15482,10 @@
     {
       "path": "library/explorer-core/lib/gpu.ts",
       "sha256": "d5007c71e38887a98d656ac7204350d543fafca81ec8eab7e7cb5e1923d97889"
+    },
+    {
+      "path": "library/explorer-core/lib/headers.ts",
+      "sha256": "eb0fe566f1f712028e6bae73dbc5d1718320eef3001a7ac3667781f4be3cb539"
     },
     {
       "path": "library/explorer-core/lib/holeClip.ts",
@@ -18897,7 +18905,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fd44ba2c80d24265c5c4be1df09a54535edea01071aa3efa4527f5a88dc804ed"
+      "sha256": "2b06bbd7dcd6afdb050bdabdacdbea0f95de073f09c4fcb0037bbbffd149b68c"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -25335,6 +25343,21 @@
     {
       "from": "library/explorer-core/features/places/placesApi.ts",
       "to": "library/explorer-core/lib/shell.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/population.ts",
+      "to": "library/explorer-core/lib/headers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/population.ts",
+      "to": "library/explorer-core/lib/headers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/places/population.ts",
+      "to": "library/explorer-core/lib/headers.ts",
       "kind": "test:runtime"
     },
     {
@@ -97578,6 +97601,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
+      "to": "library/explorer-core/lib/headers.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/App.tsx",
       "to": "library/ui/apps/hud/App.tsx",
       "kind": "native:runtime"
@@ -99120,6 +99148,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/headers.ts",
       "kind": "type"
     },
     {

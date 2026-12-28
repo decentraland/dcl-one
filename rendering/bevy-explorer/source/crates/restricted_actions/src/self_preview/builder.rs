@@ -59,10 +59,11 @@ const RENEW_BEFORE: i64 = 180;
 const RENEW_RETRY: f64 = 30.0;
 /// Recoveries tried after a refused read before the collection fails as unavailable.
 const RECOVER_TRIES: u8 = 3;
-/// Registrations of an unchanged draft after a file of it answered 404; past them it stays as it
-/// is until the item changes, so a file the builder never stored doesn't rebuild its wearer on
-/// every poll.
+/// Registrations of an unchanged draft at once after a file of it answered 404; past them it is
+/// registered again on ever fewer repeats (every 2, 4, 8, then 16), so a file the builder never
+/// stored doesn't rebuild its wearer on every poll and a late upload is still found.
 const MISSING_TRIES: u8 = 3;
+const MAX_MISSING_SPACING: u8 = 16;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
@@ -145,6 +146,8 @@ pub(super) struct Held {
     failed: bool,
     /// How many times this version was registered again for a missing file.
     missing_tries: u8,
+    /// Repeats that skipped it since, past `MISSING_TRIES`.
+    missing_skips: u8,
     /// A wearable that carries a scene.
     smart: bool,
 }
@@ -152,6 +155,26 @@ pub(super) struct Held {
 impl Held {
     pub(super) fn hash(&self) -> &str {
         &self.hash
+    }
+
+    /// Whether a repeat registers this draft, whose file answered 404, again: for its first tries
+    /// or after an upload ended, then on ever fewer repeats.
+    fn try_again(&mut self, uploaded: bool) -> bool {
+        if uploaded {
+            self.missing_tries = 0;
+        }
+        if self.missing_tries < MISSING_TRIES {
+            return true;
+        }
+        self.missing_skips = self.missing_skips.saturating_add(1);
+        let spacing = 2u8
+            .saturating_pow(u32::from(self.missing_tries - MISSING_TRIES + 1))
+            .min(MAX_MISSING_SPACING);
+        if self.missing_skips < spacing {
+            return false;
+        }
+        self.missing_skips = 0;
+        true
     }
 
     fn hashes(&self) -> Vec<String> {
@@ -586,7 +609,9 @@ fn apply_items(
                         .is_empty();
                 let missing_tries = previous
                     .filter(|held| held.print == print)
-                    .map_or(0, |held| held.missing_tries + u8::from(held.failed));
+                    .map_or(0, |held| {
+                        held.missing_tries.saturating_add(u8::from(held.failed))
+                    });
                 entry.registered.push(Held {
                     kind: item.kind,
                     id: item.id.clone(),
@@ -595,6 +620,7 @@ fn apply_items(
                     retired,
                     failed: false,
                     missing_tries,
+                    missing_skips: 0,
                     smart,
                 });
             }
@@ -1014,11 +1040,12 @@ pub(super) fn set_preview_collection(
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature. Registering a healthy
             // draft again would restart its smart wearable and rebuild whoever wears it
+            let uploaded = collection.uploaded == Some(true);
             let failed: Vec<String> = entry
                 .registered
-                .iter()
-                .filter(|held| held.failed && held.missing_tries < MISSING_TRIES)
-                .map(|held| held.id.clone())
+                .iter_mut()
+                .filter(|held| held.failed)
+                .filter_map(|held| held.try_again(uploaded).then(|| held.id.clone()))
                 .collect();
             let dropped = apply_items(
                 entry,

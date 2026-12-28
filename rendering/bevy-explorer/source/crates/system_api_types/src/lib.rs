@@ -233,6 +233,11 @@ pub struct PreviewCollection {
     #[serde(default)]
     #[ts(optional)]
     pub failed: Option<PreviewFailureReason>,
+    /// The page says an upload of this collection ended: a draft one of whose files answered 404
+    /// is registered again even after its tries ran out.
+    #[serde(default)]
+    #[ts(optional)]
+    pub uploaded: Option<bool>,
 }
 
 /// Why the engine reads none of a collection's files.

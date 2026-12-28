@@ -3,6 +3,8 @@
 // shows none (never 0). Routes that carry no count do not send it (null). The one reader of the header
 // for the HUD, the bridge scene and Sites; `library/web-core` may not import this core and keeps its own (`apps/sites/src/data/lib/catalyst/population.test.ts` pins both to the same answers).
 
+import { headerValue } from '../../lib/headers'
+
 export type PopulationState = 'fresh' | 'stale' | 'unavailable'
 
 const POPULATION_STATE_HEADER = 'x-population-state'
@@ -12,17 +14,6 @@ const POPULATION_STATE_HEADER = 'x-population-state'
 export function populationState(headers: unknown): PopulationState | null {
   const value = headerValue(headers, POPULATION_STATE_HEADER)
   return value === 'fresh' || value === 'stale' || value === 'unavailable' ? value : null
-}
-
-/** The value of the lowercase header `name` in a `Headers` or its serialized plain object. */
-export function headerValue(headers: unknown, name: string): unknown {
-  if (headers != null && typeof (headers as { get?: unknown }).get === 'function') {
-    return (headers as { get(name: string): unknown }).get(name)
-  }
-  if (headers != null && typeof headers === 'object') {
-    return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
-  }
-  return undefined
 }
 
 /** A live count as shown: unknown (`null`) when the response that carried it says the population is unavailable. */

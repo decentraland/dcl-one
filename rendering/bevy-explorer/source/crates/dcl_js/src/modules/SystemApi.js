@@ -297,6 +297,7 @@ module.exports.getSelfPreview = async function() {
 //   collectionId: string, // a launch builder collection id
 //   items: PreviewItem[], // the collection's complete current list; repeating it replaces them, and registers again an unchanged item one of whose files answered 404
 //   failed?: 'no-access' | 'not-found' | ..., // the listing failed: the engine fails the collection instead
+//   uploaded?: boolean, // an upload ended: a draft whose file was missing is registered again, its tries reset
 // }
 // resolves { status: 'registered', urns: { [itemId]: urn } (only the items the engine kept), smart: itemId[] (the
 // wearables that carry a scene), dropped: urn[] (the drafts it took out) } or { status: 'failed', reason: 'no-access' |

@@ -15,4 +15,9 @@ collectionId: string, items: Array<PreviewItem>,
  * The listing failed for this reason: the engine fails the collection, as it does a refused
  * renewal, instead of registering `items`.
  */
-failed?: PreviewFailureReason, };
+failed?: PreviewFailureReason, 
+/**
+ * The page says an upload of this collection ended: a draft one of whose files answered 404
+ * is registered again even after its tries ran out.
+ */
+uploaded?: boolean, };

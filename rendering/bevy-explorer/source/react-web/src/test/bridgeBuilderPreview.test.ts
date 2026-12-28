@@ -506,6 +506,14 @@ describe('after registration', () => {
     expect(builder.builderFailures()).toEqual([])
   })
 
+  it('takes a load answered with something that is not a listing as unavailable, not as no drafts', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: { ok: true } })
+    await builder.loadBuilderCollections(on(C1))
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+    expect(registered).toEqual([])
+  })
+
   it('keeps a draft emote with no rarity out of the base emotes', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })
@@ -985,7 +993,8 @@ describe('refreshing a collection', () => {
     expect(registered[1]).toEqual(registered[0])
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     await vi.waitFor(() => expect(registered).toHaveLength(3))
-    expect(registered[2]).toEqual(registered[0])
+    // a nudge says an upload ended
+    expect(registered[2]).toEqual({ ...registered[0], uploaded: true })
     expect(s.updates()).toEqual([])
   })
 
@@ -1073,7 +1082,7 @@ describe('refreshing a collection', () => {
     lists.set(`/v1/collections/${C1}/items`, listing())
     lists.set(`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat')))
     await page.ask('builderCollectionChanged', { collectionId: C1 })
-    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [] }))
+    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], uploaded: true }))
     expect(registered.at(-2)?.collectionId).toBe(C2)
     expect(look.unequipped.flat()).toEqual([])
     expect((await modules.builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.urn)).toEqual([URN_A])
@@ -1095,6 +1104,49 @@ describe('refreshing a collection', () => {
     await vi.waitFor(() => expect(registered.at(-1)).toMatchObject({ collectionId: C1, items: [{ id: ITEM_B }] }))
     expect(look.unequipped.flat()).toEqual([])
     expect((await modules.builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.urn).sort()).toEqual([URN_A, URN_B].sort())
+  })
+
+  it('keeps on the look an item moved on to a third collection', async () => {
+    const C3 = '33333333-3333-4333-8333-333333333333'
+    const modules = await load({ ...NONE, builderCollections: [C1, C2, C3] })
+    const lists = new Map([
+      [`/v1/collections/${C1}/items`, listing(wearable(ITEM_B, 'Shirt', 'upper_body'))],
+      [`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C3}/items`, listing()]
+    ])
+    http.signedBody.mockImplementation(async (url: string) => lists.get(url.replace(host.builder, '')))
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
+    await page.ask('hello')
+    // C1 drops the shirt while the hat moves from C2 to C3
+    lists.set(`/v1/collections/${C1}/items`, listing())
+    lists.set(`/v1/collections/${C2}/items`, listing())
+    lists.set(`/v1/collections/${C3}/items`, listing(wearable(ITEM_A, 'Hat')))
+    await page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered.at(-1)?.collectionId).toBe(C1))
+    // the sweep of C2 keeps the hat registered there until C2's own refresh finds C3 holds it
+    expect(registered.filter((r) => r.collectionId === C2).at(-1)?.items.map((i) => i.id)).toEqual([ITEM_A])
+    expect(look.unequipped.flat()).not.toContain(URN_A)
+    expect((await modules.builder.builderDrafts(on(C1, C2, C3), 'wearable')).map((d) => d.urn)).toContain(URN_A)
+  })
+
+  it('keeps an item moved with a new file until the other collection takes it over', async () => {
+    const modules = await load({ ...NONE, builderCollections: [C1, C2] })
+    const lists = new Map([
+      [`/v1/collections/${C1}/items`, listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`, listing()]
+    ])
+    http.signedBody.mockImplementation(async (url: string) => lists.get(url.replace(host.builder, '')))
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
+    await page.ask('hello')
+    lists.set(`/v1/collections/${C1}/items`, listing())
+    lists.set(`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafymoved' })))
+    now += modules.builder.refreshTiming.intervalMs
+    modules.builder.pollBuilderCollections()
+    await vi.waitFor(() => expect(registered.some((r) => r.collectionId === C1 && r.items.length === 1 && registered.indexOf(r) > 1)).toBe(true))
+    expect(registered.at(-1)).toMatchObject({ collectionId: C1, items: [{ id: ITEM_A }] })
+    expect(look.unequipped.flat()).toEqual([])
   })
 
   /** Pictures that never arrive, so every list waits on the clock. */
