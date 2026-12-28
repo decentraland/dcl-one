@@ -213,7 +213,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     navigate(`${shopPath("myItems")}?section=bids`);
   };
   const readOffersAgain = () => {
-    for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) void qc.invalidateQueries({ queryKey: [key] });
+    for (const key of ["bids-by-asset", "bids-by-address", "open-offers", "offer-terms"]) void qc.invalidateQueries({ queryKey: [key] });
   };
   /** The pages read their offers again as it closes: sooner, this would go with the row that opened it. */
   const close = () => {

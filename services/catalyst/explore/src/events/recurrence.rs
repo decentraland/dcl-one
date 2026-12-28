@@ -780,10 +780,11 @@ mod tests {
             .execute(&mut *editor)
             .await
             .unwrap();
-        let changed = tokio::time::timeout(std::time::Duration::from_secs(5), run_once(&pool, now))
-            .await
-            .unwrap()
-            .unwrap();
+        let changed =
+            tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, run_once(&pool, now))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(changed, 1);
         assert!(due_series(&pool, now).await.unwrap().is_empty());
         editor.rollback().await.unwrap();

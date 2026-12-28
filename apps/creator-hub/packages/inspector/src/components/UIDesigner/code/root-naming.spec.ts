@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { toComponentName, uniqueName } from './root-naming';
+import { toComponentName, uniqueFileName, uniqueName } from './root-naming';
 
 describe('when deriving a UI-root component name', () => {
   it('should PascalCase words and strip non-identifier characters', () => {
@@ -39,5 +39,16 @@ describe('when ensuring a unique name', () => {
     expect(uniqueName('Container', ['Container'])).toBe('Container1');
     expect(uniqueName('Container', ['Container', 'Container1'])).toBe('Container2');
     expect(uniqueName('Label', ['Container', 'Container1'])).toBe('Label');
+  });
+});
+
+describe('uniqueFileName', () => {
+  it('should treat names that differ only by case as taken', () => {
+    expect(uniqueFileName('Hud', ['hud'])).toBe('Hud1');
+    expect(uniqueFileName('Hud', ['hud', 'HUD1'])).toBe('Hud2');
+  });
+
+  it('should keep a name nothing collides with', () => {
+    expect(uniqueFileName('Hud', ['Menu'])).toBe('Hud');
   });
 });
