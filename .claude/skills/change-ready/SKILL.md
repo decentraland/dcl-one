@@ -1,6 +1,6 @@
 ---
 name: change-ready
-description: Use before sending a behaviour change in this repository for review, and again before pushing a fix for a review finding or replying that one is fixed. Covers code, SQL, configuration, workflows and the tests of any of them.
+description: Use before sending a behaviour change for review, and before pushing a fix for a review finding or replying that one is fixed.
 ---
 
 # Check a change before sending it for review

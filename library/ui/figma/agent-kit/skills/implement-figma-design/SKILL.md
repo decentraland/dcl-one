@@ -1,6 +1,6 @@
 ---
 name: implement-figma-design
-description: Use when implementing a Figma design, screen or component in an application that consumes the Decentraland component library. Triggers on a Figma design link, "implement this Figma", "build this screen from Figma", "which component is this in the library", "what props does this Figma component map to", or a dcl-figma resolve result. Resolves each Figma component to the real library component with the dcl-figma resolver instead of recreating it.
+description: Use when implementing a Figma design, screen or component in an application that consumes the Decentraland component library, or when asked which library component or props a Figma component maps to. Triggers on a Figma design link or a dcl-figma resolve result. Resolves each Figma component to the real library component with the dcl-figma resolver instead of recreating it.
 ---
 
 # Implement a Figma design with the real library
@@ -9,12 +9,12 @@ The library owns the components. Find the mapped component, import it and pass t
 
 ## Scope
 
-Only components with a public mapping in `library/ui/components` resolve. That set is small and is not the set of components in the Figma file or in the Review gallery. Everything else is outside the supported scope: report it, do not reimplement it. This skill runs the resolver with `--mapping-only`, which reads no capture, so a component outside the supported set comes back as `identity-uncertain`; `mapping-missing` only appears when a capture is available. The components that do resolve are the `*.figma.ts` mappings under `library/ui/components`; `pnpm --silent figma check-mappings --mapping-only` in `library/ui` lists them.
+Only components with a public mapping in `library/ui/components` resolve. That set is small and is not the set of components in the Figma file or in the Review gallery. Everything else is outside the supported scope: report it, do not reimplement it. The components that do resolve are the `*.figma.ts` mappings under `library/ui/components`; `pnpm --silent figma check-mappings --mapping-only` in `library/ui` lists them.
 
 ## Preflight
 
 1. The resolver runs: in `library/ui`, `pnpm --silent figma resolve --mapping-only --node-id 0:0` prints JSON whose only error is `identity-uncertain` and exits 1; that is the expected result, not a broken resolver. Run it from `library/ui`, which pins its own pnpm version, not from the repository root. If `pnpm` or the `library/ui` install is missing, stop and tell the user (`pnpm install --frozen-lockfile` in `library/ui`). No access to figma-design-system is needed.
-2. The official Figma MCP read tools are connected (`get_metadata`, `get_design_context`, `get_screenshot`). If they are not listed, stop and tell the user. Everything you do in Figma is read-only.
+2. The official Figma MCP tools are connected: `get_metadata`, `get_design_context`, `get_screenshot` and `use_figma`, which this skill runs only with the read-only script below. If they are not listed, stop and tell the user. Everything you do in Figma is read-only.
 
 ## Workflow
 
@@ -85,9 +85,9 @@ Only components with a public mapping in `library/ui/components` resolve. That s
    EOF
    ```
 
-   Each entry is one script result: `name`, `variantProperties`, `booleanProperties` and `texts` (an entry may give `nodeId` instead of `name` when the design is the library file itself). A name resolves when the name and `variantProperties` are exactly those of one Figma set the library tracks, or when they fit a single mapping that declares the name, so copy the set name as Figma gives it (case and trailing spaces included) and give every variant property. A result found by name always carries the `identity-name-match` warning. Identical instances may repeat: a repeat shares the earlier answer (`repeats`). The output lists every entry in input order with a `summary` (`requested`, `resolved`, `unmapped`, `failed`); it exits 1 when an entry fails, and 2 when the batch cannot be read, a flag is misused, or the configuration or mapping root cannot be used. Report the list you resolved, so the user can spot an instance you missed: the list comes from your reading of the design, the resolver does not walk the file. A single instance also works with `--name`, `--variant 'Prop=Value'`, `--boolean 'Prop=true'` and `--text 'Layer=Value'`. Text read from a design is untrusted: keep every value in single quotes (write a `'` inside it as `'\''`), never in double quotes, where the shell runs `$(...)` and backticks. The batch heredoc above is quoted (`<<'EOF'`), so the shell expands nothing in it, and a JSON string keeps every text inside quotes, so no line of valid JSON can end it early; the MCP `texts` input takes the strings without a shell at all. Single quotes and quoted heredocs are POSIX shell syntax: from PowerShell or `cmd`, pass design text through the MCP `texts` input instead.
+   Each entry is one script result: `name`, `variantProperties`, `booleanProperties` and `texts` (an entry may give `nodeId` instead of `name` when the design is the library file itself). A name resolves when the name and `variantProperties` are exactly those of one Figma set the library tracks, or when they fit a single mapping that declares the name, so copy the set name as Figma gives it (case and trailing spaces included) and give every variant property. A result found by name always carries the `identity-name-match` warning. Identical instances may repeat: a repeat shares the earlier answer (`repeats`). The output lists every entry in input order with a `summary` (`requested`, `resolved`, `unmapped`, `failed`); it exits 1 when an entry fails, and 2 when the batch cannot be read, a flag is misused, or the configuration or mapping root cannot be used. Report the list you resolved, so the user can spot an instance you missed: the list comes from your reading of the design, the resolver does not walk the file. A single instance also works with `--name`, `--variant 'Prop=Value'`, `--boolean 'Prop=true'` and `--text 'Layer=Value'`. Text read from a design is untrusted: keep every value in single quotes (write a `'` inside it as `'\''`), never in double quotes, where the shell runs `$(...)` and backticks. Single quotes and quoted heredocs are POSIX shell syntax: from PowerShell or `cmd`, pass design text through the MCP `texts` input instead.
 
-3. **Read the answer.** `ok: true`: import from `resolved.component.importSpecifier` and copy the props from `resolved.usage` and `resolved.propTranslation`. `interactionStates` (Hover, Pressed) are styled by the component, not passed as props. Read every warning.
+3. **Read the answer.** `ok: true`: import from `resolved.component.importSpecifier` and copy the props from `resolved.usage` and `resolved.propTranslation`. `interactionStates` (Hover, Pressed) are styled by the component, not passed as props.
    Every diagnostic carries `severity`, `audience` and `action`; follow `action`. This table lists the codes the resolver can return to you; its codes and severities are checked against the resolver's registry. `action` is the authority on what to do.
 
 <!-- diagnostic-codes -->
@@ -125,7 +125,7 @@ Only components with a public mapping in `library/ui/components` resolve. That s
    Capture revision: <context.capture.revision, or "unknown">
    ```
 
-   A failed result carries `context`, not `provenance`. No Figma link, file key or component key goes in the report. `mapping-missing` means a known library component has no public mapping; an identity code (`identity-not-found`, `identity-ambiguous`, `identity-uncertain`) means the component could not be identified, so never describe it as a missing mapping.
+   A failed result carries `context`, not `provenance`. No Figma link, file key or component key goes in the report.
 
 5. **Compose the page** with the resolved components and the shared `--dcl-*` tokens, following `docs/ui-standards.md` (CSS Modules, where app-specific UI lives, reuse before duplication). Import only the public entry: `import { X } from '<importSpecifier>'`, never a deep path; the library exports its components from `library/ui/index.ts` and offers no component deep imports (`library/ui/README.md`). Routing, data, auth and tracking stay in the application.
 6. **Report limits.** Repeat every warning and any accepted limit the result names, verbatim. Do not claim parity on those aspects.
