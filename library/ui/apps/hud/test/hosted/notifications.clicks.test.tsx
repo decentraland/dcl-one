@@ -171,6 +171,42 @@ describe('notifications panel clicks', () => {
     expect(screen.queryByRole('button', { name: /Reward b/ })).toBeNull()
   })
 
+  it('opens the offers page and the exact sold token on the current deployment', async () => {
+    const contract = '0x00000000000000000000000000000000000000d4'
+    const token = '9007199254740993123456'
+    const list = [
+      notice('bid', 'bid_received', { title: 'Offer', link: 'https://decentraland.zone/marketplace/account?assetType=nft&section=bids' }),
+      notice('sale', 'item_sold', { title: 'Sold', link: `https://decentraland.org/marketplace/contracts/${contract}/tokens/${token}` })
+    ]
+    const openExternalUrl = vi.fn(async (_url: string) => true)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      render(<NotificationsPanel notifications={panel({ list })} openExternalUrl={openExternalUrl} />)
+      await userEvent.click(screen.getByRole('button', { name: /Offer/ }))
+      expect(open).toHaveBeenCalledWith('https://decentraland.org/marketplace/account?section=bids', '_blank', 'noopener')
+      isNative = true
+      screen.getByRole('button', { name: /Sold/ }).focus()
+      await userEvent.keyboard('{Enter}')
+      expect(openExternalUrl).toHaveBeenCalledWith(`https://decentraland.org/marketplace/contracts/${contract}/tokens/${token}`)
+      expect(open).toHaveBeenCalledOnce()
+    } finally {
+      open.mockRestore()
+      isNative = false
+    }
+  })
+
+  it.each([
+    ['bid_received', 'https://example.com/marketplace/account?section=bids'],
+    ['bid_received', '/marketplace/account?section=other'],
+    ['item_sold', '/marketplace/contracts/invalid/tokens/7'],
+    ['bid_accepted', '/marketplace/contracts/0x00000000000000000000000000000000000000d4/items/1/buy'],
+    ['item_sold', 'not a URL'],
+    ['other', '/marketplace/account?section=bids']
+  ])('leaves %s without a destination for %s', (type, link) => {
+    render(<NotificationsPanel notifications={panel({ list: [notice('bad', type, { title: 'No target', link })] })} />)
+    expect(screen.getByText('No target').closest('[role=button]')).toBeNull()
+  })
+
   it('a ban warning opens Support, a ban checks the ban again, and a lifted ban opens nothing', async () => {
     const ban = (type: string) => ({ id: type, type, timestamp: '2026', read: false, metadata: {} })
     const recheck = vi.fn(async () => undefined)

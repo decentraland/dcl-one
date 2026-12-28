@@ -102,6 +102,20 @@ describe('new-notification toasts', () => {
     expect(screen.getByText('Title b')).toBeTruthy()
   })
 
+  it('opens the item of an accepted bid from its toast without toggling the panel', () => {
+    const n = host()
+    const path = '/marketplace/contracts/0x00000000000000000000000000000000000000d4/items/0'
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      act(() => queueNotificationToasts([notif('bid', { type: 'bid_accepted', metadata: { title: 'Accepted', link: path } })]))
+      act(() => screen.getByRole('button', { name: /Accepted/ }).click())
+      expect(open).toHaveBeenCalledWith(`https://decentraland.org${path}`, '_blank', 'noopener')
+      expect(n.toggle).not.toHaveBeenCalled()
+    } finally {
+      open.mockRestore()
+    }
+  })
+
   it('opens Support from a warning toast and counts only that action', () => {
     const recheck = vi.fn(async () => undefined)
     const n = { ...fakeSession().notifications, toggle: vi.fn() }
