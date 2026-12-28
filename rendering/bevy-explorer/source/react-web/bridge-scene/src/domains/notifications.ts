@@ -99,9 +99,12 @@ export function registerNotifications(ctx: Ctx): void {
     }
     if (gen !== generation) return
     advance(notifications)
+    // One the panel reads before the next poll is new all the same: its toast and its popup are due.
+    const fresh = listed ? notifications.filter((n) => !n.read && !seen.has(n.id)) : []
     for (const n of notifications) seen.add(n.id)
     listed = true
     arm()
+    if (fresh.length > 0) ctx.send({ kind: 'notificationsNew', notifications: fresh })
     ctx.send({ kind: 'notifications', notifications })
   })
 

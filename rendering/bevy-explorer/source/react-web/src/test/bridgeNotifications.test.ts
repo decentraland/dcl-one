@@ -138,6 +138,22 @@ describe('bridge notifications poll', () => {
     expect(polls()[1]).toContain(`from=${T - POLL_LOOKBACK_MS}`)
   })
 
+  it('pushes, once, what a later read of the list brings before the poll does', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValueOnce({ notifications: [raw('a', T)] })
+    await h.req({ kind: 'getNotifications' })
+    expect(news(h.sent)).toEqual([])
+    const answer = { notifications: [raw('reward', T + 2000), raw('read elsewhere', T + 1000, true), raw('a', T)] }
+    signed.mockResolvedValue(answer)
+    h.sent.length = 0
+    await h.req({ kind: 'getNotifications' }) // the panel opens
+    expect(h.sent.map((m) => m.kind)).toEqual(['notificationsNew', 'notifications'])
+    expect(news(h.sent)).toEqual([['reward']])
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['reward']])
+  })
+
   it('an account switch forgets what the previous account was sent', async () => {
     const h = fakeCtx()
     identity.observe('0xa')
