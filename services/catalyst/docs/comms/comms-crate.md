@@ -682,7 +682,10 @@ Both Social socket protocols read `WS_AUTH_TIMEOUT_IN_MS` and
 `WS_AUTH_SIGNATURE_EXPIRATION_IN_MS` separately using the source environment
 provider's numeric-prefix parser. The authentication timer follows Node's
 millisecond timer conversion: values outside 1..=2,147,483,647 schedule one
-millisecond, and valid fractions are truncated. Idle timeout uses the pinned
+millisecond, and valid fractions are truncated. With `WS_AUTH_TIMEOUT_IN_MS`
+unset the timer is `AUTH_WINDOW_SECS`, at most 10 s (the source service waits
+its whole 300 s window): a socket that sends no first frame is closed with
+3004 after 10 s by default. Idle timeout uses the pinned
 native binding's unsigned-short conversion, accepting zero or 8..=960 seconds
 after conversion. The source-executed numeric fixtures exercise these
 conversions and native option admission; they do not measure native idle timer

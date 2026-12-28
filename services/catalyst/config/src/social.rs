@@ -373,7 +373,8 @@ pub struct SocialConfig {
     #[arg(long, env = "PROFILE_URL", default_value = "https://decentraland.org")]
     pub referral_profile_url: String,
 
-    /// Handshake frame deadline and timestamp window, seconds.
+    /// Handshake timestamp window, seconds; also the frame deadline, up to 10 s,
+    /// when `WS_AUTH_TIMEOUT_IN_MS` is unset.
     #[arg(long, env = "AUTH_WINDOW_SECS", default_value_t = 300)]
     pub social_rpc_auth_window_secs: i64,
 

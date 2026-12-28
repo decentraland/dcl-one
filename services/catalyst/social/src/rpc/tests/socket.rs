@@ -712,6 +712,22 @@ fn source_numeric_auth_timer_buckets_remain_independent_from_signature_windows()
     assert_eq!(legacy.auth_signature_expiration(), Duration::from_secs(7));
 }
 
+/// Unset, the first-frame deadline follows the window only up to the default.
+#[test]
+fn an_unset_auth_deadline_is_the_window_up_to_the_default() {
+    assert_eq!(Settings::default().auth_timeout(), Duration::from_secs(10));
+    let short = Settings {
+        auth_window_secs: 7,
+        ..Settings::default()
+    };
+    assert_eq!(short.auth_timeout(), Duration::from_secs(7));
+    let explicit = Settings {
+        ws_auth_timeout_ms: Some(300_000.0),
+        ..Settings::default()
+    };
+    assert_eq!(explicit.auth_timeout(), Duration::from_secs(300));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ordinary_large_unary_response_is_preserved_and_a_stopped_reader_closes() {
     ordinary_large_reader_case(false).await;

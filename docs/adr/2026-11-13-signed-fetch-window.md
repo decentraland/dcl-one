@@ -52,7 +52,8 @@ uses for its 60-second past-only window, applies the same future cap.
   and the `/v1/stream` first frame or upgrade headers) read their window from
   operator configuration (`WS_AUTH_SIGNATURE_EXPIRATION_IN_MS`, else
   `AUTH_WINDOW_SECS`, default 300 s, which also sets the first-frame
-  deadline), and the SDK's local preview server keeps its own tolerance.
+  deadline, at most 10 s unless `WS_AUTH_TIMEOUT_IN_MS` is set), and the SDK's
+  local preview server keeps its own tolerance.
 - The social sockets apply that window to the future side too
   (`future_bound_follows_window`), not the 60-second cap, as the source
   service's `@dcl/crypto-middleware` does: decided on 2026-11-21 to keep the

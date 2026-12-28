@@ -93,15 +93,22 @@ use crate::rpc::drpc::server::{RpcServer, ServerEventsSender};
 use crate::rpc::profiles::Profiles;
 use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 
+/// The longest a socket waits for its first frame's verdict unless
+/// `WS_AUTH_TIMEOUT_IN_MS` says otherwise: a client signs and sends that frame
+/// as soon as the socket opens.
+pub const DEFAULT_AUTH_TIMEOUT_MS: f64 = 10_000.0;
+
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
 #[derive(Clone)]
 pub struct Settings {
-    /// `AUTH_WINDOW_SECS`: how long the first frame may take to arrive, and how
-    /// old its signature may be, when the `WS_AUTH_*` settings are unset.
+    /// `AUTH_WINDOW_SECS`: how old the first frame's signature may be, and how
+    /// long the frame may take to arrive (at most [`DEFAULT_AUTH_TIMEOUT_MS`]),
+    /// when the `WS_AUTH_*` settings are unset.
     pub auth_window_secs: i64,
-    /// WS_AUTH_TIMEOUT_IN_MS; unset keeps the legacy AUTH_WINDOW_SECS fallback.
+    /// WS_AUTH_TIMEOUT_IN_MS; unset is AUTH_WINDOW_SECS, at most
+    /// [`DEFAULT_AUTH_TIMEOUT_MS`].
     pub ws_auth_timeout_ms: Option<f64>,
     /// WS_AUTH_SIGNATURE_EXPIRATION_IN_MS, independent from the first-frame timer;
     /// unset keeps the legacy AUTH_WINDOW_SECS fallback.
@@ -176,9 +183,11 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn auth_timeout(&self) -> Duration {
-        let configured = self
-            .ws_auth_timeout_ms
-            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
+        // Unset, a socket that has not authenticated is held for the window,
+        // and no longer than the default deadline.
+        let configured = self.ws_auth_timeout_ms.unwrap_or_else(|| {
+            (crate::casts::approx_f64(self.auth_window_secs) * 1000.0).min(DEFAULT_AUTH_TIMEOUT_MS)
+        });
         // Node setTimeout inserts into an integer millisecond bucket and uses
         // one millisecond outside its supported positive signed-32-bit range.
         let ms = if (1.0..=i32::MAX as f64).contains(&configured) {
