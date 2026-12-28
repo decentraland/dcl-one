@@ -22,7 +22,9 @@ export async function fetchStore(address: string, opts: { base?: string; fetchIm
   if (!res.ok) throw new Error(`The store could not be read (${res.status})`);
   const entities: unknown = await res.json();
   if (!Array.isArray(entities)) throw new Error("The store could not be read");
-  return storeFromEntity((entities as StoreEntity[])[0], peer);
+  const entity = (entities as StoreEntity[])[0];
+  if (entity && !entity.metadata) throw new Error("The store could not be read");
+  return storeFromEntity(entity, peer);
 }
 
 const templateHashCache = new Map<string, Promise<string>>();

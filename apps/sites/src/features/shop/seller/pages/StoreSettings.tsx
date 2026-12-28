@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation, useNavigate } from "react-router";
 
 import { ShopStoreSettingsForm, ShopStoreSettingsPage, type ShopStoreCover, type ShopStoreLinkField } from "@dcl/one-ui";
+import { invalidateShopQueries, keyOf } from "@shop/discovery/queryCache";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { EnsureQueryClient, LoadFailure, Loading, useWrite, WriteStatus } from "../../market/components/kit";
@@ -53,6 +54,11 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   const [uploadError, setUploadError] = useState<"type" | "read" | null>(null);
   const [templateHashes, setTemplateHashes] = useState<Record<string, string>>({});
   const write = useWrite(false, { flow: "store_settings" });
+  // A save leaves the store read before it out of date: in the Shop's own cache at once, for the creator and collection
+  // pages, and here once this page is gone, which would read it again otherwise. Dropped, not refreshed: if reading it
+  // again failed, the form would open with the store from before the save.
+  const saved = useRef(false);
+  useEffect(() => () => void (saved.current && qc.removeQueries({ queryKey: ["store", address.toLowerCase()] })), [qc, address]);
 
   useEffect(() => {
     let cancelled = false;
@@ -175,9 +181,9 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
         void write.run("Saving your store…", "Store saved.", async () => {
           await saveStore(address, draft, host.identity!);
           setBase(draft);
+          saved.current = true;
+          invalidateShopQueries(keyOf(["store", address.toLowerCase()]));
           navigate(shopPath("creator", { address }));
-          // Dropped, not refreshed: if reading it again failed, the form would open with the store from before this save.
-          qc.removeQueries({ queryKey: ["store", address.toLowerCase()] });
           return null;
         });
       }}

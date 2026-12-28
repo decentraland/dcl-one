@@ -220,6 +220,25 @@ describe("Store settings: the owner's own store", () => {
       expect(screen.queryByTestId("shop-error")).not.toBeInTheDocument();
     });
 
+    it("shows the creator page with the store just saved, and reads it only once there", async () => {
+      let description = "Neon things";
+      const read = vi.fn();
+      storeRead = () => {
+        read();
+        return saved(description)();
+      };
+      const wallet = fakeWallet();
+      const { router } = mountShop({ path: `/shop/items/creator/${wallet.address}`, who: "web2", wallet });
+      expect(await screen.findByText("Neon things")).toBeInTheDocument();
+      await act(() => router.navigate("/shop/store-settings"));
+      fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+      description = "Neon things, since 2021";
+      read.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText("Neon things, since 2021", { ignore: "textarea" })).toBeInTheDocument();
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
     it("never offers the store from before a save again", async () => {
       storeRead = saved("Neon things");
       const { router } = mountShop({ path: "/shop/store-settings", who: "web2" });

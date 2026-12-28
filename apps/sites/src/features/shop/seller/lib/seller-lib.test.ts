@@ -627,6 +627,7 @@ describe("the store entity", () => {
     await expect(read(async () => Response.json([], { status: 503 }))).rejects.toThrow();
     await expect(read(async () => Response.json({ error: "busy" }))).rejects.toThrow();
     await expect(read(async () => new Response("<html>"))).rejects.toThrow();
+    await expect(read(async () => Response.json([{ content: [] }]))).rejects.toThrow();
     await expect(
       read(async () => {
         throw new Error("down");
