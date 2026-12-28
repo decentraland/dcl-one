@@ -22,7 +22,7 @@ You own `packages/inspector`. `docs/DESIGN.md` and the `vars.css` token block be
 | `public/` bundle | `pnpm run build` / `pnpm run start` |
 | `node_modules/@dcl/asset-packs` content | `make build-asset-packs` (edit the source in `packages/asset-packs`) |
 
-## Traps (details in CLAUDE.md → "Inspector")
+## Traps (details in `packages/inspector/docs/gotchas.md`)
 
 - Run vitest capped and one at a time (`docs/testing-standards.md` → "Run vitest capped").
 - Codegen: escape author strings as values, and pass identifiers through `isValidIdentifier`.

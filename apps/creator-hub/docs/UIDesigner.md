@@ -36,7 +36,7 @@ Two environments run the UI Designer, and they differ in ways that decide what a
 
 ### Browser automation traps
 
-Beyond the input-commit and hover gotchas in the root `CLAUDE.md`, two traps bite when driving the panel through Chrome automation:
+Beyond the input-commit and hover gotchas in `packages/inspector/docs/gotchas.md`, two traps bite when driving the panel through Chrome automation:
 
 - **Click coordinates are screenshot pixels, not CSS pixels.** They differ by the device-pixel-ratio scale. Multiply a `getBoundingClientRect` value by `screenshotWidth / window.innerWidth` before clicking, or read the target's position straight off a screenshot (screenshots are the ground truth).
 - **A JS-dispatched click does not reach React's handlers.** `el.dispatchEvent(new MouseEvent('click'))` leaves React's `onClick` untouched here. Drive UI with real clicks, and use JavaScript only to read state.

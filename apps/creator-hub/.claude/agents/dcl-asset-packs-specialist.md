@@ -22,11 +22,11 @@ You own `packages/asset-packs`. Never edit files outside it. If the change needs
 
 When generated output is wrong, the fix belongs in `src/` or `packs/`.
 
-## Traps (details in CLAUDE.md)
+## Traps (details in CLAUDE.md and `docs/gotchas.md`)
 
 - Run vitest capped and one at a time (`docs/testing-standards.md` → "Run vitest capped").
-- Composite placeholders: `{assetPath}/…`, `{self}`, `{self:Component}`, `{N:Component}`, and `SyncComponents.componentIds` as component **names**. Each must be resolved before the engine serializes it. An unresolved name throws `Cannot convert <name> to a BigInt` every tick. If you add a placeholder-bearing field, resolve it in the runtime path you own (`src/add-child.ts`, beside `remapSyncComponentIds`), and tell the architect that the inspector's ingest path (`lib/sdk/operations/add-asset/`) needs it too. See CLAUDE.md → "Asset-pack composite placeholders must resolve before the engine serializes".
-- Helpers that mutate in place, such as `deepReplaceAssetPath` and `substituteAssetPathInComposite`, throw or silently no-op on frozen Redux state. Their docs must say that callers pass a `structuredClone`. See CLAUDE.md → "Redux state freeze".
+- Composite placeholders: `{assetPath}/…`, `{self}`, `{self:Component}`, `{N:Component}`, and `SyncComponents.componentIds` as component **names**. Each must be resolved before the engine serializes it. An unresolved name throws `Cannot convert <name> to a BigInt` every tick. If you add a placeholder-bearing field, resolve it in the runtime path you own (`src/add-child.ts`, beside `remapSyncComponentIds`), and tell the architect that the inspector's ingest path (`lib/sdk/operations/add-asset/`) needs it too. See `docs/gotchas.md` → "Asset-pack composite placeholders must resolve before the engine serializes".
+- Helpers that mutate in place, such as `deepReplaceAssetPath` and `substituteAssetPathInComposite`, throw or silently no-op on frozen Redux state. Their docs must say that callers pass a `structuredClone`. See `docs/gotchas.md` → "Redux state freeze + in-place mutating helpers".
 - `make build-asset-packs` can run an npm install (`sdk-commands build` runs one when `packages/asset-packs/node_modules` is missing or empty). In a worktree it must have its own `pnpm install` first: through symlinked `node_modules` it moves the main checkout's packages. See CLAUDE.md → Asset Packs.
 - Script inputs are baked into the scene bundle at build time (sdk-commands `collectScriptData`). Changing a Script component's shape is a toolchain-visible change, so flag it.
 

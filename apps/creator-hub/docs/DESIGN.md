@@ -2475,7 +2475,7 @@ Figma draws the Desktop / Mobile pair as `ToggleLabel` chips (20 tall, 6px radiu
 
 Set `21028:16839`, 4 variants (`Property 1` = Paint `21028:16840`, Image `21028:16857`, Avatar `21028:16877`, None `21028:16890`). Size 332 × 307. Read October 27, 2026. Code: main · inspector `PropertyPanel/FillField` (Colour / Image / Avatar) · Creator Hub none.
 
-Fill 290, padding L / R 10: Paint vertical Hug 52 gap 6; Image vertical Hug 111 gap 12 (adds scale type and image source); Avatar Hug 52 gap 6 (user id); None horizontal Hug 20 gap 10. **No video variant — the react-ecs authoring type has none** (see CLAUDE.md). Figma's mode control draws five cells, Video among them, in all four variants; the code offers Colour, Image and Avatar.
+Fill 290, padding L / R 10: Paint vertical Hug 52 gap 6; Image vertical Hug 111 gap 12 (adds scale type and image source); Avatar Hug 52 gap 6 (user id); None horizontal Hug 20 gap 10. **No video variant — the react-ecs authoring type has none** (see `packages/inspector/docs/gotchas.md`). Figma's mode control draws five cells, Video among them, in all four variants; the code offers Colour, Image and Avatar.
 
 | Part | Fill | Border | Radius | Text | Glyph | Padding / gap / size | Inspector token |
 | --- | --- | --- | --- | --- | --- | --- | --- |
