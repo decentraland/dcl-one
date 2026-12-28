@@ -1219,9 +1219,10 @@ pub async fn top_rows(
 /// flagged asset (`moderation`), and how many rows were left out. A source
 /// that lost rows to a flag is read on, in pages of 1000 that the next pages
 /// of the list share, until it gives `window` rows or ends, or to
-/// [`DEEP_WINDOW`]: at most 25 more requests. So a page is short only where
-/// the next one has nothing to add. With none flagged each source is read
-/// once, and the flags of all are asked together.
+/// [`DEEP_WINDOW`]: at most 25 more requests. So a flag leaves a page short
+/// only where the next one has nothing to add; a row that expired since the
+/// subgraph's filter is dropped without reading on. With none flagged each
+/// source is read once, and the flags of all are asked together.
 pub(super) async fn shown_rows<T>(
     state: &MarketplaceState,
     route: &str,
