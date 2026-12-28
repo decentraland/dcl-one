@@ -80,11 +80,65 @@ export type EventScheduleSource = Pick<EditableHangout,
   "recurrent_month_mask" | "recurrent_monthday" | "recurrent_setpos" | "recurrent_until"
 >;
 
+type Selectors = Pick<EventScheduleSource, "recurrent_weekday_mask" | "recurrent_month_mask" | "recurrent_monthday" | "recurrent_setpos">;
+
+const NO_SELECTORS: Selectors = { recurrent_weekday_mask: 0, recurrent_month_mask: 0, recurrent_monthday: null, recurrent_setpos: null };
+
+const isSingle = (mask: number) => (mask & (mask - 1)) === 0;
+
+/** A mask of days or months with the start's old one replaced by its new one, unless it has the new one already. */
+function movedMask(mask: number, from: number, to: number): number {
+  if (!mask || mask & (1 << to)) return mask;
+  return (isSingle(mask) ? 0 : mask & ~(1 << from)) | (1 << to);
+}
+
+/**
+ * The selectors of a series whose start moves to another day. The service takes the start as the earliest date, not as
+ * one of the dates, so selectors that leave it out would begin the series later. The form shows none of them: they
+ * follow the start where that has one meaning, and are cleared where it hasn't, which repeats from the start alone.
+ */
+function movedSelectors(selectors: Selectors, frequency: string | null, from: Date, to: Date): Selectors {
+  const { recurrent_weekday_mask: weekdays, recurrent_monthday: monthday, recurrent_setpos: position } = selectors;
+  const months = movedMask(selectors.recurrent_month_mask, from.getUTCMonth(), to.getUTCMonth());
+  const day = to.getUTCDate();
+  const lastDay = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth() + 1, 0)).getUTCDate();
+  // The weekday of the month's first day, to find the other days'.
+  const first = (to.getUTCDay() + 35 - (day - 1)) % 7;
+  const chosen = Array.from({ length: lastDay }, (_, i) => i + 1).filter(
+    (d) => (!weekdays || weekdays & (1 << ((first + d - 1) % 7))) && (!monthday || d === monthday || d === lastDay + 1 + monthday),
+  );
+  const at = chosen.indexOf(day);
+  const inPosition = !position || (frequency === "MONTHLY" && (weekdays || monthday) && (position === at + 1 || position === at - chosen.length));
+  if (at >= 0 && inPosition) return { ...selectors, recurrent_month_mask: months };
+
+  const moved = { ...NO_SELECTORS, recurrent_month_mask: months };
+  if (weekdays && !monthday && !position) return { ...moved, recurrent_weekday_mask: movedMask(weekdays, from.getUTCDay(), to.getUTCDay()) };
+  if (weekdays && !monthday && isSingle(weekdays) && frequency === "MONTHLY") {
+    const nth = Math.ceil(day / 7);
+    // Not every month has a fifth.
+    const last = nth === 5 || (position! < 0 && day + 7 > lastDay);
+    return { ...moved, recurrent_weekday_mask: 1 << to.getUTCDay(), recurrent_setpos: last ? -1 : nth };
+  }
+  if (monthday && !weekdays && !position) return { ...moved, recurrent_monthday: monthday < 0 && day === lastDay ? -1 : day };
+  return moved;
+}
+
 export function toEventSchedule(draft: HangoutDraft, original?: EventScheduleSource) {
   let start = toIso(draft.startDate, draft.startTime);
   if (start && original?.start_at && new Date(original.start_at).toISOString().slice(0, 16) === start.slice(0, 16)) start = original.start_at;
   const frequency = RECURRENCE_FREQUENCIES[draft.recurrence] ?? null;
   const sameRecurrence = original?.recurrent_frequency === frequency;
+  const kept: Selectors = original && sameRecurrence
+    ? {
+        recurrent_weekday_mask: original.recurrent_weekday_mask ?? 0,
+        recurrent_month_mask: original.recurrent_month_mask ?? 0,
+        recurrent_monthday: original.recurrent_monthday ?? null,
+        recurrent_setpos: original.recurrent_setpos ?? null,
+      }
+    : NO_SELECTORS;
+  const from = original?.start_at ? new Date(original.start_at) : null;
+  const to = start ? new Date(start) : null;
+  const selectors = from && to && from.toISOString().slice(0, 10) !== to.toISOString().slice(0, 10) ? movedSelectors(kept, frequency, from, to) : kept;
   const until = draft.recurrent && draft.recurrentUntil
     ? original?.recurrent_until?.slice(0, 10) === draft.recurrentUntil ? original.recurrent_until : `${draft.recurrentUntil}T23:59:59.000Z`
     : null;
@@ -95,10 +149,7 @@ export function toEventSchedule(draft: HangoutDraft, original?: EventScheduleSou
     recurrent: draft.recurrent,
     recurrent_frequency: draft.recurrent ? frequency : null,
     recurrent_interval: sameRecurrence ? original?.recurrent_interval ?? 1 : 1,
-    recurrent_weekday_mask: sameRecurrence ? original?.recurrent_weekday_mask ?? 0 : 0,
-    recurrent_month_mask: sameRecurrence ? original?.recurrent_month_mask ?? 0 : 0,
-    recurrent_monthday: sameRecurrence ? original?.recurrent_monthday ?? null : null,
-    recurrent_setpos: sameRecurrence ? original?.recurrent_setpos ?? null : null,
+    ...selectors,
     recurrent_count: draft.recurrent && !until ? draft.recurrentCount ?? null : null,
     recurrent_until: until,
   };
