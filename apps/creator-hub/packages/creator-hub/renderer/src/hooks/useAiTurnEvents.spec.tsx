@@ -15,6 +15,7 @@ import { AiTurnEvents } from './useAiTurnEvents';
 
 const A = '/scenes/a';
 const B = '/scenes/b';
+const C = '/scenes/c';
 
 const TURN = 't-1';
 
@@ -26,7 +27,7 @@ function Editor({ scene }: { scene: string }) {
 }
 
 // The app as far as the assistant sees it: main's channels, and an editor that opens scenes.
-function setup({ detached = false } = {}) {
+function setup({ detached = false, turnRunning = false } = {}) {
   const channels = {
     stream: new Set<(e: AiEvent) => void>(),
     ask: new Set<(r: AiAskRequest) => void>(),
@@ -40,7 +41,7 @@ function setup({ detached = false } = {}) {
   };
   let sent = '';
   let refuse: (error: Error) => void = () => {};
-  let running = false;
+  let running = turnRunning;
   vi.mocked(ai.subscribeAiStream).mockImplementation(on(channels.stream) as never);
   vi.mocked(ai.onAskRequest).mockImplementation(on(channels.ask) as never);
   vi.mocked(ai.onAskExpired).mockImplementation(on(channels.expired) as never);
@@ -196,6 +197,61 @@ describe('when another scene is opened while a turn runs', () => {
 
     expect(app.chat().busy).toBe(false);
     expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+  });
+});
+
+describe('when the scene is left and opened again while its turn runs', () => {
+  it('should show the turn as it goes on', async () => {
+    const app = setup();
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.leave();
+    app.say('Looking');
+    app.open(A);
+    await act(async () => {});
+
+    expect(shown(app)).toEqual(['a window', 'Looking']);
+    expect(app.chat().busy).toBe(true);
+  });
+});
+
+describe('when two more scenes are opened while a turn runs', () => {
+  it('should keep the chat of the turn, and not the one in between, until it ends', async () => {
+    const app = setup();
+    await chatIn(app, B, 'a fence');
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.leave();
+    app.open(B);
+    app.leave();
+    app.open(C);
+
+    expect(shown(app)).toEqual([]);
+
+    app.say('Added a window');
+    app.finish();
+
+    expect(saved(A).messages).toEqual(['a window', 'Added a window']);
+    expect(saved(B).messages).toEqual(['a fence', 'a fence, done']);
+    expect(shown(app)).toEqual([]);
+  });
+});
+
+describe('when a message waits for a turn the reloaded window knows nothing about', () => {
+  it('should not wait any more once that turn ended with another scene open', async () => {
+    const app = setup({ turnRunning: true });
+    app.open(A);
+    await act(async () => void (await app.store.dispatch(actions.send({ text: 'a gate' }))));
+    expect(app.chat().busy).toBe(true);
+    app.leave();
+    app.open(B);
+    app.finish(0, 't-before-reload');
+    app.leave();
+    app.open(A);
+
+    await waitFor(() => expect(app.chat().busy).toBe(false));
   });
 });
 

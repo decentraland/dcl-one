@@ -707,8 +707,11 @@ const slice = createSlice({
     // time, so with a chat already aside the one on screen has none of its own.
     openSceneChat: (state, { payload }: PayloadAction<AiSceneChat>) => {
       const { scenePath, sessions, currentSessionId, messages } = state;
+      // Busy with nothing sent or streaming is a message that waits for a turn sent elsewhere.
+      const last = messages.at(-1);
+      const hasTurn = state.busy && (last?.role === 'user' || last?.done === false);
       const running =
-        state.busy && state.aside === null
+        hasTurn && state.aside === null
           ? { scenePath, sessions, currentSessionId, messages }
           : state.aside;
       const isBack = running?.scenePath === payload.scenePath;
