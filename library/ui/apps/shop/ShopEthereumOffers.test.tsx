@@ -4,7 +4,7 @@ import { ShopApproveOffers, ShopOffersUnauthorized } from './ShopApproveOffers'
 import { ShopCancelOffer } from './ShopCancelOffer'
 import { ShopEthereumNotice } from './ShopEthereumNotice'
 import { ShopEthereumReview } from './ShopEthereumReview'
-import { ShopEthereumSend, type ShopEthereumSendState } from './ShopEthereumSend'
+import { ShopEthereumSend, type ShopEthereumRefusal, type ShopEthereumSendState } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
@@ -684,5 +684,38 @@ describe('a rental listing or a LAND that somebody rented first', () => {
     render(<ShopEthereumSend purpose={step} state={{ kind: 'failed', reason: 'rejected', cause: 'rented', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
     expect(screen.getByRole('status')).toHaveTextContent('Someone rented it, so nothing was sent. Nothing was charged.')
     expect(screen.getByText(waiting)).toBeInTheDocument()
+  })
+})
+
+describe('ShopEthereumSend for a rent', () => {
+  const failed = (cause: ShopEthereumRefusal, approved: boolean) =>
+    render(
+      <ShopEthereumSend
+        purpose="rent"
+        state={{ kind: 'failed', reason: 'rejected', cause, steps: [{ step: 'approve', state: approved ? 'confirmed' : 'waiting' }, { step: 'rent', state: 'waiting' }] }}
+        onClose={noop}
+      />
+    )
+
+  it.each([
+    ['sold', 'Someone else rented it first.'],
+    ['listing-ended', "This listing isn't valid any more, so it can't be rented."],
+    ['already-rented', "You're already renting this LAND."],
+    ['estate-empty', 'This Estate has no parcels, so there is no land to rent.'],
+    ['estate-changed', "This Estate's parcels changed since you reviewed it."],
+    ['too-large', 'This Estate has too many parcels to rent with this account.']
+  ] as const)("should say in a rent's words why it stopped (%s), and that the rental wasn't sent", (cause, text) => {
+    failed(cause, false)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent.`)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/bought|transferred|authorization stays/)
+  })
+
+  it.each([
+    ['sold', 'Someone else rented it first.'],
+    ['too-large', 'This Estate has too many parcels to rent with this account.']
+  ] as const)('should say that the MANA authorization stays once it went through (%s), with no footnote saying it again', (cause, text) => {
+    failed(cause, true)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent, and your MANA authorization stays.`)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
   })
 })
