@@ -267,7 +267,7 @@ async function one(id: string): Promise<CommunityChannel | undefined> {
 const ONLINE_MAX = 1000
 async function onlineMembers(id: string): Promise<CommunityMember[]> {
   const b = `${await base('v2')}/${encodeURIComponent(id)}/members`
-  const { rows } = await pagedRows<MemberRaw>(async (offset, limit) => `${b}?offset=${offset}&limit=${limit}&onlyOnline=true`, 0, ONLINE_MAX)
+  const { rows } = await pagedRows<MemberRaw>(async (offset, limit) => `${b}?offset=${offset}&limit=${limit}&onlyOnline=true`, 0, ONLINE_MAX, true)
   const identity = await fetchIdentities(rows.map((m) => m.memberAddress ?? ''))
   return rows.map((m) => mapMember(m, identity))
 }
@@ -289,18 +289,24 @@ function mapMember(m: MemberRaw, identity: (address: string) => ProfileIdentity)
 // The service's cap on one read of a paged list.
 const SERVICE_PAGE = 100
 
-/** `count` rows of a paged list from `offset`, in as many reads as the service's cap asks for. */
-async function pagedRows<T>(url: (offset: number, limit: number) => Promise<string>, offset: number, count: number): Promise<{ rows: T[]; total: number }> {
+/** `count` rows of a paged list from `offset`, in as many reads as the service's cap asks for. With `partial`, a
+ *  read that fails after the first ends the list with the rows already read. */
+async function pagedRows<T>(url: (offset: number, limit: number) => Promise<string>, offset: number, count: number, partial = false): Promise<{ rows: T[]; total: number }> {
   const rows: T[] = []
   let total: number | undefined
-  while (rows.length < count) {
-    const limit = Math.min(SERVICE_PAGE, count - rows.length)
-    const res = await signed<{ results?: T[]; total?: number }>(await url(offset + rows.length, limit))
-    const read = res?.results
-    if (!Array.isArray(read)) throw new Error('paged answer has no results list')
-    rows.push(...read)
-    if (typeof res?.total === 'number') total = res.total
-    if (read.length < limit || (total != null && offset + rows.length >= total)) break
+  try {
+    while (rows.length < count) {
+      const limit = Math.min(SERVICE_PAGE, count - rows.length)
+      const res = await signed<{ results?: T[]; total?: number }>(await url(offset + rows.length, limit))
+      const read = res?.results
+      if (!Array.isArray(read)) throw new Error('paged answer has no results list')
+      rows.push(...read)
+      if (typeof res?.total === 'number') total = res.total
+      if (read.length < limit || (total != null && offset + rows.length >= total)) break
+    }
+  } catch (e) {
+    if (!partial || rows.length === 0) throw e
+    console.error('[communities] a later page failed', e)
   }
   return { rows, total: total ?? offset + rows.length }
 }

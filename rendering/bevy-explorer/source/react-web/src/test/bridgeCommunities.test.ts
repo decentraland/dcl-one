@@ -546,6 +546,20 @@ describe('bridge community online members', () => {
     expect(signed).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['later', 1, 100, '[communities] a later page failed'],
+    ['first', 0, 0, '[communities] online members failed']
+  ])('keeps what it read when the %s page fails', async (_which, before, count, message) => {
+    serveOnline(250)
+    const answer = signed.getMockImplementation()!
+    signed.mockImplementation(async (url: string) => {
+      if (signed.mock.calls.length > before) throw new Error('HTTP 503')
+      return await answer(url)
+    })
+    expect(await listed()).toHaveLength(count)
+    expect(logged()).toEqual([message])
+  })
+
   it('stops at 1,000', async () => {
     serveOnline(1357)
     expect(await listed()).toHaveLength(1000)
