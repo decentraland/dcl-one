@@ -7,7 +7,7 @@
     "@dcl/js-runtime": "npm:@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291"
   },
   "devDependencies": {
-    "@dcl/sdk-commands": "npm:@dcl-regenesislabs/sdk-commands@7.36.1-52303871837.commit-9884777",
+    "@dcl/sdk-commands": "npm:@dcl-regenesislabs/sdk-commands@7.36.1-52401977812.commit-962471e",
     "@types/node": "26.4.0",
     "esbuild": "0.28.2"
   },
