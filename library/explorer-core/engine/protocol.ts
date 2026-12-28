@@ -3328,14 +3328,12 @@ export interface EventData {
 }
 
 /** A list of events (page → scene → events service, signed so each event carries `attending`).
- *  With `from` and `to` it is the events starting in that range; with `list` it is that list. */
+ *  With `to` it is the events whose next start is before it; with `list` it is that list. */
 export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** The service compares both with an event's next start. UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
-  from?: string
-  /** A daily or weekly event then comes with each of its dates before `to`; any other with its next ten. */
+  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. A daily or weekly event comes with each of its dates before it; any other with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */

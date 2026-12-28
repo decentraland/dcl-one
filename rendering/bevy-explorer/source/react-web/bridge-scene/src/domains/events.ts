@@ -61,7 +61,6 @@ function listUrl(base: string, msg: GetEventsRequest): string {
   if (msg.offset != null) params.push(`offset=${msg.offset}`)
   if (msg.list != null) params.push(`list=${msg.list}`)
   for (const p of msg.positions ?? []) params.push(`positions[]=${p.x},${p.y}`)
-  if (msg.from != null) params.push(`from=${encodeURIComponent(msg.from)}`)
   if (msg.to != null) params.push(`to=${encodeURIComponent(msg.to)}`)
   params.push('with_connected_users=true')
   return `${base}/api/events?${params.join('&')}`
