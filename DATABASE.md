@@ -9705,9 +9705,16 @@ catalogue row bearing its UUID, including a retired identity. Eligible identitie
 also resolve to their original catalogue IDs in the requested World, preserving
 uppercase and `urn:uuid:` spellings for photos whose `place_id` retains them.
 An alias cannot bypass the identity's eligibility checks. The World-name
-aggregate is not a scene. Listing visibility does not control photo eligibility.
-Canonical scene resolution excludes blocked Worlds and disabled scenes or
-parents through `explore.place_moderation` and catalogue state.
+aggregate is not a scene, but Places answers a World lookup with its id, the
+lowercase name, and the Explorers store that id as the photo's `place_id`. The
+name is therefore one of the resolved IDs while the World has an eligible scene.
+Such a photo does not say which scene it was taken in, so disabling one scene of
+a World with others keeps it listed.
+Listing visibility does not control photo eligibility.
+A blocked World (`worlds.worlds.blocked_since`), or one disabled through
+`explore.place_moderation` or its aggregate row, resolves to no IDs, whether or
+not its scenes have a `world_scene_place` identity. Disabled scenes are excluded
+through the same moderation and catalogue state.
 
 These are read-only shared SQL edges through the existing pool. The active
 identity index's World-name prefix, deployment key and moderation primary keys

@@ -1609,6 +1609,18 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).queryByTestId("owner-resell")).toBeNull();
     });
 
+    it("with the switch on, still transfers a wearable on Ethereum that was reported as stolen, and can't resell it", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      const contract = "0xe1ecb4e5130f493551c7d6df96ad19e5b431a0a9";
+      const reported = { [`/v1/reported-tokens/1/${contract}/${TOKEN_ID}`]: { ok: true, data: { reported: true } } };
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), contract, overrides: { ...owned(false, { chainId: 1, network: "ETHEREUM", category: "wearable", contractAddress: contract }), ...reported } });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByTestId("token-reported");
+      expect(within(manage).getByTestId("owner-transfer")).toHaveAttribute("href", expect.stringMatching(/\/transfer$/));
+      expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+    });
+
     it("with the switch on, a collection on Ethereum the Shop doesn't send keeps the wallet's way: no Transfer", async () => {
       capability.on = true;
       onTestFinished(() => void (capability.on = false));

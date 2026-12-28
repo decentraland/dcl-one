@@ -45,7 +45,8 @@ export type ShopEthereumCompleteSteps =
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
- * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * than were reviewed (`estate-changed`), a NAME whose record went to its recipient isn't theirs anymore (`record-moved`), or
+ * another transaction from the account is on its way and goes first (`another-pending`).
  * For a listing taken down: someone bought it before (`bought`), or rented it (`rented`), which also keeps a LAND from being
  * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
@@ -64,6 +65,7 @@ export type ShopEthereumRefusal =
   | 'estate-empty'
   | 'estate-changed'
   | 'record-moved'
+  | 'another-pending'
   | 'bought'
   | 'rented'
   | 'offer-ended'
@@ -156,7 +158,8 @@ export type ShopEthereumSendProps = {
   retryNote?: string
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
-   * `onRetry`, while the store waits for another send (`waits`): read it all again.
+   * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
+   * tell the balance (as after Buy ETH): read the balance and the fee again. Short of ETH, it takes the new fee's place.
    */
   onCheckAgain?: () => void
   /**
@@ -303,11 +306,12 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
-  'too-many-tries': 'You already tried to send this several times and one of those tries may still go through',
+  'too-many-tries': 'You already tried to sell or transfer this several times and one of those tries may still go through',
   'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over',
+  'another-pending': 'Another transaction from your account is on its way',
   bought: 'Someone already bought it',
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
@@ -329,9 +333,10 @@ const TURNED_DOWN_LEAD = {
 
 /**
  * What a transfer refused for its lost tries (`too-many-tries`) leaves open: one of them, or a new one once another
- * transaction from the account settles them.
+ * transaction from the account settles them. The lost tries count accepted offers of the token too, whose buyer gets it.
  */
-const TRIES_LEFT = 'If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+const TRIES_LEFT =
+  'If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through.'
 
 /** The same for an offer's acceptance: the earlier tries were for this item, this offer's or another's. */
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
@@ -528,6 +533,8 @@ function Body({
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
+    // Short of ETH as last read, with the balance unread since (Buy ETH may have brought more): read it again before anything.
+    const recheck = short && !reported && !changed && onCheckAgain ? onCheckAgain : null
     return (
       <>
         <Status>
@@ -572,15 +579,21 @@ function Body({
               ) : undefined
             }
           >
-            You need more ETH for the new fee.
+            {recheck ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
           </Alert>
         ) : null}
         {warning}
         <div className={dialog.action}>
-          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
-            Confirm the new fee
-          </Button>
+          {recheck ? (
+            <Button size="lg" className={dialog.wide} onClick={recheck} loading={busy}>
+              Check again
+            </Button>
+          ) : (
+            // Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog.
+            <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
+              Confirm the new fee
+            </Button>
+          )}
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
             Cancel
           </Button>

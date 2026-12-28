@@ -217,7 +217,7 @@ describe('ShopEthereumSend for a transfer', () => {
       />
     )
     expect(screen.getByRole('status')).toHaveTextContent(
-      'You already tried to send this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+      'You already tried to sell or transfer this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through.'
     )
     expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
   })
@@ -415,14 +415,14 @@ describe('ShopEthereumSend for a transfer', () => {
     it('should say whose it is, with no new try, when its own step met too many lost tries', () => {
       halfway({ cause: 'too-many-tries', steps: [given, { step: 'transfer', state: 'waiting' }] }, true)
       expect(screen.getByRole('status')).toHaveTextContent(
-        'You already tried to send this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
+        'You already tried to sell or transfer this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
       )
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
     it('should offer no new try either for a one-step try that met too many lost tries', () => {
       halfway({ cause: 'too-many-tries', steps: [{ step: 'transfer', state: 'waiting' }] }, true)
-      expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to send this several times/)
+      expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to sell or transfer this several times/)
       expect(screen.getByRole('status')).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/)
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
@@ -480,6 +480,34 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
       expect(checkAgain).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      ['', []],
+      [` What you sent before to ${ANA} can still go through.`, [ANA]]
+    ] as const)('should say that another transaction goes first when the transfer was refused for it (earlier one: "%s")', (earlier, stillOut) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          stillOut={stillOut}
+          state={{ kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          txUrl="https://etherscan.io/tx/0xe"
+          onCheckAgain={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('heading', { name: "The transfer didn't go through" })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Another transaction from your account is on its way, so the transfer wasn't sent.${earlier} The NAME is still yours, but the other account already decides where it points.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/stopped before|Trying again/)
+      expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+      expect(screen.getByText('ENS record handed over')).toBeInTheDocument()
     })
 
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
