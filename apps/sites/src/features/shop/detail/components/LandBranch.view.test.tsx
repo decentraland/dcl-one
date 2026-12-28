@@ -2,11 +2,13 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { offerKey, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../../market/store/cancelledOffers";
 import userEvent from "@testing-library/user-event";
 import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
 import { BOOK } from "@shop/payment/fixtures";
+import { bid as bidRow } from "../../market/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
@@ -113,7 +115,7 @@ describe("the LAND page", () => {
     const rows = screen.getByTestId("land-attributes");
     expect(within(rows).getByText("Owner")).toBeInTheDocument();
     expect(within(rows).getByText("12, -4")).toBeInTheDocument();
-    expect(screen.getByText("LAND can only be purchased with MANA on Ethereum.")).toBeInTheDocument();
+    expect(screen.getByText(/^LAND can only be purchased with/)).toHaveTextContent("LAND can only be purchased with MANA on Ethereum.");
     expect(screen.getByRole("link", { name: /Jump In/i })).toHaveAttribute("href", "/play/?position=12,-4");
     expect(screen.getByRole("button", { name: "Copy coordinates" })).toBeInTheDocument();
   });
@@ -353,6 +355,16 @@ describe("the LAND page", () => {
     expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
   });
 
+  it("a LAND reported as stolen says so and takes no offers", async () => {
+    const line = "This item was reported as stolen. It can't be bought, sold or rented here.";
+    renderLand({ answers: { ...NO_ACTIVITY, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } } });
+    await waitFor(() => expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true"));
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(line);
+    expect(screen.getByTestId("token-reported")).toHaveTextContent(line);
+    expect(screen.getByTestId("token-reported")).toHaveAttribute("data-tone", "warning");
+    expect(screen.queryByText(/^LAND can only be purchased with/)).toBeNull();
+  });
+
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");
@@ -536,6 +548,21 @@ describe("the LAND page", () => {
     });
   });
 
+  // Built in the test: its clock isn't the one the file is read under.
+  it.each<[string, () => object, string]>([
+    ["when its rental ends once somebody rented it", () => ({ ...listing("executed", LESSOR), expiration: Date.now() - 86_400_000, startedAt: Date.now() - 86_400_000, rentedDays: 7 }), "in 6 days"],
+    ["when its listing ends while it is open", () => ({ ...listing("open", LESSOR), expiration: Date.now() + 3 * 86_400_000 }), "in 3 days"],
+  ])("says %s", (_, rental, text) => {
+    render(
+      <ShopHarness session="web3" client={catalogClient("ok", {})}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandTokenDetails result={parcel({ owner: RENTALS, rental: rental() }) as unknown as NftResult} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    expect(within(screen.getByTestId("land-details")).getByText("Rental expiration").parentElement).toHaveTextContent(text);
+  });
+
   it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {
     renderLand({ nft: parcel({ owner: landNetwork(1).estate }) });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
@@ -567,6 +594,27 @@ describe("the LAND page", () => {
       expect(bidLinks()).toHaveLength(0);
     });
 
+    it.each([
+      ["its bidder can only cancel it", BIDDER, "Cancel"],
+      ["its owner can't accept it", RESELLER, null],
+    ] as const)("on a LAND reported as stolen: %s", async (_, account, left) => {
+      renderLand({ answers: { ...withBid, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } }, account });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByText("Time Left")).toBeInTheDocument();
+      await screen.findAllByText("This item was reported as stolen. It can't be bought, sold or rented here.");
+      for (const name of ["Update", "Accept", "Cancel"]) expect(within(activity).queryAllByRole("link", { name })).toHaveLength(name === left ? 1 : 0);
+    });
+
+    it("one its owner accepted, and may still go through, is followed on a LAND reported as stolen", async () => {
+      reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: BOOK.land, tokenId: "77" }), { offer: offerKey({ ...bid, tradeId: undefined }) });
+      onTestFinished(resetCancelledOffersForTests);
+      renderLand({ answers: { ...withBid, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } }, account: RESELLER });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByRole("link", { name: "View status" })).toHaveAttribute("href", expect.stringContaining(`/shop/token/${BOOK.land}/77/bids?bid=`));
+      await screen.findByTestId("token-reported");
+      expect(within(activity).getByRole("link", { name: "View status" })).toBeInTheDocument();
+    });
+
     it("can be updated, and offers made, once the LAND is out of the Rentals contract", async () => {
       renderLand({ answers: withBid, account: BIDDER });
       const activity = await screen.findByTestId("land-activity");
@@ -574,6 +622,36 @@ describe("the LAND page", () => {
       expect(within(activity).getByRole("link", { name: "Cancel" })).toBeInTheDocument();
       expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
     });
+  });
+
+  it("asks for each bidder once, for the face and the name", async () => {
+    const bidders = [1, 2, 3, 4].map((n) => `0x${`c${n}`.repeat(20)}`);
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const ids = (JSON.parse(String(init?.body ?? "{}")) as { ids?: string[] }).ids ?? [];
+        asked.push(...ids.filter((id) => bidders.includes(id)));
+        return new Response(JSON.stringify(ids.map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: `N${id.slice(2, 4)}`, hasClaimedName: true, avatar: {} }] }))), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const bids = [...bidders, bidders[0]!].map((bidder, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1, bidder }));
+    renderLand({ answers: { ...NO_ACTIVITY, "/v1/bids": { results: bids, total: bids.length } } });
+    const activity = await screen.findByTestId("land-activity");
+    expect((await within(activity).findAllByRole("link", { name: "Nc1" }))).toHaveLength(2);
+    expect([...asked].sort()).toEqual([...bidders].sort());
+  });
+
+  it("names the tenant to the owner", async () => {
+    const tenant = `0x${"d4".repeat(20)}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify([{ avatars: [{ ethAddress: tenant, userId: tenant, name: "Tessa", hasClaimedName: true, avatar: {} }] }]), { status: 200, headers: { "content-type": "application/json" } })),
+    );
+    renderLand({ nft: parcel({ owner: RENTALS, rental: { ...listing("executed", EARLIER_OWNER), tenant, startedAt: Date.now() } }), account: EARLIER_OWNER });
+    const name = await screen.findByText("Tessa");
+    expect(name.parentElement).toHaveTextContent("This parcel is rented by Tessa until");
+    expect(name).toHaveAttribute("title", tenant);
   });
 
   it("shows who sold, bought, let and rented by the name of their profile", async () => {
@@ -598,8 +676,8 @@ describe("the LAND page", () => {
     expect(within(sales).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     const rentals = await screen.findByTestId("land-rentals");
-    expect((await within(rentals).findAllByRole("link", { name: "Ada" })).length).toBeGreaterThan(0);
-    expect(within(rentals).getAllByRole("link", { name: "Bo" }).length).toBeGreaterThan(0);
+    expect((await within(rentals).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(rentals).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
   });
 
   describe("the latest sales", () => {

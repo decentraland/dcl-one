@@ -6,16 +6,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Chip, EmptyState, Table } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
-import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount, shortAddr } from "../../market/components/kit";
+import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess, useMyStoreAccess, useShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
+import { AccountCell } from "../../components/AccountName";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -53,7 +54,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <span className="mk-stat__value">
           {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : "Paid to you in MANA"}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="polygon" /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
@@ -71,7 +72,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <div className="mk-stat">
           <span className="mk-stat__label">Resales of your items</span>
           <span className="mk-stat__value">{stats.royalties.resales}</span>
-          <span className="mk-stat__foot">{formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} MANA traded</span>
+          <span className="mk-stat__foot"><ShopManaText network="polygon" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} /> traded</span>
         </div>
       ) : null}
     </div>
@@ -83,7 +84,7 @@ function itemState(item: StoreItem) {
     case "discounted":
       return item.priceCredits !== null ? `On sale for ${item.priceCredits} credits` : "On sale";
     case "classic":
-      return item.manaWei ? `Listed for ${formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} MANA only` : "Listed in MANA only";
+      return item.manaWei ? <>Listed for <ShopManaText network="polygon" amount={formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} /> only</> : "Listed in MANA only";
     case "unlisted":
       return "Not listed";
     case "soldout":
@@ -175,20 +176,10 @@ export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; cata
   );
 }
 
-/** Who bought, by the name of their profile, or by their address without one. */
-function BuyerName({ address, name }: { address: string; name?: string | null }) {
-  return (
-    <Link className="mk-link" to={shopPath("account", { address })} title={address}>
-      {name || shortAddr(address)}
-    </Link>
-  );
-}
-
 export function SalesHistory({ address }: { address: string }) {
   const [page, setPage] = useState(0);
   const query = useQuery({ queryKey: ["store-sales-page", address, page], queryFn: () => fetchSalesPage({ seller: address }, { first: SALES_PER_PAGE, skip: page * SALES_PER_PAGE }, shopClient()) });
   const pages = query.data ? Math.max(1, Math.ceil(query.data.total / SALES_PER_PAGE)) : 1;
-  const profiles = useProfiles((query.data?.rows ?? []).map((row) => row.buyer));
   return (
     <section className="mk-panel" aria-label="Recent sales">
       <h2 className="mk-panel__title">Recent sales</h2>
@@ -207,7 +198,7 @@ export function SalesHistory({ address }: { address: string }) {
             columns={[
               { id: "date", header: "Date", cell: (row) => <span data-testid="store-sale-row">{formatDate(row.timestamp)}</span> },
               { id: "kind", header: "Kind", cell: (row) => (row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale") },
-              { id: "buyer", header: "Buyer", cell: (row) => <BuyerName address={row.buyer} name={profiles[row.buyer.toLowerCase()]?.name} /> },
+              { id: "buyer", header: "Buyer", cell: (row) => <AccountCell address={row.buyer} /> },
               { id: "price", header: "Price", align: "end", cell: (row) => mana((parseManaWei(row.price) ?? 0n) as bigint) },
             ]}
             rows={query.data.rows}
@@ -301,19 +292,17 @@ function OrderFromLink({ address }: { address: string }) {
   const [state, setState] = useState<"looking" | "gone" | "failed" | null>(orderId ? "looking" : null);
   useEffect(() => {
     if (!orderId || access !== "on") return;
-    let live = true;
+    const left = new AbortController();
     setState("looking");
-    fetchOpenOrderById(shopClient(), address, orderId).then(
+    fetchOpenOrderById(shopClient(), address, orderId, { signal: left.signal, sleep: defaultSleep }).then(
       (order) => {
-        if (!live) return;
+        if (left.signal.aborted) return;
         if (order?.tokenId) navigate(shopPath("tokenCancel", { contractAddress: order.contractAddress.toLowerCase(), tokenId: order.tokenId }), { replace: true });
         else setState("gone");
       },
-      () => live && setState("failed"),
+      () => !left.signal.aborted && setState("failed"),
     );
-    return () => {
-      live = false;
-    };
+    return () => left.abort();
   }, [address, orderId, navigate, access]);
   if (!state) return null;
   return (

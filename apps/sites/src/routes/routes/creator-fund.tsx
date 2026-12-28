@@ -14,10 +14,7 @@ import { staticPageMeta } from "../lib/static-page-meta";
 import type { Route } from "./+types/creator-fund";
 
 export function meta({ matches }: Route.MetaArgs) {
-  return staticPageMeta("/creator-fund", publicBase(matches), {
-    image:
-      "https://cdn.decentraland.org/@dcl/sites/0.79.1-42864292937.commit-3d85c0e/images/creator-fund-share.jpg",
-  });
+  return staticPageMeta("/creator-fund", publicBase(matches));
 }
 
 export default function CreatorFundPage() {

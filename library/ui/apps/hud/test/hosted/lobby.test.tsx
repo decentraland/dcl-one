@@ -27,7 +27,11 @@ import { openPassport } from '../../features/profile/Passport'
 import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
 
 // Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
-vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
+vi.mock('../../features/shop/whereShopOpens', () => ({
+  shopInWorld: vi.fn(() => false),
+  openWebShop: vi.fn(),
+  useShopLinks: vi.fn(() => ({ inWorld: false, home: vi.fn(), names: vi.fn(), item: vi.fn() }))
+}))
 
 // The passport is its own page: here only where the profile menu opens it is looked at.
 vi.mock('../../features/profile/Passport', async (importOriginal) => {
@@ -998,7 +1002,7 @@ describe('lobby layout editor', () => {
 
 describe('lobby profile menu and visit', () => {
   it('signs out from the menu once confirmed, and offers Exit', async () => {
-    const session = fakeSession()
+    const session: EngineSession = { ...fakeSession(), phase: 'lobby' }
     render(lobbyWithPopups(session))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
     const menu = screen.getByRole('menu', { name: 'Profile menu' })
@@ -1189,5 +1193,45 @@ describe('lobby profile pictures', () => {
       vi.unstubAllGlobals()
       vi.useRealTimers()
     }
+  })
+})
+
+// The bell's panel is one of the lobby's: what the lobby opens next takes its place, and it takes theirs.
+describe('lobby notifications', () => {
+  const withNotifications = (): ReturnType<typeof fakeSession> => {
+    const session = fakeSession()
+    session.notifications = { ...session.notifications, open: true }
+    return session
+  }
+
+  it('closes the notifications when the profile menu opens', async () => {
+    const session = withNotifications()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+  })
+
+  it("closes the notifications when an event's detail or share menu opens", async () => {
+    const session = withNotifications()
+    lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash', x: 3, y: 4 })])
+    await renderSettled(lobbyWithPopups(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tower Smash' }))
+    expect(screen.getByRole('dialog', { name: 'Tower Smash' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the profile menu when the bell opens the notifications', async () => {
+    const session = fakeSession()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(screen.queryByRole('menu', { name: 'Profile menu' })).toBeNull()
+    expect(session.notifications.toggle).toHaveBeenCalledOnce()
+    // only the menu's opening asked them to close
+    expect(session.notifications.close).toHaveBeenCalledOnce()
   })
 })

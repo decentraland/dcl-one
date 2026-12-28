@@ -338,12 +338,12 @@ impl ClusterOutbox {
 
     pub fn try_dequeue_next_timed(&mut self) -> Option<(String, Vec<u8>, tokio::time::Instant)> {
         if let Some((enqueued_at, topology)) = self.pending_topology.take()
-            && enqueued_at.elapsed() < crate::topology::TOPOLOGY_RECEIPT_TTL
+            && enqueued_at.elapsed() < crate::topology::STATUS_DELIVERY_DEADLINE
         {
             return Some((
                 ISLANDS_SUBJECT.to_string(),
                 topology,
-                enqueued_at + crate::topology::TOPOLOGY_RECEIPT_TTL,
+                enqueued_at + crate::topology::STATUS_DELIVERY_DEADLINE,
             ));
         }
         while let Some(subject) = self.change_order.pop_front() {
@@ -351,7 +351,7 @@ impl ClusterOutbox {
                 return Some((
                     subject,
                     payload,
-                    tokio::time::Instant::now() + crate::topology::TOPOLOGY_RECEIPT_TTL,
+                    tokio::time::Instant::now() + crate::topology::STATUS_DELIVERY_DEADLINE,
                 ));
             }
         }
@@ -380,7 +380,7 @@ mod tests {
     async fn pending_topology_expires_and_supersession_gets_its_own_deadline() {
         let mut queue = ClusterOutbox::new(4);
         queue.queue_topology(vec![1]);
-        tokio::time::advance(crate::topology::TOPOLOGY_RECEIPT_TTL).await;
+        tokio::time::advance(crate::topology::STATUS_DELIVERY_DEADLINE).await;
         assert!(queue.try_dequeue_next().is_none());
         queue.queue_topology(vec![2]);
         tokio::time::advance(Duration::from_secs(4)).await;
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(payload, vec![3]);
         assert_eq!(
             deadline - tokio::time::Instant::now(),
-            crate::topology::TOPOLOGY_RECEIPT_TTL
+            crate::topology::STATUS_DELIVERY_DEADLINE
         );
     }
 

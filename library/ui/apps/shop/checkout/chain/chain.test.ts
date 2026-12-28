@@ -16,11 +16,12 @@ import {
 } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { createShopContracts } from "@shop/checkout/chain/contracts";
 import { evmAddress } from "@shop/model/address";
-import { chainContracts, contractAt, replacedCreditsManager, requireContracts } from "./contracts";
+import { chainContracts, contractAt, replacedCreditsManagers, requireContracts } from "./contracts";
 import {
   chainIdSalt,
   encodeExecuteMetaTransaction,
@@ -35,7 +36,7 @@ import {
   SignatureDeclinedError,
 } from "./metatx";
 import { createRpcReader, defaultSleep, waitForReceipt, type ChainReader } from "./rpc";
-import { accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
+import { RefusedBeforeWallet, accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
 
 const FIXTURES = join(__dirname, "../../../../../../services/catalyst/tests/fixtures/shop");
 const read = (p: string) => readFileSync(join(FIXTURES, p), "utf8");
@@ -192,11 +193,28 @@ describe("the address book", () => {
     it("keeps the replaced registry manager listed, for its approvals only", () => {
       vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
       vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
-      expect(replacedCreditsManager(CHAIN.AMOY)).toMatchObject({ address: REGISTRY_AMOY, label: "CreditsManager (previous)" });
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toMatchObject([{ address: REGISTRY_AMOY, label: "CreditsManager (previous)" }]);
       expect(contractAt(CHAIN.AMOY, REGISTRY_AMOY)?.label).toBe("CreditsManager (previous)");
-      expect(replacedCreditsManager(CHAIN.POLYGON)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.POLYGON)).toEqual([]);
       vi.unstubAllEnvs();
-      expect(replacedCreditsManager(CHAIN.AMOY)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toEqual([]);
+    });
+
+    it("lists the registry and build spenders once each and excludes the current one", () => {
+      vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
+      vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
+      try {
+        window.__DCL_PUBLIC__ = { shopChainId: "80002", shopCreditsManager: `0x${"12".repeat(20)}` };
+        const previous = () => replacedCreditsManagers(CHAIN.AMOY).map((manager) => manager.address);
+        expect(previous()).toEqual([REGISTRY_AMOY, OWN.toLowerCase()]);
+        expect(contractAt(CHAIN.AMOY, OWN)?.label).toBe("CreditsManager (previous)");
+        window.__DCL_PUBLIC__ = { shopChainId: "80002" };
+        expect(previous()).toEqual([OWN.toLowerCase()]);
+        vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", REGISTRY_AMOY);
+        expect(previous()).toEqual([]);
+      } finally {
+        delete window.__DCL_PUBLIC__;
+      }
     });
 
     it("leaves the other chains' managers alone", () => {
@@ -305,6 +323,26 @@ describe("relaying a meta-transaction", () => {
     expect((decoded.args[2] as Hex).slice(-2)).toBe("1c");
   });
 
+  it.each(["15", "Wed, 01 Jan 2025 00:00:15 GMT"])("honors Retry-After %s before another signature or POST", async (value) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2025-01-01T00:00:00Z"));
+      const provider = { request: vi.fn(async () => `0x${"22".repeat(65)}`) };
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited" }), { status: 429, headers: { "Retry-After": value } }));
+      const relay = () => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", relayerUrl: "https://limited.example/" + encodeURIComponent(value), fetchImpl });
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable", refusal: { error: "rate_limited", retryAt: 1735689615 } });
+      vi.advanceTimersByTime(14999);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-rejected" });
+      expect(provider.request).toHaveBeenCalledTimes(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      await expect(relay()).rejects.toMatchObject({ reason: "relayer-unreachable" });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends an execution already signed as the relay request it was, and tells a refusal from a lost answer", async () => {
     const posts: unknown[] = [];
     const answer = { body: { ok: true, txHash: `0x${"ab".repeat(32)}` } as unknown, status: 200 };
@@ -356,6 +394,24 @@ describe("relaying a meta-transaction", () => {
       relayMetaTransaction({ review: reviewAttempt(), provider: ended, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl }),
     ).rejects.toBeInstanceOf(ReviewEndedError);
     expect(posts).toEqual([]);
+  });
+
+  it.each<[string, Error]>([
+    ["its own refusal", new RefusedBeforeWallet("Your wallet is on another account.")],
+    ["another error it marks as one", refusedBeforeWallet(new WrongNetworkError(1, 137))],
+  ])("a signature the page refused before the wallet got it is that refusal, as it came, and sends nothing: %s", async (_what, refusal) => {
+    const fetchImpl = vi.fn();
+    const review = reviewAttempt();
+    const guarded = {
+      request: async (args: object) => {
+        expect(askedFor(args)).toEqual({ review });
+        throw refusal;
+      },
+    };
+    await expect(
+      relayMetaTransaction({ review, provider: guarded, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toBe(refusal);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("with an exact nonce, a nonce that reads as any other (behind or ahead) asks the wallet nothing and sends nothing", async () => {
@@ -533,6 +589,15 @@ describe("the buyer-submitted rail", () => {
 
   it("refuses the wrong network before prompting", async () => {
     await expect(sendAndConfirm({ review: reviewAttempt(), ...opts, provider: provider(1), reader: fakeReader() })).rejects.toMatchObject({ name: "WrongNetworkError" });
+  });
+
+  it("tells whoever guards the wallet what it is for: its review and its network", async () => {
+    const asked: object[] = [];
+    const wallet = provider(137);
+    const review = reviewAttempt();
+    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
+    await sendAndConfirm({ review, ...opts, provider: { request: (args) => (asked.push(args), wallet.request(args)) }, reader: ok });
+    expect(asked.map((request) => askedFor(request))).toEqual([undefined, expect.objectContaining({ review, chainId: 137 })]);
   });
 
   it("reports the broadcast, then resolves only on a successful receipt", async () => {

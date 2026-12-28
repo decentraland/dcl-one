@@ -9,6 +9,7 @@
 
 mod relay_policy;
 mod takeover;
+mod wallet_kind;
 
 use std::sync::{Arc, Mutex};
 
@@ -42,9 +43,13 @@ use super::abi::executeMetaTransactionCall;
 
 use super::admin::RelayerControl;
 
+use super::chain::ChainError;
+
 use super::errors::ApiError;
 
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
+
+use super::rpc::RpcError;
 
 use super::transaction::{MetaTxSender, TransactionComponent};
 
@@ -56,7 +61,9 @@ use crate::checkout::claims::{
 
 use crate::http::Outbound;
 
+mod approval_recovery;
 mod multi_instance;
+mod unnamed_retry;
 
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
@@ -134,12 +141,31 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
 /// [`spawn_fake_chain`], whose `getNonce` answers `nonce` as it stands: a test advances it as
 /// the chain would once a meta-transaction is mined.
 async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -> (String, RawTxs) {
+    spawn_fake_chain_with_gate(nonce, None).await
+}
+
+#[derive(Default)]
+struct BroadcastGate {
+    pause_lookup: std::sync::atomic::AtomicBool,
+    lookup_read: tokio::sync::Notify,
+    release_lookup: tokio::sync::Notify,
+    stall_simulation: bool,
+    sent: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    lookup: Mutex<Value>,
+}
+
+async fn spawn_fake_chain_with_gate(
+    nonce: Arc<std::sync::atomic::AtomicU64>,
+    gate: Option<Arc<BroadcastGate>>,
+) -> (String, RawTxs) {
     let raws: RawTxs = Arc::new(Mutex::new(Vec::new()));
     let seen = raws.clone();
     async fn handle(
-        axum::extract::State((seen, nonce)): axum::extract::State<(
+        axum::extract::State((seen, nonce, gate)): axum::extract::State<(
             RawTxs,
             Arc<std::sync::atomic::AtomicU64>,
+            Option<Arc<BroadcastGate>>,
         )>,
         Json(req): Json<Value>,
     ) -> Json<Value> {
@@ -161,7 +187,13 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
                 "0".repeat(24),
                 "ddb3781fff645325c8896aa1f067baa381607ecc"
             )))),
-            "eth_estimateGas" => Json(ok(json!("0x5208"))),
+            "eth_estimateGas" => {
+                if let Some(gate) = gate.filter(|g| g.stall_simulation) {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
+                Json(ok(json!("0x5208")))
+            }
             "eth_gasPrice" => Json(ok(json!("0x3b9aca00"))),
             "eth_maxPriorityFeePerGas" => Json(ok(json!("0x59682f00"))),
             "eth_getTransactionCount" => Json(ok(json!("0x5"))),
@@ -174,7 +206,23 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
                 let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
                 let hash = alloy_primitives::keccak256(&bytes);
                 seen.lock().unwrap().push(bytes);
+                if let Some(gate) = gate {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
                 Json(ok(json!(format!("{hash:#x}"))))
+            }
+            "eth_getTransactionByHash" if gate.is_some() => {
+                let gate = gate.unwrap();
+                let reply = gate.lookup.lock().unwrap().clone();
+                if gate
+                    .pause_lookup
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    gate.lookup_read.notify_one();
+                    gate.release_lookup.notified().await;
+                }
+                Json(ok(reply))
             }
             "eth_getTransactionReceipt" => {
                 let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
@@ -300,7 +348,7 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
     }
     let app = axum::Router::new()
         .route("/", post(handle))
-        .with_state((seen, nonce));
+        .with_state((seen, nonce, gate));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake chain");
@@ -625,12 +673,15 @@ fn unique_address() -> String {
 }
 
 /// `createOrder` on the legacy order books is answered 400 before any check
-/// that reaches the chain, the quota or the database; `executeOrder` on the
+/// that reaches the chain or the quota; `executeOrder` on the
 /// same targets and `createOrder`'s selector on other targets are not, in
 /// both calldata formats.
 #[tokio::test]
 async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() {
-    let app = router(state(lazy_pool(), Settings::for_tests()));
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(pool, Settings::for_tests()));
     let key = PrivateKeySigner::random();
     let user = format!("{:#x}", key.address());
     let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
@@ -657,7 +708,7 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
     let mut execute_order = super::abi::executeOrderCall::SELECTOR.to_vec();
     execute_order.extend_from_slice(&[0u8; 32 * 3]);
-    // Each reaches a later check: the zero price, or the unreachable database.
+    // Each reaches a later check: the zero price, or the incomplete collection mirror.
     for (contract, inner, later) in [
         (
             "0x02080031b45a3c67d338dd4a2cc309d28756a160",
@@ -686,11 +737,77 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
 }
 
+/// The relay does not pay for a sale of a token reported as stolen; the same
+/// order of another token of the collection reaches a later check.
+#[tokio::test]
+async fn a_sale_of_a_reported_token_is_not_relayed() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(
+        pool,
+        Settings {
+            collections_chain_id: 137,
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let refusal = crate::reported::Refusal::Reported.to_string();
+    for (token_id, reported) in [(359, true), (358, false)] {
+        let order = super::abi::executeOrderCall {
+            nftAddress: "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd"
+                .parse()
+                .unwrap(),
+            assetId: U256::from(token_id),
+            price: U256::ZERO,
+        }
+        .abi_encode();
+        for calldata in [
+            signed_split_calldata(&key, &order),
+            signed_combined_calldata(&key, &order),
+        ] {
+            let (status, body) = post_transaction(
+                &app,
+                &user,
+                "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+                &calldata,
+            )
+            .await;
+            assert_eq!(status == 403, reported, "{token_id}: {body}");
+            assert_eq!(body["message"] == refusal.as_str(), reported, "{body}");
+        }
+    }
+    let acceptance = super::abi::safeBatchTransferFromCall {
+        from: key.address(),
+        to: "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1"
+            .parse()
+            .unwrap(),
+        tokenIds: vec![U256::from(359)],
+        data: vec![1; 32].into(),
+    }
+    .abi_encode();
+    let cut = &acceptance[..acceptance.len() - 1];
+    let calldata = signed_split_calldata(&key, cut);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd",
+        &calldata,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["message"], "the sale call does not decode", "{body}");
+}
+
 /// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
 #[tokio::test]
 async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             data_writes_enabled: false,
             ops_writes_enabled: true,
@@ -948,7 +1065,7 @@ async fn reserve_then_confirm_promotes_and_is_user_visible() {
         "pending reservation must not appear in getByUserAddress"
     );
 
-    tc.confirm_reservation(&session, "0xdeadbeef")
+    tc.confirm_reservation(&session, "0xdeadbeef", true)
         .await
         .expect("confirm");
     let rows = tc.get_by_user_address(&addr).await.unwrap();
@@ -1423,6 +1540,7 @@ async fn broker_purchase_claims_cover_every_replay_state() {
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -1476,6 +1594,9 @@ fn oz_app_over_chain(pool: &PgPool, relayer_url: String, chain_url: String) -> a
         oz_relayer_id: Some("relayer-under-test".into()),
         oz_relayer_api_key: Some("api-key-under-test".into()),
         polygon_rpc_url: Some(chain_url),
+        // Every relayer here ends its status checks itself: only a hang takes this long.
+        oz_max_status_checks: 1,
+        oz_sleep_between_checks: crate::shared::test_wait::HANG_GUARD,
         ..Settings::for_tests()
     };
     assert!(settings.has_relayer());
@@ -1608,11 +1729,14 @@ async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::At
 /// quota or broadcast steps.
 #[tokio::test]
 async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let relayer_key = PrivateKeySigner::random();
     let relayer_account = relayer_key.address().to_checksum(None);
     let (relayer_url, submissions) = spawn_oz_listing(relayer_account.clone()).await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1636,9 +1760,30 @@ async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
     assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn a_read_only_relay_keeps_approval_recovery_without_refreshing_accounts() {
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some("http://127.0.0.1:1".into()),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            data_writes_enabled: false,
+            ops_writes_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    assert!(state.transaction.has_oz_relayer());
+    let jobs = crate::jobs::Jobs::new();
+    super::spawn_jobs(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["approval-settlement-recovery"]);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
 /// The `relayer-accounts` job reads the OZ relayer's list on its own, before any relay request.
 #[tokio::test]
-async fn the_relayer_accounts_job_reads_the_list_at_start() {
+async fn the_relayer_accounts_job_warms_once_even_when_fleet_jobs_are_disabled() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = reads.clone();
@@ -1665,16 +1810,24 @@ async fn the_relayer_accounts_job_reads_the_list_at_start() {
             ..Settings::for_tests()
         },
     );
-    let jobs = crate::jobs::Jobs::new();
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
     super::spawn_jobs(&state, &jobs);
+    assert_eq!(
+        jobs.delivery_reports()[0].state,
+        crate::jobs::JobState::StoodDown
+    );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while reads.load(Ordering::SeqCst) == 0 {
+        while jobs.report()[0].passes == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the job reads the list");
-    jobs.shutdown(std::time::Duration::from_secs(5)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(3500)).await;
+    assert_eq!(jobs.report()[0].passes, 1);
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }
 
 /// A user that is not a listed relayer account passes that step and reaches the OZ relayer.
@@ -1703,12 +1856,15 @@ async fn an_unlisted_user_reaches_the_oz_relayer() {
 /// account the OZ relayer lists are refused as the user.
 #[tokio::test]
 async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let signer_key = PrivateKeySigner::random();
     let listed_key = PrivateKeySigner::random();
     let (relayer_url, submissions) = spawn_oz_listing(listed_key.address().to_checksum(None)).await;
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1736,6 +1892,9 @@ async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() 
 /// 400 at once, and any other user 503 (not sent) once the wait for the first read runs out.
 #[tokio::test]
 async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1753,7 +1912,7 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
     let signer_key = PrivateKeySigner::random();
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1791,6 +1950,9 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
 /// read yet.
 #[tokio::test]
 async fn a_refused_method_does_not_wait_for_the_relayer_list() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1806,7 +1968,7 @@ async fn a_refused_method_does_not_wait_for_the_relayer_list() {
         let _ = axum::serve(listener, app).await;
     });
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -2432,12 +2594,8 @@ async fn upstream_connection_refused_refunds_the_slot() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind throwaway port");
-    let refused = format!("http://{}", listener.local_addr().expect("addr"));
-    drop(listener);
-    let app = upstream_app(&pool, &refused, Duration::from_secs(5));
+    let closed = crate::shared::test_http::ClosedPort::take().await;
+    let app = upstream_app(&pool, &closed.url(), Duration::from_secs(5));
     let buyer = unique_address();
     let (status, text) = post_with_auth(
         &app,
@@ -2948,6 +3106,12 @@ enum RpcFault {
     AnswerTheSendWithARevert,
     /// Simulation as the relayer reverts, before quota or any send.
     RevertTheRelayersEstimate,
+    /// The simulation gets a gateway 502.
+    LoseTheEstimate,
+    /// The simulation is over the node's request limit.
+    LimitTheEstimate,
+    /// The node answers the simulation with an error of its own about the call.
+    RefuseTheEstimate,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
     RefuseTheSend,
@@ -2989,14 +3153,15 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             .as_str()
             .unwrap_or("")
             .to_lowercase();
-        let rpc_error = |message: &str| {
+        let rpc_error_of = |code: i64, message: &str| {
             Json(json!({
                 "jsonrpc": "2.0",
                 "id": req["id"],
-                "error": { "code": -32000, "message": message }
+                "error": { "code": code, "message": message }
             }))
             .into_response()
         };
+        let rpc_error = |message: &str| rpc_error_of(-32000, message);
         let result = |value: Value| {
             Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": value })).into_response()
         };
@@ -3022,11 +3187,21 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             }
             _ => {}
         }
-        if method == "eth_estimateGas"
-            && matches!(fault, RpcFault::RevertTheRelayersEstimate)
-            && from == relayer
-        {
-            return revert.into_response();
+        if method == "eth_estimateGas" && from == relayer {
+            match fault {
+                RpcFault::RevertTheRelayersEstimate => return revert.into_response(),
+                RpcFault::LoseTheEstimate => {
+                    return (StatusCode::BAD_GATEWAY, "<html>502 Bad Gateway</html>")
+                        .into_response();
+                }
+                RpcFault::LimitTheEstimate => {
+                    return rpc_error_of(-32005, "daily request count exceeded");
+                }
+                RpcFault::RefuseTheEstimate => {
+                    return rpc_error("gas required exceeds allowance (30000000)");
+                }
+                _ => {}
+            }
         }
         let answer = reqwest::Client::new()
             .post(&chain)
@@ -3045,6 +3220,9 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                 RpcFault::RefuseASendTheNodeTook => return rpc_error(A_REFUSAL),
                 RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
                 RpcFault::RevertTheRelayersEstimate
+                | RpcFault::LoseTheEstimate
+                | RpcFault::LimitTheEstimate
+                | RpcFault::RefuseTheEstimate
                 | RpcFault::RefuseTheSend
                 | RpcFault::RefuseTheSendAndBlankTheLookup
                 | RpcFault::AnswerNonceTooLow => {}
@@ -3153,12 +3331,68 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     if scratch_pool().await.is_none() {
         return;
     }
-    let ((status, body), sent, rows, _) = relay_through(RpcFault::RevertTheRelayersEstimate).await;
-    assert_eq!(sent, 0, "nothing reached the node");
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["ok"], false, "{body}");
-    assert_eq!(body["not_sent"], true, "{body}");
-    assert_eq!(rows, 0, "the slot is released");
+    for fault in [
+        RpcFault::RevertTheRelayersEstimate,
+        RpcFault::RefuseTheEstimate,
+    ] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "the slot is released");
+    }
+}
+
+#[test]
+fn an_error_about_the_node_is_never_about_the_call() {
+    let of = |code, message: &str| {
+        ChainError::from(RpcError::Response {
+            code,
+            message: message.to_owned(),
+        })
+    };
+    for (code, message) in [
+        (-32005, "daily request count exceeded"),
+        (429, "Your app has exceeded its capacity"),
+        (-32000, "Too Many Requests"),
+        (-32603, "service unavailable"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Transport(message.to_owned()));
+    }
+    for (code, message) in [
+        (-32000, "gas required exceeds allowance (30000000)"),
+        (-32602, "invalid argument 0"),
+    ] {
+        let error = of(code, message);
+        assert!(matches!(error, ChainError::Response(_)), "{error:?}");
+    }
+    // The target's own words, whatever they say.
+    for (code, message) in [
+        (3, "too many requests"),
+        (-32000, "execution reverted: rate limit"),
+    ] {
+        assert_eq!(of(code, message), ChainError::Revert(message.to_owned()));
+    }
+}
+
+/// A simulation the node did not answer says nothing of the call: a 503 the caller may repeat,
+/// without a quota reservation or any send.
+#[tokio::test]
+async fn an_unanswered_simulation_is_unavailable_not_an_invalid_transaction() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    for fault in [RpcFault::LoseTheEstimate, RpcFault::LimitTheEstimate] {
+        let ((status, body), sent, rows, _) = relay_through(fault).await;
+        assert_eq!(sent, 0, "nothing reached the node");
+        assert_eq!(status, 503, "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+        assert_eq!(rows, 0, "no slot is taken");
+    }
 }
 
 /// The node refused the send for a reason about the wallet (it cannot pay for the gas) and holds
@@ -3531,10 +3765,12 @@ async fn the_relay_refuses_use_credits_on_a_resale_a_crafted_batch_a_hybrid_resa
     assert_eq!(row_count(&pool, &user).await, 2);
 
     clear_items_pass(&pool).await;
+    let mut fresh = buy;
+    fresh.itemsToBuy[0].prices[0] += U256::from(1);
     let (status, body) = relay(use_credits(
         routes.collection_store,
         buyCall::SELECTOR,
-        call_args(&buy),
+        call_args(&fresh),
         U256::ZERO,
     ))
     .await;
@@ -4475,6 +4711,53 @@ async fn a_trial_never_reuses_the_relayer_key_on_the_names_chain() {
     assert_eq!(open.eth_signer.as_ref().unwrap().max_fee_per_gas(), None);
 }
 
+#[tokio::test]
+async fn overlapping_whitelist_reads_share_failure_then_check_each_address() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().route(
+        "/addresses.json",
+        axum::routing::get(move || {
+            let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(Json(
+                    json!({"matic": {"Market": "0x1111111111111111111111111111111111111111"}}),
+                ))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = state(
+        lazy_pool(),
+        Settings {
+            contract_addresses_url: Some(format!("http://{addr}/addresses.json")),
+            contract_addresses_chain_key: "matic".into(),
+            ..Settings::for_tests()
+        },
+    );
+    let allowed = "0x1111111111111111111111111111111111111111";
+    let other = "0x2222222222222222222222222222222222222222";
+    let contracts = &state.contracts;
+    let (a, b) = tokio::join!(
+        contracts.is_whitelisted(allowed),
+        contracts.is_whitelisted(other)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for result in [a, b] {
+        assert!(matches!(result, Err(ApiError::Internal(message)) if message.contains("503")));
+    }
+    assert!(contracts.is_whitelisted(allowed).await.unwrap());
+    assert!(!contracts.is_whitelisted(other).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// A contract map served at a URL, as `CONTRACT_ADDRESSES_URL` points at one.
 async fn spawn_contract_map(map: Value) -> String {
     let app = axum::Router::new().route(
@@ -4675,8 +4958,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
     }
 }
 
-/// Under a trial the MANA payment routes refuse before any work: `config` would hand a client the
-/// relay's own signer as the pay-to address of a top-up the credits lane then refuses.
+/// A trial refuses payment requests before reading the chain or returning the relayer address.
 #[tokio::test]
 async fn a_trial_refuses_the_mana_payment_routes() {
     let (chain_url, _raws) = spawn_fake_chain().await;
@@ -4834,6 +5116,26 @@ fn a_trial_for_every_wallet_drops_only_the_relays_buyer_gate() {
         "a trial still needs its buyers for the credits"
     );
     assert!(Settings::for_tests().relay_only_for().is_none());
+    // A trial whose credits go to every wallet needs the relay open to every wallet too.
+    let all_buyers = Settings {
+        trial_all_buyers: true,
+        ..gated.clone()
+    };
+    let refusal = all_buyers.refuse_an_open_trial_relay().unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"),
+        "{refusal}"
+    );
+    assert!(
+        Settings {
+            trial_relay_all_wallets: true,
+            ..all_buyers
+        }
+        .refuse_an_open_trial_relay()
+        .is_ok()
+    );
 }
 
 /// With `CREDITS_TRIAL_RELAY_ALL_WALLETS` a trial's relayer pays gas for a wallet that is not
@@ -4909,6 +5211,10 @@ struct ScriptedChain {
     mined_elsewhere: Mutex<Vec<String>>,
     /// Hashes whose receipt reports a revert.
     reverted: Mutex<Vec<String>>,
+    /// After `pass_receipts` receipts are answered, the next `drop_receipts`
+    /// are not found, as on a node behind the one that answered before.
+    pass_receipts: std::sync::atomic::AtomicU32,
+    drop_receipts: std::sync::atomic::AtomicU32,
     accepted: Mutex<Vec<Vec<u8>>>,
     /// Every `eth_sendRawTransaction` request, whatever it was answered.
     send_attempts: std::sync::atomic::AtomicU32,
@@ -5021,6 +5327,11 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                 let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
                 if !chain.accepted_hashes().contains(&hash)
                     && !chain.mined_elsewhere.lock().unwrap().contains(&hash)
+                {
+                    return ok(Value::Null);
+                }
+                if !ScriptedChain::take(&chain.pass_receipts)
+                    && ScriptedChain::take(&chain.drop_receipts)
                 {
                     return ok(Value::Null);
                 }
@@ -5184,6 +5495,59 @@ async fn a_name_buy_recorded_but_not_broadcast_resumes_by_resending_the_same_tra
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
+/// The NAME a buy registered is taken because of that buy: a repeat of its key
+/// answers the recorded transaction. A buy that would send one still asks.
+#[tokio::test]
+async fn a_repeated_name_buy_answers_its_transaction_once_the_name_is_registered() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let app = router(state);
+    let path = "/v1/broker/names/buy";
+    let (key, failed) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let body = json!({ "mode": "mint", "name": "mined", "buyerAddress": BUYER });
+
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "sent, and not mined yet: {reply}");
+    let hash = recorded_purchase(&pool, &key).await.tx_hash.unwrap();
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&app, path, &failed, &body).await;
+    assert_eq!(status, 500, "failed before it recorded anything: {reply}");
+
+    chain.mined_elsewhere.lock().unwrap().push(hash.clone());
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
+    for _ in 0..2 {
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(
+            (status, reply["txHash"].as_str()),
+            (200, Some(hash.as_str())),
+            "{reply}"
+        );
+        assert_eq!(recorded_purchase(&pool, &key).await.status, "confirmed");
+    }
+
+    let new = format!("names-{}", Uuid::new_v4());
+    for key in [&failed, &new] {
+        let (status, reply) = keyed_post(&app, path, key, &body).await;
+        assert_eq!(status, 422, "{reply}");
+        assert!(reply.to_string().contains("already registered"), "{reply}");
+    }
+    assert_eq!(recorded_purchase(&pool, &failed).await.status, "error");
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+    delete_key(&pool, "broker_purchases", &failed).await;
+}
+
 /// A NAME buy whose signing failed (nothing recorded, nothing sent) is
 /// `error`, and the next request with the same key re-arms it and buys in
 /// that same call instead of answering 409.
@@ -5263,7 +5627,7 @@ async fn a_claim_left_pending_before_its_record_is_taken_over_once_stale() {
     )
     .await
     .unwrap();
-    assert!(stalled.claimed);
+    assert!(stalled.claim.claimed);
 
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     assert_eq!(
@@ -5292,7 +5656,8 @@ async fn a_claim_left_pending_before_its_record_is_taken_over_once_stale() {
         data: Bytes::new(),
     };
     let late =
-        crate::checkout::broker::send_recorded_buy(&state, signer, &key, stalled_at, call).await;
+        crate::checkout::broker::send_recorded_buy(&state, signer, &key, stalled_at, None, call)
+            .await;
     assert!(
         matches!(late, Err(ApiError::Conflict(_))),
         "the stalled caller's record is fenced: {late:?}"
@@ -5808,6 +6173,8 @@ async fn a_released_buy_that_mined_after_all_is_resumed_not_bought_again() {
     );
 
     chain.mined_elsewhere.lock().unwrap().push(released.clone());
+    // Mined, the buy is what registered the NAME.
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(reply["txHash"], released.as_str());
@@ -5824,6 +6191,588 @@ async fn a_released_buy_that_mined_after_all_is_resumed_not_bought_again() {
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
+/// A NAME buy released as dead (its key `error`, its hash kept) whose
+/// transaction has a receipt after all.
+async fn released_name_buy_that_mined(
+    pool: &PgPool,
+    chain: &Arc<ScriptedChain>,
+    name: &str,
+) -> (axum::Router, String, Value, String) {
+    let (app, key, body, released) = dead_looking_name_buy(pool, chain, name).await;
+    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504);
+    age_dead_look(pool, &key, 11, None).await;
+    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 409);
+    chain.mined_elsewhere.lock().unwrap().push(released.clone());
+    (app, key, body, released)
+}
+
+/// Once a request read a released buy's receipt, later lookups that miss it
+/// (a node behind) sign nothing: the buy is recorded again, waits for its
+/// receipt and is confirmed by a retry.
+#[tokio::test]
+async fn a_released_buy_read_as_mined_is_not_bought_again_when_later_lookups_miss_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "behind").await;
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+    chain.pass_receipts.store(1, SeqCst);
+    chain.drop_receipts.store(u32::MAX, SeqCst);
+
+    for _ in 0..2 {
+        let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+        assert_eq!(status, 504, "its receipt is awaited: {reply}");
+        let row = recorded_purchase(&pool, &key).await;
+        assert_eq!(
+            (row.status.as_str(), row.tx_hash.as_ref()),
+            ("sent", Some(&released))
+        );
+    }
+    chain.drop_receipts.store(0, SeqCst);
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(released.as_str())),
+        "{reply}"
+    );
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A receipt the first lookup misses is still found before a new buy is
+/// signed: the released buy is recorded again.
+#[tokio::test]
+async fn a_released_buy_found_mined_only_by_the_second_lookup_is_not_bought_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "ahead").await;
+    let attempts = chain.send_attempts.load(SeqCst);
+    chain.drop_receipts.store(1, SeqCst);
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(released.as_str())),
+        "{reply}"
+    );
+    assert_eq!(chain.drop_receipts.load(SeqCst), 0, "one lookup missed it");
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// Mined, a released buy is what registered the NAME. While its receipt is not
+/// found, a repeat is a 504 that names the transaction and leaves the claim as
+/// it is, not the final `nameTaken`; another purchase under the key is a 409.
+#[tokio::test]
+async fn a_taken_name_is_not_refused_while_a_released_buys_receipt_is_not_found() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "unread").await;
+    *chain.token_owner.lock().unwrap() = Some(BUYER.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+    chain.drop_receipts.store(u32::MAX, SeqCst);
+    let path = "/v1/broker/names/buy";
+    for _ in 0..2 {
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, 504, "{reply}");
+        assert!(reply.to_string().contains(&released), "{reply}");
+        assert_eq!(recorded_purchase(&pool, &key).await.status, "error");
+        assert_eq!(
+            dead_seen(&pool, &key).await,
+            (false, Some(vec![released.clone()]))
+        );
+    }
+    let mut other = body.clone();
+    other["buyerAddress"] = json!(CLAIM_COLLECTION);
+    let (status, reply) = keyed_post(&app, path, &key, &other).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(!reply.to_string().contains(NEW_KEY_ADVICE), "{reply}");
+
+    chain.drop_receipts.store(0, SeqCst);
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(released.as_str())),
+        "{reply}"
+    );
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A taken NAME is refused for good once every transaction of the key is read
+/// as reverted; one without a receipt, released or recorded, keeps it open.
+#[tokio::test]
+async fn a_taken_name_is_refused_once_every_transaction_of_the_key_reverted() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "outbid").await;
+    chain.reverted.lock().unwrap().push(released.clone());
+    *chain.token_owner.lock().unwrap() = Some(CLAIM_COLLECTION.parse().unwrap());
+    let path = "/v1/broker/names/buy";
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "the released buy reverted");
+
+    let unread = format!("0x{}", "ab".repeat(32));
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET released_tx_hashes = array_append(released_tx_hashes, $2) \
+         WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&unread)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains(&unread), "{message}");
+    assert!(!message.contains(&released), "{message}");
+
+    // A concurrent request recorded its buy after this one looked the key up.
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let signer = state.eth_signer.as_ref().unwrap();
+    let recorded = format!("0x{}", "cd".repeat(32));
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET status = 'sent', tx_hash = $2, \
+         released_tx_hashes = NULL WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&recorded)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::checkout::broker::unreverted_txs(&state, signer, &key)
+            .await
+            .unwrap(),
+        vec![recorded]
+    );
+
+    // A claim from before a send followed its record may have sent one.
+    for (write_ahead, answer) in [(false, 409), (true, 422)] {
+        sqlx::query(
+            "UPDATE shop.broker_purchases SET status = 'error', tx_hash = NULL, write_ahead = $2 \
+             WHERE idempotency_key = $1",
+        )
+        .bind(&key)
+        .bind(write_ahead)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, answer, "{reply}");
+        assert_eq!(
+            reply.to_string().contains("reconcile manually"),
+            !write_ahead,
+            "{reply}"
+        );
+    }
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// Indexes the registration of `label` as the NAMEs' index does: in the
+/// transaction `tx_hash`, for `beneficiary`.
+async fn index_registration(
+    pool: &PgPool,
+    (network, registrar): (&str, &str),
+    label: &str,
+    tx_hash: Option<&str>,
+    beneficiary: Option<&str>,
+) {
+    let token_id = crate::types::NameLabel::parse(label).unwrap().token_id();
+    sqlx::query("DELETE FROM shop.nft_event")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, to_address, detail, tx_hash) \
+         VALUES ($1, 100, 1, 1700000000, 'name_registered', $2, $2, $3::numeric, $4, $5, $6)",
+    )
+    .bind(network)
+    .bind(registrar)
+    .bind(token_id.to_string())
+    .bind(beneficiary)
+    .bind(label)
+    .bind(tx_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A buy whose transaction never mined and whose NAME somebody else registered
+/// is refused for good once the indexed registration says so. While it says
+/// nothing, or could be this key's own buy under a hash nobody recorded, the
+/// answer stays a 504.
+#[tokio::test]
+async fn a_taken_name_is_refused_once_the_index_shows_another_buy_registered_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(db) = crate::test_db::OwnDatabase::create("name_taken").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, released) = dead_looking_name_buy(&pool, &chain, "OutBid").await;
+    let path = "/v1/broker/names/buy";
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 504);
+    age_dead_look(&pool, &key, 11, None).await;
+    assert_eq!(keyed_post(&app, path, &key, &body).await.0, 409);
+    *chain.token_owner.lock().unwrap() = Some(VICTIM.parse().unwrap());
+    let attempts = chain.send_attempts.load(SeqCst);
+
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "not indexed yet: {reply}");
+
+    let custody: String = sqlx::query_scalar(
+        "SELECT escrow_address FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mainnet = ("ethereum", crate::market::nft_index::DCL_REGISTRAR);
+    let testnet = ("ethereum", "0x7518456ae93eb98f3e64571b689c626616bb7f30");
+    let polygon = ("matic", crate::market::nft_index::DCL_REGISTRAR);
+    let foreign = format!("0x{}", "ab".repeat(32));
+    let unknown = format!("0x{}", "cd".repeat(32));
+    let others = format!("0x{}", "ef".repeat(32));
+    // Another key bought the NAME for the same beneficiary.
+    sqlx::query(
+        "INSERT INTO shop.broker_purchases \
+             (idempotency_key, tx_hash, collection, escrow_address, price_wei, chain_id, mode, status) \
+         VALUES ('another-key', $1, $2, $3, 100, 1, 'name-mint', 'confirmed')",
+    )
+    .bind(&others)
+    .bind(mainnet.1)
+    .bind(&custody)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (case, index, label, tx_hash, beneficiary, answer) in [
+        ("no transaction", mainnet, "outbid", None, Some(VICTIM), 504),
+        (
+            "this key's own",
+            mainnet,
+            "outbid",
+            Some(&released),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "a hash nobody recorded",
+            mainnet,
+            "outbid",
+            Some(&unknown),
+            Some(custody.as_str()),
+            504,
+        ),
+        (
+            "no beneficiary",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            None,
+            504,
+        ),
+        (
+            "another NAME",
+            mainnet,
+            "outbids",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another registrar",
+            testnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another network",
+            polygon,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            504,
+        ),
+        (
+            "another key's",
+            mainnet,
+            "outbid",
+            Some(&others),
+            Some(custody.as_str()),
+            422,
+        ),
+        (
+            "another beneficiary's",
+            mainnet,
+            "outbid",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+        (
+            "in capitals",
+            mainnet,
+            "OUTBID",
+            Some(&foreign),
+            Some(VICTIM),
+            422,
+        ),
+    ] {
+        index_registration(
+            &pool,
+            index,
+            label,
+            tx_hash.map(String::as_str),
+            beneficiary,
+        )
+        .await;
+        for _ in 0..2 {
+            let (status, reply) = keyed_post(&app, path, &key, &body).await;
+            assert_eq!(status, answer, "{case}: {reply}");
+            if answer == 422 {
+                refused(status, &reply, "nameTaken", case);
+            } else {
+                assert!(reply.to_string().contains(&released), "{case}: {reply}");
+            }
+        }
+    }
+
+    // Sold on to this buy's beneficiary since: still another's registration.
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address, tx_hash) \
+         SELECT network, 200, 1, 1700000100, 'transfer', emitter, contract_address, token_id, \
+             to_address, $1, $2 FROM shop.nft_event",
+    )
+    .bind(&custody)
+    .bind(&unknown)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "transferred since");
+
+    // The other key's buy, released as dead, mined after all.
+    index_registration(&pool, mainnet, "outbid", Some(&others), Some(&custody)).await;
+    sqlx::query(
+        "UPDATE shop.broker_purchases SET tx_hash = NULL, released_tx_hashes = ARRAY[$1] \
+         WHERE idempotency_key = 'another-key'",
+    )
+    .bind(&others)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    refused(status, &reply, "nameTaken", "another key's released buy");
+
+    // A claim from before a send followed its record may have sent one.
+    for (write_ahead, answer) in [(false, 409), (true, 422)] {
+        sqlx::query("UPDATE shop.broker_purchases SET write_ahead = $2 WHERE idempotency_key = $1")
+            .bind(&key)
+            .bind(write_ahead)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, reply) = keyed_post(&app, path, &key, &body).await;
+        assert_eq!(status, answer, "write_ahead {write_ahead}: {reply}");
+    }
+
+    sqlx::query("ALTER TABLE shop.nft_event RENAME TO nft_event_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, reply) = keyed_post(&app, path, &key, &body).await;
+    assert_eq!(status, 504, "the index cannot be read: {reply}");
+
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "error");
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts, "nothing sent");
+    db.drop().await;
+}
+
+const NEW_KEY_ADVICE: &str = "Buy under a new key";
+
+/// A key whose buy failed before its record sent nothing, so another purchase
+/// under it (here the same one after the relayer changed) is told to use a new
+/// key, which buys. Any other row may have sent something: no such advice.
+#[tokio::test]
+async fn a_new_key_is_advised_only_when_nothing_was_sent_under_the_old_one() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (first, _) = scripted_state(&pool, chain.clone()).await;
+    let (second, _) = scripted_state(&pool, chain.clone()).await;
+    let (first, second) = (router(first), router(second));
+    let path = "/v1/broker/names/buy";
+    let (key, new) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let body = json!({ "mode": "mint", "name": "unsent", "buyerAddress": BUYER });
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&first, path, &key, &body).await;
+    assert_eq!(status, 500, "failed before it recorded anything: {reply}");
+
+    let (status, reply) = keyed_post(&second, path, &key, &body).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply.to_string().contains(NEW_KEY_ADVICE), "{reply}");
+
+    for (case, change) in [
+        ("may still be signing", "status = 'pending'"),
+        (
+            "kept from before write-ahead claims",
+            "status = 'error', write_ahead = false",
+        ),
+        (
+            "released",
+            "write_ahead = true, released_tx_hashes = ARRAY['0xreleased']",
+        ),
+        ("a released buy recorded again", "released_tx_hashes = '{}'"),
+        (
+            "recorded",
+            "status = 'sent', tx_hash = '0xrecorded', released_tx_hashes = NULL",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.broker_purchases SET {change} WHERE idempotency_key = $1"
+        )))
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, reply) = keyed_post(&second, path, &key, &body).await;
+        assert_eq!(status, 409, "{case}: {reply}");
+        assert!(
+            !reply.to_string().contains(NEW_KEY_ADVICE),
+            "{case}: {reply}"
+        );
+    }
+
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    let (status, reply) = keyed_post(&second, path, &new, &body).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(chain.accepted_hashes().len(), 1);
+    delete_key(&pool, "broker_purchases", &key).await;
+    delete_key(&pool, "broker_purchases", &new).await;
+}
+
+/// Without `beneficiaryAddress` a buy goes to the relayer, so after the
+/// relayer changes a repeat is another purchase. While the first one is
+/// recorded, pending or mined, it is a 409 that names its transaction and
+/// advises no new key; the first buy's own beneficiary still answers it.
+#[tokio::test]
+async fn a_name_buy_repeated_after_the_relayer_changed_names_the_recorded_transaction() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (first, relayer) = scripted_state(&pool, chain.clone()).await;
+    let (second, _) = scripted_state(&pool, chain.clone()).await;
+    let (first, second) = (router(first), router(second));
+    let path = "/v1/broker/names/buy";
+    let key = format!("names-{}", Uuid::new_v4());
+    let body = json!({ "mode": "mint", "name": "handover", "buyerAddress": BUYER });
+    let (status, reply) = keyed_post(&first, path, &key, &body).await;
+    assert_eq!(status, 504, "sent, and not mined yet: {reply}");
+    let hash = recorded_purchase(&pool, &key).await.tx_hash.unwrap();
+
+    for mined in [false, true] {
+        if mined {
+            chain.mined_elsewhere.lock().unwrap().push(hash.clone());
+            *chain.token_owner.lock().unwrap() = Some(relayer);
+        }
+        let (status, reply) = keyed_post(&second, path, &key, &body).await;
+        assert_eq!(status, 409, "mined {mined}: {reply}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains(&hash), "{message}");
+        assert!(!message.contains(NEW_KEY_ADVICE), "{message}");
+    }
+
+    let mut own = body.clone();
+    own["beneficiaryAddress"] = json!(format!("{relayer:#x}"));
+    let (status, reply) = keyed_post(&second, path, &key, &own).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(hash.as_str())),
+        "{reply}"
+    );
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A key belongs to the purchase it was first sent with: another NAME or
+/// another buyer under it is a 409 that sends nothing, whatever became of the
+/// first one. A new key is advised only where the first one sent nothing.
+#[tokio::test]
+async fn a_name_buy_key_answers_only_the_purchase_it_was_sent_with() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (state, _) = scripted_state(&pool, chain.clone()).await;
+    let app = router(state);
+    let path = "/v1/broker/names/buy";
+    let mint =
+        |name: &str, buyer: &str| json!({ "mode": "mint", "name": name, "buyerAddress": buyer });
+    let (bought, failed) = (
+        format!("names-{}", Uuid::new_v4()),
+        format!("names-{}", Uuid::new_v4()),
+    );
+    let (status, reply) = keyed_post(&app, path, &bought, &mint("first", BUYER)).await;
+    assert_eq!(status, 200, "{reply}");
+    let sent = chain.accepted_hashes();
+    chain
+        .fail_nonce_reads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, reply) = keyed_post(&app, path, &failed, &mint("first", BUYER)).await;
+    assert_eq!(status, 500, "{reply}");
+
+    for key in [&bought, &failed] {
+        for body in [mint("second", BUYER), mint("first", CLAIM_COLLECTION)] {
+            let (status, reply) = keyed_post(&app, path, key, &body).await;
+            assert_eq!(status, 409, "{body}: {reply}");
+            assert_eq!(
+                reply.to_string().contains(NEW_KEY_ADVICE),
+                key == &failed,
+                "{reply}"
+            );
+        }
+    }
+    assert_eq!(chain.accepted_hashes(), sent, "nothing more was sent");
+    let (status, reply) = keyed_post(&app, path, &bought, &mint("first", BUYER)).await;
+    assert_eq!(
+        (status, &reply["txHash"]),
+        (200, &json!(sent[0])),
+        "{reply}"
+    );
+    delete_key(&pool, "broker_purchases", &bought).await;
+    delete_key(&pool, "broker_purchases", &failed).await;
+}
+
 /// A released buy that mined but reverted spent nothing: the re-armed claim
 /// signs a new buy instead of restoring the reverted one.
 #[tokio::test]
@@ -5832,14 +6781,7 @@ async fn a_released_buy_that_reverted_is_bought_again() {
         return;
     };
     let chain = Arc::new(ScriptedChain::default());
-    let (app, key, body, released) = dead_looking_name_buy(&pool, &chain, "lostbuy").await;
-    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
-    assert_eq!(status, 504);
-    age_dead_look(&pool, &key, 11, None).await;
-    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
-    assert_eq!(status, 409);
-
-    chain.mined_elsewhere.lock().unwrap().push(released.clone());
+    let (app, key, body, released) = released_name_buy_that_mined(&pool, &chain, "lostbuy").await;
     chain.reverted.lock().unwrap().push(released.clone());
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     assert_eq!(status, 200, "{reply}");
@@ -6518,7 +7460,7 @@ async fn relayer_authorization_captures_one_provider_across_operator_edit() {
     let user = unique_address();
     let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
     let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
-    let hash = authorized.send(&tx).await.unwrap();
+    let hash = authorized.send(&tx, None).await.unwrap();
     assert_eq!(hash.len(), 66);
     replica_pool.close().await;
     db.drop().await;
@@ -7577,6 +8519,13 @@ async fn an_upstream_forward_settles_the_claim_only_on_a_reported_hash() {
         )
         .await;
         assert_eq!(code, status, "{body}: {text}");
+        if let Some((_, hash)) = expected {
+            assert_eq!(
+                confirmed_hash(&pool, &user).await.as_deref(),
+                hash,
+                "{body}"
+            );
+        }
         let expected = expected.map(|(state, hash)| (state.to_string(), hash.map(str::to_string)));
         assert_eq!(
             relay_claim_row(&pool, &id).await,
@@ -7754,7 +8703,7 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         chrono::TimeDelta::minutes(5),
     )
     .await;
-    let (_, body) = post_for_request(
+    let (code, body) = post_for_request(
         &app,
         &user,
         COLLECTION,
@@ -7762,12 +8711,56 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         &id,
     )
     .await;
+    assert_eq!(code, 504, "{body}");
+    assert_eq!(body["ok"], false);
+    assert!(body.get("txHash").is_none());
+    assert_eq!(confirmed_hash(&pool, &user).await, None);
     assert_eq!(
         relay_claim_row(&pool, &id).await,
         Some(("unknown".into(), None)),
         "{body}"
     );
+    let lookup: String =
+        sqlx::query_scalar("SELECT oz_id FROM explore_api.auth_relay_recovery WHERE request_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(lookup, "oz-tx");
     cleanup_user(&pool, &user).await;
+}
+
+#[tokio::test]
+async fn an_invalid_hosted_broadcast_hash_keeps_the_unnamed_lookup() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let pending = json!({"success":true,"data":{"id":"oz-tx","hash":null,"status":"pending"}});
+    let malformed =
+        json!({"success":true,"data":{"id":"oz-tx","hash":"0xfeed","status":"submitted"}});
+    for submission in [pending, malformed.clone()] {
+        let url = spawn_oz_answering(submission, malformed.clone()).await;
+        let app = oz_app_over(&pool, url).await;
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let (code, body) =
+            post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+        assert_eq!(code, 504, "{body}");
+        assert_eq!(body["ok"], false);
+        assert!(body.get("txHash").is_none());
+        assert!(body.get("not_sent").is_none());
+        let pending: bool = sqlx::query_scalar(
+            "SELECT t.tx_hash IS NULL AND t.session_id IS NOT NULL AND r.oz_id='oz-tx'
+             FROM economy.transactions t JOIN economy.relay_recovery r ON r.transaction_id=t.id
+             WHERE t.user_address=$1",
+        )
+        .bind(&user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(pending);
+    }
 }
 
 /// A relayer that gave up on a call it broadcast (a terminal `failed`, `canceled` or `expired`

@@ -13,6 +13,7 @@ pub mod video_stream;
 // audio source (non-streaming audio)
 #[cfg(any(target_arch = "wasm32", test))]
 mod audio_buffer_changes;
+mod audio_events;
 #[cfg(target_arch = "wasm32")]
 pub mod audio_host_wasm;
 pub mod audio_loader;

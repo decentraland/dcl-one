@@ -54,8 +54,17 @@ The shell sets `CARGO_BUILD_BUILD_DIR` to `~/.cache/dcl-one/explorer-build` unle
 
 The engine is compiled to wasm and boots **in the React page's own document** (no iframe): the canvas sits behind the HUD, and the bridge scene relays between them.
 
-Hidden tabs and an editor viewport covered by another preview run at up to 5 FPS. Returning
-to the viewport restores the configured frame rate without changing saved graphics settings.
+Hidden tabs normally stop. Turn on **Settings → Performance → Run in Background** to keep
+playing at up to 10 FPS while hidden. This uses more CPU, GPU and battery. Browsers can
+still throttle or freeze a tab. To override it for one session, use
+`/session_graphics run_in_background true` or replace `true` with `false`.
+Omit the value to restore the saved setting. The Performance debug panel also has
+a session switch and a **Restore saved background setting** button.
+
+The editor uses this session override to pause hidden scenes until a tool needs the
+engine. The page wakes the render worker to apply the command even if the tab is
+already hidden. Leaving the editor restores the player's choice. A visible viewport
+covered by another preview stays capped at 5 FPS until uncovered.
 
 ```bash
 rustup toolchain install nightly-2026-04-15 --target wasm32-unknown-unknown --component rust-src
@@ -374,11 +383,20 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   lobby or on the way to the destination; `/login_identity` alone signs the engine in under a HUD
   that keeps its start page. `/hud_logout` signs the HUD out, the engine with it, so `/hud_login`
   can sign in again; the engine's `/logout` leaves the HUD signed in.
-- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names) and
+- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names),
   `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
-  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`). Natively these and the HUD commands go through
+  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`) and
+  `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
+  frames, release, which is always played; both positions inside the window; replies JSON `from`,
+  `to`, `normalized`, `frames`, `button`, `screen`; it holds the mouse until it has replied, so
+  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`, and
+  it is refused in turn while a `/click_at`, `/hud_click` or `/hud_fill` runs on the web, or a
+  `/hud_click` or `/hud_fill` has not replied natively, the cause naming that holder; over
+  the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
-  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
+  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`: the
+  world still gets a `synthetic` drag's press, path, motion and release, also when it ends over
+  the HUD, but the browser grants it no pointer lock.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
@@ -386,8 +404,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
   entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
   input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
-  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
-  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis; a press
+  that brings no `PetDown` is released once the scene has ticked (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
@@ -409,8 +427,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Raycasts: `/raycast_stats` (the capped tier's `budgetMs`, `ran`, `deferred`, `spentMs` and the
   uncapped tier's `uncappedRan`, `uncappedSpentMs`) and `/raycast_budget [ms|auto]` (override the
   capped budget, a tenth of the target frame, from 0 to 10 ms). On the web, these and the two pointer commands go
-  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`
-  and `/click_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
+  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`,
+  `/click_at` and `/drag_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
   has the options, replies and diagnoses.
 - Scene animations: `/scene_animations` (the `models` that animate and how many are
   `withAnimator`; the clips `playing`, `stopped` by their scene and `finished`; `finishReports`,
@@ -418,12 +436,19 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
 - Movement: `/movement_state` reads the locomotion settings, the last movement step, the
-  height over the ground and whether walking is toggled on.
+  height over the ground, whether walking is toggled on, and how many of the last frames a
+  scene's reply moved the player applied a reply received on an earlier frame, with their
+  longest run.
   `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
   [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
   `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
   replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]` walks there through the
+  movement scene, which applies a scene's `InputModifier`: one that disables movement fails the
+  walk, unless `--ignore-input-modifiers` (preview only, refused elsewhere), which sends the
+  scenes no active input modifier while that walk runs. A scene's own `walkPlayerTo` cannot ask
+  for it.
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
 - How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays

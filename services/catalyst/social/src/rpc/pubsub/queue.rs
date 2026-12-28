@@ -280,6 +280,7 @@ impl Queue {
     }
 }
 pub(crate) struct StreamReceiver {
+    generators: Arc<std::sync::atomic::AtomicUsize>,
     queue: Arc<Queue>,
     registry: Weak<Registry>,
     private_registration: Option<(u64, Weak<Mutex<PrivateStreams>>)>,
@@ -317,6 +318,8 @@ impl StreamReceiver {
 }
 impl Drop for StreamReceiver {
     fn drop(&mut self) {
+        self.generators
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let mut pending = self.queue.pending.lock();
         pending.closed = true;
         pending.values.clear();
@@ -359,17 +362,7 @@ impl PubSub {
     }
 
     pub(crate) fn active_generators(&self) -> usize {
-        self.streams
-            .iter()
-            .map(|entry| {
-                entry
-                    .value()
-                    .lock()
-                    .iter()
-                    .filter(|queue| queue.strong_count() > 0)
-                    .count()
-            })
-            .sum()
+        self.generators.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub(crate) fn subscribe_updates<T: 'static>(&self, address: &str) -> StreamReceiver {
         self.subscribe_stream(
@@ -420,7 +413,10 @@ impl PubSub {
             );
             (id, Arc::downgrade(&self.private_streams))
         });
+        self.generators
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         StreamReceiver {
+            generators: self.generators.clone(),
             private_registration,
             queue,
             registry: Arc::downgrade(&self.streams),

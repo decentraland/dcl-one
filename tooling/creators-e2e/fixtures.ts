@@ -45,8 +45,8 @@ export type RemoteThirdPartyRow = {
 export type RemoteItemRow = {
   id: string
   name: string
-  description: string
-  thumbnail: string
+  description: string | null
+  thumbnail: string | null
   eth_address: string
   collection_id: string | null
   blockchain_item_id: string | null
@@ -59,12 +59,14 @@ export type RemoteItemRow = {
   in_catalyst: boolean
   type: 'wearable' | 'emote'
   data: Record<string, unknown>
-  metrics: Record<string, number>
+  metrics: Record<string, number> | null
   contents: Record<string, string>
   content_hash?: string | null
   local_content_hash?: string | null
   catalyst_content_hash?: string | null
   mappings?: Record<string, unknown> | null
+  unsent_changes?: 'visible' | 'approved' | 'withheld'
+  approved_thumbnail?: string | null
   urn: string | null
   created_at: string
   updated_at: string

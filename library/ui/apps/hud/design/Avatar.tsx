@@ -19,6 +19,8 @@ interface Failure {
   attempt: number
   /** The pending retry, while one waits. */
   timer?: ReturnType<typeof setTimeout>
+  /** A replacement in the same commit resumes the remaining delay. */
+  due?: number
   /** A probe is loading; its result schedules the next retry. */
   probing?: boolean
 }
@@ -35,7 +37,9 @@ function subscribe(listener: () => void): () => void {
 function show(src: string): () => void {
   shown.set(src, (shown.get(src) ?? 0) + 1)
   const failure = failedAttempts.get(src)
-  if (failure && failure.timer === undefined && !failure.probing) scheduleProbe(src, failure)
+  // Once retries run out, a new mount gives every copy a fresh attempt.
+  if (failure && failure.attempt >= RETRY_DELAYS_MS.length) loaded(src)
+  else if (failure && failure.timer === undefined && !failure.probing) scheduleProbe(src, failure)
   return () => {
     const count = (shown.get(src) ?? 1) - 1
     if (count > 0) {
@@ -44,11 +48,13 @@ function show(src: string): () => void {
     }
     shown.delete(src)
     const pending = failedAttempts.get(src)
-    if (pending) {
-      clearTimeout(pending.timer)
-      failedAttempts.delete(src)
-      notify()
-    }
+    if (!pending) return
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+    // React cleans up the old effect before mounting its replacement in the same commit.
+    queueMicrotask(() => {
+      if (!shown.has(src) && failedAttempts.get(src) === pending) loaded(src)
+    })
   }
 }
 
@@ -73,19 +79,21 @@ function failed(src: string): void {
 }
 
 function scheduleProbe(src: string, failure: Failure): void {
-  if (failure.attempt >= RETRY_DELAYS_MS.length) {
-    // out of retries: Avatars showing the initial keep it, the next one to mount tries again
-    failedAttempts.delete(src)
-    return
-  }
+  // Keep the fallback stable across notifications for other pictures until a new mount.
+  if (failure.attempt >= RETRY_DELAYS_MS.length) return
   // an <img> that failed before its Avatar's effect ran: show() schedules the retry
   if (!shown.has(src)) return
+  const now = Date.now()
+  failure.due ??= now + RETRY_DELAYS_MS[failure.attempt]
   failure.timer = setTimeout(() => {
     failure.timer = undefined
-    if (failedAttempts.get(src) !== failure) return
+    failure.due = undefined
+    if (!shown.has(src) || failedAttempts.get(src) !== failure) return
     failure.probing = true
     const probe = new Image()
-    probe.onload = () => loaded(src)
+    probe.onload = () => {
+      if (failedAttempts.get(src) === failure) loaded(src)
+    }
     probe.onerror = () => {
       failure.probing = false
       if (failedAttempts.get(src) !== failure) return
@@ -93,7 +101,7 @@ function scheduleProbe(src: string, failure: Failure): void {
       scheduleProbe(src, failure)
     }
     probe.src = src
-  }, RETRY_DELAYS_MS[failure.attempt])
+  }, Math.max(0, failure.due - now))
 }
 
 type Status = 'online' | 'away' | 'offline'

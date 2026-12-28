@@ -127,7 +127,7 @@ describe('DateRangePicker', () => {
         <DateRangePicker
           value={{ start: '2026-10-06', end: '2026-10-14' }}
           locale="en-US"
-          min="2026-08-01"
+          min="2026-07-01"
           max="2026-10-26"
           onApply={apply}
           onCancel={vi.fn()}
@@ -181,7 +181,7 @@ describe('DateRangePicker', () => {
       await user.keyboard('{Shift>}{PageDown}{/Shift}')
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.keyboard('{Shift>}{PageUp}{PageUp}{/Shift}')
-      expect(focused()).toBe('Saturday, August 1, 2026')
+      expect(focused()).toBe('Wednesday, July 1, 2026')
     })
 
     it('should leave the focus on a month button pressed after a key that leads past the last day', async () => {
@@ -189,6 +189,10 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.click(screen.getByRole('button', { name: 'Previous month' }))
       expect(focused()).toBe('Previous month')
+      const previous = screen.getByRole('button', { name: 'Previous month' })
+      await user.click(previous)
+      expect(previous).toBeDisabled()
+      expect(focused()).toBe('Monday, August 31, 2026')
     })
 
     it('should expose each month as a grid of weeks named by its month and described by its keys', () => {
@@ -403,6 +407,182 @@ describe('DateRangeDropdown', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
     expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
+describe('when WebKit moves focus on press before dispatching the click', () => {
+  // Implicit buttons are skipped in the focus walk. A blur can unmount the target before click.
+  function tap(name: string) {
+    const button = screen.getByRole('button', { name })
+    fireEvent.pointerDown(button, { pointerType: 'touch' })
+    if (fireEvent.mouseDown(button)) {
+      act(() => button.closest<HTMLElement>('[tabindex]')?.focus())
+    }
+    if (button.isConnected) fireEvent.click(button)
+  }
+
+  const today = '2026-10-25'
+  const week = { start: '2026-10-19', end: today }
+  const trigger = 'Dates'
+
+  describe('with the Events calendar', () => {
+    const select = vi.fn()
+
+    beforeEach(() => {
+      select.mockClear()
+      render(
+        <div tabIndex={-1}>
+          <DateRangeDropdown
+            selection="day"
+            today={today}
+            todayLabel="Today"
+            min={today}
+            value="2026-10-26"
+            locale="en-US"
+            triggerLabel={trigger}
+            onSelect={select}
+          />
+        </div>
+      )
+      tap(trigger)
+    })
+
+    it('should page in both directions without closing', () => {
+      tap('Next month')
+      expect(screen.getByRole('grid', { name: 'November 2026' })).toBeInTheDocument()
+      tap('Previous month')
+      expect(screen.getByRole('grid', { name: 'October 2026' })).toBeInTheDocument()
+      expect(select).not.toHaveBeenCalled()
+    })
+
+    it('should select Today', () => {
+      tap('Today')
+      expect(select).toHaveBeenCalledExactlyOnceWith(today)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('should close without reopening on a second trigger press', () => {
+      tap(trigger)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(select).not.toHaveBeenCalled()
+    })
+  })
+
+  describe.each(['default', 'shop'] as const)('with the %s range picker', (variant) => {
+    const apply = vi.fn()
+    const cancel = vi.fn()
+
+    function open(compact: boolean, presets = true) {
+      apply.mockClear()
+      cancel.mockClear()
+      render(
+        <div tabIndex={-1}>
+          <DateRangeDropdown
+            {...(variant === 'shop' ? { monthSelect: true } : {})}
+            variant={variant}
+            min="2026-01-01"
+            max={today}
+            locale="en-US"
+            triggerLabel={trigger}
+            value={{ start: today, end: today }}
+            compact={compact}
+            presets={presets ? [{ id: 'week', label: 'Last week', range: week }] : []}
+            onApply={apply}
+            onCancel={cancel}
+          />
+        </div>
+      )
+      tap(trigger)
+    }
+
+    it('should commit the chosen dates on Apply', () => {
+      open(true, false)
+      tap('Monday, October 19, 2026')
+      tap('Sunday, October 25, 2026')
+      tap('Apply')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('should cancel without applying the draft', () => {
+      open(true, false)
+      tap('Monday, October 19, 2026')
+      tap('Cancel')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(apply).not.toHaveBeenCalled()
+    })
+
+    it('should apply a compact preset immediately', () => {
+      open(true)
+      tap('Last week')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week, 'week')
+    })
+
+    it('should show the compact calendar for Custom', () => {
+      open(true)
+      tap('Custom')
+      expect(screen.getByRole('grid')).toBeInTheDocument()
+      expect(apply).not.toHaveBeenCalled()
+    })
+
+    it('should wait for Apply after choosing a wide preset', () => {
+      open(false)
+      tap('Last week')
+      expect(apply).not.toHaveBeenCalled()
+      tap('Apply')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week, 'week')
+    })
+
+    it('should close on a second trigger press', () => {
+      open(true)
+      tap(trigger)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(apply).not.toHaveBeenCalled()
+      expect(cancel).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('when the event calendar is inside a focusable page', () => {
+  it('should keep month presses inside the calendar and let Tab leave it', async () => {
+    const user = userEvent.setup()
+    render(
+      <div tabIndex={-1}>
+        <DateRangeDropdown
+          selection="day"
+          today="2026-10-25"
+          todayLabel="Today"
+          min="2026-10-25"
+          value="2026-10-25"
+          locale="en-US"
+          triggerLabel="Event dates"
+          onSelect={vi.fn()}
+        />
+        <button type="button">After</button>
+      </div>
+    )
+    const trigger = screen.getByRole('button', { name: 'Event dates' })
+    await user.tab()
+    expect(trigger).toHaveFocus()
+    await user.keyboard('{Enter}{Tab}{Enter}')
+    expect(screen.getByRole('grid', { name: 'November 2026' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next month' })).toHaveFocus()
+    await user.tab({ shift: true })
+    await user.tab({ shift: true })
+    expect(screen.getByRole('button', { name: 'Previous month' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Sunday, October 25, 2026' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Next month' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
 

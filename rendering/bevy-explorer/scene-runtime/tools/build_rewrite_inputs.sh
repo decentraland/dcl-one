@@ -139,6 +139,19 @@ modules() {
     echo "$1" >"$modules/.over"
 }
 
+# `modules` set to a node_modules that is this repository's SDK, installed and built there
+in_tree() {
+    packages=$(cd "$guests/../../../library/js-sdk-toolchain/packages/@dcl" && pwd)
+    [ -e "$packages/sdk-commands/dist/index.js" ] ||
+        fail "the SDK in library/js-sdk-toolchain is not built (make install, then make build)"
+    modules=$work/sdk/in-tree/node_modules
+    rm -rf "$modules"
+    mkdir -p "$modules/@dcl"
+    for package in sdk sdk-commands ecs react-ecs js-runtime; do
+        ln -s "$packages/$package" "$modules/@dcl/$package"
+    done
+}
+
 # <flavour> <src>: main.ts of that folder without the cases the flavour leaves out, which are
 # named by their modules: the line that imports from each, and the lines of `cases` that name
 # what it imported. Then the flavour's patch.
@@ -209,7 +222,11 @@ rewritten() {
 
 # <build> <sdk> <install> <flavour> <with> <variants>: a line of builds.tsv, built
 build() {
-    modules "$3" "$2"
+    if [ "$3" = in-tree ]; then
+        in_tree
+    else
+        modules "$3" "$2"
+    fi
     scene=$work/scenes/$1
     rm -rf "$scene"
     mkdir -p "$scene"

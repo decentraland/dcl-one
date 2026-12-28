@@ -13,6 +13,10 @@
     background: var(--dcl-transparencies-black-40);
     color: var(--dcl-neutrals-snow);
   }
+  /* Figma title-bar, section=communities: 24px from each side. */
+  .root[data-variant='communities'] {
+    padding-inline: var(--dcl-space-24);
+  }
   .primary {
     display: flex;
     flex-wrap: wrap;
@@ -94,6 +98,9 @@
   }
   .root[data-variant='events'] .controls {
     gap: 20px;
+  }
+  .root[data-variant='communities'] .controls {
+    gap: var(--dcl-space-16);
   }
   .slot {
     position: relative;

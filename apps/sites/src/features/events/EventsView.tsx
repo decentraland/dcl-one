@@ -52,6 +52,7 @@ import {
   calendarHref,
   closedHref,
   DAY_PARAM,
+  MAX_DAY_OFFSET,
   dayKey,
   EVENTS_PATH,
   dayFullLabel,
@@ -80,11 +81,8 @@ import {
 import {
   addDays,
   calendarBound,
-  DATE_PARAM,
-  dayBounds,
   daysBetween,
   MAX_DAY_COLUMNS,
-  readDateRange,
   readStartDate,
   withPagedDate,
   withStartDate,
@@ -156,14 +154,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  // A `?from=&to=` range shows the viewer's days (UTC's on the server render, the zone's after hydration), and
-  // its read is keyed the same in every zone.
   const today = dayKey(now, zone);
   const start = readStartDate(params, today);
-  const range = start ? null : readDateRange(params, today);
-  // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
   // Pager steps inside one read block keep the same key, so they show the cached days without a new read.
-  const calendar = useQuery(calendarQuery(start || range ? calendarBound(params, now) : undefined));
+  const calendar = useQuery(calendarQuery(start ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -205,12 +199,8 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences, inside the range when the URL names one.
-  const bounds = dayBounds(range, today);
-  const offset = start ? daysBetween(today, start) : Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
-  // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
-  const dayCount = range ? Math.min(columns, bounds.max - offset + 1) : columns;
-  const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
+  const offset = start ? daysBetween(today, start) : readDayOffset(params);
+  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -338,9 +328,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     setParams(
       (prev) => {
         if (start) return withPagedDate(prev, addDays(today, next), today);
-        const out = new URLSearchParams(prev);
-        // A date already past for this viewer is not their date mode: drop it with the step.
-        out.delete(DATE_PARAM);
+        const out = withStartDate(prev, today, today);
         if (next > 0) out.set(DAY_PARAM, String(next));
         else out.delete(DAY_PARAM);
         return out;
@@ -354,7 +342,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     [identity, mine.events, now, zone, pageOrigin, profiles, locale],
   );
 
-  // The loader's failure stands for its own read only: a range chosen later is loading until its read settles.
+  // The loader's failure stands for its own read only: a starting date chosen later is loading until its read settles.
   const calendarStatus = calendar.data
     ? "ready"
     : calendar.isError || (initial?.unavailable && !calendar.isFetching)
@@ -402,10 +390,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={layout}
-        canGoBack={offset > bounds.min}
-        canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}
-        onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
-        onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
+        canGoBack={offset > 0}
+        canGoForward={offset < MAX_DAY_OFFSET}
+        onPrevious={() => setDayOffset(Math.max(0, offset - columns))}
+        onNext={() => setDayOffset(Math.min(MAX_DAY_OFFSET, offset + columns))}
         views={
           identity
             ? {

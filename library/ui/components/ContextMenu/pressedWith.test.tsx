@@ -21,6 +21,12 @@ describe('pressedWith', () => {
     expect(pressedWith(click(2, { firesTouchEvents: true }))).toBe('pointer')
   })
 
+  it('uses pointer history when supplied on browsers without device capabilities', () => {
+    expect(pressedWith(click(1), false)).toBe('keyboard')
+    expect(pressedWith(click(1), true)).toBe('pointer')
+    expect(pressedWith(click(1, null), true)).toBe('keyboard')
+  })
+
   it('should tell a counted click as the pointer where the engine has no sourceCapabilities', () => {
     expect(pressedWith(click(1))).toBe('pointer')
     expect(pressedWith({ detail: 1 })).toBe('pointer')

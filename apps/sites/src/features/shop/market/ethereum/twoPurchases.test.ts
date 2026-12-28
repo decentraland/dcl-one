@@ -78,7 +78,7 @@ describe("a second purchase while the account's first one is on its way", () => 
     const records = memoryRecords();
     const lock = queueLock();
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
-    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => NOW, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => NOW, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
     registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
     store = (purchase) =>
       new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account: signer.address, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => NOW, sleep: () => new Promise((r) => setTimeout(r, 1)) });

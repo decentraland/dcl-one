@@ -1,75 +1,13 @@
-/* The Remove Unused Assets modal follows the Creator Hub modal pattern of the design: the
-   Gradients/Modal Glow Dark panel (two Mythic glows over --base-20), a 1px Transparencies/White 10
-   stroke and the 24px radius, under a title bar. */
+/* The Remove Unused Assets modal follows the Creator Hub modal pattern of the design, which the
+   shared `Modal--glow` panel and `ModalTitleBar` give it (Modal.css). */
 
 .CleanAssetsModal.Modal {
   width: 900px;
   max-width: calc(100vw - 32px);
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  overflow: hidden;
-  justify-content: flex-start;
-  border: 1px solid var(--white-10);
-  border-radius: var(--shape-borderRadiusXXLarge);
-  background:
-    radial-gradient(
-      558px 264px at calc(100% - 72px) -70px,
-      color-mix(in srgb, var(--rar-mythic) 30%, transparent),
-      transparent
-    ),
-    radial-gradient(
-      765px 176px at 50% calc(100% + 70px),
-      color-mix(in srgb, var(--rar-mythic) 42%, transparent),
-      transparent
-    ),
-    var(--base-20);
-  color: var(--palette-neutral-softWhite);
 }
 
-/* Header (ch-modal title bar) */
-
-.CleanAssetsHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
+.CleanAssetsModal .ModalTitleBar {
   height: 64px;
-  padding: 0 var(--s-4) 0 var(--s-5);
-  box-sizing: border-box;
-  border-bottom: 1px solid var(--white-10);
-  background: var(--palette-blackTransparent-soft);
-}
-
-.CleanAssetsHeader h2 {
-  flex: 1;
-  margin: 0;
-  font-size: var(--type-h4-semi-size);
-  font-weight: var(--type-h4-semi-weight);
-  line-height: 1.25;
-}
-
-.CleanAssetsHeader .CloseButton {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: var(--palette-whiteTransparent-faint);
-  color: var(--palette-neutral-softWhite);
-  cursor: pointer;
-}
-
-.CleanAssetsHeader .CloseButton:hover {
-  background: var(--palette-whiteTransparent-subtle);
-}
-
-.CleanAssetsHeader .CloseButton:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
 }
 
 /* Body */
@@ -298,90 +236,14 @@
   color: var(--warning-main);
 }
 
-/* Actions: two buttons of the same width */
-
-.CleanAssets .RightPanel .footer,
-.CleanAssetsConfirm .actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: var(--s-5);
-}
+/* Actions: the shared `ModalActions` pair */
 
 .CleanAssets .RightPanel .footer {
   padding-top: var(--s-4);
-}
-
-.CleanAssets .RightPanel .footer .btn.btn--lg,
-.CleanAssetsConfirm .actions .btn.btn--lg {
-  --ctl-weight: 700;
-  --ctl-tracking: 0.5px;
-  --ctl-fs-lg: 15px;
-  display: inline-flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  gap: var(--s-2);
-  height: 48px;
-  min-width: 0;
-}
-
-.CleanAssets .RightPanel .footer .btn svg {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-}
-
-.CleanAssets .RightPanel .footer .btn:disabled {
-  opacity: 0.4;
 }
 
 /* In-use confirmation (ch-modal without title bar, two buttons), over a darker backdrop */
 
 .CleanAssetsConfirmOverlay.ModalOverlay {
   background-color: rgba(0, 0, 0, 0.9);
-}
-
-.CleanAssetsConfirm.Modal {
-  gap: 32px;
-  width: 600px;
-  max-width: calc(100vw - 32px);
-  min-width: 0;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 48px 64px;
-  overflow: hidden;
-  justify-content: center;
-  border: 1px solid var(--white-10);
-  border-radius: var(--shape-borderRadiusXXLarge);
-  background:
-    radial-gradient(
-      372px 133px at calc(100% - 48px) -36px,
-      color-mix(in srgb, var(--rar-mythic) 30%, transparent),
-      transparent
-    ),
-    radial-gradient(
-      510px 89px at 50% calc(100% + 36px),
-      color-mix(in srgb, var(--rar-mythic) 42%, transparent),
-      transparent
-    ),
-    var(--base-20);
-}
-
-.CleanAssetsConfirm .title {
-  margin: 0;
-  color: var(--palette-neutral-softWhite);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.CleanAssetsConfirm .warning {
-  margin: 0;
-  color: var(--palette-neutral-gray4);
-  font-size: 16px;
-  line-height: 1.5;
-}
-
-.CleanAssetsConfirm .actions {
-  padding-top: 10px;
 }

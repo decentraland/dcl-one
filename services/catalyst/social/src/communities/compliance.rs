@@ -110,9 +110,8 @@ pub(crate) fn request_body(model: &str, content: Content<'_>) -> Value {
         }
     );
     let input = if let Some(bytes) = content.thumbnail {
-        let mime = super::thumbnail::detect_image_mime_type(bytes)
-            .map(|mime| mime.as_str())
-            .unwrap_or("application/octet-stream");
+        let mime =
+            crate::shared::image_type::image_type(bytes).unwrap_or("application/octet-stream");
         json!([{"type":"message","role":"user","content":[{"type":"input_text","text":text},{"type":"input_image","image_url":format!("data:{mime};base64,{}",STANDARD.encode(bytes)),"detail":"auto"}]}])
     } else {
         json!(text)
@@ -459,7 +458,7 @@ impl super::State {
         }
         if content
             .thumbnail
-            .is_some_and(|bytes| super::thumbnail::detect_image_mime_type(bytes).is_none())
+            .is_some_and(|bytes| crate::shared::image_type::image_type(bytes).is_none())
         {
             return Err(CommError::bad_request(
                 super::thumbnail::ThumbnailError::UnsupportedSignature.message(),
@@ -531,7 +530,30 @@ impl super::State {
 }
 pub fn spawn_job(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased("community-compliance-cache",crate::jobs::PeriodicCfg::every(Duration::from_secs(3600)),move|_ctx|{let pool=pool.clone();async move{sqlx::query("DELETE FROM social.community_compliance_cache WHERE expires_at<=timezone('UTC',now()) AND (model,input_hash) IN (SELECT model,input_hash FROM social.community_compliance_cache WHERE expires_at<=timezone('UTC',now()) ORDER BY expires_at LIMIT 1000)").execute(&pool).await?;Ok(())}});
+    jobs.register_expiry(
+        "community-compliance-cache",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(3600)),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                cleanup_expired(&pool).await?;
+                Ok(())
+            }
+        },
+    );
+}
+
+async fn cleanup_expired(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "DELETE FROM social.community_compliance_cache \
+         WHERE expires_at <= timezone('UTC', now()) AND (model, input_hash) IN ( \
+             SELECT model, input_hash FROM social.community_compliance_cache \
+             WHERE expires_at <= timezone('UTC', now()) \
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 #[cfg(test)]

@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ReadRange } from './wearable-models';
+import type { ReadRange } from '../utils/gltf';
+import { GLB_HEAD_BYTES, MAX_GLB_READ_BYTES } from '../utils/gltf';
 import {
-  GLB_HEAD_BYTES,
-  MAX_GLB_READ_BYTES,
   MAX_INSPECTED_MODELS,
   getWearableCandidates,
   inspectRiggedModel,

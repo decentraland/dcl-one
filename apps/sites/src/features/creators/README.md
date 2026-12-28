@@ -15,11 +15,29 @@ listed here is a decision, not a bug. When a change makes or reverses one, rewri
 | builder-api client, chain, validation, encoding, flows | `src/data/lib/creators/` |
 | Environment values (contracts and chain per network) | `src/data/lib/creators/config/env/` |
 | builder-api base: the page's node (`/builder-api/v1`) | `src/data/lib/creators/builder/transport.ts` |
-| Copy (English) | `src/data/lib/creators/intl/en.json`, through `useTranslation().t` |
+| Copy | `src/data/lib/creators/intl/<language>.json`, through `useTranslation().t` (see [Languages](#languages)) |
 | Browser suite | `tooling/creators-e2e` |
 
 Unit tests run with the Sites suite (`pnpm exec vitest run src/features/creators src/data/lib/creators`). The browser
 suite drives these pages with every service faked; see its README.
+
+## Languages
+
+The pages show in the language chosen in the site's footer (`SitesLocaleContext`): `en`, `es`, `fr`, `zh`, `ko` or `ja`.
+`CreatorsShell` loads that language's file and waits for it; English shows only when the file fails to load.
+
+- **To add a text**, put it in `en.json` and, under the same key, translated in the other five files. To remove one,
+  remove it from all six. `intl/translations.test.ts` fails, naming the language and the keys, when a translation lacks
+  a key, has one that `en.json` doesn't, or has other variables, select options or tags than the English text.
+- **When you change an English text, update its five translations too.** No check notices one left behind.
+- **Plurals** take the forms of each language: `one` and `other` in Spanish and French, only `other` in Chinese, Korean
+  and Japanese.
+- **Numbers, prices and dates** take the locale from `useIntl()`. File sizes (`2.95 / 3.00 MB`) keep the dot, as the
+  wearable-validator writes them.
+- **The tabs and the page titles** have their copy in `components/SubNav/SubNav.tsx` and
+  `src/core/lib/seo/creator-hub-meta.ts`: the server renders them.
+- **In English on purpose:** analytics values, logs, what is sent to a service or posted to the forum, the
+  wearable-validator's messages, the names and messages a service returns, and the site's own not-found page.
 
 ## Cross-cutting
 
@@ -34,7 +52,13 @@ suite drives these pages with every service faked; see its README.
   `blob` and the other dressed drafts as `blobs`, which the Bevy preview wears together (a wearable-preview without
   that option ignores them, drawing only the selected one); a draft whose files can't be read is left out. Every
   unpublished item is such a draft, on every host. A published item's files keep their plain storage
-  URLs.
+  URLs, unless it has unsent changes (below).
+- **Unsent changes show only to who can edit the item.** The node decides it: `unsent_changes` on a published item says
+  which version the body is. `visible` is the changes, for the collection's owner, its collaborators and a linked
+  provider's managers: their files, thumbnail included, load signed like a draft's (`isPrivateDraft`). Everyone else
+  gets the `approved` version, which loads like any published item, or `withheld`: a name with no files, for which the
+  editor shows a message. The approval flows refuse an item with any of the three. A page that shows what is on sale
+  with a plain image uses `approved_thumbnail`.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
   page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of
@@ -95,7 +119,10 @@ suite drives these pages with every service faked; see its README.
   only the items that failed.
 - **Model findings are warnings at import.** Blocking happens at publish, behind `block-publish-on-validation-errors`.
 - **Defaults:** rarity Epic; price and beneficiary "not for sale". `removesDefaultHiding: [hands]` is written for
-  upper-body items and recomputed on save.
+  upper-body items and recomputed on save. A new wearable carries `useVertexColor: true` unless its `wearable.json`
+  says otherwise (a `null` there is off); an item saved without the flag, or with a `null` one, keeps that until its
+  creator turns the switch on
+  ([ADR](../../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md)).
 - **Thumbnails are 1024×1024.** Categories with a pose (`upper_body`, `skin`) render offscreen with three.js, falling
   back to the preview screenshot. A thumbnail from the zip or picked by the creator is never regenerated.
 - **The thumbnail editor frames the item as it will be captured**: without the floor's shadow and glow (the preview's

@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, reason = "test support")]
 
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use catalyst_message_router::connection::Retry;
@@ -83,48 +83,79 @@ fn start_livekit(binary: &str, port: u16) -> Server {
     )
 }
 
+#[derive(Default)]
+struct Attempts {
+    nonces: std::collections::HashSet<String>,
+    signaling_failed: bool,
+}
+
 /// The stand-in token route: the contract's signature, the router's grant.
-async fn start_token_route(key: [u8; 32], livekit_url: String) -> String {
+async fn start_token_route(
+    key: [u8; 32],
+    livekit_url: String,
+    attempts: Arc<Mutex<Attempts>>,
+) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
-    let app = axum::Router::new().route(
-        TOKEN_PATH,
-        axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
-            let livekit_url = livekit_url.clone();
-            async move {
-                let header = |name: &str| {
-                    headers
-                        .get(name)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                if !contract::verify(
-                    &key,
-                    &header(contract::HEADER_TIMESTAMP),
-                    &header(contract::HEADER_NONCE),
-                    &body,
-                    &header(contract::HEADER_SIGNATURE),
-                ) {
-                    return StatusCode::UNAUTHORIZED.into_response();
-                }
-                let request: TokenRequest = serde_json::from_slice(&body).unwrap();
-                let identity = contract::identity(PREFIX, request.replica);
-                let token = AccessToken::new(API_KEY, API_SECRET, &identity, grants(false))
-                    .to_jwt()
-                    .unwrap();
-                axum::Json(TokenResponse {
-                    url: livekit_url,
-                    token,
-                    room: ROOM.into(),
-                    identity,
-                })
-                .into_response()
-            }
-        }),
-    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let signing = attempts.clone();
+    let app = axum::Router::new()
+        .route(
+            TOKEN_PATH,
+            axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                let livekit_url = livekit_url.clone();
+                let signing = signing.clone();
+                async move {
+                    let header = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    if !contract::verify(
+                        &key,
+                        &header(contract::HEADER_TIMESTAMP),
+                        &header(contract::HEADER_NONCE),
+                        &body,
+                        &header(contract::HEADER_SIGNATURE),
+                    ) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    // Outlast the fast budget with a token outage, then a signaling outage.
+                    // Each outer attempt must obtain a fresh signed grant.
+                    let mut seen = signing.lock().unwrap();
+                    if !seen.nonces.insert(header(contract::HEADER_NONCE)) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let url = match seen.nonces.len() {
+                        1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        2 => format!("ws://{address}"),
+                        _ => livekit_url,
+                    };
+                    let request: TokenRequest = serde_json::from_slice(&body).unwrap();
+                    let identity = contract::identity(PREFIX, request.replica);
+                    let token = AccessToken::new(API_KEY, API_SECRET, &identity, grants(false))
+                        .to_jwt()
+                        .unwrap();
+                    axum::Json(TokenResponse {
+                        url,
+                        token,
+                        room: ROOM.into(),
+                        identity,
+                    })
+                    .into_response()
+                }
+            }),
+        )
+        .fallback(move |uri: axum::http::Uri| async move {
+            let mut seen = attempts.lock().unwrap();
+            if seen.nonces.len() == 2 && matches!(uri.path(), "/rtc" | "/rtc/v1") {
+                seen.signaling_failed = true;
+            }
+            StatusCode::SERVICE_UNAVAILABLE
+        });
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}{TOKEN_PATH}")
 }
@@ -238,7 +269,8 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
     let _server = start_livekit(&binary, port);
     let livekit_url = format!("ws://127.0.0.1:{port}");
     let key = [11u8; 32];
-    let token_url = start_token_route(key, livekit_url.clone()).await;
+    let attempts = Arc::new(Mutex::new(Attempts::default()));
+    let token_url = start_token_route(key, livekit_url.clone(), attempts.clone()).await;
     let community = community(&pool).await;
     let topic = format!("community:{community}");
 
@@ -247,7 +279,7 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
         tokens: TokenClient::new(check_url(&token_url).unwrap(), key, 0).unwrap(),
         livekit_url: None,
         retry: Retry {
-            attempts: 20,
+            attempts: 1,
             delay: Duration::from_millis(500),
         },
         max_packet_size_bytes: 8192,
@@ -263,13 +295,23 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
     let running = tokio::spawn(router.clone().run(async {
         let _ = stopped.await;
     }));
-    for _ in 0..100 {
-        if connection.get() {
-            break;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !connection.get() {
+            assert!(!running.is_finished(), "the router exited before joining");
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    })
+    .await
+    .expect("the router should join within 60 seconds");
+    {
+        let seen = attempts.lock().unwrap();
+        // A slow LiveKit startup can require additional grants after the two outages.
+        assert!(
+            seen.nonces.len() >= 3,
+            "token outage, signaling outage, join"
+        );
+        assert!(seen.signaling_failed, "the second grant reached signaling");
     }
-    assert!(connection.get(), "the router joined the room");
     let identity = contract::identity(PREFIX, 0);
 
     let (alice, _alice_events) = join(&livekit_url, ALICE).await;

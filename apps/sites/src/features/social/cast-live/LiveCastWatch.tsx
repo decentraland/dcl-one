@@ -124,12 +124,15 @@ export default function LiveCastWatch({
   const { identity } = useAuth();
   const [pickedParcel, setPickedParcel] = useState<string>();
   const chosenParcel = parcel ?? (scenes?.length === 1 ? scenes[0].base : pickedParcel);
-  const [session, setSession] = useState<CastSession | null>(null);
+  const [active, setActive] = useState<{ session: CastSession; isolated: boolean } | null>(null);
+  const session = active?.session ?? null;
+  const isolated = active?.isolated ?? false;
   const sessionRef = useRef<CastSession | null>(null);
   const aborter = useRef<AbortController | null>(null);
   // The identities of this page's connections: the people count leaves them out.
   const own = useRef(new Set<string>());
   const codecJoins = useRef(CODEC_REJOINS);
+  const replacement = useRef<{ previous: CastSession; failed?: () => void } | null>(null);
   const tracks = useCastTracks(session);
   const stage = useWatcherStage(tracks);
   const [placeName, setPlaceName] = useState(() => fallbackPlaceName(location));
@@ -144,7 +147,7 @@ export default function LiveCastWatch({
       setPlaceName(fallbackPlaceName(location));
       setPickedParcel(undefined);
       setJoinedPlace(null);
-      setSession(null);
+      setActive(null);
       own.current.clear();
     }
     codecJoins.current = CODEC_REJOINS;
@@ -173,9 +176,28 @@ export default function LiveCastWatch({
       }
     }
     if (controller.signal.aborted) return new Promise<WatchJoin>(() => {});
-    const joined = await answeredIn(auto ? REJOIN_TIMEOUT_MS : JOIN_TIMEOUT_MS, controller.signal, (signal) =>
-      joinAsWatcher(signer, { location, parcel: chosenParcel }, signal),
-    );
+    // A codec retry can reuse the same LiveKit identity. The previous room
+    // can report a duplicate before the replacement finishes connecting.
+    let joined: Awaited<ReturnType<typeof joinAsWatcher>>;
+    try {
+      joined = await answeredIn(auto ? REJOIN_TIMEOUT_MS : JOIN_TIMEOUT_MS, controller.signal, (signal) =>
+        joinAsWatcher(signer, { location, parcel: chosenParcel }, signal, {
+          ...LIVE_DEPS,
+          join(credentials, opts) {
+            const previous = sessionRef.current;
+            if (auto && previous && credentials.identity === previous.identity()) {
+              replacement.current = { previous };
+            }
+            return LIVE_DEPS.join(credentials, opts);
+          },
+        }),
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) replacement.current?.failed?.();
+      throw err;
+    } finally {
+      if (aborter.current === controller) replacement.current = null;
+    }
     // Abandoned: the page left or a newer join started. Never settles, so nothing renders.
     if (joined === null) return new Promise<WatchJoin>(() => {});
     if (controller.signal.aborted) {
@@ -193,7 +215,10 @@ export default function LiveCastWatch({
     const earlier = sessionRef.current;
     own.current.add(joined.session.identity());
     sessionRef.current = joined.session;
-    setSession(joined.session);
+    setActive({
+      session: joined.session,
+      isolated: joined.credentials.isolated ?? joined.credentials.roomId.startsWith("cast-view:"),
+    });
     void earlier?.disconnect();
     return { roomId: joined.credentials.roomId };
   }, [identity, location, chosenParcel]);
@@ -203,7 +228,7 @@ export default function LiveCastWatch({
     aborter.current?.abort();
     const s = sessionRef.current;
     sessionRef.current = null;
-    setSession(null);
+    setActive(null);
     void s?.disconnect();
   }, []);
 
@@ -213,10 +238,19 @@ export default function LiveCastWatch({
       return onRoomLost(session, (reason) => {
         // Our own leave clears the ref first; anything else is a lost room.
         if (sessionRef.current !== session) return;
-        aborter.current?.abort();
-        sessionRef.current = null;
-        setSession(null);
-        onLost(reason);
+        const lost = (why: WatchLoss) => {
+          aborter.current?.abort();
+          sessionRef.current = null;
+          setActive(null);
+          onLost(why);
+        };
+        if (reason === "duplicate" && replacement.current?.previous === session) {
+          // A failed handoff needs the normal network retry. Only a separate
+          // connection taking over should show the other-tab message.
+          replacement.current.failed = () => lost("network");
+          return;
+        }
+        lost(reason);
       });
     },
     [session],
@@ -231,8 +265,8 @@ export default function LiveCastWatch({
   const codec = session?.undecodable() ?? null;
   const signal = away ? "reconnecting" : !onAir ? "none" : picture ? "live" : codec ? "undecodable" : "arriving";
 
-  // The video comes only on a connection made after the browser has the codec: the page joins
-  // again then, and the room it leaves plays its sound until the new one is there.
+  // Join again when the browser can decode the video. LiveKit can disconnect
+  // the previous session before the new one is ready.
   useEffect(() => {
     if (!session || !codec || codecJoins.current <= 0) return;
     const timer = setInterval(() => {
@@ -250,6 +284,7 @@ export default function LiveCastWatch({
   const live = useMemo<WatchLive>(
     () => ({
       join,
+      isolated,
       chooseScene: scenes && scenes.length > 1 && !chosenParcel
         ? { scenes, onChoose: setPickedParcel }
         : undefined,
@@ -261,7 +296,7 @@ export default function LiveCastWatch({
       audioBlocked,
       enableAudio: () => void session?.startAudio(),
     }),
-    [join, leave, bindLost, tracks, stage, session, audioBlocked, signal, scenes, chosenParcel],
+    [join, leave, bindLost, tracks, stage, session, isolated, audioBlocked, signal, scenes, chosenParcel],
   );
 
   const watch: WatchResult = {

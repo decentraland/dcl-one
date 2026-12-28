@@ -84,6 +84,10 @@
   background: var(--dcl-transparencies-black-60);
 }
 
+.dates button {
+  scroll-margin-block-start: calc(var(--site-header-h, 0px) + var(--dcl-space-8));
+}
+
 /* A date arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
 .dateIcon {
   display: block;

@@ -190,6 +190,33 @@ pub async fn check_and_record(
     Ok(())
 }
 
+/// Register replay cleanup for one domain. Keep the domain's existing job
+/// name as `lease` so replicas share ownership during rolling upgrades.
+/// Use a trusted constant for `table` because the SQL embeds it directly.
+pub fn register_nonce_sweep(
+    jobs: &catalyst_jobs::Jobs,
+    pool: &PgPool,
+    lease: &'static str,
+    table: &'static str,
+) {
+    let pool = pool.clone();
+    jobs.register_expiry(lease, nonce_schedule(), move |ctx| {
+        let pool = pool.clone();
+        async move {
+            let deleted = sweep_nonces(&pool, table, chrono::Utc::now().timestamp()).await?;
+            ctx.progress(format!("{deleted} expired nonces deleted"));
+            Ok(())
+        }
+    });
+}
+
+fn nonce_schedule() -> catalyst_jobs::PeriodicCfg {
+    use std::time::Duration;
+    catalyst_jobs::PeriodicCfg::every(Duration::from_secs(300))
+        .with_jitter(Duration::from_secs(30))
+        .with_error_backoff(Duration::from_secs(900))
+}
+
 /// Delete up to 100,000 expired nonces per pass. Each statement commits
 /// separately. Keep a fixed, strict cutoff even if the pass spans seconds.
 pub async fn sweep_nonces(pool: &PgPool, table: &'static str, now: i64) -> sqlx::Result<u64> {
@@ -248,6 +275,49 @@ pub mod test_support {
     use alloy::signers::SignerSync;
     use alloy::signers::local::PrivateKeySigner;
 
+    /// Run a domain's real registration against its isolated test database.
+    /// The expected table is independent of the registration's table argument.
+    pub async fn assert_nonce_sweep(
+        pool: &PgPool,
+        table: &'static str,
+        lease: &'static str,
+        register: fn(&catalyst_jobs::Jobs, &PgPool),
+    ) {
+        use std::time::Duration;
+
+        let jobs = catalyst_jobs::Jobs::new().with_first_pass_now(true);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (signer, nonce, expires_at) VALUES
+             ('sweep-test', 'expired', 0), ('sweep-test', 'live', 9223372036854775807)"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        register(&jobs, pool);
+        assert_eq!(jobs.expiry_names(), [lease]);
+        jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let report = jobs.expiry_reports().pop().unwrap();
+                assert!(report.last_error.is_none(), "{:?}", report.last_error);
+                if report.passes > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nonce sweep did not complete");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let retained: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT nonce FROM {table} WHERE signer = 'sweep-test'"
+        )))
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, ["live"]);
+    }
+
     /// Signs `message` for `domain` with `key` now, the way a client does.
     pub fn sign<T: TypedMessage>(
         key: &PrivateKeySigner,
@@ -271,6 +341,17 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonce_sweep_keeps_the_expiry_schedule() {
+        use std::time::Duration;
+
+        let cfg = nonce_schedule();
+        assert_eq!(cfg.interval, Duration::from_secs(300));
+        assert_eq!(cfg.jitter, Duration::from_secs(30));
+        assert_eq!(cfg.error_backoff_max, Some(Duration::from_secs(900)));
+        assert!(cfg.run_on_start);
+    }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Ping {

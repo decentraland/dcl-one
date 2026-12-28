@@ -27,8 +27,11 @@ pub mod livekit_embed;
 pub mod livekit_server;
 pub mod netinfo;
 pub mod pack;
+#[cfg(test)]
+mod pinned_download;
 pub mod play_embed;
 pub mod prebuilt;
+pub mod preview_token;
 #[cfg(feature = "rolldown")]
 pub mod rolldown_backend;
 pub mod scene;

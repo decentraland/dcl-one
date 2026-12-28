@@ -3,9 +3,9 @@
 //! A claim takes the oldest open request with claims left whose lease is not
 //! held and whose collection's lock doesn't hold, skipping one another claim
 //! holds (`FOR UPDATE SKIP LOCKED`). It answers builder-server's validation
-//! manifest built from the items as saved now (a request whose items are all
-//! gone settles `superseded` and the next is taken) with a new claim id and
-//! a lease of [`LEASE`]. Only the current claim of an open request may
+//! manifest built from the items as saved now, leaving out one changed since
+//! and not sent to review (a request left with none settles `superseded` and
+//! the next is taken), with a new claim id and a lease of [`LEASE`]. Only the current claim of an open request may
 //! extend its lease, up to [`LEASE_LIMIT`] after the claim, or post the
 //! verdict that settles it; a verdict from any other claim settles nothing.
 
@@ -36,12 +36,15 @@ pub struct Claimed {
 type ClaimableRow = (Uuid, Uuid, Vec<Uuid>, Option<String>);
 
 /// Claims the oldest claimable request on the caller's transaction, which
-/// the caller commits; `None` when there is none.
+/// the caller commits; `None` when there is none. Beside it, the collections
+/// whose request it settled `superseded` on the way, for the caller to sync
+/// their review threads after the commit.
 pub async fn claim(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &State,
-) -> Result<Option<Claimed>, ApiError> {
+) -> Result<(Option<Claimed>, Vec<Uuid>), ApiError> {
     let now = state.now();
+    let mut superseded = Vec::new();
     loop {
         let claimable: Option<ClaimableRow> = sqlx::query_as(
             "SELECT r.id, r.collection_id, r.item_ids, c.contract_address \
@@ -56,12 +59,13 @@ pub async fn claim(
         .fetch_optional(&mut **tx)
         .await?;
         let Some((validation_id, collection_id, item_ids, contract)) = claimable else {
-            return Ok(None);
+            return Ok((None, superseded));
         };
-        let items = match &contract {
+        let mut items = match &contract {
             Some(_) => saved_items(tx, collection_id, Some(&item_ids)).await?,
             None => Vec::new(),
         };
+        items.retain(|item| !item.unsent);
         let Some(contract) = contract.filter(|_| !items.is_empty()) else {
             sqlx::query(
                 "UPDATE builder.validation_requests SET settled_at = $2, outcome = 'superseded' WHERE id = $1",
@@ -70,7 +74,8 @@ pub async fn claim(
             .bind(now.naive_utc())
             .execute(&mut **tx)
             .await?;
-            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone");
+            tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone or changed and not sent");
+            superseded.push(collection_id);
             continue;
         };
         let mut hashes = Map::new();
@@ -106,13 +111,14 @@ pub async fn claim(
         .execute(&mut **tx)
         .await?;
         tracing::info!(validation = %validation_id, collection = %collection_id, claim = %claim_id, items = manifest.len(), "builder validation claimed");
-        return Ok(Some(Claimed {
+        let claimed = Claimed {
             validation_id,
             claim_id,
             collection_id,
             lease_until: iso(&lease_until),
             items: manifest,
-        }));
+        };
+        return Ok((Some(claimed), superseded));
     }
 }
 
@@ -168,7 +174,7 @@ impl Outcome {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 enum Severity {
     Error,
@@ -184,21 +190,13 @@ enum BodyShape {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Finding {
-    rule: String,
-    check: String,
-    #[allow(
-        dead_code,
-        reason = "deny_unknown_fields accepts the verdict only with it; nothing reads it"
-    )]
+pub(crate) struct Finding {
+    pub(crate) rule: String,
+    pub(crate) check: String,
     severity: Severity,
-    message: String,
+    pub(crate) message: String,
     #[serde(rename = "where")]
     location: Option<String>,
-    #[allow(
-        dead_code,
-        reason = "deny_unknown_fields accepts the verdict only with it; nothing reads it"
-    )]
     body_shape: Option<BodyShape>,
     #[allow(
         dead_code,
@@ -210,40 +208,45 @@ struct Finding {
         reason = "deny_unknown_fields accepts the verdict only with it; nothing reads it"
     )]
     limit: Option<f64>,
-    fix: Option<String>,
+    pub(crate) fix: Option<String>,
     docs: Option<String>,
+}
+
+impl Finding {
+    pub(crate) fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+
+    pub(crate) fn body_shape(&self) -> Option<&'static str> {
+        self.body_shape.as_ref().map(|shape| match shape {
+            BodyShape::Male => "male",
+            BodyShape::Female => "female",
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ResultItem {
-    item_id: String,
-    content_hash: String,
+pub(crate) struct ResultItem {
+    pub(crate) item_id: String,
+    pub(crate) content_hash: String,
     #[serde(deserialize_with = "Option::deserialize")]
-    passed: Option<bool>,
-    findings: Vec<Finding>,
-    visual_summary: Option<String>,
-    #[allow(
-        dead_code,
-        reason = "deny_unknown_fields accepts the verdict only with it; nothing reads it"
-    )]
-    unsupported: Option<bool>,
-    error: Option<String>,
+    pub(crate) passed: Option<bool>,
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) visual_summary: Option<String>,
+    pub(crate) unsupported: Option<bool>,
+    pub(crate) error: Option<String>,
     #[serde(default)]
-    pictures: Vec<PictureRef>,
+    pub(crate) pictures: Vec<PictureRef>,
 }
 
 /// A picture of the item the claim stored ([`super::pictures`]), with the
 /// view it shows.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PictureRef {
-    hash: String,
-    #[allow(
-        dead_code,
-        reason = "kept on the timeline through the raw result; the node checks only its shape"
-    )]
-    view: String,
+pub(crate) struct PictureRef {
+    pub(crate) hash: String,
+    pub(crate) view: String,
 }
 
 /// The validator's verdict on a claim: builder-server's validation result
@@ -325,11 +328,13 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// What the curators are told once a verdict's transaction commits.
+/// What the curators are told once a verdict's transaction commits: the
+/// verdict's report (only with the review flow on), then the notices.
 #[derive(Default)]
 pub struct Told {
     collection: Option<Uuid>,
     name: String,
+    report: Option<super::report::Report>,
     notices: Vec<crate::curation::slack::Notice>,
 }
 
@@ -338,6 +343,9 @@ impl Told {
         let Some(collection) = self.collection else {
             return;
         };
+        if let Some(report) = self.report {
+            state.notices.report(&state.guarded, collection, report);
+        }
         for notice in self.notices {
             state
                 .notices
@@ -366,7 +374,7 @@ fn backoff(claims: i16) -> TimeDelta {
 /// after a backoff and replaces its claim id with one no validator holds, so
 /// no further verdict of the ended claim settles anything. With the review flow on, the
 /// verdict also acts on the review in the same transaction
-/// ([`crate::review::on_verdict`]). 400 for a verdict about another
+/// ([`crate::review::on_verdict`]) and is reported in the curators' thread. 400 for a verdict about another
 /// collection than `path_id` or an item its request didn't name. Everything
 /// the answer needs is read on the caller's transaction, which the caller
 /// commits before sending the [`Told`] notices, so a verdict is either taken
@@ -513,7 +521,8 @@ pub async fn settle(
         })
         .map(|item| item.item_id.as_str())
         .collect();
-    let notices = if crate::review::enabled(tx, state).await? {
+    let flow = crate::review::enabled(tx, state).await?;
+    let notices = if flow {
         crate::review::on_verdict(
             tx,
             state,
@@ -554,9 +563,39 @@ pub async fn settle(
         stale = %stale.join(" "),
         "builder validation verdict"
     );
+    // A retryable error hands the request out again; its next verdict reports.
+    let report = if flow && !retry {
+        let names: std::collections::HashMap<Uuid, String> =
+            sqlx::query_as("SELECT id, name FROM builder.items WHERE id = ANY($1)")
+                .bind(&item_ids)
+                .fetch_all(&mut **tx)
+                .await?
+                .into_iter()
+                .collect();
+        Some(super::report::Report {
+            validation,
+            outcome: verdict.verdict,
+            reason: verdict.reason,
+            rules_version: verdict.rules_version,
+            items: verdict
+                .items
+                .into_iter()
+                .map(|item| {
+                    let name = Uuid::parse_str(&item.item_id)
+                        .ok()
+                        .and_then(|id| names.get(&id).cloned())
+                        .unwrap_or_else(|| item.item_id.clone());
+                    (name, item)
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
     Ok(Told {
         collection: Some(collection),
         name,
+        report,
         notices,
     })
 }

@@ -14,9 +14,9 @@ function request(url: string, wallet?: string) {
   return new Request(url, { headers: wallet ? { cookie: `dcl_wallet=${wallet}` } : {} });
 }
 
-function thrown(fn: () => unknown): unknown {
+async function thrown(fn: () => unknown): Promise<unknown> {
   try {
-    fn();
+    await fn();
   } catch (error) {
     return error;
   }
@@ -35,8 +35,8 @@ describe("/account layout loader", () => {
   describe("when the reader has no wallet cookie", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => accountLoader({ request: request("https://site.test/account/credits?utm=mail"), context } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => accountLoader({ request: request("https://site.test/account/notifications?utm=mail"), context } as never)) as Response;
     });
 
     it("should redirect", () => {
@@ -44,15 +44,15 @@ describe("/account layout loader", () => {
     });
 
     it("should send the reader to sign in, coming back to the same page and query", () => {
-      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/credits?utm=mail")}`);
+      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/notifications?utm=mail")}`);
     });
   });
 
   describe("when the wallet cookie is malformed", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() =>
+    beforeEach(async () => {
+      response = await thrown(() =>
         accountLoader({ request: request("https://site.test/account/notifications", "not-a-wallet"), context } as never),
       ) as Response;
     });
@@ -65,13 +65,15 @@ describe("/account layout loader", () => {
   describe("when the reader is signed in", () => {
     let result: Wrapped;
 
-    beforeEach(() => {
-      context.set(requestSessionContext, { sid: "from-middleware", created: false });
+    const load = async () =>
+      (await accountLoader({ request: request("https://site.test/account/notifications", WALLET), context } as never)) as unknown as Wrapped;
 
-      result = accountLoader({ request: request("https://site.test/account/notifications", WALLET), context } as never) as unknown as Wrapped;
+    beforeEach(async () => {
+      context.set(requestSessionContext, { sid: "from-middleware", created: false });
+      result = await load();
     });
 
-    it("should let the reader through with the request's session", () => {
+    it("should let the reader through with the session from the request", () => {
       expect(result.data).toEqual({ sid: "from-middleware" });
     });
   });
@@ -79,8 +81,8 @@ describe("/account layout loader", () => {
   describe("when the request is on the account host", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => accountLoader({ request: request("https://account.site.test/account/notifications"), context } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => accountLoader({ request: request("https://account.site.test/account/notifications"), context } as never)) as Response;
     });
 
     it("should move the request to the same page on the main host first", () => {
@@ -93,8 +95,10 @@ describe("/account layout loader", () => {
       markPublicResponse(context);
     });
 
-    it("should refuse it, so no sid reaches a shared cache", () => {
-      expect(() => accountLoader({ request: request("https://site.test/account", WALLET), context } as never)).toThrow(/publicly cacheable/);
+    it("should refuse it, so no sid reaches a shared cache", async () => {
+      await expect(accountLoader({ request: request("https://site.test/account", WALLET), context } as never)).rejects.toThrow(
+        /publicly cacheable/,
+      );
     });
   });
 });
@@ -112,8 +116,8 @@ describe("/account unknown sections", () => {
   ])("when the reader is %s", (_case, wallet) => {
     let error: { init: { status: number } };
 
-    beforeEach(() => {
-      error = thrown(() => notFoundLoader({ request: request("https://site.test/account/wallets", wallet) } as never)) as {
+    beforeEach(async () => {
+      error = await thrown(() => notFoundLoader({ request: request("https://site.test/account/wallets", wallet) } as never)) as {
         init: { status: number };
       };
     });
@@ -126,8 +130,8 @@ describe("/account unknown sections", () => {
   describe("when the request is on the account host", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => notFoundLoader({ request: request("https://account.site.test/account/nope") } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => notFoundLoader({ request: request("https://account.site.test/account/nope") } as never)) as Response;
     });
 
     it("should move the request before answering", () => {

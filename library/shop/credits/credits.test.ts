@@ -79,6 +79,14 @@ describe("naming the purchase a credit is for (operationId)", () => {
     expect(sent).toEqual([{ route: "group", body: { items: [{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], source: "website", operationId: OP }, metadata: { walletKind: "web3" } }]);
   });
 
+  it("distinguishes one item in a cart from the same item bought directly", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "website", stub, reviewAttempt(), undefined, undefined, "cart");
+    await authorizeUsdCredit(115, { item: ITEM, shopCheckout: "buy_now" }, stub, reviewAttempt());
+    expect(sent[0]!.body).toMatchObject({ source: "website", shopCheckout: "cart" });
+    expect(sent[1]!.body).toMatchObject({ source: "website", shopCheckout: "buy_now" });
+  });
+
   it("goes at the top level of the single route's body, which is the line itself", async () => {
     const { stub, sent } = client();
     await authorizeUsdCredit(115, { item: ITEM, named: { operationId: OP } }, stub, reviewAttempt());

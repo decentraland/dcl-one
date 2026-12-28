@@ -91,6 +91,9 @@ enum File {
     ImportedThirdParty,
     KeptVideo,
     VideoNamedByOther,
+    Unsent,
+    UnsentLinked,
+    SentBefore,
 }
 use File::*;
 
@@ -117,6 +120,9 @@ const FILES: [File; 20] = [
     VideoNamedByOther,
 ];
 
+/// Files of published items that hold a file change nobody sent to review.
+const CHANGED: [File; 3] = [Unsent, UnsentLinked, SentBefore];
+
 impl File {
     fn public(self) -> bool {
         matches!(
@@ -129,6 +135,7 @@ impl File {
                 | CuratedApproved
                 | CuratedRejected
                 | KeptVideo
+                | SentBefore
         )
     }
 
@@ -136,8 +143,9 @@ impl File {
     fn granted(self, caller: Caller) -> bool {
         self.public()
             || match caller {
-                Owner => self == Draft,
-                Provider => matches!(self, ThirdParty | UncuratedInCurated),
+                Owner => matches!(self, Draft | Unsent),
+                Manager => self == Unsent,
+                Provider => matches!(self, ThirdParty | UncuratedInCurated | UnsentLinked),
                 _ => false,
             }
     }
@@ -157,9 +165,10 @@ impl File {
                         | CoWriterEdit
                         | ImportedThirdParty
                         | VideoNamedByOther
+                        | Unsent
                 ),
-                Provider => matches!(self, ThirdParty | UncuratedInCurated),
-                Manager => self == ManagerRecordOnly,
+                Provider => matches!(self, ThirdParty | UncuratedInCurated | UnsentLinked),
+                Manager => matches!(self, ManagerRecordOnly | Unsent),
                 Uploader => self != NobodyUploaded,
                 _ => false,
             }
@@ -277,6 +286,16 @@ async fn video_item(pool: &PgPool, owner: Caller, collection: Uuid, hash: &str, 
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// Marks `id` as changed since it named only `sent`.
+async fn unsent(pool: &PgPool, id: Uuid, sent: Option<&str>) {
+    sqlx::query("UPDATE builder.items SET sent_files = $2, thumbnail = 'model.glb' WHERE id = $1")
+        .bind(id)
+        .bind(sent.into_iter().collect::<Vec<_>>())
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// The videos route's mark on the hash's upload record, which an item's
@@ -445,6 +464,23 @@ async fn file(pool: &PgPool, store: &Storage, state: File) -> (String, Vec<u8>) 
             video_item(pool, Stranger, c, &hash, Stranger).await;
             true
         }
+        Unsent | SentBefore => {
+            let contract = contract();
+            // The row's owner is not the chain's creator, so it holds no role.
+            let c = collection(pool, Stranger, false, Some(&contract)).await;
+            copy_row(pool, &contract, Owner, &[Manager]).await;
+            let id = item(pool, Stranger, Some(c), true, false, &hash, Uploader).await;
+            let sent = (state == SentBefore).then_some(hash.as_str());
+            unsent(pool, id, sent).await;
+            false
+        }
+        UnsentLinked => {
+            let c = collection(pool, Provider, true, None).await;
+            let id = item(pool, Owner, Some(c), false, false, &hash, Uploader).await;
+            curate(pool, id, "approved").await;
+            unsent(pool, id, None).await;
+            false
+        }
     };
     if owner_uploads {
         record(pool, &hash, bytes.len(), Owner).await;
@@ -516,6 +552,7 @@ struct Files {
     app: Router,
     store: Arc<Storage>,
     denylist: Arc<crate::content::Denylist>,
+    state: crate::SharedState,
 }
 
 async fn files(committee: &FakeCommittee) -> Option<Files> {
@@ -560,13 +597,15 @@ async fn files_with(
         app,
         store: store.item_files().unwrap().clone(),
         denylist,
+        state,
     })
 }
 
-/// Every cell of the table against `f`; the failures, one line each.
-async fn table(f: &Files) -> Vec<String> {
+/// Every cell of the table for `states` against `f`; the failures, one line
+/// each.
+async fn table(f: &Files, states: &[File]) -> Vec<String> {
     let mut failures = Vec::new();
-    for state in FILES {
+    for &state in states {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let absent = dcl_auth::hash_bytes_v1(&unique("never-uploaded"));
         for caller in CALLERS {
@@ -699,7 +738,7 @@ async fn each_caller_reads_an_item_file_only_as_the_published_rule_decides() {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
     };
-    let failures = table(&f).await;
+    let failures = table(&f, &[&FILES[..], &CHANGED].concat()).await;
     assert!(
         failures.is_empty(),
         "{} failing cells:\n{}",
@@ -715,13 +754,25 @@ async fn a_stale_copy_or_one_without_a_pass_answers_the_same_table() {
         return;
     };
     fresh_pass(&f.pool, 31).await;
-    let stale = table(&f).await;
+    let stale = table(&f, &FILES).await;
     assert!(stale.is_empty(), "stale copy:\n{}", stale.join("\n"));
+    let (unsent, _) = file(&f.pool, &f.store, Unsent).await;
+    for (caller, status) in [
+        (Manager, StatusCode::SERVICE_UNAVAILABLE),
+        (Stranger, StatusCode::NOT_FOUND),
+        (Uploader, StatusCode::OK),
+    ] {
+        assert_eq!(
+            read(&f.app, caller, &unsent).await,
+            [status; 4],
+            "{caller:?}: a role needs a fresh copy"
+        );
+    }
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror = 'collections' AND network = 'matic'")
         .execute(&f.pool)
         .await
         .unwrap();
-    let no_pass = table(&f).await;
+    let no_pass = table(&f, &FILES).await;
     assert!(
         no_pass.is_empty(),
         "no complete pass:\n{}",
@@ -735,7 +786,7 @@ async fn a_committee_source_that_is_down_changes_no_cell() {
     let Some(f) = files(&committee).await else {
         return;
     };
-    let failures = table(&f).await;
+    let failures = table(&f, &[&FILES[..], &CHANGED].concat()).await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1639,7 +1690,7 @@ async fn a_grant_opens_by_its_signers_role_on_the_collection_and_not_by_upload()
         return;
     };
     let mut failures = Vec::new();
-    for state in FILES {
+    for state in FILES.into_iter().chain(CHANGED) {
         let (hash, bytes) = file(&f.pool, &f.store, state).await;
         let Some(c) = collection_of(&f.pool, &hash).await else {
             continue;
@@ -1705,6 +1756,63 @@ async fn a_grant_opens_by_its_signers_role_on_the_collection_and_not_by_upload()
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// What an active wearable or emote names is public where the content serves
+/// it, so it opens here too, to a grant included, once no item names it.
+#[tokio::test]
+async fn a_deployed_file_opens_from_the_content_tree_to_anyone_while_it_is_active() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let bytes = unique("deployed");
+    let hash = dcl_auth::hash_bytes_v1(&bytes);
+    let (unsent, _) = file(&f.pool, &f.store, Unsent).await;
+    let collection = collection_of(&f.pool, &unsent).await.unwrap();
+    let opened = async || {
+        let path = granted("", &grant(Committee, collection), &hash);
+        let granted = send(&f.app, Anonymous, "GET", &path, &[]).await;
+        let public = read(&f.app, Anonymous, &hash).await;
+        assert!(public.iter().all(|status| *status == granted.status));
+        granted
+    };
+    assert_eq!(opened().await.status, StatusCode::NOT_FOUND);
+    let urn = format!("urn:deployed:{}", Uuid::new_v4().simple());
+    let metadata = serde_json::json!({ "name": "Hat", "data": {} });
+    super::support::deployed(&f.state.items, &urn, metadata, &[("model.glb", &bytes)]).await;
+    let got = opened().await;
+    assert_eq!((got.status, got.body), (StatusCode::OK, bytes.clone()));
+    assert!(
+        !f.store.exist(&hash).await.unwrap(),
+        "from the content tree"
+    );
+
+    for (what, change) in [
+        (
+            "another kind",
+            "UPDATE content.deployments SET entity_type = 'scene' WHERE entity_pointers = ARRAY[$1]",
+        ),
+        (
+            "replaced",
+            "UPDATE content.deployments SET entity_type = 'wearable', deleter_deployment = id WHERE entity_pointers = ARRAY[$1]",
+        ),
+    ] {
+        sqlx::query(change)
+            .bind(&urn)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(opened().await.status, StatusCode::NOT_FOUND, "{what}");
+    }
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = NULL WHERE entity_pointers = ARRAY[$1]")
+        .bind(&urn)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(opened().await.status, StatusCode::OK);
+    f.denylist.operator_insert(&hash);
+    assert_eq!(opened().await.status, StatusCode::NOT_FOUND, "withheld");
 }
 
 #[tokio::test]

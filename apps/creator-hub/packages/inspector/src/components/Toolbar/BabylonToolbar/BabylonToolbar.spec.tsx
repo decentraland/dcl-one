@@ -32,6 +32,7 @@ vi.mock('../../../redux/hooks', () => ({
     }),
 }));
 
+vi.mock('../../../hooks/sdk/useSelectedEntity', () => ({ useSelectedEntity: () => null }));
 vi.mock('../../../hooks/sdk/useSdk', () => ({
   useSdk: () => ({ renderer: {}, operations: {}, engine: {} }),
 }));

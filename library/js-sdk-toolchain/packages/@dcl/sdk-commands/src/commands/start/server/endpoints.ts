@@ -352,6 +352,8 @@ async function serveWearable(
 ): Promise<LambdasWearable> {
   const wearableJsonPath = path.join(project.workingDirectory, 'wearable.json')
   const wearableJson = JSON.parse((await components.fs.readFile(wearableJsonPath)).toString())
+  // Read before validation narrows the type: this @dcl/schemas WearableJson has no such key.
+  const useVertexColor: unknown = wearableJson?.data?.useVertexColor
 
   if (!WearableJson.validate(wearableJson)) {
     const errors = (WearableJson.validate.errors || []).map((a) => `${a.data} ${a.message}`).join('')
@@ -399,7 +401,8 @@ async function serveWearable(
       replaces: [],
       hides: [],
       tags: [],
-      representations: representations as any
+      representations: representations as any,
+      ...(typeof useVertexColor === 'boolean' ? { useVertexColor } : {})
       // scene: hashedFiles as any,
     }
   }

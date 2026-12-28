@@ -715,7 +715,7 @@ filter keeps it (`store::raw_records_exclude`), and no operator disable or quota
       The owner's access writes here (route 2 `access`, the allow-list edits of routes 7-10) mark the row
       `access_set_here` with the signer as `access_set_by`, and no pass replaces a marked setting while that
       signer holds the name as this node's own owner lookup says (`Policy::current_owner`, asked by
-      `mirror::name_holder` only for a marked row; `store::mirror_keeps_local`), also when a scheduled pass
+      `mirror::name_holder` only for a marked row or one that stores an owner; `store::mirror_keeps_local`), also when a scheduled pass
       later takes over a row the owner created before any scene. The source's `/permissions` `owner` never
       decides: it is upstream's stored owner, refreshed by its 12-hourly job, so it trails a sale. Once this
       node names another holder, the mark is cleared and the source's setting is copied; an unknown holder
@@ -734,7 +734,7 @@ filter keeps it (`store::raw_records_exclude`), and no operator disable or quota
         matches (`NO_SECRET_MATCHES`, `mirror.rs`) and every secret is refused here, while the source
         admits the matching one;
       - an allow-list's communities are matched against this node's `social.community_members`
-        (`Policy::is_listed_community_member`, `policy.rs:914`), not the Decentraland social service, so a member there
+        (`Policy::community_grant`, `policy.rs`), not the Decentraland social service, so a member there
         who is not one here is refused;
       - which side wins: the mirror follows the source until the owner edits the access here, and from then
         on keeps the owner's setting and no longer follows the source;

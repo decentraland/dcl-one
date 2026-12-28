@@ -160,6 +160,11 @@
   text-decoration: underline;
 }
 
+/* A notice over a section, apart from what follows it. */
+.mk-nudge {
+  margin-bottom: var(--dcl-space-24);
+}
+
 .mk-note {
   display: flex;
   flex-wrap: wrap;

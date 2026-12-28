@@ -1,7 +1,8 @@
 //! The two chain-derived mirrors of the stage-5 data plane:
 //! `shop.collections` and `shop.items`, filled from the L1/L2
-//! collections subgraphs by `collections-mirror` and `items-mirror`, one
-//! `jobs::spawn_periodic` job each, one pass per configured network per tick,
+//! collections subgraphs by `collections-mirror` and `items-mirror`. These
+//! independently leased members of `market-imports` each run one pass
+//! per configured network per tick,
 //! at most [`MarketSettings::mirror_pages_per_tick`] pages of 1,000 rows a
 //! tick, both whole walks by id (the items subgraph does not bump
 //! `updatedAt` on mints, so there is no incremental keyset to trust;
@@ -47,7 +48,7 @@ use sqlx::{PgPool, Row};
 
 use crate::chain_index::rpc::{Rpc, RpcError};
 use crate::http::jsonrpc::RpcError as HttpRpcError;
-use crate::jobs::{Fence, FenceError, JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{Fence, FenceError, JobContext, PeriodicCfg, PeriodicGroup};
 use crate::shared::as_of;
 
 use super::graph::Network;
@@ -827,7 +828,7 @@ fn periodic_config(state: &MarketplaceState, mirror: Mirror) -> PeriodicCfg {
         .with_error_backoff(backoff)
 }
 
-pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+pub(super) fn register(state: &Arc<MarketplaceState>, group: &mut PeriodicGroup<'_>) {
     if !state.settings.market.mirrors_enabled {
         tracing::info!(
             "MARKETPLACE_MIRRORS_ENABLED=false: the collections and items mirrors are off; the catalog routes serve the last complete pass the tables hold, the unavailable envelope without one"
@@ -842,8 +843,11 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     }
     for mirror in [Mirror::Collections, Mirror::Items] {
         let st = state.clone();
-        jobs.spawn_periodic_leased(
-            format!("{}-mirror", mirror.name()),
+        group.register(
+            match mirror {
+                Mirror::Collections => "collections-mirror",
+                Mirror::Items => "items-mirror",
+            },
             periodic_config(state, mirror),
             move |ctx| {
                 let st = st.clone();

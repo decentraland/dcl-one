@@ -24,6 +24,9 @@ pub struct World {
     tracker: ClusterTracker,
     feed: Arc<NatsClusterFeed>,
     members: BTreeMap<u32, Member>,
+    /// Wallets listed as members without a peer in the tracker: a native session whose
+    /// placement a test does not simulate.
+    listed: std::collections::BTreeSet<String>,
 }
 
 impl World {
@@ -45,6 +48,7 @@ impl World {
             tracker: ClusterTracker::new(ClusterOptions::default(), CAP, feed.clone()),
             feed,
             members: BTreeMap::new(),
+            listed: Default::default(),
         };
         world.tracker.bind_identity(&mut world.identity);
         world
@@ -52,6 +56,15 @@ impl World {
 
     pub fn enable_control_positions(&self, audience: &str) {
         self.feed.enable_control_positions(audience).unwrap();
+    }
+
+    /// Lists `wallet` as a member of the next member passes without placing a peer for it.
+    pub fn list_member(&mut self, wallet: &str) {
+        self.listed.insert(wallet.to_ascii_lowercase());
+    }
+
+    pub fn unlist_member(&mut self, wallet: &str) {
+        self.listed.remove(&wallet.to_ascii_lowercase());
     }
 
     /// Places a peer in `test-realm` at the centre of parcel (0, 0).
@@ -113,22 +126,26 @@ impl World {
         self.member_pass();
     }
 
-    /// One member pass, as the server's own timer drives it: the placed peers are published as
-    /// the native members. `pass` is the clustering pass and publishes none.
+    /// One member pass, as the server's own timer drives it: the placed peers and the listed
+    /// wallets are published as the native members. `pass` is the clustering pass and publishes none.
     pub fn member_pass(&self) {
         let now_ms = catalyst::comms::casts::millis_i64(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap(),
         );
-        let members = self
-            .members
-            .values()
-            .cloned()
-            .map(|member| Member {
+        let listed = self.listed.iter().map(|wallet| Member {
+            wallet: wallet.as_str().into(),
+            realm: Some("test-realm".into()),
+            position: [0.0; 3],
+            parcel: None,
+            updated_ms: now_ms,
+        });
+        let members = listed
+            .chain(self.members.values().cloned().map(|member| Member {
                 updated_ms: now_ms,
                 ..member
-            })
+            }))
             .collect();
         self.feed.publish_members(now_ms, members);
     }

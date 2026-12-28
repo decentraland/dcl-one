@@ -1,6 +1,7 @@
 import { engine, Transform, GltfContainer, ColliderLayer } from '@dcl/sdk/ecs';
 import type { Entity } from '@dcl/sdk/ecs';
 import { Vector3 } from '@dcl/sdk/math';
+import { AVATAR_HITBOX } from '@dcl/inspector-bevy-protocol';
 import type { AvatarHitbox } from '@dcl/inspector-bevy-protocol';
 
 import { getSceneOffset } from './gizmo';
@@ -17,9 +18,6 @@ import { clearAvatarHitboxOwners, registerAvatarHitbox } from './avatar-hitbox-o
 
 // A 1 m cube centred on its origin whose only mesh is the collider AVATAR_HITBOX_MESH.
 const HITBOX_GLB = 'assets/avatar_hitbox.glb';
-// A standing avatar: about 1.8 m tall from the feet, which sit on the entity's origin.
-const HITBOX_WIDTH = 0.8;
-const HITBOX_HEIGHT = 1.9;
 
 let roots: Entity[] = [];
 
@@ -51,8 +49,8 @@ export function setAvatarHitboxes(hitboxes: AvatarHitbox[]): void {
     });
     const hitbox = engine.addEntity();
     Transform.create(hitbox, {
-      position: Vector3.create(0, HITBOX_HEIGHT / 2, 0),
-      scale: Vector3.create(HITBOX_WIDTH, HITBOX_HEIGHT, HITBOX_WIDTH),
+      position: Vector3.create(0, AVATAR_HITBOX.height / 2, 0),
+      scale: Vector3.create(AVATAR_HITBOX.width, AVATAR_HITBOX.height, AVATAR_HITBOX.width),
       parent: root,
     });
     GltfContainer.create(hitbox, {

@@ -42,6 +42,9 @@ pub enum ApiError {
     /// with `Retry-After`, the social switch's answer in this envelope.
     #[error("{0}")]
     WritesDisabled(std::borrow::Cow<'static, str>),
+
+    #[error("{message}")]
+    RetryLater { message: String, after_secs: u64 },
 }
 
 impl ApiError {
@@ -87,7 +90,7 @@ impl ApiError {
         match self {
             ApiError::Http { status, .. } | ApiError::HttpData { status, .. } => *status,
             ApiError::Database(_) | ApiError::Internal(_) => 500,
-            ApiError::WritesDisabled(_) => 503,
+            ApiError::WritesDisabled(_) | ApiError::RetryLater { .. } => 503,
         }
     }
 }
@@ -156,9 +159,19 @@ impl ErrorEnvelope {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let retry_after = matches!(self, ApiError::WritesDisabled(_));
+        let mut retry_after = None;
         let (status, message, data) = match self {
-            ApiError::WritesDisabled(message) => (503, message.into_owned(), None),
+            ApiError::WritesDisabled(message) => {
+                retry_after = Some(3600);
+                (503, message.into_owned(), None)
+            }
+            ApiError::RetryLater {
+                message,
+                after_secs,
+            } => {
+                retry_after = Some(after_secs);
+                (503, message, None)
+            }
             ApiError::Http { status, message } => (status, message, None),
             ApiError::HttpData {
                 status,
@@ -182,10 +195,10 @@ impl IntoResponse for ApiError {
         };
         let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let mut response = (status_code, Json(envelope.legacy_body())).into_response();
-        if retry_after {
+        if let Some(seconds) = retry_after {
             response
                 .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("3600"));
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
         response.extensions_mut().insert(envelope);
         response
@@ -326,6 +339,15 @@ mod tests {
             )
             .route("/ok", get(|| async { Json(json!({"ok": true})) }))
             .route(
+                "/retry",
+                get(|| async {
+                    ApiError::RetryLater {
+                        message: "busy".into(),
+                        after_secs: 5,
+                    }
+                }),
+            )
+            .route(
                 "/held",
                 get(|| async { ApiError::WritesDisabled("held".into()) }),
             )
@@ -366,6 +388,10 @@ mod tests {
         let (status, _, _, v) = get_json("/ok").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v, json!({"ok": true}));
+        let (status, retry, _, v) = get_json("/retry").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.unwrap(), "5");
+        assert_eq!(v["error"], "busy");
         let (status, retry, _, v) = get_json("/held").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(retry.unwrap(), "3600");

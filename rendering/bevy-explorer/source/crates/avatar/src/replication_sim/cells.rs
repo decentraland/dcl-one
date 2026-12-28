@@ -760,6 +760,7 @@ impl Receiver for ExactCopy {
             pos: a.pos.lerp(b.pos, along),
             yaw: a.yaw + turn * along,
             anim: Some((a.clip, a.transition)),
+            clip_speed: 1.0,
             playback: Some(PlaybackProbe {
                 target_delay: self.delay,
                 t_play: Some(self.server_zero + t),
@@ -768,7 +769,7 @@ impl Receiver for ExactCopy {
                 extrapolating: Some(false),
                 correction: Some(0.0),
                 buffered: 0,
-                far_tier: false,
+                interval: None,
                 newest_server_secs: None,
             }),
         })

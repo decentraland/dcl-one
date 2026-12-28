@@ -5,6 +5,8 @@ import {
   ValidationSeverity,
   cachedRun,
   getValidator,
+  ownMessage,
+  translateResult,
   type ThumbnailSource,
   type ValidationResult
 } from '@/data/lib/creators/validation'
@@ -42,10 +44,11 @@ export function thumbnailValidationQuery(source: ThumbnailSource | null, t: Tran
         captureError(error, { flow: 'thumbnail_validation' })
         return {
           issues: [
-            { code: 'thumbnail', severity: ValidationSeverity.WARNING, message: t('thumbnail_modal.check_failed') }
+            { code: 'thumbnail', severity: ValidationSeverity.WARNING, ...ownMessage('thumbnail_modal.check_failed') }
           ]
         }
       }),
+    select: result => translateResult(result, t),
     enabled: source !== null,
     staleTime: Infinity,
     retry: false

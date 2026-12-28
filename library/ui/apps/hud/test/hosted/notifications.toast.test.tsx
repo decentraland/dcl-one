@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../../features/profile/Passport', () => ({ openPassport: vi.fn() }))
 import { act, render, screen } from '@testing-library/react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
@@ -10,6 +12,7 @@ import {
 } from '../../features/notifications/NotificationToast'
 import { ago } from '../../features/notifications/summary'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
+import { openPassport } from '../../features/profile/Passport'
 import { NOTIFICATIONS_KEPT, type NotificationsState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeSession, renderSession, enterAsGuest, soundsPlayed } from '../harness'
@@ -142,6 +145,15 @@ describe('new-notification toasts', () => {
     expect(screen.getByText('Title b')).toBeTruthy()
   })
 
+  it("clicking a badge's toast opens the own passport on that badge, not the panel", () => {
+    const n = { ...fakeSession().notifications, toggle: vi.fn() }
+    render(<NotificationToastHost notifications={n} selfAddress="0xself" />)
+    act(() => queueNotificationToasts([notif('b', { type: 'badge_granted', metadata: { id: 'traveler', title: 'Title b' } })]))
+    act(() => screen.getByRole('button', { name: /Title b/ }).click())
+    expect(openPassport).toHaveBeenCalledExactlyOnceWith('0xself', 'badges', 'traveler')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+  })
+
   it('does not toggle the panel closed when it is already open', () => {
     const n = host({ open: true })
     act(() => queueNotificationToasts([notif('a')]))
@@ -249,6 +261,16 @@ describe('event notification toasts', () => {
     act(() => screen.getByRole('button', { name: /^Event a/ }).click())
     expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Event b')).toBeTruthy()
+  })
+
+  it("an event's start with its jump-in link travels there, not to the panel", () => {
+    const session = fakeSession()
+    const n = { ...session.notifications, toggle: vi.fn() }
+    render(<NotificationToastHost notifications={n} map={session.map} />)
+    act(() => queueNotificationToasts([notif('w', { type: 'events_started', metadata: { title: 'Event w', link: 'https://x.example/jump/events?id=e&position=0%2C0&realm=party.dcl.eth' } })]))
+    act(() => screen.getByRole('button', { name: /^Event w/ }).click())
+    expect(session.map.changeRealm).toHaveBeenCalledExactlyOnceWith('party.dcl.eth')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
   })
 
   it('dismisses the toast without opening the panel and shows the next one', () => {

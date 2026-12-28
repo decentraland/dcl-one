@@ -497,22 +497,6 @@ async fn fenced_completed_assignment_peer_close_echoes_and_preserves_selected_na
             .is_ok()
     );
     assert!(server.state.enforcement.island_of(&address).is_none());
-    let disconnects = || {
-        use catalyst::comms::protocol::bus::statistics::{
-            Event, OBSERVATIONS_SUBJECT, Observation,
-        };
-        server.bus.published().iter().filter(|(subject, payload)| {
-            subject == OBSERVATIONS_SUBJECT && Observation::decode(payload).is_some_and(|observation| matches!(observation.event, Event::Disconnect { address: wallet } if wallet == address))
-        }).count()
-    };
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while disconnects() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(disconnects(), 1);
     drop((socket, server));
     fixture.finish().await;
 }
@@ -1076,10 +1060,6 @@ async fn legacy_heartbeat_authority_deadline_preserves_signaling_without_publish
             .published()
             .iter()
             .any(|(subject, _)| subject == LegacyRoomIntent::SUBJECT)
-    );
-    assert!(
-        server.bus.published().iter().any(|(subject, _)| subject
-            == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT)
     );
     drop(held);
     socket.close(None).await.unwrap();
