@@ -48,7 +48,7 @@ async fn rows(conn: &mut sqlx::PgConnection, b: Builder) -> Vec<serde_json::Valu
 }
 
 /// An item row and its collection on Ethereum, which lists `contract` too.
-async fn seed_ethereum_item(pool: &PgPool, contract: &str, item_id: &str) {
+pub(super) async fn seed_ethereum_item(pool: &PgPool, contract: &str, item_id: &str) {
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
              total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \

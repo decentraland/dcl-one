@@ -122,6 +122,26 @@ async fn a_used_credit_its_wallet_cannot_cover_is_alerted_once() {
         );
     }
     assert_eq!(auth_status(&pool, &pledge).await, "expired");
+    let unused = salt();
+    authorization(&pool, &unused, &wallet.address, 600, "expired", earlier).await;
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, asset_item_id) \
+         SELECT unnest($1::text[]), 0, 600, 600, 'primary_mint', 'wearable', 137, '0xcccccccccccccccccccccccccccccccccccccccc', 7",
+    )
+        .bind(vec![pledge.clone(), unused.clone()])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let history = credits
+        .purchases_history(&wallet.address, true, 200, 0)
+        .await
+        .unwrap();
+    let read = |id: &str| history.purchases.iter().find(|p| p.salt == id).unwrap();
+    assert_eq!(
+        (read(&pledge).status, read(&unused).status),
+        ("PENDING", "EXPIRED"),
+        "used on chain and not debited yet, against never used"
+    );
     let unpaid = alerts_of(&pool, alerts::UNPAID_CONSUMPTION).await;
     assert_eq!(unpaid.len(), 1, "{unpaid:?}");
     let (key, payload, _) = &unpaid[0];

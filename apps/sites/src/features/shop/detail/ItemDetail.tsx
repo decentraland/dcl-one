@@ -112,7 +112,6 @@ type RouteState = { item?: CatalogItem } | null;
 
 const PERSONAL_RAIL_SIZE = 8;
 
-const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now. Get notified when it becomes available.";
 /** A listing whose own rows don't agree on what it sells. */
 const PURCHASE_REFUSED = "This listing can't be bought right now. Try again later.";
 function rarityTip(rarity: string): string {
@@ -420,7 +419,7 @@ export default function ItemDetail() {
   const itemRow = listing ?? (listingQ.isLoading ? passedItem : (itemQ.data ?? passedItem));
   const saleNetwork = isTokenRoute
     ? ((token && catalogNetwork(token)) ?? "MATIC")
-    : itemRow || !(listingQ.isLoading || itemQ.isLoading)
+    : itemRow || !(listingQ.isLoading || itemQ.isLoading || itemQ.error)
       ? ((itemRow && catalogNetwork(itemRow)) ?? "MATIC")
       : null;
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
@@ -593,7 +592,11 @@ export default function ItemDetail() {
   const collectionCount = useMemo(() => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [] }, railAnchor).items.length, [collectionItemsQ.data, railAnchor]);
   const needsPadding = siblingsSettled && collectionCount < SUGGESTIONS_TARGET;
   const railCreator = current.creator || null;
-  const creatorItemsQ = useShopQuery(needsPadding && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
+  // A collection known to be too small, itself left out, needs the creator's items whatever its own read brings: both at
+  // once. 0 is a size the server didn't give.
+  const collectionSize = collectionQ.data?.itemCount ?? 0;
+  const smallCollection = collectionSize > 0 && collectionSize - 1 < SUGGESTIONS_TARGET;
+  const creatorItemsQ = useShopQuery((needsPadding || (smallCollection && !siblingsSettled)) && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
   const creatorSettled = !railCreator || !!creatorItemsQ.data || !!creatorItemsQ.error;
   const withCreatorCount = useMemo(
     () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [] }, railAnchor).items.length,
@@ -609,8 +612,9 @@ export default function ItemDetail() {
     { staleMs: 60_000 },
   );
   const rail = useMemo(
-    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [], related: relatedQ.data ?? [] }, railAnchor),
-    [collectionItemsQ.data, creatorItemsQ.data, relatedQ.data, railAnchor],
+    // The collection's items come first, so the creator's wait for them rather than move down.
+    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: siblingsSettled ? (creatorItemsQ.data?.items ?? []) : [], related: relatedQ.data ?? [] }, railAnchor),
+    [collectionItemsQ.data, siblingsSettled, creatorItemsQ.data, relatedQ.data, railAnchor],
   );
 
   // Figma pdp-buy-section, type=not-on-sale: three of the related items that are on sale, and the rail's View all.
@@ -739,7 +743,8 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
-  // A token bought here is no longer for sale: the page reads it again once the dialog is gone.
+  // A purchase changes the item's stock and the copies the buyer owns, and a token bought is no longer for sale: the page
+  // reads them again once the dialog is gone.
   const closeBuyNow = () => {
     setBuyNow(null);
     readIfOrdered();
@@ -952,6 +957,30 @@ export default function ItemDetail() {
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
       </div>
     ) : null;
+  // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
+  // so it is the main action, and comes first.
+  const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
+  const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  // LAND and a NAME are one of a kind, not a copy of an item.
+  const isCopy = isTokenRoute && !isLand && current.category !== "ens";
+  const notForSaleHint = isCopy
+    ? "This copy isn't for sale right now."
+    : network === "ethereum" && !isTokenRoute
+      ? `No new copies are for sale.${offersResale ? " You can buy one from its owners." : ""}`
+      : `This item isn't listed for sale right now.${notifies ? " Get notified when it becomes available." : ""}`;
+  const buyResale = offersResale ? (
+    <Button
+      variant={resaleLeads ? "primary" : "text"}
+      size="lg"
+      className="shop-pdp__resale"
+      startIcon={<ShopSale size={20} aria-hidden="true" />}
+      data-testid="buy-resale"
+      aria-controls="shop-resales"
+      onClick={openResales}
+    >
+      {pdpText("itemDetail.buyResale")}
+    </Button>
+  ) : null;
   const reportedNotice = reported ? (
     <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
@@ -1244,8 +1273,8 @@ export default function ItemDetail() {
                   <div className="shop-pdp__status">
                     <div className="shop-pay__price" data-variant="none" data-testid="item-price">
                       <span>{t("itemDetail.notForSale")}</span>
-                      <Tooltip anchor={availabilityAnchor} label={NOT_FOR_SALE_HINT} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
-                        <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={NOT_FOR_SALE_HINT}>
+                      <Tooltip anchor={availabilityAnchor} label={notForSaleHint} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                        <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={notForSaleHint}>
                           <Icon name="info" size={16} />
                         </span>
                       </Tooltip>
@@ -1270,24 +1299,13 @@ export default function ItemDetail() {
                       {pdpText("itemDetail.viewPurchase")}
                     </Button>
                   ) : null}
+                  {resaleLeads ? buyResale : null}
                   {makeOffer}
-                  {(pageItemId && !isTokenRoute) || offersResale ? (
+                  {notifies || (buyResale && !resaleLeads) ? (
                     <div className="shop-pdp__ctas">
                       {/* The alert is the item's: on one copy's page it would not tell of that copy. */}
-                      {pageItemId && !isTokenRoute ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
-                      {offersResale ? (
-                        <Button
-                          variant="text"
-                          size="lg"
-                          className="shop-pdp__resale"
-                          startIcon={<ShopSale size={20} aria-hidden="true" />}
-                          data-testid="buy-resale"
-                          aria-controls="shop-resales"
-                          onClick={openResales}
-                        >
-                          {pdpText("itemDetail.buyResale")}
-                        </Button>
-                      ) : null}
+                      {notifies ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
+                      {resaleLeads ? null : buyResale}
                     </div>
                   ) : null}
                   {similar.length > 0 ? (
@@ -1408,7 +1426,7 @@ export default function ItemDetail() {
               resume={buyNow.resume}
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={closeBuyNow}
-              onSent={buyNow.line?.asset.token.kind === "token" ? readOrderAgainOnClose : undefined}
+              onSent={readOrderAgainOnClose}
               changed={
                 buyNow.line
                   ? buyNow.reviewed !== reviewKey
