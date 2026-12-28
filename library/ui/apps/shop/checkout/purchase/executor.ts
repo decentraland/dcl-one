@@ -985,13 +985,15 @@ function inFlight(store: CartStore): boolean {
  * The checkout's groups, one after another, none while another of its groups is in flight. A relayed group signs
  * against the meta-transaction nonce the chain holds now, which a group handed off but not mined hasn't moved yet,
  * so a group signed meanwhile could take the same nonce, and one of the two would revert. The groups that wait
- * stay ready for another confirmation, once the one in flight is settled. `onResult` follows each group's result.
+ * stay ready for another confirmation, once the one in flight is settled. `onResult` follows each group's result. With
+ * `whole`, a group that fails or is cancelled ends the run: the ones after it stay ready for another confirmation too.
  */
 export async function runGroups(
   deps: CheckoutDeps,
   groups: CartGroup[],
   resolved: Map<string, ResolvedLine>,
   onResult?: (group: CartGroup, result: GroupResult) => void,
+  { whole = false }: { whole?: boolean } = {},
 ): Promise<Record<string, GroupResult>> {
   const results: Record<string, GroupResult> = {};
   // A named authorization is one group's (CheckoutDeps.operationId): a batch would hand its id to other lines, and run on
@@ -1005,6 +1007,7 @@ export async function runGroups(
     const result: GroupResult = status && RESTARTABLE.includes(status) && inFlight(deps.store) ? { status: "skipped", reason: AFTER_PENDING } : await runGroup(deps, group, resolved);
     results[group.keyId] = result;
     onResult?.(group, result);
+    if (whole && result.status === "failed") break;
   }
   return results;
 }

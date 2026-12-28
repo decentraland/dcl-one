@@ -14,8 +14,19 @@ import {
   type ProfileCopy,
 } from "@dcl/one-ui";
 
+import { shortAddress } from "@/data/lib/catalyst/format/address";
+import type { MemberProfiles } from "@/data/lib/catalyst/social/member-profiles";
 import { assetPage } from "@/core/lib/shop/redirects";
 import type { CollectiblePage, ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
+
+export function itemCreator(address?: string, profiles?: MemberProfiles): ShopCardCreator | undefined {
+  if (!address) return undefined;
+  const profile = profiles?.[address];
+  return {
+    name: profile?.name || shortAddress(address),
+    picture: profile?.picture ?? undefined,
+  };
+}
 
 export type CollectiblesQuery<T> = UseInfiniteQueryResult<InfiniteData<CollectiblePage<T>>, Error>;
 

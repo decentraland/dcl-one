@@ -10,8 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
-import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { Alert, CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -36,19 +35,20 @@ import {
   DialogNote,
   DialogShell,
   DialogWarning,
+  ManaShortWarning,
   ErrorBody,
   PendingBody,
-  ProcessingBody,
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
-import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
+import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
 export type LegacyOrderBuyProps = {
@@ -80,17 +80,10 @@ export type LegacyOrderBuyProps = {
 /** `note`: what was still confirming before the purchase did, so Buy has one step less. */
 type Phase =
   | { kind: "review"; note?: string }
-  | { kind: "working"; step: OrderPhase }
+  | PurchaseUnderWay
   | { kind: "success"; txHash: string }
   | Extract<PurchaseFailure, { kind: "error" }>
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
-
-const STEP_TEXT: Record<OrderPhase, string> = {
-  clearing: CLEARING_FIRST,
-  approving: "Allow the marketplace to use your MANA in your wallet…",
-  confirming: "Confirm the purchase in your wallet…",
-  pending: "Waiting for the transaction to confirm…",
-};
 
 export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
@@ -121,6 +114,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaBalance(provider ? wallet.account : null, chainId);
+  const short = mana.data != null && mana.data < price ? (mana.data as ManaWei) : null;
   const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
   const close = () => {
     if (!busy) onClose();
@@ -136,9 +130,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   async function buy() {
     if (!ready || !provider || busy || !wallet.account) return;
-    setPhase({ kind: "working", step: "approving" });
+    const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
+    setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
     let sent: string | null = null;
-    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender: LEGACY_MARKETPLACE[chainId]?.address ?? null };
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
         provider,
@@ -146,7 +141,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
-        onPhase: (step) => setPhase({ kind: "working", step }),
+        onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
         },
@@ -165,7 +160,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
 
   const shown: CartLineDisplay = display ?? { name };
-  const amount = `${formatMana(price, { group: true })} MANA`;
+  const frame = phase.kind === "working" ? purchaseFrame(phase) : null;
   const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   useTxWatch(
@@ -184,7 +179,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
     phase.kind === "working"
-      ? STEP_TEXT[phase.step]
+      ? purchaseStatus(phase)
       : confirming
         ? stillPending(confirming)
           : phase.kind === "success"
@@ -199,14 +194,15 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : (frame?.title ?? "Buy Item")}
       titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
+      titled={frame?.titled}
       balance={balance}
       testId="legacy-order-buy"
       busy={busy}
       onClose={close}
-      tall={busy}
+      tall={busy && !frame?.titled}
       phase={phase.kind}
       status={status}
     >
@@ -220,7 +216,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 onCheckedChange={setAccepted}
                 label={
                   <>
-                    The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
+                    The price changed from <b><ShopManaText network={manaNetwork} amount={formatMana(quoted!, { group: true })} /></b> to <b><ShopManaText network={manaNetwork} amount={formatMana(price, { group: true })} /></b>. Buy at the new price.
                   </>
                 }
               />
@@ -228,9 +224,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          <DialogNote>
-            Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
-          </DialogNote>
+          {short !== null ? (
+            <ManaShortWarning balance={short} chainId={chainId} />
+          ) : (
+            <Alert tone="info">
+              Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
+            </Alert>
+          )}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
@@ -251,7 +251,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || short !== null} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -259,7 +259,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         </DialogBody>
       ) : null}
 
-      {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
+      {phase.kind === "working" ? <ManaPurchaseSteps purchase={phase} /> : null}
 
       {confirming ? (
         <PendingBody text={stillPending(confirming)} testId="order-pending" checking>

@@ -226,7 +226,7 @@ fn probe(root: &std::path::Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn routing_does_not_extend_a_mutation_pass_and_never_serves_an_expired_snapshot() {
         let guard = Availability::new(Duration::from_millis(100));
         assert!(!guard.recent_pass());

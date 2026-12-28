@@ -1004,10 +1004,8 @@ async fn a_confirmation_the_provider_did_not_take_is_not_counted() {
     }
 
     // Nothing listens at the first address; the second reads the request and hangs up.
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
-    let unreachable = mailer(url).await.unwrap();
+    let closed = crate::shared::test_http::ClosedPort::take().await;
+    let unreachable = mailer(closed.url()).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {

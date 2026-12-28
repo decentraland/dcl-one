@@ -498,6 +498,9 @@ mod tests {
         former.refresh().await;
         assert_eq!(gauge(), Some(1.0), "the authority keeps its own state");
 
+        // However slow the database, the read must not reach its time limit.
+        tokio::time::pause();
+        let _clock = crate::shared::test_wait::hold_paused_clock();
         former.set_authority(false);
         former.refresh().await;
         assert_eq!(former.state_name(), "Bootstrapping");

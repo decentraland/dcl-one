@@ -3,6 +3,7 @@
 import { bounded } from "@web-core/bounded";
 import { getDocumentShopClient } from "@shop/api/document-client";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { soldTokens } from "@shop/market/lib/soldTokens";
 
 /** How long the node has to answer: past it, the sale goes on. */
@@ -16,10 +17,13 @@ export class ReportedTokenError extends Error {
   /** This purchase's own MANA approval had gone out by then, and stands. */
   readonly approvalSent: boolean;
   constructor({ approvalSent = false }: { approvalSent?: boolean } = {}) {
-    super(approvalSent ? "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings." : ERROR_COPY.reported);
+    super(approvalSent ? "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings." : ERROR_COPY.reported);
     this.approvalSent = approvalSent;
   }
 }
+
+/** Whether a report stopped the write, also right after an earlier MANA allowance was cleared for it: trying again can't succeed. */
+export const endedByReport = (e: unknown): boolean => e instanceof ReportedTokenError || (e instanceof AllowanceClearedError && e.cause instanceof ReportedTokenError);
 
 type Token = { chainId: number; contractAddress: string; tokenId: string };
 

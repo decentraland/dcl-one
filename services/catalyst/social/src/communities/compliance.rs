@@ -110,9 +110,8 @@ pub(crate) fn request_body(model: &str, content: Content<'_>) -> Value {
         }
     );
     let input = if let Some(bytes) = content.thumbnail {
-        let mime = super::thumbnail::detect_image_mime_type(bytes)
-            .map(|mime| mime.as_str())
-            .unwrap_or("application/octet-stream");
+        let mime =
+            crate::shared::image_type::image_type(bytes).unwrap_or("application/octet-stream");
         json!([{"type":"message","role":"user","content":[{"type":"input_text","text":text},{"type":"input_image","image_url":format!("data:{mime};base64,{}",STANDARD.encode(bytes)),"detail":"auto"}]}])
     } else {
         json!(text)
@@ -459,7 +458,7 @@ impl super::State {
         }
         if content
             .thumbnail
-            .is_some_and(|bytes| super::thumbnail::detect_image_mime_type(bytes).is_none())
+            .is_some_and(|bytes| crate::shared::image_type::image_type(bytes).is_none())
         {
             return Err(CommError::bad_request(
                 super::thumbnail::ThumbnailError::UnsupportedSignature.message(),

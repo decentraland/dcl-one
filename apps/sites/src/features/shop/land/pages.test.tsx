@@ -1730,25 +1730,13 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     await waitFor(() => expect(wallet.chainId).toBe(1));
   });
 
-  it("gives a web2 buyer the MANA guidance: network, exact balance, gas, the account's wallet, the item kept, no credits", async () => {
-    const onConnectWallet = vi.fn();
-    renderRent("web2", renting(), { host: { onConnectWallet } });
+  // The route lets neither in (its gate asks for a web3 session), so the page has nothing of its own to say to them.
+  it.each(["web2", "signedOut"] as const)("offers no rental to a session that can't sign one (%s)", async (session) => {
+    renderRent(session, renting());
     fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
-    const guidance = await screen.findByRole("region", { name: "This purchase is paid in MANA" });
-    expect(guidance).toHaveTextContent("LAND, estates and rentals are sold in MANA.");
-    expect(guidance).toHaveTextContent("30 MANA on Ethereum");
-    expect(guidance).toHaveTextContent("Some ETH on Ethereum to pay the network fee (gas).");
-    fireEvent.click(within(guidance).getByRole("button", { name: /Connect the wallet for/ }));
-    expect(onConnectWallet).toHaveBeenCalled();
-    expect(JSON.parse(sessionStorage.getItem("dcl-shop-wallet-return:v1")!)).toMatchObject({ itemHref: `/shop/token/${NET.land}/${renting().nft.tokenId}` });
+    expect(screen.queryByRole("heading", { name: "Pay with MANA" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
     noCredits();
-  });
-
-  it("asks a signed-out visitor to sign in with a wallet", async () => {
-    renderRent("signedOut", renting());
-    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
-    expect(await screen.findByRole("button", { name: "Sign in with a wallet" })).toBeInTheDocument();
   });
 
   it("does not offer a parcel of an estate, an unlisted LAND or the owner's own", async () => {
