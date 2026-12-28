@@ -8,7 +8,7 @@
 // priced in credits.
 
 import { typedManaProblem } from "@shop/model/money";
-import type { ReviewToken } from "@shop/model/review";
+import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -34,10 +34,11 @@ import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
 import { REPORTED_LINE } from "../detail/reportedToken";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { refuseReported } from "../market/lib/reported";
 import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
@@ -150,7 +151,6 @@ function RentalListingDialog({
     !oldPeriods.every((p) => periods.includes(p));
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
-  const removals = useReviewAttempts();
   const listings = useReviewAttempts(reported);
   const accountKind = useShopAccountKind();
   const gone = useGoneSignal();
@@ -159,8 +159,10 @@ function RentalListingDialog({
     setBusy(true);
     setProblem(null);
     try {
-      await fn((flow === "remove_land_rental" ? removals : listings).begin());
+      await fn(listings.begin());
     } catch (e) {
+      // Stopped by the report, which says so itself.
+      if (e instanceof ReviewEndedError) return;
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.
@@ -179,6 +181,7 @@ function RentalListingDialog({
 
   const authorize = () =>
     run(async (review) => {
+      await refuseReported(asset);
       await ensureOperatorApproval(provider, {
         review,
         chainId: asset.chainId,
@@ -209,6 +212,8 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
+      // Paid only to list it again, which would be refused. The removal dialog still takes it down.
+      await refuseReported(asset);
       const { signal } = gone.current;
       let submitted = false;
       await removeRental({
@@ -281,7 +286,7 @@ function RentalListingDialog({
       onClose={onClose}
       tall={busy || step === "checking"}
       phase={busy ? "working" : step}
-      status={busy ? working : step === "checking" ? "Checking your wallet's approvals…" : ""}
+      status={busy ? working : step === "checking" ? "Checking your wallet's authorizations…" : ""}
       returnFocusRef={returnFocusRef}
     >
       {busy ? (
@@ -297,31 +302,32 @@ function RentalListingDialog({
       ) : step === "authorize" ? (
         <DialogBody>
           {item}
-          <DialogNote>
-            First allow the{" "}
+          <Alert tone="info" role="note">
+            First authorize the{" "}
             <Button variant="inline" href={addressHref(asset.chainId, landNetwork(asset.chainId).rentals)} target="_blank" rel="noreferrer">
               Rentals
             </Button>{" "}
             contract to move your {assetWord}. It has a network fee, and it&apos;s needed only once.
-          </DialogNote>
-          <DialogHint>When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.</DialogHint>
+            When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => void authorize()}>
-              Allow
+            <DialogButton variant="primary" disabled={reported} onClick={() => void authorize()}>
+              Authorize
             </DialogButton>
           </DialogCtas>
         </DialogBody>
       ) : step === "again" ? (
         <DialogBody>
           {item}
-          <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
-          <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          <Alert tone="info" role="note">
+            List this {assetWord} for rent again, for free. The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => setStep("form")}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => setStep("form")}>
               Continue
             </DialogButton>
           </DialogCtas>
@@ -333,7 +339,7 @@ function RentalListingDialog({
             className={styles.form}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!invalid && changed) setStep(editing ? "editConfirm" : "confirm");
+              if (!invalid && changed && !reported) setStep(editing ? "editConfirm" : "confirm");
             }}
           >
             <div className={styles.fields}>
@@ -379,7 +385,7 @@ function RentalListingDialog({
               ) : (
                 cancel
               )}
-              <DialogButton variant="primary" type="submit" disabled={invalid || !changed}>
+              <DialogButton variant="primary" type="submit" disabled={invalid || !changed || reported}>
                 {editing ? "Update listing" : "Continue"}
               </DialogButton>
             </DialogCtas>
@@ -401,7 +407,7 @@ function RentalListingDialog({
             <DialogButton variant="secondary" onClick={() => back()}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void sign()}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
               Confirm
             </DialogButton>
           </DialogCtas>
@@ -422,7 +428,7 @@ function RentalListingDialog({
       ) : step === "editConfirm" ? (
         <DialogBody>
           {item}
-          <DialogNote>{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</DialogNote>
+          <Alert tone="info" role="note">{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</Alert>
           <SummaryRows
             rows={[
               { label: "1. Remove", value: stepOneDone ? "Done" : "Network fee" },
@@ -441,11 +447,11 @@ function RentalListingDialog({
               </DialogButton>
             ) : null}
             {stepOneDone ? (
-              <DialogButton variant="primary" onClick={() => void sign()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
                 Sign message
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void removeOld()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void removeOld()}>
                 Confirm transaction
               </DialogButton>
             )}

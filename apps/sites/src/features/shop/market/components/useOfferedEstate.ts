@@ -55,6 +55,8 @@ export type OfferedEstate = {
   retry: (() => void) | null;
   /** What the dialog says it is for, such as "Estate · 3 parcels". */
   detail: string | undefined;
+  /** How many parcels it is for, once they are known. */
+  parcels: number | undefined;
   /**
    * The Estate's fingerprint, if it still holds the parcels shown; undefined for another asset. Throws what to say. `tries`: how
    * many times a read that fails is made (1 by default); parcels that changed are never read again.
@@ -93,6 +95,7 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     empty,
     retry: estate && parcels.isError ? () => void parcels.refetch() : null,
     detail: estate && shown ? `Estate · ${shown.length} ${shown.length === 1 ? "parcel" : "parcels"}` : undefined,
+    parcels: estate ? shown?.length : undefined,
     fingerprint: async ({ tries = 1 } = {}) => {
       if (!estate) return undefined;
       if (empty) throw new EstateCheckError(empty);

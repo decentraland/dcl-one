@@ -107,6 +107,7 @@ export default function BuyManaModal({
   onViewBalance,
   resume,
   unpaidToIntro = false,
+  stopped = false,
   returnFocusRef,
   returnFocusFallbackRef,
   returnFocusLanded,
@@ -127,6 +128,8 @@ export default function BuyManaModal({
    * status to whoever left Transak without paying, and has to do something when pressed.
    */
   unpaidToIntro?: boolean;
+  /** No new order is opened: the introduction closes, also while Transak is being opened. An opened one stays. */
+  stopped?: boolean;
   /** Where focus goes when the dialog closes, instead of the control that opened it. */
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Where focus goes when that control left the page while the dialog was open. */
@@ -166,6 +169,13 @@ export default function BuyManaModal({
     };
   }, []);
 
+  const atIntro = phase.kind === "intro";
+  const stoppedRef = useRef(stopped);
+  useLayoutEffect(() => {
+    stoppedRef.current = stopped;
+    if (stopped && atIntro) onCloseRef.current();
+  }, [stopped, atIntro]);
+
   const open = async () => {
     orderRef.current = null;
     setPhase({ kind: "intro", busy: true, error: null });
@@ -174,6 +184,7 @@ export default function BuyManaModal({
         { walletAddress: account, defaultNetwork: network, productsAvailed: "BUY", ...(currency === "ETH" ? { cryptoCurrencyCode: "ETH" } : null) },
         sitesShopClient(),
       );
+      if (stoppedRef.current) return;
       setPhase({ kind: "widget", url, network });
     } catch (error) {
       // The node answers 503 without the Transak settings. Anything else is worth one more try: no amount is sent, so

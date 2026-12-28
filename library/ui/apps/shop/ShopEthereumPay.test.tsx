@@ -62,6 +62,28 @@ describe('ShopEthereumChecks', () => {
     expect(row('MANA on Ethereum')).toHaveTextContent('120 needed · you have 40')
   })
 
+  it('should open only the order on its way once the token was reported as stolen', () => {
+    const onBuyEth = vi.fn()
+    render(
+      <ShopEthereumChecks
+        subject="This LAND"
+        reported
+        funds={funds({ mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 0n } })}
+        onContinue={noop}
+        onBuyMana={noop}
+        onBuyEth={onBuyEth}
+        onItsWay={{ eth: true }}
+        address="0x0000000000000000000000000000000000000001"
+        onRetry={noop}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('This item was reported as stolen')
+    fireEvent.click(screen.getByRole('button', { name: 'View status' }))
+    expect(onBuyEth).toHaveBeenCalledOnce()
+    for (const name of ['Buy MANA', 'Copy address', 'Continue']) expect(screen.queryByRole('button', { name })).toBeNull()
+  })
+
   it('should offer Try again on a read that failed, never Ready', () => {
     const onRetry = vi.fn()
     render(
@@ -564,6 +586,32 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
   })
 
+  it('should offer Check again in place of the new fee when the ETH was short and the balance couldn\'t be read since', () => {
+    const onCheckAgain = vi.fn()
+    const onConfirmFee = vi.fn()
+    const short = {
+      kind: 'fee-moved',
+      steps: [{ step: 'buy', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(4000)
+    } as const
+    const { rerender } = render(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} onClose={noop} />)
+    const warning = screen.getByText(/You need more ETH for the new fee\. We couldn't read your balance again, so if you just got some, check again\./).closest('[data-tone]') as HTMLElement
+    expect(within(warning).getByRole('button', { name: 'View status' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    expect(onConfirmFee).not.toHaveBeenCalled()
+    // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
+    rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).not.toHaveAttribute('aria-disabled')
+    // A token reported meanwhile can't go: no Check again either.
+    rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} reported onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+  })
+
   it('should show the exact price on the purchase complete, as the confirmation does', () => {
     render(
       <ShopEthereumSend
@@ -853,7 +901,8 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
 
   it.each([
     ['history', 'Allow site data for this page, free up storage, or use another browser.'],
-    ['changed', 'Close this and review it again.']
+    ['changed', 'Close this and review it again.'],
+    ['reported', "It can't be bought, sold or rented here."]
   ] as const)('should say what to do and offer no way to confirm when it is blocked by %s', (blocked, text) => {
     const onConfirm = vi.fn()
     const onClose = vi.fn()
@@ -924,17 +973,20 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
-  it('should not confirm a new fee once the listing changed', () => {
+  it.each([
+    ['its listing changed', { changed: true }, 'This listing changed'],
+    ['it was reported as stolen', { reported: true }, 'This item was reported as stolen']
+  ])('should not confirm a new fee once %s', (_, over, title) => {
     const onConfirmFee = vi.fn()
     render(
       <ShopEthereumSend
-        changed
+        {...over}
         state={{ kind: 'fee-moved', steps: [{ step: 'buy', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(4000), max: micro(6000) }, ethBalance: micro(21000) }}
         onConfirmFee={onConfirmFee}
         onClose={noop}
       />
     )
-    expect(screen.getByRole('alert')).toHaveTextContent('This listing changed')
+    expect(screen.getByRole('alert')).toHaveTextContent(title)
     expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Confirm the new fee' }))
     expect(onConfirmFee).not.toHaveBeenCalled()

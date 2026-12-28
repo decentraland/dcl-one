@@ -21,7 +21,7 @@ use crate::interfaces::test_support::{StubPolicy, StubScenes};
 use crate::{Address, CommunityId, PermissionDecision};
 
 use super::admission::handlers;
-use super::admission::scene::{self, PlaceLookup, RoomContext};
+use super::admission::scene;
 use super::auth::test_support::{
     AUTHORITATIVE_KEY, KEY, OUTSIDER_KEY, address_of, random_key, signed,
 };
@@ -134,7 +134,7 @@ async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
 
 /// The private-messages room as a Twirp fixture: GetParticipant answers
 /// `participant` (not found while `None`) or a 500 while `fail` is set, and
-/// every UpdateParticipant body is recorded.
+/// every UpdateParticipant body of a participant who is there is recorded.
 #[derive(Default)]
 struct PrivateRoomFixture {
     participant: parking_lot::Mutex<Option<serde_json::Value>>,
@@ -168,8 +168,12 @@ async fn private_room_settings(
         .route(
             "/twirp/livekit.RoomService/UpdateParticipant",
             axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                if fixture.participant.lock().is_none() {
+                    let missing = serde_json::json!({ "code": "not_found" });
+                    return (StatusCode::NOT_FOUND, Json(missing));
+                }
                 fixture.updates.lock().push(body);
-                Json(serde_json::json!({}))
+                (StatusCode::OK, Json(serde_json::json!({})))
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -177,6 +181,120 @@ async fn private_room_settings(
     settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (settings, task)
+}
+
+/// The join of `wallet` in the voice room of `community`, with the role of its token.
+async fn voice_join(
+    state: &CommsState,
+    community: CommunityId,
+    wallet: &Address,
+    token: &str,
+) -> (super::webhook::ParticipantEvent, serde_json::Value) {
+    let participant = serde_json::json!({
+        "identity": wallet.as_str(),
+        "sid": "PA_a",
+        "metadata": serde_json::json!({"role": token, "isSpeaker": true}).to_string(),
+    });
+    let room = state.voice_db.community_room(community).await.unwrap();
+    let event = super::webhook::ValidatedEvent::parse(&serde_json::json!({
+        "id": Uuid::new_v4().to_string(), "event": "participant_joined", "createdAt": 100,
+        "room": {"name": room, "sid": "RM_a"}, "participant": participant,
+    }))
+    .unwrap();
+    (event.participant().unwrap().clone(), participant)
+}
+
+/// A role change reaches nobody in LiveKit while its participant is not connected, and the token
+/// still has the old role.
+#[tokio::test]
+async fn a_voice_participant_who_joins_with_an_old_role_gets_the_stored_one() {
+    let Some(pool) = scratch().await else { return };
+    let room = Arc::new(PrivateRoomFixture::default());
+    let (settings, _room_task) = private_room_settings(room.clone()).await;
+    let social = Arc::new(crate::interfaces::test_support::StubDirectory::default());
+    let mut state = comms_state(pool.clone(), settings);
+    state.social = social.clone();
+    // The role of the token, whether the seat moderates, the stored roles that the reads find,
+    // and the roles that the participant gets.
+    type Case = (
+        &'static str,
+        bool,
+        &'static [&'static str],
+        &'static [(&'static str, bool)],
+    );
+    let cases: [Case; 8] = [
+        ("owner", true, &["owner"], &[]),
+        ("none", false, &["none"], &[]),
+        ("member", false, &["member"], &[]),
+        ("moderator", false, &["member"], &[("member", false)]),
+        ("owner", false, &["none"], &[("none", false)]),
+        ("member", true, &["moderator"], &[("moderator", true)]),
+        // the seat is older than the role too
+        ("moderator", false, &["owner"], &[("owner", true)]),
+        // the role changes meanwhile
+        (
+            "member",
+            true,
+            &["moderator", "member"],
+            &[("moderator", true), ("member", false)],
+        ),
+    ];
+    for (token, seat, stored, expected) in cases {
+        let (community, me) = (seed_community(&pool).await, wallet());
+        let voice = &state.voice_db;
+        let seated = voice.join_user_to_community_room(community, &me, seat);
+        seated.await.unwrap();
+        let roles = stored.iter().map(|role| role.to_string()).collect();
+        social.community_roles.lock().insert(me.clone(), roles);
+        let (joined, participant) = voice_join(&state, community, &me, token).await;
+        *room.participant.lock() = Some(participant);
+        let refused = super::streaming::cast::refuse_on_join(&state, &joined).await;
+        assert!(!refused.unwrap(), "{token} {stored:?}");
+
+        let updates = std::mem::take(&mut *room.updates.lock());
+        let shown = updates.iter().map(|update| {
+            let metadata = update["metadata"].as_str().unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(metadata).unwrap();
+            let may_speak = update["permission"]["canPublish"].as_bool();
+            let role = metadata["role"].as_str().unwrap().to_owned();
+            (role, metadata["isSpeaker"] == true, may_speak)
+        });
+        // Who stops moderating speaks no longer; a new moderator keeps what the token allows.
+        let expected_updates = expected
+            .iter()
+            .map(|(role, moderates)| (role.to_string(), *moderates, (!moderates).then_some(false)));
+        assert_eq!(
+            Vec::from_iter(shown),
+            Vec::from_iter(expected_updates),
+            "{token} {stored:?}"
+        );
+        let seats = voice.community_users_in_room(community).await.unwrap();
+        let moderates = expected.last().map_or(seat, |(_, moderates)| *moderates);
+        assert_eq!(seats[0].is_moderator, moderates, "{token} {stored:?}");
+    }
+}
+
+/// The webhook is delivered again when LiveKit did not take the stored role, unless the
+/// participant left meanwhile.
+#[tokio::test]
+async fn a_join_with_an_old_role_is_handled_again_only_while_its_participant_is_there() {
+    let Some(pool) = scratch().await else { return };
+    let room = Arc::new(PrivateRoomFixture::default());
+    let (settings, room_task) = private_room_settings(room.clone()).await;
+    let state = comms_state(pool.clone(), settings);
+    let (community, me) = (seed_community(&pool).await, wallet());
+    let seated = state
+        .voice_db
+        .join_user_to_community_room(community, &me, false);
+    seated.await.unwrap();
+    let (joined, participant) = voice_join(&state, community, &me, "moderator").await;
+    let refuse = || super::streaming::cast::refuse_on_join(&state, &joined);
+    assert!(!refuse().await.unwrap(), "left again");
+    *room.participant.lock() = Some(participant);
+    room.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(refuse().await.unwrap_err().code, 500);
+    room_task.abort();
+    assert_eq!(refuse().await.unwrap_err().code, 500, "LiveKit is away");
 }
 
 async fn body_json(resp: axum::response::Response) -> (StatusCode, serde_json::Value) {
@@ -2008,148 +2126,6 @@ async fn world_ban_status_uses_requested_parcel_and_completed_ban_result() {
     );
 }
 
-fn ctx(place_id: &str, realm: &str, scene_id: &str, parcel: Option<&str>) -> RoomContext {
-    let mut metadata = serde_json::json!({ "realmName": realm, "sceneId": scene_id });
-    if let Some(parcel) = parcel {
-        metadata["parcel"] = serde_json::json!(parcel);
-    }
-    RoomContext::from_metadata(&metadata, place_id, "main")
-}
-
-#[tokio::test]
-async fn a_mutation_reaches_only_the_rooms_of_the_place_it_is_authorized_on() {
-    let Some(pool) = scratch().await else { return };
-    let mut state = state_with(pool.clone(), Settings::for_tests());
-    let genesis = format!("place-genesis-{}", tag());
-    let world_place = format!("place-world-{}", tag());
-    let world = format!("{}.dcl.eth", tag());
-    let realm = crate::world_identity::RealmId::parse(&world).unwrap();
-    let parcel = crate::world_identity::Parcel { x: 0, y: 0 };
-    Arc::get_mut(&mut state).unwrap().scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: realm.clone(),
-            scene_id: Some(crate::world_identity::SceneId::parse("bafkreiworld").unwrap()),
-            deployment: None,
-            room: crate::rooms::worlds_service_scene_room(
-                &crate::world_identity::WorldName::parse(&world).unwrap(),
-                &crate::world_identity::SceneId::parse("bafkreiworld").unwrap(),
-            ),
-        }),
-        scene: Ok(Some(crate::rooms::ActiveDeployment {
-            title: None,
-            scene_id: crate::world_identity::SceneId::parse("bafkreiworld").unwrap(),
-            parcels: [parcel].into_iter().collect(),
-            base: parcel,
-            namespace: crate::world_identity::SceneNamespace::new(&realm, parcel, None),
-            local: true,
-        })),
-    });
-    seed_place(
-        &pool,
-        &genesis,
-        serde_json::json!({ "world": false, "positions": ["10,20", "10,21"] }),
-        "10,20",
-    )
-    .await;
-    seed_place(
-        &pool,
-        &world_place,
-        serde_json::json!({ "world": true, "world_name": world, "positions": ["0,0"] }),
-        "0,0",
-    )
-    .await;
-    seed_world_scene(&pool, &world, "bafkreiworld", &["0,0"]).await;
-
-    let rooms = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, "main", "bafkreiabc", Some("10,21")),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap();
-    assert_eq!(rooms, vec!["scene:main:bafkreiabc".to_string()]);
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, "main", "bafkreiabc", Some("99,99")),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        err.code, 400,
-        "a parcel outside the authorized place is a mismatch"
-    );
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx(&genesis, &world, "bafkreiabc", None),
-        &PlaceLookup::new(&state, &genesis, &genesis),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        err.code, 400,
-        "a world context cannot aim at a Genesis place"
-    );
-    let rooms = scene::resolve_rooms(
-        &state,
-        &ctx(&world_place, &world, &world, None),
-        &PlaceLookup::new(&state, &world_place, &world_place),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rooms,
-        vec![
-            format!("world-{world}"),
-            crate::rooms::worlds_service_scene_room(
-                &crate::world_identity::WorldName::parse(&world).unwrap(),
-                &crate::world_identity::SceneId::parse("bafkreiworld").unwrap()
-            )
-        ],
-        "a world-shaped scene id resolves to the active scene"
-    );
-    let rooms = scene::resolve_rooms(
-        &state,
-        &RoomContext::from_metadata(&serde_json::json!({}), &world_place, "main"),
-        &PlaceLookup::new(&state, &world_place, &world_place),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        rooms.len(),
-        2,
-        "no realm in the metadata falls back to the place record"
-    );
-    let err = scene::resolve_rooms(
-        &state,
-        &ctx("no-such-place", "main", "bafkreiabc", Some("10,20")),
-        &PlaceLookup::new(&state, "no-such-place", "no-such-place"),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, 400, "an unknown place cannot be bound to a room");
-    let unconfigured = state_with(
-        pool,
-        Settings {
-            livekit: super::LiveKit {
-                configured: false,
-                ..Settings::for_tests().livekit
-            },
-            ..Settings::for_tests()
-        },
-    );
-    assert!(
-        scene::resolve_rooms(
-            &unconfigured,
-            &ctx("no-such-place", "main", "x", None),
-            &PlaceLookup::new(&unconfigured, "no-such-place", "no-such-place")
-        )
-        .await
-        .unwrap()
-        .is_empty()
-    );
-}
-
 /// The moderator gate reads the `platform_user_moderators` flag on every
 /// check: a wallet dropped from the refreshed document is refused at once,
 /// and the env list applies only while no document is held.
@@ -2820,7 +2796,10 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep would end the calls of the tests that share the scratch database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);
@@ -4531,41 +4510,33 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
         .code,
         500
     );
-    for world in ["missing.eth", " foo.eth", "foo/bar.eth"] {
-        let error = scene::resolve_listing_place_id(
-            &state,
-            Some(world.to_string()),
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, 400);
-        assert_eq!(
-            error.message,
-            format!("Failed to resolve scene ID for world {world}")
-        );
+}
+
+/// A world realm names the room of a scene that stands in that world.
+#[tokio::test]
+async fn an_adapter_room_needs_a_scene_of_its_world() {
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    for (answer, world, scene_id, code) in [
+        (None, "missing.eth", "missing.eth", 400),
+        (Some("explicit"), "missing.eth", "explicit", 404),
+        (Some("explicit"), "foo/bar.eth", "explicit", 400),
+        (Some("explicit"), " foo.eth", "explicit", 400),
+    ] {
+        state.scenes = Arc::new(StubScenes {
+            room: Err(match answer {
+                None => crate::rooms::ResolveError::WorldHasNoScene(world.into()),
+                Some(scene) => crate::rooms::ResolveError::SceneNotInWorld {
+                    world: world.into(),
+                    scene: scene.into(),
+                },
+            }),
+            scene: Ok(None),
+        });
+        let error = scene::resolve_adapter_room(&state, world, scene_id)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{world} {scene_id}: {}", error.message);
     }
-    state.scenes = Arc::new(StubScenes {
-        room: Err(crate::rooms::ResolveError::SceneNotInWorld {
-            world: "missing.eth".into(),
-            scene: "explicit".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "missing.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        404
-    );
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "foo/bar.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        400
-    );
 }
 
 #[tokio::test]

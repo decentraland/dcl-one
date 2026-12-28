@@ -91,18 +91,8 @@ export const ENDPOINTS = {
   wertSign: mk("POST", "/v1/wert/sign", "optional"),
 
   userCredits: e("GET", "/v1/users/{address}/credits", "/credits/users/{address}/credits", "signed"),
-  userCreditsStream: e("GET", "/v1/users/{address}/credits/stream", "/credits/users/{address}/credits/stream", "signed"),
   userCreditOrders: e("GET", "/v1/users/{address}/credit-orders", "/credits/users/{address}/credit-orders", "signed"),
   userPurchases: e("GET", "/v1/users/{address}/purchases", "/credits/users/{address}/purchases", "signed"),
-  userProgress: e("GET", "/v1/users/{address}/progress", "/credits/users/{address}/progress", "signed"),
-  userStatus: e("GET", "/v1/users/{address}/status", "/credits/users/{address}/status", "signed"),
-  registerUser: e("POST", "/v1/users", "/credits/users", "signed"),
-  unregisterUser: e("DELETE", "/v1/users/{address}", "/credits/users/{address}", "signed"),
-  captcha: e("GET", "/v1/captcha", "/credits/captcha", "signed"),
-  verifyCaptcha: e("POST", "/v1/captcha", "/credits/captcha", "signed"),
-  creditSeason: e("GET", "/v1/credit-program/season", "/credits/season"),
-  creditSeasons: e("GET", "/v1/credit-program/seasons", "/credits/seasons"),
-  creditSeasonsV2: e("GET", "/v2/credit-program/seasons", "/credits/v2/seasons"),
   nameCreditRoute: e("GET", "/v1/names/credit-route", "/credits/credits-name-route", "signed"),
 
   packs: e("GET", "/v1/packs", "/credits/credits/packs"),
@@ -144,6 +134,7 @@ export const ENDPOINTS = {
   deleteNotifyRequest: e("DELETE", "/v1/notify-requests", null, "signed"),
 
   rentalListings: e("GET", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings"),
+  walletRentals: e("GET", "/v1/rentals/{address}", "/signatures-api/v1/rentals/{address}"),
   createRentalListing: e("POST", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings", "signed"),
   updateRentalListing: e("PATCH", "/v1/rentals-listings/{id}", "/signatures-api/v1/rentals-listings/{id}", "signed"),
   rentalListingPrices: e("GET", "/v1/rental-listings/prices", "/signatures-api/v1/rental-listings/prices"),

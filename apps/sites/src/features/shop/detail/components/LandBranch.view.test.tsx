@@ -2,7 +2,8 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { offerKey, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../../market/store/cancelledOffers";
 import userEvent from "@testing-library/user-event";
 import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
@@ -114,7 +115,7 @@ describe("the LAND page", () => {
     const rows = screen.getByTestId("land-attributes");
     expect(within(rows).getByText("Owner")).toBeInTheDocument();
     expect(within(rows).getByText("12, -4")).toBeInTheDocument();
-    expect(screen.getByText("LAND can only be purchased with MANA on Ethereum.")).toBeInTheDocument();
+    expect(screen.getByText(/^LAND can only be purchased with/)).toHaveTextContent("LAND can only be purchased with MANA on Ethereum.");
     expect(screen.getByRole("link", { name: /Jump In/i })).toHaveAttribute("href", "/play/?position=12,-4");
     expect(screen.getByRole("button", { name: "Copy coordinates" })).toBeInTheDocument();
   });
@@ -361,7 +362,7 @@ describe("the LAND page", () => {
     expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(line);
     expect(screen.getByTestId("token-reported")).toHaveTextContent(line);
     expect(screen.getByTestId("token-reported")).toHaveAttribute("data-tone", "warning");
-    expect(screen.queryByText("LAND can only be purchased with MANA on Ethereum.")).toBeNull();
+    expect(screen.queryByText(/^LAND can only be purchased with/)).toBeNull();
   });
 
   it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
@@ -604,6 +605,16 @@ describe("the LAND page", () => {
       for (const name of ["Update", "Accept", "Cancel"]) expect(within(activity).queryAllByRole("link", { name })).toHaveLength(name === left ? 1 : 0);
     });
 
+    it("one its owner accepted, and may still go through, is followed on a LAND reported as stolen", async () => {
+      reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: BOOK.land, tokenId: "77" }), { offer: offerKey({ ...bid, tradeId: undefined }) });
+      onTestFinished(resetCancelledOffersForTests);
+      renderLand({ answers: { ...withBid, [`/v1/reported-tokens/1/${BOOK.land}/77`]: { ok: true, data: { reported: true } } }, account: RESELLER });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByRole("link", { name: "View status" })).toHaveAttribute("href", expect.stringContaining(`/shop/token/${BOOK.land}/77/bids?bid=`));
+      await screen.findByTestId("token-reported");
+      expect(within(activity).getByRole("link", { name: "View status" })).toBeInTheDocument();
+    });
+
     it("can be updated, and offers made, once the LAND is out of the Rentals contract", async () => {
       renderLand({ answers: withBid, account: BIDDER });
       const activity = await screen.findByTestId("land-activity");
@@ -629,6 +640,21 @@ describe("the LAND page", () => {
     const activity = await screen.findByTestId("land-activity");
     expect((await within(activity).findAllByRole("link", { name: "Nc1" }))).toHaveLength(2);
     expect([...asked].sort()).toEqual([...bidders].sort());
+  });
+
+  it("lists every open offer, past the hundred of one answer", async () => {
+    const bids = Array.from({ length: 101 }, (_, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1 }));
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/bids": (url: URL) => {
+          const offset = Number(url.searchParams.get("offset"));
+          return { results: bids.slice(offset, offset + 100), total: bids.length };
+        },
+      },
+    });
+    const list = await screen.findByTestId("land-bids");
+    expect(within(list).getAllByText("Time Left")).toHaveLength(101);
   });
 
   it("names the tenant to the owner", async () => {

@@ -255,14 +255,9 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                         now_ms(),
                     )
             });
-        if reason == Some(DisconnectReason::RoomDeleted)
-            || (reason == Some(DisconnectReason::ClientInitiated) && last_moderator)
-        {
-            plan.delete_rows = true;
-            if reason != Some(DisconnectReason::RoomDeleted) {
-                deletion_rooms.push(p.room.clone());
-            }
-        } else {
+        if reason != Some(DisconnectReason::RoomDeleted) {
+            // Also when the room is about to end: a change to another seat can
+            // keep it, and the member who left must not count as present there.
             let status = if reason == Some(DisconnectReason::ClientInitiated) {
                 "disconnected"
             } else {
@@ -270,8 +265,12 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
             };
             sqlx::query("UPDATE social.community_voice_chat_users SET status=$3,status_updated_at=$4 WHERE community_id=$1 AND address=$2")
                 .bind(community).bind(&p.voice_address).bind(status).bind(now_utc()).execute(&mut *conn).await?;
-            return Ok(());
+            if reason != Some(DisconnectReason::ClientInitiated) || !last_moderator {
+                return Ok(());
+            }
+            deletion_rooms.push(p.room.clone());
         }
+        plan.delete_rows = true;
     } else if event.joined() {
         // Lock calls before participants in the same order as direct admission.
         let limit = durable::MAX_PAYLOAD_BYTES / 36 + 1;

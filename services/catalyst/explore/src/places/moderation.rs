@@ -24,8 +24,7 @@
 //! A decision on a World scene and a deployment of its World run one after the
 //! other. One on a retired scene is refused with a 409 while others stand on
 //! its parcels, and otherwise recorded: the next scene there takes the last
-//! decision, and an enable counts at the latest from the scene's retirement
-//! (`places::scene_identity`).
+//! decision (`places::scene_identity`).
 //!
 //! Three rules are the old routes' (places e660fbc2):
 //! - a disable persists `disabled_at`, `disabled_reason` and `updated_at`
@@ -39,8 +38,9 @@
 //!   predicate (`World/model.ts` `upsertWorld`, `updateHighlighted`);
 //! - every rating decision appends an `explore.place_content_ratings` row
 //!   (`updateRating.ts:60-68`, `updateWorldRating.ts:71-79`), written
-//!   whether or not the row took it (`places::scene_identity` copies it with
-//!   the rating it carries to another identity), and a disable or a rating
+//!   whether or not the row took it, which `taken` says
+//!   (`places::scene_identity` copies it with the rating it carries to
+//!   another identity), and a disable or a rating
 //!   upgrade captures a webhook notice (`Slack/utils.ts:103-140`,
 //!   `:226-266`) on the `places` channel of the moderation outbox
 //!   (`crate::moderation_hooks`), which delivers it.
@@ -282,8 +282,8 @@ async fn refuse_replaced(conn: &mut PgConnection, id: &str) -> Result<(), ApiErr
 }
 
 /// The overlay upsert: only the decided field moves, the others keep their
-/// previous override (or none). `disabled_at` and `reason` follow the
-/// disable decision.
+/// previous override (or none). `disabled_at` (the time of a disable or an
+/// enable) and `reason` follow the disable decision.
 const OVERLAY: &str = "INSERT INTO explore.place_moderation (place_id, disabled, highlighted, content_rating, reason, set_by, updated_at, disabled_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (place_id) DO UPDATE SET
@@ -368,7 +368,7 @@ pub async fn apply_with(
             .bind(reason.as_deref())
             .bind(actor)
             .bind(at.naive_utc())
-            .bind(disabled.filter(|d| *d).map(|_| at.naive_utc()))
+            .bind(disabled.map(|_| at.naive_utc()))
             .execute(&mut *tx)
             .await?;
         let raw_patch = match disabled {
@@ -402,8 +402,8 @@ pub async fn apply_with(
         // `PlaceContentRatingModel.create` beside the update, whatever the
         // update matched (`updateRating.ts:58-68`, `updateWorldRating.ts:66-80`).
         sqlx::query(
-            "INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at, taken) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(Uuid::new_v4())
         .bind(&id)
@@ -413,6 +413,7 @@ pub async fn apply_with(
         .bind(actor)
         .bind(ctx.comment.map(str::trim).filter(|c| !c.is_empty()))
         .bind(at.naive_utc())
+        .bind(written)
         .execute(&mut *tx)
         .await?;
     }
@@ -1086,8 +1087,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let (_, _, _, reason, at) = cols(pool.clone(), id.clone()).await;
-        assert_eq!((reason, at), (None, None), "a re-enable clears both keys");
+        for pass in [false, true] {
+            if pass {
+                upsert(vec![mirror_row(&id, false, "PR")]).await;
+            }
+            let (_, _, _, reason, at) = cols(pool.clone(), id.clone()).await;
+            assert_eq!((reason, at), (None, None), "a re-enable clears both keys");
+        }
         let rated = apply_with(
             &pool,
             Target::Place(&id),
@@ -1130,14 +1136,18 @@ mod tests {
             .unwrap(),
             None
         );
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM explore.place_content_ratings WHERE entity_id = $1",
+        let taken: Vec<Option<bool>> = sqlx::query_scalar(
+            "SELECT taken FROM explore.place_content_ratings WHERE entity_id = $1 ORDER BY created_at",
         )
         .bind(&id)
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(count, 3, "append-only: one row per decision");
+        assert_eq!(
+            taken,
+            [Some(false), Some(true), Some(true)],
+            "append-only: one row per decision, the first not taken"
+        );
 
         apply(
             &pool,

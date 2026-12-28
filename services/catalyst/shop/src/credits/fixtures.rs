@@ -34,7 +34,7 @@ pub(super) fn pledge<'a>(
 }
 
 impl Credits {
-    /// [`Self::settle_in_tx`] in a transaction of its own.
+    /// [`Self::settle_in_tx`] of a debit without a hold, in a transaction of its own.
     pub(super) async fn spend(
         &self,
         address: &str,
@@ -44,7 +44,7 @@ impl Credits {
     ) -> Result<GrantOutcome, ApiError> {
         let mut tx = self.pool.begin().await?;
         let outcome = self
-            .settle_in_tx(&mut tx, address, amount, tx_ref, idempotency_key)
+            .settle_in_tx(&mut tx, address, amount, tx_ref, idempotency_key, false)
             .await?;
         tx.commit().await?;
         Ok(outcome)
