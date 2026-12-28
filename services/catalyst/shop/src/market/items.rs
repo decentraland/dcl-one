@@ -1112,11 +1112,11 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 /// (and the total), or a price sort. Each filtered item's order is then read
 /// before the LIMIT, and [`ItemOffers::Winners`] reads them all once. The
 /// other pages read an order per row they answer: they stop at their LIMIT on
-/// an index, or choose the page of a search by its relevance first. So does a
-/// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
-/// read whose members or order depend on the orders, or that names
-/// contracts, takes them once too ([`read_newest_offers`]), unless it reaches
-/// few items ([`FEW_ITEMS`]).
+/// an index, or choose the page of a search first. So does a key-fixed
+/// filter, which reaches at most [`key_fixed_rows`] items. A `/v1` read whose
+/// members or order depend on the orders, or that names contracts, takes them
+/// once too ([`read_newest_offers`]), unless it reaches few items
+/// ([`FEW_ITEMS`]).
 pub(crate) fn reads_winners(
     f: &ItemFilters,
     rate: Option<&str>,
@@ -1486,7 +1486,8 @@ pub(crate) fn build_items_query_over(
     let offset_p = b.bind_i64(clamp_skip(f.skip));
     let (from, tail, hydrate_offer) = if keyed
         || (catalog.is_some()
-            && relevance.is_some()
+            && rate.is_some()
+            && f.search.is_some()
             && !reads_trade
             && matches!(offers, ItemOffers::PerItem))
         || (catalog.is_none()
@@ -1745,7 +1746,8 @@ pub(crate) async fn items_rows(
     );
     if catalog.is_some() && ranks && matches!(offers(false), ItemOffers::PerItem) {
         // The planner prices the rank of every name found high enough to
-        // compile the statement, which takes longer than the read.
+        // compile the statement, which takes longer than the read. It stays
+        // off for the rest of the transaction, which doesn't need it either.
         sqlx::query("SET LOCAL jit = off")
             .execute(&mut *conn)
             .await?;

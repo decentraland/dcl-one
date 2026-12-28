@@ -5282,8 +5282,8 @@ async fn assert_grid_reads_its_winners(
             "{phase}, legs {legs}, floor {since:?}, rate {rate}: {query}"
         );
         if query.contains("search=") {
-            // The lateral reads a search by relevance page first, as the
-            // grid does; the winners' form sorts every item with its order.
+            // The lateral reads a search page first, as the grid does; the
+            // winners' form sorts every item with its order.
             let offers = ItemOffers::Winners(&winners);
             let catalog = Some(&catalog);
             let (sql, args) =
@@ -5397,8 +5397,8 @@ async fn the_items_grid_reads_each_open_item_order_once() {
          FROM (VALUES (1, 'Red Hat', 'epic', 'hat', 'wearable_v2'), (2, 'Blue Hat', 'common', 'hat', 'wearable_v2'), \
                       (3, 'Green Shirt', 'epic', 'upper_body', 'wearable_v2'), (4, 'Gold Shirt', 'common', 'upper_body', 'wearable_v2'), \
                       (5, 'Fake Hat', 'common', 'hat', 'wearable_v2'), (6, 'Store Hat', 'epic', 'hat', 'wearable_v2'), \
-                      (7, 'Mirrored Cap', 'common', 'hat', 'wearable_v2'), (8, 'Free Cap', 'common', 'hat', 'wearable_v2'), \
-                      (9, 'Huge Cap', 'epic', 'hat', 'wearable_v2'), (10, 'Plain Mask', 'common', 'mask', 'wearable_v2'), \
+                      (7, 'Mirrored-Cap', 'common', 'hat', 'wearable_v2'), (8, 'Free-Cap', 'common', 'hat', 'wearable_v2'), \
+                      (9, 'Huge-Cap', 'epic', 'hat', 'wearable_v2'), (10, 'Plain-Mask', 'common', 'mask', 'wearable_v2'), \
                       (11, 'Hidden Mask', 'common', 'mask', 'wearable_v2'), (12, 'Twin Hat', 'common', 'hat', 'wearable_v2'), \
                       (13, 'Wave', 'common', 'dance', 'emote_v1'), (14, 'Hug', 'common', 'dance', 'emote_v1')) \
               v(id, name, rarity, category, item_type) \
@@ -5548,6 +5548,11 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             "first=3&search=hat",
             "first=48&search=hat",
             "first=3&skip=3&search=hat&sortBy=relevance",
+            "first=3&skip=2&search=hat&sortBy=newest",
+            "first=3&skip=2&search=hat&sortBy=name",
+            // No words to rank by: the newest first.
+            "first=48&search=-",
+            "first=2&skip=1&search=-",
             "first=3&search=hat&sortBy=cheapest",
             "first=3&search=hat&sortBy=newest&isOnSale=false",
             "first=3&sortBy=cheapest&minPriceCredits=1",
@@ -5572,6 +5577,7 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         format!("first=3&skip=3&creator={CREATOR}&isOnSale=false"),
         format!("first=3&contractAddress={a}&sortBy=most_expensive"),
         format!("contractAddress={a}&itemId=1&sortBy=cheapest"),
+        format!("contractAddress={a}&itemId=1&search=hat&sortBy=cheapest"),
         format!("contractAddress={a}&itemId=12&sortBy=cheapest&isOnSale=true"),
         format!("first=1&skip=1&contractAddress={a}&itemId=12&sortBy=cheapest"),
     ]);
@@ -5592,6 +5598,7 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         ("first=48&sortBy=name&maxPriceCredits=5".to_owned(), true),
         ("first=48&minPrice=1".to_owned(), true),
         ("first=3&search=hat".to_owned(), false),
+        ("first=3&search=-".to_owned(), false),
         ("first=3&search=hat&isOnSale=true".to_owned(), true),
     ] {
         let pairs: Vec<(String, String)> = query
@@ -5698,8 +5705,9 @@ async fn the_items_grid_reads_each_open_item_order_once() {
     own.drop().await;
 }
 
-/// A search in the order of its relevance chooses its page from the items and
-/// then reads the orders of that page, without compiling the statement.
+/// A search chooses its page from the items and then reads the orders of that
+/// page alone, in each order that reads no price: by relevance, without
+/// compiling the statement, and the newest first when it has no words.
 #[tokio::test]
 async fn a_search_page_reads_the_orders_of_its_items_alone() {
     use super::items::{
@@ -5725,28 +5733,43 @@ async fn a_search_page_reads_the_orders_of_its_items_alone() {
         item_listing(pool, "MATIC", 137, &a, &id, "3000000000000000000").await;
     }
     sqlx::query(
-        "UPDATE shop.items SET name = 'Red Hat ' || item_id, search_is_collection_approved = true",
+        "UPDATE shop.items SET name = 'Red-Hat ' || item_id, search_is_collection_approved = true",
     )
     .execute(pool)
     .await
     .unwrap();
-    let pairs = [("search", "hat"), ("first", "3")].map(|(k, v)| (k.to_owned(), v.to_owned()));
-    let f = parse_filters(&pairs).unwrap();
-    let catalog = parse_catalog_items_params(&pairs);
     let (served, now) = (ServedItems::mainnets(), chrono::Utc::now().naive_utc());
-    for legs in [false, true] {
+    for (legs, search, sort) in [false, true].into_iter().flat_map(|legs| {
+        [
+            ("hat", None),
+            ("-", None),
+            ("hat", Some("newest")),
+            ("hat", Some("name")),
+        ]
+        .map(|(search, sort)| (legs, search, sort))
+    }) {
+        let what = format!("{search}, sort {sort:?}, legs {legs}");
+        let pairs: Vec<_> = [("search", search), ("first", "3"), ("skip", "6")]
+            .into_iter()
+            .chain(sort.map(|sort| ("sortBy", sort)))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let f = parse_filters(&pairs).unwrap();
+        let catalog = parse_catalog_items_params(&pairs);
         let _legs = super::trade_listing::test_support::reads_on(legs);
         let mut tx = pool.begin().await.unwrap();
         let (rows, total) =
             items_rows(&mut tx, &f, &served, Some("0.5"), Some(&catalog), now, None)
                 .await
                 .unwrap();
-        assert_eq!((rows.len(), total), (3, 12), "legs {legs}");
-        let jit: String = sqlx::query_scalar("SHOW jit")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        assert_eq!(jit, "off", "legs {legs}");
+        assert_eq!((rows.len(), total), (3, 12), "{what}");
+        if sort.is_none() {
+            let jit: String = sqlx::query_scalar("SHOW jit")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(jit, "off", "{what}");
+        }
         let (sql, args) =
             build_items_query(&f, &served, Some("0.5"), Some(&catalog), now, None, false);
         let plan: Value = sqlx::query_scalar_with(
@@ -5756,7 +5779,7 @@ async fn a_search_page_reads_the_orders_of_its_items_alone() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-        assert_eq!(most_loops(&plan[0]["Plan"]), 3.0, "legs {legs}: {plan}");
+        assert_eq!(most_loops(&plan[0]["Plan"]), 3.0, "{what}: {plan}");
     }
     own.drop().await;
 }

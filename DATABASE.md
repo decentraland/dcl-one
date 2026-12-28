@@ -13090,12 +13090,15 @@ builder (`market::items::build_items_query`).
   reads `shop.items` and `shop.collections` once.
 
   The other pages stop at their LIMIT after one lateral per row, and keep
-  it: newest, name, `ids=`, and one contract with one item id. So does a
-  search in the order of its relevance, which `/v1/search`'s items section
-  reads too: its statement chooses the page from the items, then reads the
-  orders of that page. JIT is off for it (`SET LOCAL jit = off`), since the
-  planner prices the relevance of every name high enough for PostgreSQL to
-  compile the statement on each request.
+  it: newest, name, `ids=`, and one contract with one item id. A search in
+  one of these orders or by its relevance, as `/v1/search`'s items section
+  is, chooses its page from the items, then reads the orders of that page:
+  a lateral per row would also read the orders of the rows it skips. By
+  relevance, JIT is off from the page to the end of the transaction
+  (`SET LOCAL jit = off`), the total and the rest of `/v1/search` included:
+  the planner prices the relevance of every name high enough for PostgreSQL
+  to compile the statement on each request, and the later statements don't
+  need it.
 - **Known limit:** each such request that names no creator and no contract
   re-verifies every open item order, and its page and total read every
   filtered item.
