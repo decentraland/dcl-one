@@ -10,6 +10,7 @@
 
 import type { ReactNode, Ref, RefObject } from 'react'
 
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
@@ -166,9 +167,7 @@ function Intro({ step, currency }: { step: Extract<ShopBuyManaStep, { kind: 'int
         </li>
       </ul>
       {step.error ? (
-        <p className={styles.error} role="alert">
-          {step.error}
-        </p>
+        <Alert tone="error">{step.error}</Alert>
       ) : null}
       <div className={styles.action}>
         <Button size="lg" className={styles.wide} loading={step.busy} onClick={() => (step.busy ? undefined : step.onContinue())}>

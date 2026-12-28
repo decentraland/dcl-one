@@ -247,7 +247,9 @@ function CartScreen() {
     ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
     ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
     // What an earlier read found stays until the next one answers, and the outage holds it all.
-    ...(co.review.kind === "outage" ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices } : {}),
+    ...(co.review.kind === "outage"
+      ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices, refused: titleIds.prices, methodNotAllowed: titleIds.prices }
+      : {}),
     ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };

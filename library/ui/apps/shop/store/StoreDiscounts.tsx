@@ -4,6 +4,7 @@
 // standing nudge for listings still priced in MANA, which a discount cannot re-price.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import { GeneralSync } from '../../../foundations/icons/general'
@@ -105,7 +106,7 @@ export function StoreEndConfirm({
     }
   }
   return (
-    <span className={styles.discountActions}>
+    <div className={styles.discountActions}>
       <Button size="sm" disabled={ending} onClick={() => void confirm()} data-testid="creator-sale-end-confirm">
         {ending ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
       </Button>
@@ -113,11 +114,11 @@ export function StoreEndConfirm({
         {t('creatorSale.keepSale')}
       </Button>
       {failure ? (
-        <span className={styles.note} role="alert" data-testid="creator-sale-end-error">
+        <Alert tone="error" data-testid="creator-sale-end-error">
           {failure}
-        </span>
+        </Alert>
       ) : null}
-    </span>
+    </div>
   )
 }
 

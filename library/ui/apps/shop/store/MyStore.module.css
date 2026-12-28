@@ -1674,9 +1674,3 @@ a.saleItem:focus-visible .saleName {
 }
 
 /* A read that failed: its message, and the retry under it. */
-.failed {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--dcl-space-8);
-}

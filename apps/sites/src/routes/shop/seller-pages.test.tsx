@@ -1699,7 +1699,7 @@ describe("Discounts, issuance and the listing import", () => {
         </QueryClientProvider>,
       );
       await write();
-      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect((await screen.findByText(says)).closest("[role]")).toHaveRole("alert");
       expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
     });
 
@@ -1731,7 +1731,7 @@ describe("Discounts, issuance and the listing import", () => {
       );
       fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
       await press("Enable & put on sale");
-      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect((await screen.findByText(says)).closest("[role]")).toHaveRole("alert");
       expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
       await press("Put on sale");
       await waitFor(() => expect(screen.getByRole("button", { name: "Put on sale" })).toBeEnabled());

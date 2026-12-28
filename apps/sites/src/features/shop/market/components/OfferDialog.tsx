@@ -509,10 +509,11 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 expiresAtError: invalidDate,
                 status: (
                   <>
-                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId)) } : failure} /> : null}
+                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId), { cause: (failure.error as { cause: unknown }).cause }) } : failure} /> : null}
                     {balance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
                             Try again
@@ -523,7 +524,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : terms.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void terms.refetch()}>
                             Try again

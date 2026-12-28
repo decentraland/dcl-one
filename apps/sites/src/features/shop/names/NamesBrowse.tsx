@@ -10,6 +10,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 
 import {
+  Alert,
   Button,
   ChromeLink,
   EmptyState,
@@ -174,12 +175,9 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
             </Button>
           </div>
         ) : results.status === "error" ? (
-          <div className="shop-page__error" role="alert">
-            <p>The NAMEs on resale could not be loaded.</p>
-            <Button size="sm" variant="secondary" onClick={results.reload}>
-              Try again
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button size="sm" variant="secondary" onClick={results.reload}>Try again</Button>}>
+            The NAMEs on resale could not be loaded.
+          </Alert>
         ) : loading ? (
           <div className="shop-grid" aria-hidden="true">
             <ShopSkeletonCards count={skeletonCount} />
