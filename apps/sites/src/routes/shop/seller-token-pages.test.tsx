@@ -648,9 +648,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     const others = [myLandKey(wallet.address, "owned"), ["owned-token", BOOK.collection, "105312"], ["secondary-sale-state", "x"]];
-    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { pages: [], pageParams: [] } : {});
+    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { results: [], total: 0 } : {});
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -660,7 +660,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     };
     await sell("3");
     // My items stops showing the old price, which is no longer on sale.
-    await waitFor(() => expect(m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale).toBe(false));
+    await waitFor(() => expect(m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale).toBe(false));
     // Another listing of it may be up, or the new one after all: each is read again.
     expect([list, ...others].map((queryKey) => m.client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
@@ -675,8 +675,8 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    const onSale = () => m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale;
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    const onSale = () => m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale;
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -688,7 +688,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(onSale()).toBe(false));
     fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
     // The list is read again meanwhile, with a listing on sale.
-    m.client.setQueryData(list, { pages: [{ items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 });
     await sell("3");
     await waitFor(() => expect(asked).toBe(3));
     expect(await dialog().findByRole("alert")).toHaveTextContent("The earlier listing was removed.");

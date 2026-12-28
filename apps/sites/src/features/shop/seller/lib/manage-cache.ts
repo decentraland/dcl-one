@@ -4,7 +4,7 @@
 // Invalidation still runs beside it for the authoritative answer. One change from upstream: a token's
 // listing is a resale, so the patch carries the signed MANA price, never a credit price.
 
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { isMyLand, myLandKey } from "@shop/land/my-land";
@@ -41,21 +41,18 @@ function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: Man
   if (patch.kind === "listed") return void qc.invalidateQueries(lists);
   const is = (row: NftResult) => same(row.nft, contractAddress, tokenId);
   for (const { queryKey, state } of qc.getQueryCache().findAll(lists)) {
-    const list = state.data as InfiniteData<MyLandPage> | undefined;
-    // The LAND it rents is no list of pages.
-    const rows = list?.pages?.flatMap((page) => page.results).filter(is).length;
-    if (!list || !rows) continue;
+    const page = state.data as MyLandPage | undefined;
+    // The LAND it rents is no page of a list.
+    const rows = page?.results?.filter(is).length;
+    if (!page || !rows) continue;
     const stale = state.isInvalidated || state.fetchStatus !== "idle";
     void qc.cancelQueries({ queryKey, exact: true });
-    qc.setQueryData<InfiniteData<MyLandPage>>(queryKey, {
-      ...list,
-      pages: list.pages.map((page) =>
-        patch.kind === "removed"
-          ? { ...page, results: page.results.map((row) => (is(row) ? { ...row, order: null } : row)) }
-          : // Each page carries the whole list's total, and the last one's says whether there is another.
-            { ...page, results: page.results.filter((row) => !is(row)), total: Math.max(0, page.total - rows) },
-      ),
-    });
+    qc.setQueryData<MyLandPage>(
+      queryKey,
+      patch.kind === "removed"
+        ? { ...page, results: page.results.map((row) => (is(row) ? { ...row, order: null } : row)) }
+        : { results: page.results.filter((row) => !is(row)), total: Math.max(0, page.total - rows) },
+    );
     if (stale) void qc.invalidateQueries({ queryKey, exact: true });
   }
 }
@@ -76,16 +73,12 @@ export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: 
     return gone ? null : applyToAsset(prev, patch);
   });
 
-  qc.setQueriesData<InfiniteData<MyAssetsPage>>({ queryKey: address ? ["my-assets", address] : ["my-assets"] }, (prev) => {
-    if (!prev?.pages) return prev;
-    const rows = prev.pages.flatMap((page) => page.items).filter((a) => same(a, contractAddress, tokenId)).length;
-    return {
-      ...prev,
-      pages: prev.pages.map((page) => {
-        if (gone) return { ...page, items: page.items.filter((a) => !same(a, contractAddress, tokenId)), total: Math.max(0, page.total - rows) };
-        return { ...page, items: page.items.map((a) => (same(a, contractAddress, tokenId) ? applyToAsset(a, patch) : a)) };
-      }),
-    };
+  qc.setQueriesData<MyAssetsPage>({ queryKey: address ? ["my-assets", address] : ["my-assets"] }, (page) => {
+    const rows = page?.items?.filter((a) => same(a, contractAddress, tokenId)).length;
+    // Written to, a page counts as just read: one without the token isn't.
+    if (!page || !rows) return undefined;
+    if (gone) return { items: page.items.filter((a) => !same(a, contractAddress, tokenId)), total: Math.max(0, page.total - rows) };
+    return { ...page, items: page.items.map((a) => (same(a, contractAddress, tokenId) ? applyToAsset(a, patch) : a)) };
   });
 
   patchMyLand(qc, { address, contractAddress, tokenId }, patch);
