@@ -196,8 +196,13 @@ function AllEvents({
     (layout === 'responsive' && window.matchMedia('(max-width: 767px)').matches)
   const begin = (event: PointerEvent<HTMLDivElement>) => {
     swiped.current = false
+    // Card menus render in a portal, but their pointer events still reach this React ancestor.
     start.current =
-      event.pointerType === 'touch' && event.isPrimary && singleDay()
+      event.pointerType === 'touch' &&
+      event.isPrimary &&
+      singleDay() &&
+      event.target instanceof Node &&
+      event.currentTarget.contains(event.target)
         ? { id: event.pointerId, x: event.clientX, y: event.clientY }
         : null
   }

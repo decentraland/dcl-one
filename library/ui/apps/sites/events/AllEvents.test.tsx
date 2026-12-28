@@ -430,6 +430,23 @@ describe('swiping a single day', () => {
     expect(onNext).not.toHaveBeenCalled()
   })
 
+  it('ignores swipes in the share menu portal and still allows a tap', () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    const { onNext, onPrevious } = setup({
+      days: [{ ...DAY, cards: [{ ...card(), live: false }] }]
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Share: Poker Night' }))
+    const share = screen.getByRole('menuitem', { name: 'Share on X' })
+    expect(bar().parentElement).not.toContainElement(share)
+    swipe(share, -90)
+    expect(onNext).not.toHaveBeenCalled()
+    expect(onPrevious).not.toHaveBeenCalled()
+    swipe(share, 0)
+    fireEvent.click(share, { detail: 1 })
+    expect(open).toHaveBeenCalledOnce()
+  })
+
   it.each(['link', 'button'])(
     'blocks the click from a swipe on a card %s but allows a tap',
     (role) => {
