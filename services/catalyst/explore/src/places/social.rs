@@ -25,6 +25,7 @@ use axum::response::{Html, IntoResponse, Response};
 
 use super::PlaceRow;
 use crate::SharedState;
+use crate::shared::markup::escape_html;
 
 /// `Place/utils.ts:25`'s default.
 pub const DEFAULT_BASE_URL: &str = "https://decentraland.org/places";
@@ -38,26 +39,10 @@ const COPY_SITE: &str = "site";
 const COPY_CARD: &str = "card";
 const COPY_CREATOR: &str = "creator";
 
-/// `html-escaper`'s `escape`: the five characters, in its spellings.
-fn html_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\'' => out.push_str("&#39;"),
-            '"' => out.push_str("&quot;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// The renderer's `escape` (`Gatsby/utils.js:6-8`): `html-escaper` then
 /// every run of newlines to one space.
 fn helmet_escape(s: &str) -> String {
-    let escaped = html_escape(s);
+    let escaped = escape_html(s);
     let mut out = String::with_capacity(escaped.len());
     let mut in_newlines = false;
     for c in escaped.chars() {
@@ -99,8 +84,8 @@ struct Card<'a> {
 impl Card<'_> {
     fn found<'a>(title: &str, description: &str, image: &'a str, url: &'a str) -> Card<'a> {
         Card {
-            title: format!("{} | Decentraland Place", html_escape(title)),
-            description: html_escape(description.trim()),
+            title: format!("{} | Decentraland Place", escape_html(title)),
+            description: escape_html(description.trim()),
             image,
             url,
             large_image: true,
@@ -302,7 +287,8 @@ pub async fn inject_place_metadata(
     let base = state.settings.places_base_url.as_str();
 
     let place = if is_uuid(id) {
-        state.places.find_by_id_for(id, None).await.ok().flatten()
+        let row = state.places.find_by_id_for(id, None).await.ok().flatten();
+        state.places.unless_refused(row).await.ok().flatten()
     } else if let Some(canonical) = canonical_position(position, ",") {
         place_at(&state, &canonical).await
     } else {
@@ -330,7 +316,11 @@ pub async fn inject_world_metadata(
     let base = state.settings.places_base_url.as_str();
 
     let world = if !world_id.is_empty() {
-        match state.places.find_world_by_id_for(&world_id, None).await {
+        let shown = async {
+            let row = state.places.find_world_by_id_for(&world_id, None).await?;
+            state.places.unless_refused(row).await
+        };
+        match shown.await {
             Ok(world) => world,
             Err(error) => {
                 tracing::warn!(%error, world_id, "world lookup failed; serving the generic card");

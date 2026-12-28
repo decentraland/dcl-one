@@ -49,6 +49,10 @@ const MAX_CONCURRENT_RENDERS: usize = 2;
 const RENDER_QUEUE_WAIT: Duration = Duration::from_secs(10);
 const MAX_SELECTED: usize = 512;
 
+/// Part of the ETag of an image without prices: raise it when a renderer
+/// change draws the same land differently.
+const RENDERER_VERSION: u32 = 1;
+
 static RENDERS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_RENDERS)));
 
@@ -158,6 +162,14 @@ impl Params {
         )
     }
 
+    /// The image these parameters select of `subject`.
+    fn image(&self, subject: &str) -> Image {
+        Image {
+            key: format!("{subject}:{}", self.key_suffix()),
+            priced: self.show_on_sale || self.show_on_rent,
+        }
+    }
+
     fn view<'a>(&self, center: Coord, selected: &'a [Coord]) -> MapView<'a> {
         MapView {
             width: self.width,
@@ -192,25 +204,27 @@ fn render_error(e: String) -> Box<Response> {
 
 /// Runs `render` on the blocking pool behind the render limit; a request that
 /// waits too long for a slot answers 503.
-async fn render_blocking<F>(
+async fn render_blocking<T, F>(
     kind: &'static str,
     grid: Arc<Grid>,
     render: F,
-) -> Result<Vec<u8>, Box<Response>>
+) -> Result<T, Box<Response>>
 where
-    F: FnOnce(&Grid) -> Result<Vec<u8>, Box<Response>> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&Grid) -> Result<T, Box<Response>> + Send + 'static,
 {
     render_limited(RENDERS.clone(), kind, grid, render).await
 }
 
-async fn render_limited<F>(
+async fn render_limited<T, F>(
     renders: Arc<tokio::sync::Semaphore>,
     kind: &'static str,
     grid: Arc<Grid>,
     render: F,
-) -> Result<Vec<u8>, Box<Response>>
+) -> Result<T, Box<Response>>
 where
-    F: FnOnce(&Grid) -> Result<Vec<u8>, Box<Response>> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&Grid) -> Result<T, Box<Response>> + Send + 'static,
 {
     let Ok(Ok(permit)) = tokio::time::timeout(RENDER_QUEUE_WAIT, renders.acquire_owned()).await
     else {
@@ -246,20 +260,48 @@ fn renderer_busy() -> Box<Response> {
     Box::new(super::busy("map renderer busy"))
 }
 
-/// The render cache's key of `key` on `grid`: a body rendered from one grid
-/// is never served for another.
-fn png_cache_key(grid: &Grid, key: &str) -> String {
-    format!("{key}@{:016x}", grid.content_tag)
+/// What an image shows, and whether prices or listings are part of it.
+struct Image {
+    key: String,
+    priced: bool,
 }
 
-/// The PNG of `key` rendered from `grid`, the one grid the caller took for
+impl Image {
+    /// An image of the land alone, the same on every grid of one land version.
+    fn of_land(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            priced: false,
+        }
+    }
+
+    fn land(&self, grid: &Grid) -> Option<u64> {
+        (!self.priced).then_some(grid.land_tag)
+    }
+
+    /// The render cache's key on `grid`: a body is served only for the grid
+    /// content, or the land version, it was rendered from.
+    fn cache_key(&self, grid: &Grid) -> String {
+        let version = self.land(grid).unwrap_or(grid.content_tag);
+        format!("{}@{version:016x}", self.key)
+    }
+
+    fn etag(&self, grid: &Grid) -> String {
+        match self.land(grid) {
+            Some(land) => http_cache::etag_for(land, &format!("r{RENDERER_VERSION}:{}", self.key)),
+            None => http_cache::etag_for(grid.last_updated_at, &self.key),
+        }
+    }
+}
+
+/// The PNG of `image` rendered from `grid`, the one grid the caller took for
 /// this answer: its validators, cache key and body all come from it.
 async fn cached_png_render<F>(
     state: &Shared,
     headers: &HeaderMap,
     grid: Arc<Grid>,
     kind: &'static str,
-    key: String,
+    image: Image,
     (max_age, swr): (u32, u32),
     render: F,
 ) -> Response
@@ -267,19 +309,18 @@ where
     F: FnOnce(&Grid) -> Result<Vec<u8>, Box<Response>> + Send + 'static,
 {
     let last = grid.last_updated_at;
-    let etag = http_cache::etag_for(last, &key);
+    let etag = image.etag(&grid);
     if let Some(r) = http_cache::not_modified_etag(headers, last, &etag, max_age, swr) {
         IMAGE_CACHE.handle([kind, "not_modified"]).increment(1);
         return r;
     }
-    let key = png_cache_key(&grid, &key);
-    let flight;
+    let key = image.cache_key(&grid);
     let mut render_guard = None;
     if state.map.cached_png(&key).is_none() {
-        flight = render_flight(&key);
+        let flight = render_flight(&key);
         // Waiting behind another render of this key has its own deadline,
         // before the render queue's.
-        match tokio::time::timeout(RENDER_QUEUE_WAIT, flight.lock()).await {
+        match tokio::time::timeout(RENDER_QUEUE_WAIT, flight.lock_owned()).await {
             Ok(guard) => render_guard = Some(guard),
             Err(_) => match state.map.cached_png(&key) {
                 Some(bytes) => {
@@ -308,12 +349,18 @@ where
         }
         None => {
             IMAGE_CACHE.handle([kind, "miss"]).increment(1);
+            let shared = state.clone();
+            let land = image.land(&grid);
+            // The render stores its image and then frees the key, even if the
+            // request goes away.
+            let render = move |grid: &Grid| {
+                let _guard = render_guard;
+                let bytes = Arc::new(render(grid)?);
+                shared.map.store_png(key, land, bytes.clone());
+                Ok(bytes)
+            };
             match render_blocking(kind, grid, render).await {
-                Ok(b) => {
-                    let b = Arc::new(b);
-                    state.map.store_png(key, b.clone());
-                    b
-                }
+                Ok(b) => b,
                 Err(mut resp) => {
                     // A transient failure must not be cached downstream.
                     if resp.status().is_server_error() {
@@ -348,13 +395,13 @@ pub async fn map_png(
         return state.map.unavailable();
     };
     let p = extract_params(&q);
-    let key = format!("map:{}", p.key_suffix());
+    let image = p.image("map");
     cached_png_render(
         &state,
         &headers,
         grid,
         "map",
-        key,
+        image,
         (http_cache::DEFAULT_MAX_AGE, http_cache::DEFAULT_SWR),
         move |grid| render_png(grid, &p.view(p.center, &p.selected)).map_err(render_error),
     )
@@ -376,13 +423,13 @@ pub async fn parcel_map_png(
         y: y.parse().unwrap_or(0),
     });
     let selected = vec![center];
-    let key = format!("parcel:{},{}:{}", center.x, center.y, p.key_suffix());
+    let image = p.image(&format!("parcel:{},{}", center.x, center.y));
     cached_png_render(
         &state,
         &headers,
         grid,
         "parcel",
-        key,
+        image,
         (http_cache::DEFAULT_MAX_AGE, http_cache::DEFAULT_SWR),
         move |grid| render_png(grid, &p.view(center, &selected)).map_err(render_error),
     )
@@ -410,13 +457,13 @@ pub async fn estate_map_png(
     }
     let dissolved = state.settings.map_dissolved_estate_image_url.clone();
     let p = extract_params(&q);
-    let key = format!("estate:{estate_id}:{}", p.key_suffix());
+    let image = p.image(&format!("estate:{estate_id}"));
     cached_png_render(
         &state,
         &headers,
         grid,
         "estate",
-        key,
+        image,
         (http_cache::DEFAULT_MAX_AGE, http_cache::DEFAULT_SWR),
         move |grid| render_estate(grid, &estate_id, &p, &dissolved),
     )
@@ -469,7 +516,7 @@ pub async fn minimap_png(State(state): State<Shared>, headers: HeaderMap) -> Res
         &headers,
         grid,
         "minimap",
-        "minimap".to_string(),
+        Image::of_land("minimap"),
         (http_cache::MINIMAP_MAX_AGE, http_cache::MINIMAP_SWR),
         |grid| render_minimap(grid).map_err(render_error),
     )
@@ -485,8 +532,7 @@ pub async fn estate_minimap_png(State(state): State<Shared>, headers: HeaderMap)
         &headers,
         grid,
         "estatemap",
-        // Versioned with the renderer so cached ETags of the old numbering lapse.
-        "estatemap-v2".to_string(),
+        Image::of_land("estatemap"),
         (http_cache::MINIMAP_MAX_AGE, http_cache::MINIMAP_SWR),
         |grid| render_estate_minimap(grid).map_err(render_error),
     )
@@ -636,7 +682,7 @@ mod tests {
         let request = tokio::spawn(render_limited(renders.clone(), "map", grid, move |_| {
             started_tx.send(()).unwrap();
             finish_rx.recv().unwrap();
-            Ok(vec![])
+            Ok(())
         }));
         tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
             .await
@@ -675,16 +721,16 @@ mod tests {
         state.map.set(small_grid());
         let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-        let key = "busy-test".to_string();
-        let flight = render_flight(&png_cache_key(&state.map.snapshot().unwrap(), &key));
-        let _held = flight.lock().await;
+        let image = Image::of_land("busy-test");
         let grid = state.map.snapshot().unwrap();
+        let flight = render_flight(&image.cache_key(&grid));
+        let _held = flight.lock().await;
         let resp = cached_png_render(
             &state,
             &HeaderMap::new(),
             grid,
             "map",
-            key,
+            image,
             (60, 60),
             |_| Ok(vec![1]),
         )
@@ -712,13 +758,12 @@ mod tests {
     async fn a_waiter_past_its_deadline_serves_a_png_stored_meanwhile() {
         let state = crate::api::tests_support::state_without_db().await;
         state.map.set(small_grid());
-        let key = "stored-meanwhile".to_string();
-        let cache_key = png_cache_key(&state.map.snapshot().unwrap(), &key);
+        let image = Image::of_land("stored-meanwhile");
+        let cache_key = image.cache_key(&state.map.snapshot().unwrap());
         let flight = render_flight(&cache_key);
         let held = flight.lock().await;
         let waiter = {
             let state = state.clone();
-            let key = key.clone();
             tokio::spawn(async move {
                 let grid = state.map.snapshot().unwrap();
                 cached_png_render(
@@ -726,7 +771,7 @@ mod tests {
                     &HeaderMap::new(),
                     grid,
                     "map",
-                    key,
+                    image,
                     (60, 60),
                     |_| Ok(vec![9]),
                 )
@@ -734,7 +779,7 @@ mod tests {
             })
         };
         tokio::task::yield_now().await;
-        state.map.store_png(cache_key, Arc::new(vec![7]));
+        state.map.store_png(cache_key, None, Arc::new(vec![7]));
         let resp = waiter.await.unwrap();
         drop(held);
         assert_eq!(resp.status(), StatusCode::OK);
@@ -782,6 +827,126 @@ mod tests {
         }
     }
 
+    /// Whether `scrape` counts one lookup of `kind` with `result`.
+    fn counts_one(scrape: &str, kind: &str, result: &str) -> bool {
+        scrape.lines().any(|line| {
+            line.starts_with("dcl_map_image_cache_total{")
+                && line.contains(&format!("kind=\"{kind}\""))
+                && line.contains(&format!("result=\"{result}\""))
+                && line.ends_with(" 1")
+        })
+    }
+
+    /// The grid of estate 500's one parcel, for `price`, stamped `stamp`.
+    fn priced_grid(price: f64, stamp: i64) -> Grid {
+        let mut parcel = tile(1, 1, Some("500"), true);
+        parcel.price = Some(price);
+        Grid::from_tiles(
+            HashMap::from([(parcel.id.clone(), parcel)]),
+            stamp,
+            chrono::Utc::now().naive_utc(),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_image_without_prices_stays_until_the_land_changes() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let get = async |kind: &str, prices: Option<&str>, headers: HeaderMap| {
+            let state = State(state.clone());
+            let shown = prices.map(|flag| (flag.to_string(), "true".to_string()));
+            let q = Query(shown.into_iter().collect());
+            match kind {
+                "map" => map_png(state, headers, q).await,
+                "parcel" => parcel_map_png(state, headers, Path(("1".into(), "1".into())), q).await,
+                "estate" => estate_map_png(state, headers, Path("500".into()), q).await,
+                "minimap" => minimap_png(state, headers).await,
+                _ => estate_minimap_png(state, headers).await,
+            }
+        };
+        let first = priced_grid(1.0, 1_000);
+        let repriced = priced_grid(2.0, 2_000);
+        assert_eq!(first.land_tag, repriced.land_tag);
+        assert_ne!(first.content_tag, repriced.content_tag);
+        let mut parcels = [tile(1, 1, Some("500"), true), tile(1, 2, Some("500"), true)];
+        parcels[0].top = true;
+        let joined = Grid::from_tiles(
+            parcels.map(|t| (t.id.clone(), t)).into(),
+            3_000,
+            chrono::Utc::now().naive_utc(),
+        );
+        state.map.set(first);
+
+        let cases = [
+            ("map", None),
+            ("parcel", None),
+            ("estate", None),
+            ("minimap", None),
+            ("estatemap", None),
+            ("map", Some("on-sale")),
+            ("parcel", Some("on-sale")),
+            ("estate", Some("on-sale")),
+            ("map", Some("listed-for-rent")),
+        ];
+        let mut tags = Vec::new();
+        for (kind, prices) in cases {
+            let resp = get(kind, prices, HeaderMap::new()).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{kind}");
+            tags.push(resp.headers()[header::ETAG].clone());
+        }
+
+        for (grid, land_changed) in [(repriced, false), (joined, true)] {
+            assert!(state.map.install_newer(grid));
+            for ((kind, prices), tag) in cases.into_iter().zip(&tags) {
+                let kept = prices.is_none() && !land_changed;
+                let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+                let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+                let resp = get(kind, prices, HeaderMap::new()).await;
+                assert_eq!(resp.status(), StatusCode::OK, "{kind}");
+                assert_eq!(resp.headers()[header::ETAG] == tag, kept, "{kind}");
+                let scrape = recorder.handle().render();
+                let result = if kept { "hit" } else { "miss" };
+                assert!(counts_one(&scrape, kind, result), "{kind}: {scrape}");
+                let known = HeaderMap::from_iter([(header::IF_NONE_MATCH, tag.clone())]);
+                let status = get(kind, prices, known).await.status();
+                assert_eq!(status == StatusCode::NOT_MODIFIED, kept, "{kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_is_kept_when_its_request_leaves_before_it_is_drawn() {
+        let state = crate::api::tests_support::state_without_db().await;
+        state.map.set(small_grid());
+        let request = async |state: Shared, render: Box<dyn FnOnce() -> Vec<u8> + Send>| {
+            let grid = state.map.snapshot().unwrap();
+            let image = Image::of_land("left-early");
+            let headers = HeaderMap::new();
+            cached_png_render(&state, &headers, grid, "map", image, (60, 60), move |_| {
+                Ok(render())
+            })
+            .await
+        };
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn(request(
+            state.clone(),
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+                vec![1]
+            }),
+        ));
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        finish_tx.send(()).unwrap();
+        let next = request(state, Box::new(|| vec![2])).await;
+        let body = axum::body::to_bytes(next.into_body(), 16).await.unwrap();
+        assert_eq!(body.as_ref(), [1], "the first request's image");
+    }
+
     #[tokio::test]
     async fn a_node_without_a_grid_answers_an_uncached_503() {
         let state = crate::api::tests_support::state_without_db().await;
@@ -806,7 +971,7 @@ mod tests {
             &HeaderMap::new(),
             grid.clone(),
             "estate",
-            "fail".into(),
+            Image::of_land("fail"),
             (60, 60),
             |_| Err(render_error("boom".into())),
         )
@@ -818,7 +983,7 @@ mod tests {
             &HeaderMap::new(),
             grid,
             "estate",
-            "missing".into(),
+            Image::of_land("missing"),
             (60, 60),
             |_| Err(Box::new(StatusCode::NOT_FOUND.into_response())),
         )
@@ -899,7 +1064,7 @@ mod tests {
             &HeaderMap::new(),
             state.map.snapshot().unwrap(),
             "estate",
-            "estate:501:raced".into(),
+            Image::of_land("estate:501:raced"),
             (http_cache::DEFAULT_MAX_AGE, http_cache::DEFAULT_SWR),
             move |grid| render_estate(grid, "501", &extract_params(&HashMap::new()), &location),
         )

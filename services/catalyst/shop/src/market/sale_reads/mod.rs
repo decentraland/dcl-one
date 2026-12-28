@@ -65,6 +65,19 @@ fn db_error(error: impl Into<anyhow::Error>) -> Response {
     ApiError::internal("database error").into_response()
 }
 
+/// The 503 of an owners ranking cut by its own bound, the only one that says
+/// the store is large: My Store reads its `reason`
+/// (`library/shop/market/storeAudience.ts`).
+fn ranking_timed_out() -> Response {
+    let body = serde_json::json!({
+        "error": "Service Unavailable",
+        "message": "ranking the owners of this creator's items ran past its time bound",
+        "reason": "ranking-timeout",
+    });
+    let status = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    (status, axum::Json(body)).into_response()
+}
+
 fn analytics_busy() -> Response {
     unavailable(Source::SalesIndex, "sales analytics is busy")
 }
@@ -204,7 +217,14 @@ pub(super) async fn top_owners(
                     .bind(nft_index::ZERO_ADDRESS)
                     .fetch_one(&mut *snap.transaction)
                     .await
-                    .map_err(db_error)?;
+                    .map_err(|error| {
+                        if crate::db::read_scope::observe(&error) {
+                            tracing::warn!("the owners ranking exceeded its statement timeout");
+                            ranking_timed_out()
+                        } else {
+                            db_error(error)
+                        }
+                    })?;
             Ok((data, total))
         },
     )
@@ -212,23 +232,22 @@ pub(super) async fn top_owners(
     Ok(super::wire::DataTotal { data, total })
 }
 
+/// Waits briefly for a slot, before a database connection is taken.
+async fn brief_slot<'a>(
+    slots: &'a tokio::sync::Semaphore,
+    busy: &'static str,
+) -> Result<tokio::sync::SemaphorePermit<'a>, Response> {
+    match tokio::time::timeout(std::time::Duration::from_millis(250), slots.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(unavailable(Source::SalesIndex, busy)),
+    }
+}
+
 pub(crate) async fn seller_slot(
     state: &MarketplaceState,
 ) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
-    // The 7-day and 30-day dashboards each ask for two windows. Wait
-    // briefly for a slot before opening a database connection.
-    let slot = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        state.sales_seller_slots.acquire(),
-    )
-    .await;
-    match slot {
-        Ok(Ok(permit)) => Ok(permit),
-        _ => Err(unavailable(
-            Source::SalesIndex,
-            "seller sales queries are busy",
-        )),
-    }
+    // The 7-day and 30-day dashboards each ask for two windows.
+    brief_slot(&state.sales_seller_slots, "seller sales queries are busy").await
 }
 
 pub(crate) fn enabled(state: &MarketplaceState) -> bool {
@@ -551,7 +570,8 @@ pub(super) async fn list(
             );
         }
     }
-    let _slot = read_slot(&state.sales_pages_slots)?;
+    // The item and token pages show no sales at all when their page is refused.
+    let _slot = brief_slot(&state.sales_pages_slots, "sales pages are busy").await?;
     let (mut snap, nets) = page_snapshot(state, f.network, !f.categories.is_empty()).await?;
     if f.seller.is_some() {
         require_wallet_metadata(&mut snap, nets).await?;

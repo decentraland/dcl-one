@@ -196,7 +196,8 @@ export interface Manifest {
     /**
      * Skinned vertices the rule measures, each drawn piece counted once. Above it the check is skipped with a reason
      * instead of measured: the work grows with the vertex count, and the largest skin of the calibration set has
-     * 9,942. A model this large is far over every triangle limit and fails triangle-count on its own.
+     * 9,942. A model this large is far over every triangle limit and fails triangle-count on its own. The bounding box
+     * (M-08) places the vertices of quantized skinned meshes up to the same count, and fails the model above it.
      */
     maxVertices: number;
     /**

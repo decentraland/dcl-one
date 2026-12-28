@@ -31,7 +31,7 @@ import { gaslessEnabled } from "../chain/config";
 import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
-import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, RefusedBeforeWallet } from "../chain/wallet";
+import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, wasRefusedBeforeWallet } from "../chain/wallet";
 import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
@@ -613,7 +613,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // the credit goes back.
     if ((e instanceof CallNotKeptError || e instanceof AccountUnreadError || e instanceof ReviewEndedError) && txHash === null) {
       const failure: GroupFailure = { kind: e instanceof AccountUnreadError ? "error" : "refused", message: e.message };
-      dispatchSafe(store, keyId, { type: "failed", failure });
+      // A group handed over with no hash ends only as rejected.
+      dispatchSafe(store, keyId, { type: "failed", failure: handedOff ? { ...failure, kind: "rejected" } : failure });
       return { status: "failed", failure, released: await release(deps, [creditId]) };
     }
     // A split's revert, or a kept group's, is its caller's to attribute first: a reverted receipt for the hash the relay
@@ -635,7 +636,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     // buyer's own in the wallet (4001, ACTION_REJECTED), or the page's guard refusing the request before passing it on.
     // Anything else (a disconnect, an abort or a "cancelled" after it broadcast, a timeout) may be on its way: held, its
     // credit kept, for its caller to find out by the node's record. What the buyer is told is another matter.
-    if (kept && walletHandedOff && !isWalletRefusal(e) && !(e instanceof RefusedBeforeWallet)) {
+    if (kept && walletHandedOff && !isWalletRefusal(e) && !wasRefusedBeforeWallet(e)) {
       guard.unobservable(creditId);
       return { status: "pending", txHash: null };
     }
@@ -984,13 +985,15 @@ function inFlight(store: CartStore): boolean {
  * The checkout's groups, one after another, none while another of its groups is in flight. A relayed group signs
  * against the meta-transaction nonce the chain holds now, which a group handed off but not mined hasn't moved yet,
  * so a group signed meanwhile could take the same nonce, and one of the two would revert. The groups that wait
- * stay ready for another confirmation, once the one in flight is settled. `onResult` follows each group's result.
+ * stay ready for another confirmation, once the one in flight is settled. `onResult` follows each group's result. With
+ * `whole`, a group that fails or is cancelled ends the run: the ones after it stay ready for another confirmation too.
  */
 export async function runGroups(
   deps: CheckoutDeps,
   groups: CartGroup[],
   resolved: Map<string, ResolvedLine>,
   onResult?: (group: CartGroup, result: GroupResult) => void,
+  { whole = false }: { whole?: boolean } = {},
 ): Promise<Record<string, GroupResult>> {
   const results: Record<string, GroupResult> = {};
   // A named authorization is one group's (CheckoutDeps.operationId): a batch would hand its id to other lines, and run on
@@ -1004,6 +1007,7 @@ export async function runGroups(
     const result: GroupResult = status && RESTARTABLE.includes(status) && inFlight(deps.store) ? { status: "skipped", reason: AFTER_PENDING } : await runGroup(deps, group, resolved);
     results[group.keyId] = result;
     onResult?.(group, result);
+    if (whole && result.status === "failed") break;
   }
   return results;
 }

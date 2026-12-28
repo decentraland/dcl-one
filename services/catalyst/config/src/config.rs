@@ -478,7 +478,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -688,10 +688,6 @@ impl Config {
             (
                 "CATALYRST_CREDITS_ADMIN_TOKEN",
                 &mut self.shop.catalyrst_credits_admin_token,
-            ),
-            (
-                "CREDITS_CAPTCHA_SECRET",
-                &mut self.shop.credits_captcha_secret,
             ),
             (
                 "CREDITS_ALERTS_SLACK_WEBHOOK",
@@ -1414,7 +1410,6 @@ mod tests {
         "RPC_ENDPOINT_POLYGON",
         "TRADE_RPC_URLS",
         "CHAIN_LOGS_PORTAL_API_KEY",
-        "CREDITS_CAPTCHA_SECRET",
         "CREDITS_ALERTS_SLACK_WEBHOOK",
         // Wert's partner keys and API key: their shape is Wert's.
         "WERT_PRIVATE_KEY",
@@ -2044,7 +2039,6 @@ mod tests {
             "--rpc-endpoint-polygon",
             "--trade-rpc-urls",
             "--catalyrst-credits-admin-token",
-            "--credits-captcha-secret",
             "--stripe-secret-key",
             "--stripe-webhook-secret",
             "--credits-signer-key",
@@ -2085,7 +2079,6 @@ mod tests {
             "TRADE_RPC_URLS",
             "CHAIN_LOGS_PORTAL_API_KEY",
             "CATALYRST_CREDITS_ADMIN_TOKEN",
-            "CREDITS_CAPTCHA_SECRET",
             "STRIPE_SECRET_KEY",
             "STRIPE_WEBHOOK_SECRET",
             "CREDITS_SIGNER_KEY",

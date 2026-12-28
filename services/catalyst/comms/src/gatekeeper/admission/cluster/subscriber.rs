@@ -51,8 +51,6 @@ mod selection_view;
 #[cfg(test)]
 use recovery::{CleanupReceipts, CleanupState};
 use recovery::{RecoveryOwners, RecoveryTicket};
-mod takeover;
-use takeover::{TakeoverOwners, TakeoverTicket};
 pub mod wallet_queue;
 pub use wallet_queue::WalletQueue;
 use wallet_queue::{QueuedWork, WorkOwner};
@@ -211,7 +209,6 @@ pub struct ClusterSubscriber {
     in_flight: AtomicUsize,
     idle: Notify,
     recovery: Arc<RecoveryOwners>,
-    takeovers: Arc<TakeoverOwners>,
     #[cfg(test)]
     receipts: CleanupReceipts,
     safety: Option<super::safety::SafetyStore>,
@@ -338,7 +335,6 @@ impl ClusterSubscriber {
             in_flight: AtomicUsize::new(0),
             idle: Notify::new(),
             recovery: Arc::new(RecoveryOwners::default()),
-            takeovers: Arc::new(TakeoverOwners::default()),
             #[cfg(test)]
             receipts: CleanupReceipts::default(),
             safety,
@@ -543,11 +539,11 @@ impl ClusterSubscriber {
 
     /// Queues one message's work, taking its place in the wallet's lane before returning, so the
     /// order this is called in is the order the work runs in.
-    fn spawn_scoped<F>(self: &Arc<Self>, owner: Arc<WorkOwner>, wallet: String, work: F) -> bool
+    fn spawn_scoped<F>(self: &Arc<Self>, owner: Arc<WorkOwner>, wallet: String, work: F)
     where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
-        self.spawn_class(owner, wallet, work, false)
+        self.spawn_class(owner, wallet, work, false);
     }
 
     fn spawn_class<F>(
@@ -556,8 +552,7 @@ impl ClusterSubscriber {
         wallet: String,
         work: F,
         maintenance: bool,
-    ) -> bool
-    where
+    ) where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -583,10 +578,10 @@ impl ClusterSubscriber {
                 wallet_queue::MaintenanceClass::Cold
             };
             self.queue
-                .enqueue_maintenance_class(owner, &wallet, queued, done, retained, class)
+                .enqueue_maintenance_class(owner, &wallet, queued, done, retained, class);
         } else {
             self.queue
-                .enqueue_scoped_with_credit(owner, &wallet, queued, done, retained)
+                .enqueue_scoped_with_credit(owner, &wallet, queued, done, retained);
         }
     }
 
@@ -606,30 +601,10 @@ impl ClusterSubscriber {
 
         self.recovery.invalidate(&wallet);
 
-        let takeover = (self.config.self_hosted_token_quarantine
-            && ((!change.displaced_session.is_empty()
-                && change.displaced_cluster_id == change.cluster_id)
-                || change
-                    .pending_takeovers
-                    .iter()
-                    .any(|op| op.displaced_cluster_id == change.cluster_id)))
-        .then(|| {
-            self.takeovers
-                .prepare(&wallet, &change.cluster_id, &change.session, &change.realm)
-        });
-        let (registration, ticket) = takeover
-            .map(|(registration, ticket)| (Some(registration), Some(ticket)))
-            .unwrap_or_default();
         let for_wallet = wallet.clone();
-        let accepted = self.spawn_scoped(owner, wallet, move |me| {
-            Box::pin(async move {
-                me.process_cluster_change_inner(&for_wallet, &change, ticket)
-                    .await
-            })
+        self.spawn_scoped(owner, wallet, move |me| {
+            Box::pin(async move { me.process_cluster_change(&for_wallet, &change).await })
         });
-        if accepted && let Some(registration) = registration {
-            registration.commit();
-        }
     }
 
     /// Takes the connector's announcement that `session` of `wallet` holds a live socket (on the
@@ -703,16 +678,6 @@ impl ClusterSubscriber {
     /// that is not a client receipt or a successful join: current-state reconciliation is still
     /// needed.
     pub async fn process_cluster_change(&self, wallet: &str, change: &PeerClusterChange) {
-        self.process_cluster_change_inner(wallet, change, None)
-            .await;
-    }
-
-    async fn process_cluster_change_inner(
-        &self,
-        wallet: &str,
-        change: &PeerClusterChange,
-        takeover: Option<TakeoverTicket>,
-    ) {
         if change.cluster_id.is_empty() || !accept_assignment_session(wallet, &change.session) {
             return;
         }
@@ -728,8 +693,7 @@ impl ClusterSubscriber {
         {
             return;
         }
-        self.reconcile_current(wallet, &change.session, true, takeover.as_ref())
-            .await;
+        self.reconcile_current(wallet, &change.session, true).await;
     }
 
     /// Serializes the authority row from the live-source lookup through token mint and publish.
@@ -942,7 +906,7 @@ impl ClusterSubscriber {
                 + Duration::from_millis(self.config.recovery_deadline_ms),
             critical: AtomicBool::new(false),
         };
-        let recovery = self.reconcile_with_guard(wallet, session, false, None, Some(&guard));
+        let recovery = self.reconcile_with_guard(wallet, session, false, Some(&guard));
         tokio::pin!(recovery);
         tokio::select! {
             biased;
@@ -1152,7 +1116,6 @@ impl ClusterSubscriber {
     async fn clean_retained(
         &self,
         expected: &PeerClusterSnapshot,
-        takeover: Option<&TakeoverTicket>,
         guard: Option<&RecoveryGuard>,
     ) -> bool {
         if let Some(store) = &self.safety {
@@ -1160,23 +1123,16 @@ impl ClusterSubscriber {
         }
         #[cfg(test)]
         {
-            return self
-                .clean_process_local_for_unit_model(expected, takeover)
-                .await;
+            self.clean_process_local_for_unit_model(expected).await
         }
         #[cfg(not(test))]
         {
-            let _ = takeover;
             false
         }
     }
 
     #[cfg(test)]
-    async fn clean_process_local_for_unit_model(
-        &self,
-        expected: &PeerClusterSnapshot,
-        takeover: Option<&TakeoverTicket>,
-    ) -> bool {
+    async fn clean_process_local_for_unit_model(&self, expected: &PeerClusterSnapshot) -> bool {
         for operation in &expected.pending_takeovers {
             if !self.operation_current(expected, operation).await {
                 return false;
@@ -1282,18 +1238,7 @@ impl ClusterSubscriber {
                 return false;
             }
             if let CleanupState::Quarantine(until) = state {
-                if let Some(takeover) = takeover {
-                    loop {
-                        tokio::select! {
-                            _ = tokio::time::sleep_until(until) => break,
-                            successor = takeover.superseded() => {
-                                if self.lookup_current(wallet, &successor.session).await.is_some_and(|current| current.cluster_id == successor.cluster && current.realm == successor.realm && !snapshot_extends(expected, &current)) { return false; }
-                            }
-                        }
-                    }
-                } else {
-                    tokio::time::sleep_until(until).await;
-                }
+                tokio::time::sleep_until(until).await;
                 if !self.operation_current(expected, operation).await {
                     return false;
                 }
@@ -1360,14 +1305,8 @@ impl ClusterSubscriber {
         true
     }
 
-    async fn reconcile_current(
-        &self,
-        wallet: &str,
-        session: &str,
-        from_hint: bool,
-        takeover: Option<&TakeoverTicket>,
-    ) {
-        self.reconcile_with_guard(wallet, session, from_hint, takeover, None)
+    async fn reconcile_current(&self, wallet: &str, session: &str, from_hint: bool) {
+        self.reconcile_with_guard(wallet, session, from_hint, None)
             .await;
     }
 
@@ -1385,7 +1324,6 @@ impl ClusterSubscriber {
         wallet: &str,
         session: &str,
         from_hint: bool,
-        takeover: Option<&TakeoverTicket>,
         guard: Option<&RecoveryGuard>,
     ) {
         let retirement = self
@@ -1420,7 +1358,7 @@ impl ClusterSubscriber {
             if snapshot.token_not_before.is_none() {
                 return;
             }
-            if !self.clean_retained(&snapshot, takeover, guard).await {
+            if !self.clean_retained(&snapshot, guard).await {
                 return;
             }
         }

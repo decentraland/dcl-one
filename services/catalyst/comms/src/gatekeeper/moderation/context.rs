@@ -499,6 +499,72 @@ mod tests {
         }
     }
 
+    /// A write reaches the rooms of the signed scene alone: the scene's own and, for a world,
+    /// its lobby. A parcel or a realm the scene does not stand on names no room.
+    #[tokio::test]
+    async fn a_signed_scene_names_only_its_own_rooms() {
+        let world = RealmId::parse("title.dcl.eth").unwrap();
+        let genesis = RealmId::parse("main").unwrap();
+        let cases = [
+            (
+                &world,
+                "w1:d:title.dcl.ethSceneB",
+                vec!["world-title.dcl.eth", "w1:d:title.dcl.ethSceneB"],
+            ),
+            (&genesis, "scene:main:SceneB", vec!["scene:main:SceneB"]),
+        ];
+        for (realm, room, rooms) in cases {
+            let base = Parcel::parse("1,1").unwrap();
+            let mut state = state(StubPolicy::default(), StubBanStatus::default());
+            state.livekit.configured = true;
+            state.scenes = Arc::new(StubScenes {
+                room: Ok(ResolvedRoom {
+                    room: room.into(),
+                    realm: realm.clone(),
+                    scene_id: SceneId::parse("SceneB").ok(),
+                    deployment: Some(ActiveDeployment {
+                        scene_id: SceneId::parse("SceneB").unwrap(),
+                        title: None,
+                        parcels: [base, Parcel::parse("1,2").unwrap()].into_iter().collect(),
+                        base,
+                        namespace: SceneNamespace::new(realm, base, None),
+                        local: true,
+                    }),
+                }),
+                scene: Ok(None),
+            });
+            let signed = |realm: &str, scene: &str, parcel: &str| serde_json::json!({"realmName":realm,"sceneId":scene,"parcel":parcel});
+            let context = Context::resolve(&state, &signed(realm.as_str(), "SceneB", "1,2"))
+                .await
+                .unwrap();
+            assert_eq!(context.rooms, rooms);
+            if realm.is_world() {
+                let whole = signed(realm.as_str(), realm.as_str(), "1,1");
+                assert_eq!(Context::resolve(&state, &whole).await.unwrap().rooms, rooms);
+            }
+            let other = if realm.is_world() {
+                "main"
+            } else {
+                "title.dcl.eth"
+            };
+            for refused in [
+                signed(realm.as_str(), "SceneB", "9,9"),
+                signed(other, "SceneB", "1,1"),
+            ] {
+                let error = Context::resolve(&state, &refused)
+                    .await
+                    .map(|_| ())
+                    .unwrap_err();
+                assert_eq!(error.code, 400, "{refused}");
+            }
+            state.livekit.configured = false;
+            let context = Context::resolve(&state, &signed(realm.as_str(), "SceneB", "1,1"))
+                .await
+                .unwrap();
+            assert!(context.rooms.is_empty(), "no LiveKit, no rooms to reach");
+        }
+    }
+
     /// A world published here advertises `title` (no `.dcl.eth`) or an owner's
     /// override; the signed realm URL `<host>/world/<name>` names the world, as
     /// does `title` beside the worlds host alone (the Unity client).

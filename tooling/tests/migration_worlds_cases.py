@@ -384,6 +384,14 @@ class WorldsMigrationCases:
 
         sync()
         self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 5)
+        self.sql(db, """CREATE TABLE lost AS SELECT * FROM explore.event_profile_subscriptions WHERE endpoint='kept';
+                        DELETE FROM explore.event_profile_subscriptions WHERE endpoint='kept';""")
+        with patch.dict(os.environ, EVENTS_DATABASE_URL=self.url(src), TARGET_DATABASE_URL=self.url(db)):
+            code, out = self.migrate('run', 'events', '--step', 'profile_subscription', '--dry-run', '--compare',
+                                     sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('explore.event_profile_subscriptions: 1 missing', out)
+        self.sql(db, 'INSERT INTO explore.event_profile_subscriptions SELECT * FROM lost; DROP TABLE lost;')
         self.sql(db, """
             UPDATE explore.event_profile_subscriptions SET p256dh='local-key' WHERE endpoint='rotated';
             UPDATE explore.event_profile_subscriptions SET "user"='other' WHERE endpoint='replaced';

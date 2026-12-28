@@ -1,4 +1,4 @@
-//! Opt-in ordinary-message queue for the existing RPC writer.
+//! The ordinary-message queue in front of the RPC writer.
 use crate::casts::ApproxF64;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -9,8 +9,7 @@ use tokio::time::Instant;
 
 use super::{ByteBudget, OrdinaryOutbound, RPC_TRANSPORT_CLOSED, SocketClose};
 
-/// Source UWebSocketTransport numeric settings. Other users of the shared
-/// transport keep the legacy writer unless they explicitly supply these.
+/// Source UWebSocketTransport numeric settings.
 #[derive(Clone, Copy, Debug)]
 pub struct OrdinaryQueueConfig {
     pub max_queue_size: f64,
@@ -340,9 +339,8 @@ impl OrdinaryLane {
                     }
                 };
                 let envelope = OrdinaryOutbound {
-                    social_metrics: true,
                     bytes: std::mem::take(bytes),
-                    _permit: Some(permit),
+                    _permit: permit,
                 };
                 if self.output.send(envelope).is_err() {
                     return SendOutcome::Failure("writer closed".into());

@@ -156,6 +156,22 @@ optional inline capture has a 250 ms budget and skips promotion on uncertainty;
 the background lookup retains its independent five-second budget. Failed or
 unprivileged lookups create no presenter grant.
 
+Removing a scene admin ends their presenter role in the scene's current room. The
+grant and the role end in one transaction under the room lock, and the raised
+edit revision refuses an admission that read the grant before it ended. The role
+stays for a wallet that manages the scene without the grant, and for one whose
+role was last given by hand by another wallet that still manages the scene. Each
+role records that last wallet, for each spelling it was given in; one without a
+recorded granter ends with the grant. An authority that cannot be read, a lease
+document included, refuses the removal. The authorities are read before the room
+lock. Under it only roles without a granter and those of the granters found not to
+manage the scene end, so one that a manager gives while the removal waits stays.
+
+A manual edit signed under a scene admin's grant reads that grant again under the
+room lock and is refused when it ended meanwhile. An edit that waited for the
+room therefore cannot undo the removal. LAND, lease and World authority are not
+read again there: no provider or index call runs under the lock.
+
 A legacy webhook without room SID does not acquire incarnation authority from
 whichever room happens to exist now. It may reuse an already established exact
 participant/incarnation binding. A legacy leave can remove only a fact bound to

@@ -150,16 +150,7 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
 }
 
 #[tokio::test]
-async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
-    check_upload_hint(false).await;
-}
-
-#[tokio::test]
-async fn a_trial_upload_with_inline_receipt_skips_the_photo_goal_hint() {
-    check_upload_hint(true).await;
-}
-
-async fn check_upload_hint(inline_receipt: bool) {
+async fn uploads_publish_to_the_outbox_without_a_seasonal_wakeup() {
     let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -167,13 +158,7 @@ async fn check_upload_hint(inline_receipt: bool) {
         .await
         .unwrap();
     listener.listen("catalyst_jobs").await.unwrap();
-    let (mut state, dir) = state(pool).await;
-    if inline_receipt {
-        Arc::get_mut(&mut state)
-            .unwrap()
-            .db
-            .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
-    }
+    let (state, dir) = state(pool).await;
     let address = "0x0000000000000000000000000000000000000001";
     let response = finalize_upload(
         &state,
@@ -187,16 +172,14 @@ async fn check_upload_hint(inline_receipt: bool) {
     .await
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let topic = crate::shared::notifications::wake::PHOTO_GOALS;
-    if inline_receipt {
-        crate::jobs::assert_no_hint(state.db.pool(), &mut listener, topic).await;
-    } else {
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while listener.recv().await.unwrap().payload() != topic {}
-        })
-        .await
-        .unwrap();
-    }
+    crate::jobs::assert_no_hint(state.db.pool(), &mut listener, "photo_taken").await;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM camera_reel.photo_events WHERE kind='photo-taken'",
+    )
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
 

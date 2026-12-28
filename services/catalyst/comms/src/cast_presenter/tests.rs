@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use super::bot::{BotLauncher, BotLink, ConnectError, Connected, RoomData, RoomState};
 use super::render::{Frame, PdfDocument, fit_render_size, is_media_url};
-use super::session::{IDLE_TIMEOUT, LiveKitTarget, Presenter};
+use super::session::{IDLE_TIMEOUT, LINK_CHECK, LiveKitTarget, Presenter};
 use super::wire::*;
 use super::{files, ssrf};
 use crate::protocol::pulse::decentraland::kernel::comms::rfc4::{Packet, Scene, packet};
@@ -1228,6 +1228,8 @@ struct TestRooms {
     presenters: Mutex<Vec<String>>,
     authority_unavailable: AtomicBool,
     authority_calls: std::sync::atomic::AtomicUsize,
+    /// Whether the Cast link has viewers; `None` cannot say.
+    link_viewers: Mutex<Option<bool>>,
 }
 
 impl TestRooms {
@@ -1239,6 +1241,7 @@ impl TestRooms {
             presenters: Mutex::new(vec![PRESENTER.to_owned()]),
             authority_unavailable: AtomicBool::new(false),
             authority_calls: std::sync::atomic::AtomicUsize::new(0),
+            link_viewers: Mutex::new(Some(false)),
         })
     }
     /// No LiveKit answers: an eviction fails at once.
@@ -1276,6 +1279,11 @@ impl super::bot::Rooms for TestRooms {
     }
     async fn holds_credential(&self, _room: &str, identity: &str) -> anyhow::Result<bool> {
         Ok(!self.revoked.lock().iter().any(|r| r == identity))
+    }
+    async fn has_link_viewers(&self, _identity: &str) -> anyhow::Result<bool> {
+        self.link_viewers
+            .lock()
+            .ok_or_else(|| anyhow::anyhow!("rooms unavailable"))
     }
 }
 
@@ -1382,6 +1390,61 @@ async fn sessions_without_participants_stop_after_five_minutes() {
     settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
     assert_eq!(presenter.active_sessions(), 0);
     assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
+}
+
+/// Cast link viewers are in a room of their own, which the bot does not see.
+#[tokio::test]
+async fn cast_link_viewers_keep_the_presentation_of_an_empty_room() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    let rooms = TestRooms::offline();
+    presenter.set_room_service(rooms.clone());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, room) = launcher.last();
+    tokio::time::pause();
+    *rooms.link_viewers.lock() = Some(true);
+    room.participants(0);
+    // They leave a second before a check: the five minutes start then.
+    tokio::time::sleep(IDLE_TIMEOUT * 4 - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    *rooms.link_viewers.lock() = Some(false);
+    tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::sleep(LINK_CHECK + Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+/// A check without an answer does not end what somebody may be watching, and does not keep an
+/// empty presentation for good.
+#[tokio::test]
+async fn unanswered_cast_link_checks_end_an_empty_presentation_after_ten_minutes() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    let rooms = TestRooms::offline();
+    presenter.set_room_service(rooms.clone());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, room) = launcher.last();
+    tokio::time::pause();
+    *rooms.link_viewers.lock() = None;
+    room.participants(0);
+    tokio::time::sleep(IDLE_TIMEOUT * 2 - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    // One answer starts the wait again.
+    *rooms.link_viewers.lock() = Some(true);
+    tokio::time::sleep(LINK_CHECK).await;
+    *rooms.link_viewers.lock() = None;
+    tokio::time::sleep(IDLE_TIMEOUT * 2 - Duration::from_secs(1)).await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::sleep(LINK_CHECK * 2).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
 }
 
 /// The reported quota failure: a scene admin shares a deck, then shares

@@ -11,7 +11,7 @@ import {
   useBlocking,
   useChangeFriendship,
   useFriendship,
-  useMutualFriendsCount,
+  useMutualFriendsPreview,
   useSetBlocked,
 } from "../friends/hooks";
 
@@ -41,7 +41,7 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
   const { identity } = useAuth();
   const friendship = useFriendship(identity, address);
   const blocking = useBlocking(identity);
-  const mutual = useMutualFriendsCount(identity, address).data;
+  const mutual = useMutualFriendsPreview(identity, address).data;
   const change = useChangeFriendship(identity, address);
   const block = useSetBlocked(identity, address);
   const notices = useProfileCopy().friends.notices;
@@ -87,7 +87,15 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
       moreActionsRef={moreActionsRef}
       mutualFriends={
         identity && blocking.data ? (
-          <ProfileFriendsAction identity={identity} count={mutual} mutualOf={address} fallbackFocusRef={moreActionsRef} />
+          <ProfileFriendsAction
+            identity={identity}
+            count={mutual?.total}
+            mutualOf={address}
+            preview={mutual?.addresses.filter((member) =>
+              !blocking.data.blocked.includes(member) && !blocking.data.blockedBy.includes(member)
+            )}
+            fallbackFocusRef={moreActionsRef}
+          />
         ) : undefined
       }
       pendingAction={change.isPending ? change.variables : undefined}
