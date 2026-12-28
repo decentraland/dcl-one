@@ -6,18 +6,22 @@
   align-items: center;
   justify-content: flex-end;
   height: 20px;
-  margin-left: 4px;
+  margin-left: -4px;
+}
+
+/* A long name ends in dots, so that the lock and the eye are where they are on every row. */
+:global(.selectable-area):has(> .tools) {
+  min-width: 0;
 }
 
 :global(.item):hover .canOpen,
 .canOpen:has(.open:focus-visible) {
-  min-width: 40px;
+  min-width: 38px;
 }
 
 .tools + :global(.action-area) {
   flex: none;
-  column-gap: 4px;
-  margin-left: 4px;
+  margin-left: -6px;
 }
 
 /* The name gets the room of the lock and the eye while neither of them shows. */
@@ -47,7 +51,7 @@
   right: 0;
   height: 20px;
   margin: 0;
-  padding: 0 7px;
+  padding: 0 6px;
   border: none;
   border-radius: 5px;
   background-color: var(--blueprint-tint-strong);
