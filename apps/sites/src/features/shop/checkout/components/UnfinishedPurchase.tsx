@@ -29,7 +29,8 @@ export function paymentState(
     case "pending":
       return { text: "Waiting for the network to confirm it. This can take a few minutes.", tone: "info" };
     case "expired":
-      return { text: "The reservation expired before it was used. Nothing was charged.", tone: "error" };
+      // Once nothing is in flight, the notice adds that it is not paid yet.
+      return { text: `The reservation expired before it was used.${othersInFlight ? " Nothing was charged." : ""}`, tone: "error" };
     case "failed":
       return { text: payment.failure?.message ?? (result?.status === "failed" ? result.failure.message : "Failed"), tone: "error" };
     default:
@@ -57,13 +58,13 @@ function NotPaidYet({ payment, items, priced }: { payment: GroupProgress; items:
   const what = items ?? "an item you removed";
   if (method === "credits") {
     const credits = total?.method === "credits" ? creditsFloor(total.charged) : null;
-    return <>Not paid yet: {credits === null ? `${what}, in Credits` : `${what} for ${credits} ${credits === 1 ? "Credit" : "Credits"}`}.</>;
+    return <>Not paid yet: {credits === null ? `${what}, to be paid in Credits` : `${what} for ${credits} ${credits === 1 ? "Credit" : "Credits"}`}.</>;
   }
   const network = isPolygon(chainId) ? "polygon" : "ethereum";
   return (
     <>
       Not paid yet: {what}
-      {total?.method === "mana" ? " for " : ", in "}
+      {total?.method === "mana" ? " for " : ", to be paid in "}
       <ShopManaText network={network} amount={total?.method === "mana" ? formatMana(total.amount, { group: true }) : undefined} /> on {chainLabel(chainId)}.
     </>
   );

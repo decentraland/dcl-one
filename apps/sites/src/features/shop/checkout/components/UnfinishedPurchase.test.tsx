@@ -49,7 +49,7 @@ describe("the notice of a purchase with one payment", () => {
   it.each<[string, GroupProgress, string, string, string]>([
     ["failed", payment("failed", cancelled), "error", UNFINISHED, "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["failed on chain", payment("failed", { txHash: HASH, failure: { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." } }), "error", UNFINISHED, "The transaction failed on-chain. Nothing was bought. Not paid yet: Black Sun Glasses for 12 Credits. View transaction"],
-    ["expired", payment("expired"), "error", UNFINISHED, "The reservation expired before it was used. Nothing was charged. Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["expired", payment("expired"), "error", UNFINISHED, "The reservation expired before it was used. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["never started", payment("idle"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
     ["never started, in MANA", payment("idle", {}, "mana"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 2.5 MANA on Polygon."],
     ["was being prepared when the page went", payment("authorizing"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
@@ -67,9 +67,9 @@ describe("the notice of a purchase with one payment", () => {
   });
 
   it.each<[string, "credits" | "mana", number, string]>([
-    ["Credits", "credits", 137, "Not paid yet: Black Sun Glasses, in Credits."],
-    ["MANA on Polygon", "mana", 137, "Not paid yet: Black Sun Glasses, in MANA on Polygon."],
-    ["MANA on Ethereum", "mana", 1, "Not paid yet: Black Sun Glasses, in MANA on Ethereum."],
+    ["Credits", "credits", 137, "Not paid yet: Black Sun Glasses, to be paid in Credits."],
+    ["MANA on Polygon", "mana", 137, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon."],
+    ["MANA on Ethereum", "mana", 1, "Not paid yet: Black Sun Glasses, to be paid in MANA on Ethereum."],
   ])("still says it is paid in %s when its price can't be told", (_, method, chainId, message) => {
     const only = payment("idle", {}, method);
     expect(show([{ ...only, key: { ...only.key, chainId: chainId as 1 } }], { unpaid: [] }).message).toBe(message);
@@ -125,6 +125,11 @@ describe("the notice of a purchase with several payments", () => {
     ]);
     expect(notice.dataset.tone).toBe("error");
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
+  });
+
+  it("says an expired reservation charged nothing while another payment is being confirmed", () => {
+    const { says } = show([payment("expired", { lineIds: ["line-0"] }), payment("pending", { lineIds: ["line-1"], txHash: HASH })]);
+    expect(says()[0]).toBe("Black Sun Glasses: The reservation expired before it was used. Nothing was charged.");
   });
 
   it("holds the ones that wait on another, with nothing to do but wait", () => {
