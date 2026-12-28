@@ -36,6 +36,7 @@ import {
   initAdminMessageBus,
   getAdminMessageBus,
   readDefaultVideoSources,
+  STORE_READ_RETRY_SECONDS,
 } from './admin-message-bus';
 import { sceneScreenStore } from './scene-screens';
 import { state } from './store';
@@ -106,15 +107,25 @@ function getAdminToolkitComponent(engine: IEngine) {
   return getAdminConfig(engine);
 }
 
+// The next read of the admins after one that got no answer; `undefined` while none is due.
+let nextAdminsRead: { seconds: number; attempt: number } | undefined;
+
 export async function fetchSceneAdmins() {
+  await readSceneAdmins(0);
+}
+
+async function readSceneAdmins(attempt: number) {
+  nextAdminsRead = undefined;
   const [error, response] = await getSceneAdmins();
 
-  if (error) {
+  // Without an answer the list stays as it is.
+  if (error !== null || !Array.isArray(response)) {
     console.log(JSON.stringify({ error }));
-    sceneAdminsCache = [];
+    const seconds = STORE_READ_RETRY_SECONDS[attempt];
+    if (seconds && !isPreview()) nextAdminsRead = { seconds, attempt: attempt + 1 };
     return;
   }
-  sceneAdminsCache = (response ?? [])
+  sceneAdminsCache = response
     .map($ => ({
       name: $.name,
       address: $.admin,
@@ -138,12 +149,12 @@ export async function fetchAndSyncSceneAdmins() {
 export async function fetchSceneBans() {
   const [error, response] = await getSceneBans();
 
-  if (error) {
+  if (error !== null) {
     sceneBansCache = [];
     return;
   }
 
-  sceneBansCache = response?.results ?? [];
+  sceneBansCache = response;
 }
 
 export function clearSceneBansCache() {
@@ -206,6 +217,12 @@ export async function initializeAdminData(
     );
 
     adminDataInitialized = true;
+
+    engine.addSystem(dt => {
+      if (!nextAdminsRead) return;
+      nextAdminsRead.seconds -= dt;
+      if (nextAdminsRead.seconds <= 0) void readSceneAdmins(nextAdminsRead.attempt);
+    });
 
     console.log('initializeAdminData - initialized');
   }
