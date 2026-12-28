@@ -103,12 +103,12 @@ describe("an email account's rent on Ethereum", () => {
     expect(hook.seen.filter(Boolean)).toEqual([]);
   });
 
-  it("should keep the wallet's way when the capability is off", async () => {
+  it("should offer an email account no way to rent when it can't send on Ethereum: its route doesn't let it in", async () => {
     hook.capable = false;
     open();
     fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
     expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
-    expect(await screen.findByText(/web3 wallet/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Pay with MANA" })).toBeNull();
   });
 
   it("should wait for another transaction of the account's, in a rent's words", async () => {

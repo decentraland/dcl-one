@@ -4,6 +4,8 @@ import { decodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, parseAbi
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
@@ -252,6 +254,19 @@ describe("a rent on Ethereum", () => {
       await s.refresh();
       expect(s.snapshot().review).toBeNull();
       expect(raws).toHaveLength(0);
+    });
+
+    it("should send nothing, not even the MANA authorization, for a LAND reported as stolen", async () => {
+      setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported: true } }) } } as unknown as ShopClient);
+      try {
+        const s = store(rent());
+        await s.refresh();
+        expect(await s.confirm()).toBe(false);
+        expect(raws).toHaveLength(0);
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "reported" });
+      } finally {
+        setShopClient(null);
+      }
     });
   });
 

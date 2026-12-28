@@ -88,6 +88,14 @@ it("waits for the remote flags before sending an email account that can rent on 
   expect(router.state.location.pathname).toBe(rent(LAND, "1"));
 });
 
+it("sends an email account that can't send on Ethereum away from the rent page", async () => {
+  flags.set({ known: true, sends: false, web3: "off" });
+  const router = createMemoryRouter(routes, { initialEntries: [rent(LAND, "1")] });
+  const view = render(<RouterProvider router={router} />);
+  expect(await view.findByText("elsewhere")).toBeInTheDocument();
+  expect(view.queryByTestId("picked")).toBeNull();
+});
+
 it("starts another LAND's rental on a page of its own, and keeps the page while the LAND stays the same", async () => {
   const router = createMemoryRouter(routes, { initialEntries: [rent(LAND, "1")] });
   const view = render(<RouterProvider router={router} />);
