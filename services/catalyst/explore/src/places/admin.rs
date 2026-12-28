@@ -2283,8 +2283,34 @@ mod tests {
                 got["data"]["disabled"].clone(),
                 got["data"]["disabled_reason"].clone()
             ),
-            (json!(true), json!("spam")),
-            "the PATCH's free-text reason is the stored disabled_reason"
+            (json!(true), json!("moderation")),
+            "a reason in the operator's words reads as the moderation code"
+        );
+        let (_, status_list) = call(
+            &app,
+            "POST",
+            "/api/places/status",
+            None,
+            Some(json!([place])),
+        )
+        .await;
+        assert_eq!(
+            status_list["data"][0]["disabled_reason"],
+            json!("moderation"),
+            "{status_list}"
+        );
+        let stored: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT m.reason, p.raw->>'disabled_reason' FROM explore.place p \
+             JOIN explore.place_moderation m ON m.place_id = p.id WHERE p.id = $1",
+        )
+        .bind(&place)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (Some("spam".to_string()), Some("spam".to_string())),
+            "the operator's wording is kept as written"
         );
         let (status, _) = call(
             &app,
