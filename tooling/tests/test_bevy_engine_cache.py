@@ -89,6 +89,111 @@ class EngineCacheTests(unittest.TestCase):
     def pack(self, optimized=True):
         return artifact.pack_engine(self.cache, self.root, optimized=optimized, revision=SHA)
 
+    def test_preview_cache_follows_the_producers_locked_crates(self):
+        lock = artifact.PREVIEW + 'Cargo.lock'
+        packages = '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n'
+        self.write(lock, packages)
+        for name in ('avatar', 'comms'):
+            self.write(artifact.SOURCE + f'crates/{name}/Cargo.toml', f'[package]\nname = "{name}"')
+            self.write(artifact.SOURCE + f'crates/{name}/src/lib.rs', 'original')
+        subprocess.run(['git', 'add', lock, artifact.SOURCE + 'crates'], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        self.preview_outputs()
+        cache = self.root / '.cache/avatar-preview'
+        info = artifact.pack_preview(cache, self.root, revision=SHA)
+        self.write(artifact.SOURCE + 'crates/comms/src/lib.rs', 'changed')
+        self.assertEqual(artifact.restore_preview(cache, self.root), info)
+        self.write(artifact.SOURCE + 'crates/avatar/src/lib.rs', 'changed')
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.restore_preview(cache, self.root)
+        self.write(lock, packages + '[[package]]\nname = "comms"\n')
+        current = artifact.preview_inputs(self.root)
+        self.write(artifact.SOURCE + 'crates/comms/src/lib.rs', 'changed again')
+        self.assertNotEqual(artifact.preview_inputs(self.root), current)
+        self.assertEqual(artifact.preview_inputs(self.root, tree), info['inputs'])
+
+    def test_preview_reads_each_backend_before_the_next_cargo_build(self):
+        preview = self.root / artifact.PREVIEW
+        module = preview / 'target/wasm32-unknown-unknown/release/dcl_avatar_preview.wasm'
+        module.parent.mkdir(parents=True)
+        self.write(artifact.PREVIEW + 'Cargo.toml', '[package.metadata.wasm-pack.profile.release]\nwasm-opt = []')
+        common = self.write(artifact.PREVIEW + 'src/lib.rs', 'shared')
+        self.write(artifact.SOURCE + 'deploy/web/engine/content_cache.js', 'shared')
+        for directory in artifact.PREVIEW_PARTS.values():
+            (self.root / directory).mkdir(parents=True)
+
+        def command(*args, **kwargs):
+            if args[0] == 'cargo':
+                backend = 'gl' if 'webgl2' in args else 'gpu'
+                asset = self.write(artifact.PREVIEW + f'src/{backend} only.rs', 'backend')
+                escaped = str(asset).replace(' ', '\\ ')
+                module.with_suffix('.d').write_text(f'{module}: {common} {escaped} {asset.parent}\n')
+
+        with patch.multiple(build, ROOT=self.root, SOURCE=self.source, PREVIEW=preview, run=command):
+            files = build.compile_preview(True, {})
+        for part, backend in [('pkg', 'gpu'), ('pkg-gl', 'gl')]:
+            self.assertEqual(files[part], [artifact.PREVIEW + path for path in
+                                         ('src/', f'src/{backend} only.rs', 'src/lib.rs')])
+        module.with_suffix('.d').write_text(f'{module}: {self.root}/../other\n')
+        with self.assertRaises(ValueError):
+            artifact.preview_dep_info(module, self.root)
+
+    def test_preview_hint_cannot_authorize_a_stale_module(self):
+        crate = artifact.SOURCE + 'crates/avatar/'
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        lock = artifact.PREVIEW + 'Cargo.lock'
+        workspace = artifact.SOURCE + 'Cargo.toml'
+        manifest = ('[package]\nname = "engine"\n[workspace.dependencies]\n'
+                    'renderer = { package = "avatar", path = "crates/avatar" }\n')
+        self.write(workspace, manifest)
+        self.write(lock, '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n')
+        self.write(crate + 'Cargo.toml', '[package]\nname = "avatar"')
+        watched = crate + 'src/assets/'
+        shared = [lib, crate + 'src/lib.rs', crate + 'build.rs']
+        for path in [*shared, watched + 'shader', crate + 'src/unused.rs', artifact.SOURCE + 'readme.md']:
+            self.write(path, 'original')
+        deps = {}
+        for part in artifact.PREVIEW_PARTS:
+            path = crate + f'src/{part}.rs'
+            self.write(path, 'original')
+            deps[part] = sorted([*shared, path, watched])
+        subprocess.run(['git', 'add', artifact.PREVIEW, artifact.SOURCE], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        self.preview_outputs()
+        cache = self.root / '.cache/avatar-preview'
+        info = artifact.pack_preview(cache, self.root, revision=SHA, dependencies=deps)
+        hint = self.root / 'hint.json'
+        hint.write_text(json.dumps(deps))
+        for path in (crate + 'src/unused.rs', artifact.SOURCE + 'readme.md', artifact.SOURCE + 'Cargo.lock'):
+            self.write(path, 'irrelevant')
+        self.write(workspace, manifest + 'unrelated = "2"\n[patch.crates-io]\nother = {path = "elsewhere"}\n')
+        self.assertEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        self.assertEqual(artifact.restore_preview(cache, self.root), info)
+        self.write(workspace, manifest.replace('crates/avatar', 'crates/another'))
+        self.assertNotEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        self.write(workspace, manifest)
+        # A source that comes into the graph changes the key even if the lookup hint is stale.
+        expanded = {**deps, 'pkg': sorted([*deps['pkg'], crate + 'src/unused.rs'])}
+        self.assertNotEqual(artifact.preview_inputs(self.root, dependencies=expanded), info['inputs'])
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            artifact.verify_preview_info({**info, 'dependencies': expanded}, self.root)
+        for path in (*shared, watched + 'shader', crate + 'src/pkg.rs', crate + 'src/pkg-gl.rs',
+                     artifact.PROTO + 'decentraland/example.proto'):
+            with self.subTest(path=path):
+                original = (self.root / path).read_bytes()
+                self.write(path, 'changed')
+                with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                    artifact.restore_preview(cache, self.root)
+                self.write(path, original)
+        self.write(watched + 'added', 'new asset')
+        subprocess.run(['git', 'add', watched], cwd=self.root, check=True)
+        self.assertNotEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
+        self.assertEqual(artifact.verify_preview_info(info, self.root, producer=tree), info)
+        hint.write_text(json.dumps({'pkg': deps['pkg']}))
+        self.assertEqual(artifact.preview_lookup(self.root, hint), artifact.preview_inputs(self.root))
+        with self.assertRaises(ValueError):
+            artifact.preview_inputs(self.root, dependencies={k: [lib] for k in deps})
+
     def test_missing_manifest_refuses_assembled_identity_without_invalidating_engine_cache(self):
         self.pack()
         engine_key = artifact.engine_inputs(self.root)
