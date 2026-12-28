@@ -635,6 +635,12 @@ describe('ShopEthereumSend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(onCheckAgain).toHaveBeenCalledOnce()
     expect(onConfirmFee).not.toHaveBeenCalled()
+    // While that read runs, the alert doesn't say it failed: Check again shows it is reading.
+    rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} busy onClose={noop} />)
+    expect(screen.queryByText(/We couldn't read your balance again/)).toBeNull()
+    expect(screen.getByText('You need more ETH for the new fee.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
     // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()

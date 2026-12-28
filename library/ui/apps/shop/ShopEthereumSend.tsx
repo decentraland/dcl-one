@@ -613,7 +613,8 @@ function Body({
               ) : undefined
             }
           >
-            {recheck ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
+            {/* Only once the balance's read has ended without an answer: while it runs, Check again shows it is reading. */}
+            {recheck && !busy ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
           </Alert>
         ) : null}
         {warning}
