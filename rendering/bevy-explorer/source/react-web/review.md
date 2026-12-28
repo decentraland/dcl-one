@@ -113,6 +113,9 @@ and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
+The Emotes and Saved Outfits show the same for a failed read (`Couldn't load your emotes`,
+`Couldn't load your outfits`), each with a Retry of its own; `backpackLists.test.tsx` there has the
+reads, and `src/test/bridgeCatalog.test.ts` and `src/test/bridgeOutfits.test.ts` the bridge's answers.
 
 Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
 baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:

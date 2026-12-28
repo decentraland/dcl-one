@@ -635,6 +635,13 @@
   --es-sub-width: 560px;
 }
 
+/* Saved Outfits scale whole in the modal, so one place does for both: the middle of the two rows. */
+.outfits .emptyState {
+  left: 0;
+  top: 374px;
+  width: 100%;
+}
+
 /* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */
 .skeleton {
   width: 126px;

@@ -173,8 +173,11 @@ export function registerEmotes(ctx: Ctx): void {
     }))
 
     // + owned custom emotes from the catalog (cached per address)
-    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-    const customEmotes: Emote[] = owned.map((el) => ({
+    const owned = player != null ? await getOwned(base, player.userId).catch((e: unknown) => {
+      console.error('[emotes] read failed', e)
+      return null
+    }) : null
+    const customEmotes: Emote[] = (owned ?? []).map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
       // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
@@ -194,6 +197,6 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes })
+    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}) })
   })
 }
