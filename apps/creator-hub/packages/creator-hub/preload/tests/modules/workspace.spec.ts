@@ -331,6 +331,17 @@ describe('initializeWorkspace', () => {
 
         expect(projects.map($ => $.path)).toEqual([sourcePath, `${sourcePath} 2`]);
       });
+
+      it('should list the copy once when its path was still stored from a deleted folder', async () => {
+        storedConfig.workspace.paths.push(`${sourcePath} 2`);
+        const workspace = initializeWorkspace(services);
+
+        await workspace.duplicateProject(sourcePath);
+        services.fs.exists.mockResolvedValue(true);
+        const { projects } = await workspace.getWorkspace();
+
+        expect(projects.map($ => $.path)).toEqual([sourcePath, `${sourcePath} 2`]);
+      });
     });
   });
 

@@ -426,7 +426,10 @@ export function initializeWorkspace(services: Services) {
     await fs.writeFile(path.join(available.path, 'scene.json'), JSON.stringify(scene, null, 2));
 
     await config.setConfig(config => {
-      config.workspace.paths.push(available.path);
+      // Still stored when an earlier copy's folder was deleted outside the app.
+      if (!config.workspace.paths.includes(available.path)) {
+        config.workspace.paths.push(available.path);
+      }
     });
 
     const project = await getProject({ path: available.path });
