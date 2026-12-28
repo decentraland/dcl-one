@@ -87,7 +87,7 @@ const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We could
 
 /**
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.
- * `permissionGiven`: the marketplace's permission went through in this attempt, and stays.
+ * `permissionGiven`: the marketplace's permission went through in this dialog, and stays.
  */
 function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
@@ -290,7 +290,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       return;
     }
     let step: AcceptStep = at === "authorize" ? "approve" : "accept";
-    let permissionGiven = at === "action";
+    let permissionGiven = at === "action" || stays;
     /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
     let resale: object | null = null;
     setPhase({ kind: "working", step: null, sent: false, at });
@@ -302,6 +302,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       const onPermission = () => {
         permissionGiven = true;
         setStays(true);
+      };
+      const onPermissionMissing = () => {
+        permissionGiven = false;
+        setStays(false);
       };
       const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
       let txHash: string;
@@ -328,10 +332,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           wait,
           onStep,
           onPermission,
+          onPermissionMissing,
           onSubmitted,
         });
       } else {
-        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission };
+        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission, onPermissionMissing };
         if (at === "authorize") {
           await authorizeAcceptance(offer);
           setStays(true);
@@ -385,7 +390,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
       // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
-      setPhase(ended.kind === "error" ? { ...ended, at: at && permissionGiven ? "action" : at } : ended);
+      // Found missing since, it starts at the first step again.
+      setPhase(ended.kind === "error" ? { ...ended, at: at && (permissionGiven ? "action" : "authorize") } : ended);
     }
   }
 

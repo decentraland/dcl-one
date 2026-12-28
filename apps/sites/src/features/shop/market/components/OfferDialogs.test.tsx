@@ -512,6 +512,22 @@ describe("AcceptOfferDialog", () => {
       expect([step(), posts, wallet.sent.length, locked()]).toEqual(["Step 1 of 2 · Authorize", 1, 0, false]);
     });
 
+    it("should not say that it stays once it was turned off, and start again at its first step", async () => {
+      const { wallet, locked } = await review();
+      await accept();
+      await authorize();
+      await screen.findByRole("heading", { name: "Accept the offer" });
+      approved = false;
+      listings = () => { throw new Error("down"); };
+      await acceptNow();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("The offer wasn't accepted.");
+      expect(alert).not.toHaveTextContent(/authorized/);
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(step()).toBe("Step 1 of 2 · Authorize");
+    });
+
     it("should go straight to the acceptance when the dialog is opened again once it was given", async () => {
       await review();
       await accept();
@@ -954,6 +970,25 @@ describe("AcceptOfferDialog", () => {
       await accept();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should still say that it stays authorized when it is declined from the review, once that listing came down", async () => {
+      approved = false;
+      const { wallet } = await review();
+      await accept();
+      await authorize();
+      await screen.findByText(/^Authorized\. Confirm to sell/);
+      approved = true;
+      listings = () => [signed(wallet.address)];
+      fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      await screen.findByTestId("shop-accept-blocked");
+      listings = () => [];
+      fireEvent.focus(window);
+      await screen.findByTestId("shop-accept-confirm");
+      wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet. The Marketplace stays authorized for this collection. You can turn that off in Settings.");
+      expect([posts, wallet.sent.length]).toEqual([1, 0]);
     });
 
     it("should authorize nothing once it was listed since the step was shown", async () => {

@@ -907,6 +907,85 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await screen.findByRole("textbox", { name: "Price" })).toHaveValue("3");
     });
 
+    it("says what stays when the item leaves the account between its two steps", async () => {
+      const wallet = fakeWallet();
+      const { client } = mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish()] });
+      await sell("3");
+      await dialog().findByRole("group", { name: "Authorize the sale" });
+      const leaves = (owner: string) => act(async () => void client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105313"] }, (token) => token && { ...token, owner }));
+      await leaves(BOOK.reseller);
+      expect((await screen.findByTestId("shop-sell-blocked")).textContent).toContain("You don't own Cyber Boots, so you can't sell it.");
+      expect(screen.getByTestId("shop-sell-blocked")).not.toHaveTextContent(/authorized/);
+      await leaves(wallet.address);
+      await waitFor(() => expect(dialog().getByRole("button", { name: "Authorize" })).toBeEnabled());
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      await leaves(BOOK.reseller);
+      expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("You don't own Cyber Boots, so you can't sell it. The Marketplace can still move your items in this collection. You can turn that off in the Shop settings.");
+      expect(within(screen.getByTestId("shop-sell-blocked")).getByRole("link", { name: /^Shop settings/ })).toHaveAttribute("href", "/shop/settings");
+      expect(wallet.signed).toHaveLength(1);
+    });
+
+    it.each<["open" | "unavailable", string]>([
+      ["open", "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed."],
+      ["unavailable", "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute."],
+    ])("says what stays when the older book is found %s after its first step", async (state, says) => {
+      const wallet = fakeWallet();
+      const routes = await repriced(wallet, [publish()]);
+      setChain({ contracts: {
+        ...emptyBooks,
+        [MARKET]: { abi: signedMarket, answer: (fn) => (fn === "cancelledSignatures" ? false : 0n) },
+        [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+        [earlierPolygon]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => {
+          if (relayed.length === 0) return emptyOrder;
+          if (state === "unavailable") throw new Error("offline");
+          return [`0x${"ab".repeat(32)}`, wallet.address, BOOK.collection, 7n, 1_600_000_000_000n];
+        } },
+      } });
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      await authorize();
+      await signIt();
+      expect(await (state === "open" ? screen.findByTestId("shop-sell-blocked") : dialog().findByRole("alert"))).toHaveTextContent(`${says} ${STAYS}`);
+      expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], ["MetaTransaction"]]);
+    });
+
+    it("says what stays when another tab is already removing the listing it replaces", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      const taken = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: object, run: (lock: null) => unknown) => run(null)) as never);
+      onTestFinished(() => void taken.mockRestore());
+      await signIt();
+      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't change its price. A request to remove this listing may still be in progress. Check My items before trying again. ${STAYS}`);
+      expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
+    });
+
+    it("doesn't say that it stays once it was turned off, and starts again at its first step", async () => {
+      const wallet = fakeWallet();
+      let down = false;
+      const orders = book();
+      const failing: FakeRoute = { ...orders, reply: (request) => (down ? { status: 503, body: { ok: false } } : orders.reply(request)) };
+      mountShop({ path: page("105313"), who: "web3", wallet, routes: [failing, boots(wallet), publish()] });
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      [approved, down] = [false, true];
+      await signIt();
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("Nothing was listed.");
+      expect(alert).not.toHaveTextContent(/authorized/);
+      down = false;
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      expect(step()).toBe("Step 1 of 2 · Authorize");
+    });
+
     it("goes back to its step, with nothing asked, when it was turned off before the listing was signed", async () => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
@@ -1414,7 +1493,8 @@ describe("List a token for sale: a resale, MANA only", () => {
         expect(alert).not.toHaveTextContent("isn't for sale now");
         if (which !== "same twice") expect(alert).toHaveTextContent("Check My items for any other listings of Neon Jacket.");
         if (which === "same twice") {
-          expect(alert).toHaveTextContent("The Shop is still updating.");
+          expect(alert).toHaveTextContent(`The Shop is still updating. Try again in a minute.${allowed ? "" : ` ${STAYS}`}`);
+          if (allowed) expect(alert).not.toHaveTextContent(/authorized/);
           expect(posted).toEqual([posted[0], posted[0]]);
           expect(retry).toBeEnabled();
           fireEvent.click(retry!);

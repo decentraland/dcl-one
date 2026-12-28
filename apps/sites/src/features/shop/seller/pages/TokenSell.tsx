@@ -144,13 +144,14 @@ class EmailTradingOffError extends Error {
  * Marketplace's permission in this dialog, and it stays.
  */
 function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, stillOn = stillUp, authorized = false): Phase {
+  const stays = authorized ? ` ${staysAuthorized(token)}` : "";
   const held = cancellationFailure(error, true);
-  if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: held };
-  if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed." };
-  if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
+  if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: `${held}${stays}` };
+  if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: `We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed.${stays}` };
+  if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: `We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute.${stays}` };
   if (error instanceof OtherOrderRemovedError) return { kind: "error", headline: "We couldn't change its price.", retry: false, over: true, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one, and nothing was listed. Check My items to see if it&apos;s still for sale.</> };
   if (error instanceof ListingChangedError) return { kind: "changed" };
-  if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{removed ? " The earlier listing was removed." : null}{authorized ? ` ${staysAuthorized(token)}` : null}</> };
+  if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{removed ? " The earlier listing was removed." : null}{stays}</> };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
   const nothingListed = removed ? (
@@ -165,7 +166,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     message: (
       <>
         {why} {nothingListed}
-        {authorized ? ` ${staysAuthorized(token)}` : null}
+        {stays}
       </>
     ),
   });
@@ -192,7 +193,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   // Signed and sent to the Shop: its words are read as its own, never as the wallet's.
   if (orderRefusal) {
     if (cancelledOrderConflict(error, cancelledOrder)) {
-      return { kind: "error", message: "The earlier listing was removed. The Shop is still updating. Try again in a minute." };
+      return { kind: "error", message: `The earlier listing was removed. The Shop is still updating. Try again in a minute.${stays}` };
     }
     if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false, recoveryOrder(error.body, token));
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
@@ -224,9 +225,10 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
 /**
  * Why this account can't list the token now; null when it can. `sendsItself`: its wallet sends a step, so it needs the
  * network. `managed`: an email account's in-app wallet signs, where the web Shop lets it sell this token. `stopped`: an
- * email account that the web Shop doesn't let sell it now (`emailTradingStopped`).
+ * email account that the web Shop doesn't let sell it now (`emailTradingStopped`). `authorized`: its wallet gave the
+ * Marketplace's permission in this dialog, and it stays.
  */
-function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean, stopped: boolean): Block | null {
+function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean, stopped: boolean, authorized: boolean): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const signer = useSignerBlock({ what: "Listing an item", managed, sendsOn: sendsItself ? (token.chainId as ChainId) : null });
@@ -235,7 +237,7 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
     return {
       text: (
         <>
-          You don&apos;t own <TokenNameText token={token} />, so you can&apos;t sell it.
+          You don&apos;t own <TokenNameText token={token} />, so you can&apos;t sell it.{authorized ? <> <StillMoves token={token} /></> : null}
         </>
       ),
     };
@@ -316,7 +318,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const pays = !relaysOnly && (!isPolygon(chainId) || classic || phase.kind === "pays");
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
-  const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token));
+  const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token), authorized);
   const priceBlock: Block | null = unreadable || (relaysOnly && replaces && current.price === null) ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
@@ -397,6 +399,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     let down = removed;
     /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
     let seen = false;
+    /** The permission given in this dialog still stands, as far as this attempt read. */
+    let stands = authorized;
     let orderMarket: string | undefined;
     let cancelledOrder = removal === "trade" ? undefined : removal;
     const go = (next: Step, checking = false) => {
@@ -474,6 +478,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         }
         return old;
       };
+      const turnedOff = () => {
+        stands = false;
+        setAuthorized(false);
+      };
       const beforeAsk = async () => {
         await recheck();
         await estate.fingerprint();
@@ -482,7 +490,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
       await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
-        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized }),
+        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, onMissing: turnedOff, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized }),
       );
       if (at === "authorize") {
         setAuthorized(true);
@@ -599,15 +607,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // The form says that the date passed, and that the earlier listing is down when it is.
       if (error instanceof ListingDatePassedError || end === "date") return setPhase({ kind: "form" });
       // The web Shop stopped letting this account sell while it went on: that is what it says.
-      const ended = end === "off" ? new EmailTradingOffError() : error;
+      const ended = end === "off" ? new EmailTradingOffError() : end === "review" && lost.current ? new TokenMovedError() : error;
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
       const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
       if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
-      const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open, authorized);
+      const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open, stands);
       if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
       // One the Shop refused may need another price: that is the form's.
-      setPhase(failure.kind === "error" && step !== "publish" ? { ...failure, at } : failure);
+      setPhase(failure.kind === "error" && step !== "publish" ? { ...failure, at: at === "action" && !stands ? "authorize" : at } : failure);
     }
   }
 

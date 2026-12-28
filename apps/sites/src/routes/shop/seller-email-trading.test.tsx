@@ -550,6 +550,40 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
   });
 
+  it("should say that the item left the account when it does as the permission goes through", async () => {
+    approved = false;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
+    const confirm = await review("3");
+    // The page draws its new owner before the relay answers.
+    const relay = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const answer = await relay(url, init);
+      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return answer;
+    }) as typeof fetch;
+    press(confirm);
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+    expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["setApprovalForAll"], ["MetaTransaction"], 0]);
+  });
+
+  it("should say that the item left the account when its wallet refuses to sign for that", async () => {
+    const { wallet, host } = emailAccount();
+    const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
+    const confirm = await review("3");
+    wallet.request = async () => {
+      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw Object.assign(new Error("refused"), { code: 4100 });
+    };
+    press(confirm);
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+    expect(relayed).toHaveLength(0);
+  });
+
   it("should say once that nothing was listed when the switch goes off during a first sale", async () => {
     approved = false;
     const { wallet, host } = emailAccount();
