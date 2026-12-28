@@ -81,6 +81,11 @@ fn start_ready_sounds<B: Backend>(pending: &mut Vec<PendingSound>, manager: &mut
             continue;
         }
         match sound.sound_data.try_recv() {
+            // `play` starts the sound's own decode thread before it finds no room, and nothing ends
+            // that thread: refuse first, so dropping the data closes the frame channel
+            Ok(_) if manager.num_sounds() >= manager.sound_capacity() => {
+                warn!("media sound not started: kira's sound limit is reached");
+            }
             Ok(sound_data) => match manager.play(sound_data) {
                 Ok(handle) => {
                     if let Err(mut orphan) = sound.handle_sender.send(handle) {
@@ -166,7 +171,7 @@ mod tests {
         }
 
         fn num_frames(&self) -> usize {
-            1
+            2
         }
 
         fn decode(&mut self) -> Result<Vec<kira::Frame>, Self::Error> {
@@ -188,8 +193,8 @@ mod tests {
         app
     }
 
-    /// Queues a sound on `app` whose frame channel is already full.
-    fn queue_full_sound(app: &App) -> (Thread, tokio::sync::mpsc::Sender<()>) {
+    /// A sound whose data arrived and whose frame channel is already full.
+    fn full_sound() -> (PendingSound, Thread, tokio::sync::mpsc::Sender<()>) {
         let (sound, thread) = pending_sound();
         let (frames, receiver) = tokio::sync::mpsc::channel(1);
         frames.try_send(()).unwrap();
@@ -197,6 +202,12 @@ mod tests {
             .sound_data
             .try_send(StreamingSoundData::from_decoder(FrameQueue(receiver)))
             .unwrap();
+        (sound, thread, frames)
+    }
+
+    /// Queues a [`full_sound`] on `app`.
+    fn queue_full_sound(app: &App) -> (Thread, tokio::sync::mpsc::Sender<()>) {
+        let (sound, thread, frames) = full_sound();
         app.world()
             .resource::<crate::MediaPlayerSpawner>()
             .sounds
@@ -251,6 +262,23 @@ mod tests {
         assert!(pending.is_empty());
         assert_eq!(manager.num_sounds(), 1);
         assert!(thread.handle.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_sound_beyond_the_managers_capacity_closes_its_full_frame_channel() {
+        let mut settings = AudioManagerSettings::<MockBackend>::default();
+        settings.capacities.sound_capacity = 1;
+        let mut manager = AudioManager::new(settings).unwrap();
+        let (first, first_thread) = pending_sound();
+        send_data(&first_thread);
+        let (second, _second_thread, frames) = full_sound();
+        let mut pending = vec![first, second];
+
+        start_ready_sounds(&mut pending, &mut manager);
+
+        assert!(pending.is_empty());
+        assert_eq!(manager.num_sounds(), 1);
+        assert!(frames.is_closed());
     }
 
     #[test]
