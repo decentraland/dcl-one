@@ -70,6 +70,12 @@ pub struct Cli {
     #[arg(long, env = "MULTIPLAYER_SCENE_THREADS", default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=16))]
     pub scene_threads: u16,
 
+    /// The engine's `--compute-threads`: its parallel task pool. Without it the engine gives this
+    /// pool every core Bevy's IO and async pools leave, with no maximum, so with no CPU limit it
+    /// follows the node's core count: 56 threads on a 64-core node. One scene per pod needs one.
+    #[arg(long, env = "MULTIPLAYER_COMPUTE_THREADS", default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=16))]
+    pub compute_threads: u16,
+
     /// Require Linux scene host confinement on new pods. Run the scene-node preflight first.
     #[arg(long, env = "MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX")]
     pub require_scene_host_sandbox: bool,

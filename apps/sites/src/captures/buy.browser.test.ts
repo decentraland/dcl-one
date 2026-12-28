@@ -14,7 +14,7 @@ import { parseCaptureArgs } from "../../../../library/ui/captures/options.ts";
 import { stylesheetsOf } from "../features/test-utils/stylesheets";
 import { sitesTarget } from "./target";
 
-/** The buy matrix: Polygon P0–P11, Ethereum E1–E4 and the Ethereum item route, by account and outcome. */
+/** The buy matrix: Polygon P0–P11 and a resale there, Ethereum E1–E6 and the Ethereum item route, by account and outcome. */
 const FLOWS = [
   "shop/buy/polygon-web2-credits",
   "shop/buy/polygon-signed-out",
@@ -22,6 +22,7 @@ const FLOWS = [
   "shop/buy/polygon-web2-mana",
   "shop/buy/polygon-web3-credits",
   "shop/buy/polygon-web3-mana",
+  "shop/buy/polygon-resale-web3",
   "shop/buy/polygon-web3-split",
   "shop/buy/polygon-reverted",
   "shop/buy/polygon-relay-down",
@@ -31,6 +32,8 @@ const FLOWS = [
   "shop/buy/ethereum-web3",
   "shop/buy/ethereum-other-network",
   "shop/buy/ethereum-declined",
+  "shop/buy/ethereum-declined-sale",
+  "shop/buy/ethereum-sold",
   "shop/buy/ethereum-reverted",
   "shop/buy/ethereum-item",
   "shop/buy/ethereum-web2",

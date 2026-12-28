@@ -29,6 +29,11 @@ describe('SitesFooter newsletter', () => {
       render(<SitesFooter docsUrl={docsUrl} onSubscribe={onSubscribe} />)
     })
 
+    it('should show a decorative mail icon without changing the accessible name', () => {
+      const email = screen.getByRole('textbox', { name: 'Email' })
+      expect(email.parentElement?.querySelector('[aria-hidden="true"] svg')).toBeInTheDocument()
+    })
+
     it('should label the email field', () => {
       expect(screen.getByRole('textbox', { name: 'Email' })).toHaveAttribute('type', 'email')
     })

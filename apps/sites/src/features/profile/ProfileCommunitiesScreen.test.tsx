@@ -12,14 +12,20 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const net = vi.hoisted(() => ({ fetchMemberCommunities: vi.fn(), fetchMyCommunities: vi.fn(), track: vi.fn() }));
+const net = vi.hoisted(() => ({ fetchMemberProfiles: vi.fn(), fetchMemberCommunities: vi.fn(), fetchMyCommunities: vi.fn(), track: vi.fn() }));
 const auth = vi.hoisted(() => ({ state: { identity: null as unknown, isConnected: false, address: null as string | null } }));
 vi.mock("@/data/lib/catalyst/social/profile-communities", () => ({
   fetchMemberCommunities: net.fetchMemberCommunities,
   fetchMyCommunities: net.fetchMyCommunities,
 }));
+vi.mock("@/data/lib/catalyst/social/member-profiles", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/member-profiles")>()),
+  fetchMemberProfiles: net.fetchMemberProfiles,
+}));
 vi.mock("@/core/lib/telemetry/track", () => ({ track: net.track }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => auth.state }));
+
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 
 import type { ProfileCommunity } from "@/data/lib/catalyst/social/profile-communities";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -41,13 +47,17 @@ const listed = (over: Partial<ProfileCommunity> = {}): ProfileCommunity => ({
   name: "Builders",
   role: "member",
   membersCount: null,
-  privacy: null,
+  privacy: "public",
   thumbnailUrl: null,
   ...over,
 });
 const page = (communities: ProfileCommunity[], total = communities.length) => ({ communities, total });
 
-function show({ own = false, vm = { ...emptyProfile(A), name: "Alice" } as ProfileVM } = {}) {
+function show({
+  own = false,
+  vm = { ...emptyProfile(A), name: "Alice" } as ProfileVM,
+  locale,
+}: { own?: boolean; vm?: ProfileVM; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="communities" onTab={vi.fn()}>
@@ -55,11 +65,12 @@ function show({ own = false, vm = { ...emptyProfile(A), name: "Alice" } as Profi
     </ProfileShell> }],
     { initialEntries: [`/profile/${A}/communities`] },
   );
-  render(
+  const app = (
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return client;
 }
 
@@ -84,15 +95,40 @@ describe("profile communities, a member's profile", () => {
     expect(owned.getAttribute("href")).toBe(`/social/communities/${ID}`);
     expect(within(owned.closest("li")!).getByText("Owner")).toBeTruthy();
     expect(within(screen.getByRole("link", { name: /Wardens/ }).closest("li")!).getByText("Moderator")).toBeTruthy();
-    // A plain member carries no role mark, and the unsigned read gives no count and no privacy.
+    // A plain member carries no role mark, and the unsigned read gives no member count.
     const joined = screen.getByRole("link", { name: "View Explorers" });
     expect(within(joined.closest("li")!).queryByText(/member/i)).toBeNull();
-    expect(screen.queryByText("Public")).toBeNull();
+    expect(screen.getAllByText("Public")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /Copy link/ })).toBeNull();
+    expect(screen.queryByText(/^By /)).toBeNull();
+    expect(net.fetchMemberProfiles).not.toHaveBeenCalled();
     const tab = screen.getByRole("tab", { name: "Communities" });
     expect(tab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tab.id);
     expect(net.fetchMemberCommunities).toHaveBeenCalledWith(A, expect.anything());
     expect(net.fetchMyCommunities).not.toHaveBeenCalled();
+  });
+
+  it("shows short addresses while a single batch resolves the names of shared owners", async () => {
+    let settle: (value: unknown) => void = () => {};
+    net.fetchMemberProfiles.mockReturnValue(new Promise((resolve) => (settle = resolve)));
+    net.fetchMemberCommunities.mockResolvedValue(page([listed({ ownerAddress: A }), listed({ id: "c2", name: "Explorers", ownerAddress: A })]));
+    show();
+    expect(await screen.findAllByText("By 0x4e9c…f295")).toHaveLength(2);
+    expect(net.fetchMemberProfiles).toHaveBeenCalledWith([A], expect.anything());
+    await act(async () => settle({ [A]: { name: "Ada" } }));
+    expect(await screen.findAllByText("By Ada")).toHaveLength(2);
+    expect(net.fetchMemberProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the link and short address after the names request fails", async () => {
+    net.fetchMemberProfiles.mockRejectedValue(new Error("503"));
+    net.fetchMemberCommunities.mockResolvedValue(page([listed({ ownerAddress: A })]));
+    const client = show();
+    await waitFor(() => expect(client.getQueryState(profileKeys.placeOwners([A]))?.status).toBe("error"));
+    expect(screen.getByText("By 0x4e9c…f295")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View Builders" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("reads the community's picture by id and shows the fallback when there is none", async () => {
@@ -183,6 +219,14 @@ describe("profile communities, the member's own profile", () => {
     auth.state = { identity, isConnected: true, address: A };
   });
 
+  it("uses the signed owner name without a lookup and omits unknown privacy", async () => {
+    net.fetchMyCommunities.mockResolvedValue(page([listed({ ownerAddress: A, ownerName: "Ada", privacy: null })]));
+    show({ own: true });
+    expect(await screen.findByText("By Ada")).toBeTruthy();
+    expect(screen.queryByText(/^(Public|Private)$/)).toBeNull();
+    expect(net.fetchMemberProfiles).not.toHaveBeenCalled();
+  });
+
   it("reads the signed list, with each community's members count, privacy and role", async () => {
     net.fetchMyCommunities.mockResolvedValue(
       page([
@@ -202,6 +246,31 @@ describe("profile communities, the member's own profile", () => {
     expect(within(joined.closest("li")!).getByText("1 Members")).toBeTruthy();
     expect(net.fetchMyCommunities).toHaveBeenCalledWith(identity, expect.anything());
     expect(net.fetchMemberCommunities).not.toHaveBeenCalled();
+  });
+
+  it("writes each card's role and members count in the site's language", async () => {
+    net.fetchMyCommunities.mockResolvedValue(
+      page([
+        listed({ role: "owner", membersCount: 1343 }),
+        listed({ id: "c2", name: "Explorers", membersCount: 1 }),
+        listed({ id: "c3", name: "Wardens", role: "moderator" }),
+      ]),
+    );
+
+    show({ own: true, locale: "es" });
+
+    const owned = within((await screen.findByRole("link", { name: /Builders/ })).closest("li")!);
+    expect(owned.getByText("Propietario")).toBeTruthy();
+    // Keep the non-breaking space that some ICU versions insert before the compact unit.
+    const count = new Intl.NumberFormat("es-ES", { notation: "compact" }).format(1343);
+    expect(owned.getByText(`${count} miembros`, { collapseWhitespace: false })).toBeTruthy();
+    expect(owned.queryByText("Owner")).toBeNull();
+    expect(owned.queryByText(/Members/)).toBeNull();
+    const joined = within(screen.getByRole("link", { name: /Explorers/ }).closest("li")!);
+    expect(joined.getByText("1 miembro")).toBeTruthy();
+    const moderated = within(screen.getByRole("link", { name: /Wardens/ }).closest("li")!);
+    expect(moderated.getByText("Moderador")).toBeTruthy();
+    expect(moderated.queryByText(/miembro/)).toBeNull();
   });
 
   it("reads the public list while no identity signs for the profile", async () => {

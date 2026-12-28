@@ -701,6 +701,10 @@ class PlayImportTests(unittest.TestCase):
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
+        for filename in ('whitepaper.pdf', 'whitepaper2.pdf'):
+            paper = b'%PDF-' + filename.encode()
+            self.write('apps/sites/public/' + filename, paper)
+            responses['http://sites:5212/' + filename] = paper
         error_page = b'<!doctype html><title>Page not found</title>'
         missing = 'http://api:5210/image-smoke-missing-page'
         document = {'status': 404, 'headers': {'content-type': 'text/html; charset=utf-8'},

@@ -4,7 +4,7 @@
 
 interface Window {
   // The page's public configuration, written by the host's document (Sites' root loader).
-  __DCL_PUBLIC__?: { walletConnectProjectId?: string; docsBase?: string };
+  __DCL_PUBLIC__?: { walletConnectProjectId?: string; shopChainId?: string; shopCreditsManager?: string; docsBase?: string };
 }
 
 // Vite's build-time environment, when the host bundles with Vite.

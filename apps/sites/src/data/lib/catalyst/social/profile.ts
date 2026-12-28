@@ -135,25 +135,41 @@ export type ProfileVM = {
   equipped: unknown[];
   /** The on-chain items the avatar wears, as item URNs (no token id), in the order worn. */
   wornCollectibles: string[];
+  /**
+   * The token id of the worn copy, by its item URN in `wornCollectibles`. The profile read names only
+   * copies the wallet holds (its newest one when the avatar chose none) wherever the node indexes
+   * ownership; an item worn without a token id has no entry.
+   */
+  wornTokenIds: Record<string, string>;
 };
 
-/**
- * The worn wearables that are collectibles: an on-chain collection item, without the token id a
- * worn copy carries, once each. The base avatar's own parts are not collectibles.
- */
-export function wornCollectibleUrns(wearables: readonly string[] | undefined): string[] {
-  const urns = new Set<string>();
+/** The worn on-chain collection items by item URN, in the order worn, each with its token id if it names one. */
+function wornCopies(wearables: readonly string[] | undefined): Map<string, string | undefined> {
+  const copies = new Map<string, string | undefined>();
   for (const worn of wearables ?? []) {
     const parts = worn.trim().toLowerCase().split(":");
     if (parts[0] !== "urn" || parts[1] !== "decentraland") continue;
     if (parts[2] !== "matic" && parts[2] !== "ethereum") continue;
     // Third-party collections are not in the marketplace catalogue.
     if ((parts[3] !== "collections-v1" && parts[3] !== "collections-v2") || !parts[4] || !parts[5]) continue;
-    urns.add(parts.slice(0, 6).join(":"));
+    const urn = parts.slice(0, 6).join(":");
+    const tokenId = parts.length === 7 && /^\d+$/.test(parts[6]!) ? parts[6] : undefined;
+    copies.set(urn, copies.get(urn) ?? tokenId);
   }
-  return [...urns];
+  return copies;
 }
 
+/**
+ * The worn wearables that are collectibles: an on-chain collection item, without the token id a
+ * worn copy carries, once each. The base avatar's own parts are not collectibles.
+ */
+export function wornCollectibleUrns(wearables: readonly string[] | undefined): string[] {
+  return [...wornCopies(wearables).keys()];
+}
+
+function wornTokenIds(wearables: readonly string[] | undefined): Record<string, string> {
+  return Object.fromEntries([...wornCopies(wearables)].filter((copy): copy is [string, string] => copy[1] !== undefined));
+}
 
 const INFO_FIELDS: { src: keyof Avatar; key: string; label: string; icon: string }[] = [
   { src: "country", key: "country", label: "Country", icon: "globe" },
@@ -182,6 +198,7 @@ export function emptyProfile(address: string): ProfileVM {
     links: [],
     equipped: [],
     wornCollectibles: [],
+    wornTokenIds: {},
   };
 }
 
@@ -239,5 +256,6 @@ export function mapProfile(avatar: Avatar, address: string): ProfileVM {
     links,
     equipped: [],
     wornCollectibles: wornCollectibleUrns(avatar.avatar?.wearables),
+    wornTokenIds: wornTokenIds(avatar.avatar?.wearables),
   };
 }

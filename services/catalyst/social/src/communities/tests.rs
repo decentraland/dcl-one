@@ -34,6 +34,7 @@ mod dependency_errors;
 mod fixture_shapes;
 mod full_http_parity;
 mod gateway_auth;
+mod live_call;
 mod membership_concurrency;
 mod mute_body;
 mod native_notifications;

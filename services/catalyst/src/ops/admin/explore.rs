@@ -14,8 +14,9 @@
 //! - The blocklist: the old explorer-api's blocklist was the served
 //!   `denylist.json`; here the mirrored denylist plus
 //!   `explore_api.denylist_users_local` (`denylist::set_local`): add puts a
-//!   wallet on it, remove hides it (mirrored or local), reload rebuilds the
-//!   served snapshot.
+//!   wallet on it, remove undoes an entry only the operator made or exempts any
+//!   other wallet (the answer's and the audit row's `entry` tell which), reload
+//!   rebuilds the served snapshot.
 //!
 //! - Place reports (`places/{reports,report-resolve}`): the reports page and
 //!   the settling of one report (`explore::places::reports`), the calls the
@@ -41,10 +42,9 @@
 //! The overrides are local authority an operator owns, so the writes are
 //! behind `OPS_WRITES_ENABLED` (the console's own switch); the listings and
 //! the reloads (a rebuild of in-memory state from rows already stored) are
-//! open. The explorer-api `config-*` (the runtime key/value map, process
-//! state no route reads) and `challenges`/`identities` (the `/auth-api`
-//! sign-in relay's pending requests and parked identities, process state)
-//! are module calls too; like the relay's allowlist edits they change no
+//! open. The explorer-api `challenges`/`identities` (the `/auth-api` sign-in
+//! relay's pending requests and parked identities, process state) are module
+//! calls too; like the relay's allowlist edits they change no
 //! user-authoritative row, so they are audited and not gated by
 //! `OPS_WRITES_ENABLED`.
 
@@ -361,15 +361,18 @@ async fn set_blocked(
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }
-    let answer = match async {
-        let before = api.denylist.contains(&wallet);
-        denylist::set_local(&api.pool, &wallet, present).await?;
-        api.denylist.reload(&api.pool).await?;
-        Ok::<_, sqlx::Error>(before)
-    }
-    .await
-    {
-        Ok(before) => {
+    let before = api.denylist.contains(&wallet);
+    let mut detail = json!({ "wallet": wallet });
+    let stored = match denylist::set_local(&api.pool, &wallet, present).await {
+        Ok(entry) => {
+            // Audited also when the reload fails: the entry is stored.
+            detail["entry"] = json!(entry);
+            api.denylist.reload(&api.pool).await.map(|()| entry)
+        }
+        Err(e) => Err(e),
+    };
+    let answer = match stored {
+        Ok(entry) => {
             let count = api.denylist.list().users.len();
             let changed = before != present;
             let mut answer = serde_json::Map::new();
@@ -379,16 +382,24 @@ async fn set_blocked(
                 if present { "added" } else { "removed" }.into(),
                 json!(changed),
             );
+            answer.insert("entry".into(), json!(entry));
             answer.insert("count".into(), json!(count));
             Json(Value::Object(answer)).into_response()
         }
-        Err(e) => internal(e),
+        // The entry is named here too: a retry of a stored removal stores another one.
+        Err(e) => {
+            let mut answer = json!({ "error": e.to_string() });
+            if let Some(entry) = detail.get("entry") {
+                answer["entry"] = entry.clone();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(answer)).into_response()
+        }
     };
     finish(
         state,
         Call::new(session, DOMAIN, action)
             .target(wallet.clone())
-            .detail(json!({ "wallet": wallet })),
+            .detail(detail),
         answer,
     )
     .await
@@ -958,17 +969,6 @@ fn id_field(body: &Value) -> Result<String, Response> {
         .ok_or_else(|| super::console::bad_segment("id"))
 }
 
-fn key_field(body: &Value) -> Result<String, Response> {
-    str_field(body, "key")
-        .filter(|k| {
-            !k.is_empty()
-                && k.len() <= 128
-                && k.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        })
-        .ok_or_else(|| super::console::bad_segment("config-key"))
-}
-
 fn with_status((status, body): (StatusCode, Value)) -> Response {
     (status, Json(body)).into_response()
 }
@@ -1062,96 +1062,6 @@ pub async fn identity_revoke(
         Call::new(&session, DOMAIN, "explorer-api.identity.revoke")
             .target(id.clone())
             .detail(json!({ "id": id })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-list`.
-pub async fn config_list(session: AdminSession, State(state): State<SharedState>) -> Response {
-    let api = match api_for(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let answer = Json(json!({ "config": api.runtime_config.snapshot() })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.list"),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-get` `{key}`.
-pub async fn config_get(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let answer = match api.runtime_config.get(&key) {
-        Some(value) => Json(json!({ "key": key, "value": value })).into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "not_found", "key": key })),
-        )
-            .into_response(),
-    };
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.get")
-            .target(key.clone())
-            .detail(json!({ "key": key })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-set` `{key, value}`.
-pub async fn config_set(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let Some(value) = body.get("value").cloned() else {
-        return super::console::bad_segment("value");
-    };
-    api.runtime_config.set(key.clone(), value.clone());
-    let answer = Json(json!({ "ok": true, "key": key, "value": value })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.set")
-            .target(key.clone())
-            .detail(json!({ "value": value })),
-        answer,
-    )
-    .await
-}
-
-/// `POST /admin/api/explorer-api/config-delete` `{key}`.
-pub async fn config_delete(
-    session: AdminSession,
-    State(state): State<SharedState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let (api, key) = match (api_for(&state), key_field(&body)) {
-        (Ok(a), Ok(k)) => (a, k),
-        (Err(resp), _) | (_, Err(resp)) => return resp,
-    };
-    let removed = api.runtime_config.remove(&key).is_some();
-    let answer = Json(json!({ "ok": true, "key": key, "removed": removed })).into_response();
-    finish(
-        &state,
-        Call::new(&session, DOMAIN, "explorer-api.config.delete")
-            .target(key.clone())
-            .detail(json!({ "key": key })),
         answer,
     )
     .await

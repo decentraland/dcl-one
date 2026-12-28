@@ -27,9 +27,7 @@ use crate::api::internal_error;
 use crate::auth::AuthChain;
 use crate::casts;
 use crate::shared::auth_relays::{self, RelayClaim};
-use crate::shared::client_ip::{
-    client_ip, is_internal, is_trusted_proxy, normalize_ip, single_real_ip, source_key,
-};
+use crate::shared::client_ip::{LimitSource, client_ip, limit_source, normalize_ip, source_key};
 
 mod accounts;
 pub use accounts::FAMILIES;
@@ -42,6 +40,7 @@ mod validation;
 
 pub(crate) use accounts::MagicDeletion;
 pub use contract_checks::ContractChecks;
+pub(crate) use contract_checks::network_key;
 use contract_checks::{Budgeted, Offline, Spent};
 
 use identities::{create_identity, get_identity};
@@ -715,60 +714,20 @@ async fn delete_expired_requests(
     .map(|done| done.rows_affected())
 }
 
-/// The network a request comes from, for the pending caps, IPv6 by its /64:
-/// a trusted proxy's `X-Real-IP` (the proxy itself when it sends none), or a
-/// public peer. An untrusted private peer is most likely an unlisted gateway
-/// whose address would put every client in one bucket, so it, like a request
-/// without a socket, has no source and only the global cap applies. The
-/// request chain is not bound to the request, so the caps never key on the
-/// signer.
+/// The network a request comes from, for the pending caps, IPv6 by its /64.
+/// An unlisted private peer is most likely a gateway whose address would put
+/// every client in one bucket, so it, like a request without a socket, has no
+/// source and only the global cap applies. The request chain is not bound to
+/// the request, so the caps never key on the signer.
 pub(super) fn request_source(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> Option<String> {
-    request_source_with(headers, peer, trusted_proxies, &UNTRUSTED_PEER_WARNED)
-}
-
-fn request_source_with(
-    headers: &HeaderMap,
-    peer: Option<std::net::SocketAddr>,
-    trusted_proxies: &[ipnet::IpNet],
-    warned: &std::sync::atomic::AtomicBool,
-) -> Option<String> {
-    let peer = peer?.ip().to_canonical();
-    let ip = if is_trusted_proxy(peer, trusted_proxies) {
-        single_real_ip(headers).unwrap_or(peer)
-    } else if is_internal(peer) {
-        warn_untrusted_internal_peer_once(peer, warned);
-        return None;
-    } else {
-        peer
-    };
-    Some(source_key(&ip.to_string()))
-}
-
-/// Once per process, as content warns for deploys.
-static UNTRUSTED_PEER_WARNED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Once per process, for any untrusted private or loopback peer: a proxy
-/// missing from the setting, or clients that all arrive from private
-/// addresses. `true` when this call logged.
-fn warn_untrusted_internal_peer_once(
-    peer: std::net::IpAddr,
-    warned: &std::sync::atomic::AtomicBool,
-) -> bool {
-    use std::sync::atomic::Ordering;
-    if warned.load(Ordering::Relaxed) || warned.swap(true, Ordering::Relaxed) {
-        return false;
+    match limit_source(headers, peer, trusted_proxies)? {
+        LimitSource::Client(ip) | LimitSource::Proxied(ip) => Some(source_key(&ip.to_string())),
+        LimitSource::Unlisted(_) => None,
     }
-    tracing::warn!(
-        %peer,
-        "/auth-api: a private or loopback peer is not in HTTP_TRUSTED_PROXY_CIDRS, so \
-         sign-ins from it get no per-network cap; list the backend proxy networks there"
-    );
-    true
 }
 
 /// Takes the admission lock of `key` for the rest of the transaction: the
@@ -3146,30 +3105,6 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_private_peer_without_x_real_ip_warns() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
-        let warned = AtomicBool::new(false);
-        let public = request_source_with(&HeaderMap::new(), peer("203.0.113.5:1"), &[], &warned);
-        assert_eq!(public.as_deref(), Some("203.0.113.5"));
-        assert!(
-            !warned.load(Ordering::Relaxed),
-            "a public peer is not warned about"
-        );
-        let private = request_source_with(&HeaderMap::new(), peer("172.17.0.1:1"), &[], &warned);
-        assert_eq!(private, None);
-        assert!(warned.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn the_untrusted_peer_warning_is_logged_once() {
-        let warned = std::sync::atomic::AtomicBool::new(false);
-        let peer: std::net::IpAddr = "10.0.0.5".parse().unwrap();
-        assert!(warn_untrusted_internal_peer_once(peer, &warned));
-        assert!(!warn_untrusted_internal_peer_once(peer, &warned));
-    }
-
-    #[test]
     fn request_sources_group_ipv6_by_64_and_trust_only_listed_proxies() {
         let none = HeaderMap::new();
         let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
@@ -3196,6 +3131,12 @@ mod tests {
             request_source(&none, peer("10.0.0.5:1"), &proxies).as_deref(),
             Some("10.0.0.5"),
             "a trusted proxy without X-Real-IP is its own source"
+        );
+        let private = headers(&[("x-real-ip", "172.17.0.3")]);
+        assert_eq!(
+            request_source(&private, peer("10.0.0.5:1"), &proxies).as_deref(),
+            Some("172.17.0.3"),
+            "a forwarded private address is a source"
         );
         assert_eq!(
             request_source(&spoofed, peer("10.0.0.5:1"), &[]),

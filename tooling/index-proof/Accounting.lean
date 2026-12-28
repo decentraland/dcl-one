@@ -108,3 +108,75 @@ end Accounting
 #print axioms Accounting.noWrap
 #print axioms Accounting.saveExact
 #print axioms Accounting.byCurrency
+
+
+namespace Accounting
+
+-- Polygon pays the collector if requested or if there are no royalty recipients.
+-- Rust checks signed ppm before rounding, and only consults rates for
+-- recipients that participate in this trade.
+def validRate (rate : Int) : Prop := 0 ≤ rate ∧ rate ≤ (unit : Int)
+
+instance (rate : Int) : Decidable (validRate rate) := by unfold validRate; infer_instance
+
+def allocate (gross : Nat) (feeRate royaltyRate : Int) (count : Nat) (collector : Bool) :=
+  if ((collector || count == 0) = true → validRate feeRate) ∧
+      (count ≠ 0 → validRate royaltyRate) then
+    split gross (if collector || count == 0 then cut gross feeRate.toNat else 0)
+      (if count == 0 then 0 else cut gross royaltyRate.toNat) count
+  else none
+
+theorem activeRates {g n : Nat} {f r : Int} {collect : Bool} {p : Payout}
+    (h : allocate g f r n collect = some p) :
+    ((collect = true ∨ n = 0) → validRate f) ∧ (n ≠ 0 → validRate r) := by
+  unfold allocate at h
+  split at h
+  · rename_i ok
+    simpa using ok
+  · contradiction
+
+def legs (p : Payout) (count : Nat) :=
+  [p.fee] ++ List.replicate count p.perRecipient ++ [p.seller, p.retained]
+
+theorem allocation {g n : Nat} {f r : Int} {collect : Bool} {p : Payout}
+    (h : allocate g f r n collect = some p) (fits : g < 2^256) :
+    accumulate (2^256) 0 (legs p n) = some g := by
+  rw [saveExact _ _ fits]
+  unfold allocate at h
+  split at h
+  case isFalse => contradiction
+  have eq := (conserved h).1
+  unfold total at eq
+  simp [legs, List.sum_replicate_nat]
+  omega
+
+-- Refund each actual recipient at most what that recipient received.
+def refundLegs : List Nat → List Nat → Option (List Nat)
+  | [], [] => some []
+  | x :: xs, y :: ys =>
+    if y ≤ x then (refundLegs xs ys).map ((x - y) :: ·) else none
+  | _, _ => none
+
+theorem refunds {xs ys zs : List Nat} (h : refundLegs xs ys = some zs) :
+    zs.sum + ys.sum = xs.sum ∧ xs.length = ys.length := by
+  induction xs generalizing ys zs with
+  | nil => cases ys <;> simp [refundLegs] at h <;> simp [h]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [refundLegs] at h
+    | cons y ys =>
+      by_cases le : y ≤ x
+      · cases e : refundLegs xs ys with
+        | none => simp [refundLegs, le, e] at h
+        | some rest =>
+          simp [refundLegs, le, e] at h
+          subst zs
+          have := ih e
+          simp only [List.sum_cons, List.length_cons]
+          constructor <;> omega
+      · simp [refundLegs, le] at h
+
+end Accounting
+#print axioms Accounting.allocation
+#print axioms Accounting.refunds
+#print axioms Accounting.activeRates

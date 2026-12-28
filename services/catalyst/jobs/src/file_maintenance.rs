@@ -7,10 +7,19 @@ use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body, fixed_periodic_b
 
 pub(super) const NAME: &str = "file-maintenance";
 
+/// Failed passes in a row before another process gets a turn: the fault may be
+/// this one's mount.
+const HANDOFF_AFTER: u32 = 3;
+
 /// Spread the first Content and Worlds walks on acquisition. Keep the
 /// configured cadence and limit the extra delay for short custom intervals.
 pub fn partial_upload_schedule(interval: Duration) -> PeriodicCfg {
     PeriodicCfg::every(interval).with_jitter((interval / 10).min(Duration::from_secs(15)))
+}
+
+fn shared(mut cfg: PeriodicCfg) -> PeriodicCfg {
+    cfg.handoff_after = Some(HANDOFF_AFTER);
+    cfg
 }
 
 #[derive(Default)]
@@ -34,7 +43,7 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let pass = fixed_periodic_body(cfg.interval, run);
-        self.register_route(&self.files, Scope::Fleet, name.into(), cfg, pass);
+        self.register_route(&self.files, Scope::Fleet, name.into(), shared(cfg), pass);
     }
 
     /// A successful walk can choose the next delay from durable store state.
@@ -47,7 +56,8 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        self.register_route(&self.files, Scope::Fleet, name.into(), cfg, boxed_body(run));
+        let pass = boxed_body(run);
+        self.register_route(&self.files, Scope::Fleet, name.into(), shared(cfg), pass);
     }
 }
 
@@ -74,7 +84,7 @@ impl FileMaintenance {
     {
         self.work.push(Operation {
             name,
-            cfg: PeriodicCfg::every(every),
+            cfg: shared(PeriodicCfg::every(every)),
             scope: Scope::Fleet,
             run: boxed_body(run),
         });
@@ -332,6 +342,89 @@ mod tests {
                 .iter()
                 .all(|r| r.fleet_wide && r.state == crate::JobState::StoodDown)
         );
+    }
+
+    #[tokio::test]
+    async fn a_shared_sweep_that_keeps_failing_gives_its_lease_to_another_process() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        let jobs = Jobs::with_leases(pool.clone(), settings.clone());
+        let (tx, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        jobs.register_file_sweep(
+            "failing-file-sweep",
+            PeriodicCfg::every(Duration::from_millis(20)),
+            move |ctx| {
+                let _ = tx.send(ctx.lease().unwrap().acquisition());
+                async { anyhow::bail!("this mount is gone") }
+            },
+        );
+        FileMaintenance::default().spawn(&jobs);
+        let first = tokio::time::timeout(Duration::from_secs(10), passes.recv())
+            .await
+            .expect("a first pass")
+            .unwrap();
+        let peer = Arc::new(crate::Leases::new(pool, settings));
+        let taken = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(taken) = peer.try_acquire("failing-file-sweep").await.unwrap() {
+                    break taken;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the lease is handed over");
+        for _ in 1..3 {
+            assert_eq!(passes.recv().await, Some(first), "two failures keep it");
+        }
+        assert!(passes.is_empty(), "the third failure gives it back");
+        taken.release().await;
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
+
+    /// No peer took the lease, so the sweep that yielded it is the next holder.
+    #[tokio::test]
+    async fn a_failed_sweep_that_takes_its_lease_back_runs_without_the_first_delay() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let interval = Duration::from_secs(2);
+        let jobs = Jobs::with_leases(pool, settings.clone());
+        let (tx, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        jobs.register_file_sweep(
+            "delayed-failing-sweep",
+            PeriodicCfg::every(interval).after_first_interval(),
+            move |ctx| {
+                let _ = tx.send((
+                    ctx.lease().unwrap().acquisition(),
+                    tokio::time::Instant::now(),
+                ));
+                async { anyhow::bail!("this mount is gone") }
+            },
+        );
+        FileMaintenance::default().spawn(&jobs);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let pass = tokio::time::timeout(Duration::from_secs(60), passes.recv())
+                .await
+                .expect("a pass");
+            seen.push(pass.unwrap());
+        }
+        assert_ne!(seen[2].0, seen[3].0, "the third failure gave the lease up");
+        assert!(settings.handoff_wait(3) < interval);
+        let took = seen[3].1 - seen[2].1;
+        assert!(took >= interval && took < 2 * interval, "{took:?}");
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
     }
 
     #[tokio::test]

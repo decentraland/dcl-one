@@ -37,8 +37,8 @@ use serde_json::Value;
 
 pub use error::{RequestAuthError, ScopedErrorCode};
 pub use metadata::{
-    Metadata, MetadataPredicate, canonical_field, reject_if_signer, require_canonical_field,
-    require_signer,
+    Metadata, MetadataPredicate, canonical_field, reject_handshake_intent, reject_if_signer,
+    require_canonical_field, require_signer,
 };
 pub use options::{
     DEFAULT_EXPIRATION, DEFAULT_MAX_CHAIN_LENGTH, OptionsError, Resolve, ResolveFailed, Resolver,

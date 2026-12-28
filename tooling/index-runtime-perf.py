@@ -81,7 +81,10 @@ def harness(ref):
     return {
         "loopback RPC": (
             section(index, "fn test_portal(", "fn test_portal("),
-            section(index, "struct ScratchDb", "fn log_at("),
+            # Sales fixtures share log_at. Ignore only its visibility, still
+            # comparing the entire constructor and the fake header clock.
+            section(index, "struct ScratchDb", "fn log_at(")
+            .replace("\npub(super) fn log_at(", "\nfn log_at("),
             alice.group(),
         ),
         # Shop renamed its configuration type during supervisor extraction.

@@ -384,6 +384,12 @@
   outline-offset: 2px;
 }
 
+.statusPill[data-status="included"] {
+  color: var(--success);
+  background-color: var(--success-bg);
+  cursor: default;
+}
+
 .statusPill[data-status="paid"] {
   color: var(--success);
   background-color: var(--success-bg);
@@ -445,6 +451,15 @@
 .placeSpan {
   padding-left: 26px;
   padding-right: 24px;
+}
+
+.placeSpan.nested {
+  padding-left: 50px;
+}
+
+.nested img {
+  width: 64px;
+  height: 36px;
 }
 
 .emptyPanel {

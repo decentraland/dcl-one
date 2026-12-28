@@ -46,7 +46,6 @@ pub(super) async fn ops_states(
         shop::credits::Sources {
             market: Some(sources.market.clone()),
             price: Some(sources.price.clone()),
-            economy: Some(sources.economy.clone()),
         },
         sources.eip1654.clone(),
     ));
@@ -99,6 +98,7 @@ pub(super) async fn ops_states(
         http_client.clone(),
         pool.clone(),
     );
+    rpc.follow_methods(jobs).await;
 
     // The upstream is checked like every mirror source: public, and not this node.
     let imposters_upstream =
@@ -274,6 +274,7 @@ pub(super) async fn worlds_states(
                         max_pending_bytes: config.content.max_pending_bytes,
                         max_bytes_per_minute: config.content.max_partial_upload_bytes_per_minute,
                         completed_upload_ttl_ms: config.worlds.completed_upload_ttl,
+                        ..Default::default()
                     })
             })
             .context(
@@ -439,6 +440,7 @@ pub(super) async fn worlds_states(
 /// right after `worlds::app_router`, where that router used to add them, and
 /// the gatekeeper's right before the social router, where it held them.
 pub(super) struct CommsStage {
+    pub(super) connector_job: Option<tokio_util::sync::CancellationToken>,
     pub(super) archipelago: crate::comms::archipelago::AppState,
     pub(super) gatekeeper: crate::comms::gatekeeper::SharedState,
 }
@@ -555,18 +557,20 @@ pub(super) async fn comms_states(
     gatekeeper
         .presence
         .attach_population(archipelago.statistics.population());
-    if primary {
+    let connector_job = primary.then(|| {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();
         gatekeeper.start_island_feed_leased(
             jobs,
             archipelago.clone(),
             archipelago::CONNECTOR_ROLE_JOB,
+            non_empty(&config.node.connector_rollout_cohort),
             archipelago.clone(),
-        );
-    }
+        )
+    });
     archipelago::spawn_jobs(&archipelago, jobs);
     Ok(CommsStage {
+        connector_job,
         archipelago,
         gatekeeper,
     })

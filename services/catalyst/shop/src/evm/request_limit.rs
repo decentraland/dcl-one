@@ -1,10 +1,10 @@
 //! The relay's per-client fixed windows (`RATE_LIMIT_MAX_REQUESTS` per
 //! `RATE_LIMIT_WINDOW_MS`), shared by all route mounts.
+use crate::shared::client_ip::{limit_source, source_key};
 use crate::shared::limits::RateLimiter;
 use axum::http::HeaderMap;
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(super) struct RequestLimiter {
@@ -44,39 +44,17 @@ impl RequestLimiter {
     }
 }
 
-static UNTRUSTED_PROXY_WARNED: AtomicBool = AtomicBool::new(false);
-
-/// The client a relay request is charged to, IPv6 by its /64, when its
-/// address names one client: a trusted proxy's public `X-Real-IP` or a public
-/// peer. An untrusted private peer (most likely a gateway missing from
-/// `HTTP_TRUSTED_PROXY_CIDRS`) or a forwarded private address would put every
-/// caller in one bucket, so such a request is not burst-limited; the wallet
-/// quota still applies.
+/// The client a relay request is charged to, IPv6 by its /64, when its address
+/// names one client. Any other address would put every caller behind it in one
+/// bucket, so such a request is not burst-limited; the wallet quota still
+/// applies.
 pub(super) fn client_source(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> Option<String> {
-    client_source_with(headers, peer, trusted_proxies, &UNTRUSTED_PROXY_WARNED)
-}
-
-fn client_source_with(
-    headers: &HeaderMap,
-    peer: Option<std::net::SocketAddr>,
-    trusted_proxies: &[ipnet::IpNet],
-    warned: &AtomicBool,
-) -> Option<String> {
-    use crate::shared::client_ip::{distinct_client_ip, is_internal, source_key};
-    let source = distinct_client_ip(headers, peer, trusted_proxies)
-        .filter(|ip| !ip.parse::<std::net::IpAddr>().is_ok_and(is_internal));
-    if source.is_none() && !warned.swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            "transaction relay: no distinct public client address is available; the per-client \
-             burst limit is skipped, while the per-wallet quota still applies; check \
-             HTTP_TRUSTED_PROXY_CIDRS and the proxy's X-Real-IP forwarding"
-        );
-    }
-    source.map(|ip| source_key(&ip))
+    let client = limit_source(headers, peer, trusted_proxies)?.client()?;
+    Some(source_key(&client.to_string()))
 }
 
 #[cfg(test)]
@@ -146,14 +124,32 @@ mod tests {
     }
 
     #[test]
+    fn relay_shares_a_window_within_each_ipv6_64_and_separates_neighbouring_networks() {
+        let limiter = limiter(30, MINUTE);
+        let now = *limiter.origin.lock();
+        let proxies = ["10.0.0.0/8".parse().unwrap()];
+        let gateway = Some("10.0.0.5:443".parse().unwrap());
+        // Five networks in one /48 can each spend their full allowance.
+        for network in 1..=5 {
+            let mut headers = HeaderMap::new();
+            for host in 1..=30 {
+                let ip = format!("2001:db8:1:{network}::{host}");
+                headers.insert("x-real-ip", ip.parse().unwrap());
+                let key = client_source(&headers, gateway, &proxies).unwrap();
+                assert!(limiter.check_with_clock(&key, || now).is_ok());
+            }
+            let peer = format!("[2001:db8:1:{network}::ff]:443").parse().unwrap();
+            let key = client_source(&HeaderMap::new(), Some(peer), &[]).unwrap();
+            assert_eq!(limiter.check_with_clock(&key, || now), Err(MINUTE));
+        }
+    }
+
+    #[test]
     fn only_a_distinct_public_client_is_burst_limited() {
         let mut headers = HeaderMap::new();
         headers.insert("x-real-ip", "198.51.100.7".parse().unwrap());
         let peer = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
-        let warned = AtomicBool::new(false);
-        let source = |headers: &HeaderMap, p, proxies: &[ipnet::IpNet]| {
-            client_source_with(headers, p, proxies, &warned)
-        };
+        let source = client_source;
         let proxies = ["10.0.0.0/8".parse().unwrap()];
         assert_eq!(
             source(&headers, peer("203.0.113.5:1"), &[]).as_deref(),
@@ -169,15 +165,7 @@ mod tests {
             None,
             "an unlisted private peer names no client"
         );
-        assert!(
-            warned.load(Ordering::Relaxed),
-            "a missing distinct address warns even without X-Real-IP"
-        );
         assert_eq!(source(&headers, peer("10.0.0.5:1"), &[]), None);
-        assert!(
-            warned.load(Ordering::Relaxed),
-            "an unlisted gateway is named once"
-        );
         assert_eq!(
             source(&HeaderMap::new(), peer("10.0.0.5:1"), &proxies),
             None,

@@ -127,6 +127,12 @@ async function readEveryPage(
   throw new CatalystError(`more events before ${params.to} than ${reads} pages hold`, "events");
 }
 
+/** The public directory of active events, using the calendar's overlap and visibility rules. */
+export async function fetchSitemapEvents(opts: GetOptions): Promise<Event[]> {
+  const events = await readEveryPage({ list: "active" }, 100, 10, opts);
+  return events.filter(isPublic);
+}
+
 /** Null when the events service does not know the id; an outage throws. */
 export async function fetchEventDetail(id: string, opts: GetOptions = {}): Promise<Event | null> {
   try {

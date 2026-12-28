@@ -1,5 +1,5 @@
 import { createRef } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBuyManaDialog, type ShopBuyManaStep } from './ShopBuyManaDialog'
@@ -9,6 +9,22 @@ function pressBackdrop() {
   const dialog = screen.getByRole('dialog')
   fireEvent.pointerDown(dialog, { clientX: -10, clientY: -10 })
   fireEvent.click(dialog, { clientX: -10, clientY: -10 })
+}
+
+/** What the dialog ends with, in the document's order, at a phone's width or a desktop's. */
+function actionsAt(phone: boolean, step: ShopBuyManaStep): string[] {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: phone && query === '(max-width: 767px)',
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  }))
+  try {
+    render(<ShopBuyManaDialog step={step} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+    return [...screen.getByRole('dialog').querySelectorAll('button, a')].map((action) => action.textContent?.trim() ?? '').filter(Boolean)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 }
 
 const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}): ShopBuyManaStep => ({
@@ -22,6 +38,29 @@ const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}
 const illustration = () => screen.getByRole('dialog').querySelector('img')?.getAttribute('src')
 
 describe('ShopBuyManaDialog', () => {
+  // "View transaction details" and "Continue exploring" don't fit side by side on a phone.
+  it.each([
+    { ends: 'on its way', over: {}, pair: ['View transaction details', 'Continue exploring'] },
+    { ends: 'complete', over: { outcome: 'completed', onViewBalance: vi.fn() }, pair: ['View balance', 'Continue shopping'] },
+    { ends: 'failed', over: { outcome: 'failed', onRetry: vi.fn() }, pair: ['Done', 'Try again'] }
+  ] as const)('should stack its two actions on a phone, the main one first, when the order is $ends', ({ over, pair }) => {
+    expect(actionsAt(false, status(over))).toEqual(pair)
+    cleanup()
+    expect(actionsAt(true, status(over))).toEqual([...pair].reverse())
+  })
+
+  it.each<[string, Parameters<typeof status>[0], string]>([
+    ['completes, with its balance to see', { outcome: 'completed', onViewBalance: vi.fn() }, 'Continue shopping'],
+    ['completes, with no balance to see', { outcome: 'completed' }, 'Continue shopping'],
+    ['fails, with another try', { outcome: 'failed', onRetry: vi.fn() }, 'Try again'],
+    ['is cancelled, with no other try', { outcome: 'cancelled' }, 'Done']
+  ])('should keep the focus on the main action when the order %s', (_what, over, main) => {
+    const { rerender } = render(<ShopBuyManaDialog step={status()} onClose={() => undefined} />)
+    screen.getByRole('button', { name: 'Continue exploring' }).focus()
+    rerender(<ShopBuyManaDialog step={status(over)} onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: main })).toHaveFocus()
+  })
+
   describe('when it introduces buying MANA (buy-mana/introduction)', () => {
     it('should say what MANA is and how buying it works, on the titled modal, and continue to Transak', () => {
       const onContinue = vi.fn()

@@ -9,10 +9,15 @@ const sharedSites = new URL("../../../../../library/ui/apps/sites/", import.meta
 const fonts = fileURLToPath(new URL("assets/fonts/", sharedSites));
 const INTER_CSS = fileURLToPath(new URL("inter.css", sharedSites));
 
+it("links the Shop install manifest", async () => {
+  const { links } = await import("./shop");
+  expect(links().filter((link) => link.rel === "manifest")).toEqual([{ rel: "manifest", href: "/shop/site.webmanifest" }]);
+});
+
 describe("the Shop's Inter", () => {
   it("preloads a font file that ships, and the one the Shop's Latin text is set in", async () => {
     const { links } = await import("./shop");
-    const hrefs = links().map((l) => l.href);
+    const hrefs = links().filter((link) => link.rel === "preload" && link.as === "font").map((link) => link.href);
     expect(hrefs).toEqual(["/fonts/Inter-v20-latin.woff2"]);
     for (const href of hrefs) expect(existsSync(`${fonts}${href.slice("/fonts/".length)}`)).toBe(true);
   });
@@ -24,12 +29,16 @@ describe("the Shop's Inter", () => {
       src: rule.match(/src:\s*url\(['"]?([^'")]+)['"]?\)/)?.[1],
       weight: rule.match(/font-weight:\s*([^;]+);/)?.[1],
     }));
-    expect(faces.length).toBe(21);
+    const files = new Set(faces.map(({ src }) => src));
+    expect(files.size).toBe(7);
     for (const { family, src } of faces) {
       expect(family).toBe("Inter");
       expect(src).toMatch(/^\/fonts\//);
       expect(existsSync(`${fonts}${src!.slice("/fonts/".length)}`)).toBe(true);
     }
-    expect(new Set(faces.map(({ weight }) => weight))).toEqual(new Set(["400", "600", "700"]));
+    for (const file of files) {
+      const weights = faces.filter(({ src }) => src === file).map(({ weight }) => weight);
+      expect(weights.sort()).toEqual(["400", "500", "600", "700"]);
+    }
   });
 });

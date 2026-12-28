@@ -10,11 +10,10 @@ import { pdpText } from "@shop/detail/lib/copy";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import type { Eligibility, PaymentMethod, Reason, Session } from "@shop/model/settlement";
+import type { Eligibility, PaymentMethod, Session } from "@shop/model/settlement";
 import { optionStateText, outageText } from "@shop/payment/copy";
 import { presentPayment, type OptionState, type PaymentOptionView } from "@shop/payment/present";
 import { SHOP_BASE } from "@shop/route-aliases";
-import ManaGuidance, { type GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { CreditsAmount, ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
 import { CARD_CLOSED, type CardPurchases } from "@shop/credits/credits";
@@ -38,7 +37,6 @@ export type WalletView = {
   onSignIn?(): void;
   onConnectWallet?(): void;
   onSwitchAccount?(): void;
-  onSwitchNetwork?(chainId: number): void;
 };
 
 export type PaymentPanelProps = {
@@ -52,7 +50,6 @@ export type PaymentPanelProps = {
   /** The node's card switch, from the buyer's credits read: off, a short purse gets no top-up link, and a note says why. */
   cardPurchases?: CardPurchases;
   manaBalance?: ManaWei | null;
-  inCart?: boolean;
   atStockCap?: boolean;
   /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
   canAdd?: boolean;
@@ -69,10 +66,10 @@ export type PaymentPanelProps = {
    */
   resale?: { soldOut: boolean; onViewAll(): void } | null;
   setupUrl?: string;
-  revalidation?: GuidanceRevalidation | null;
   onRetry(): void;
   onBuy(method: PaymentMethod, offer: PurchaseOffer): void;
-  onAddToCart(method: PaymentMethod | null): void;
+  /** Left out for a resale: a single copy, which can sell while it waits in a cart, is only bought from its page. */
+  onAddToCart?(method: PaymentMethod | null): void;
   /**
    * Buy now opens the purchase over the page (upstream's BuyModal, signed in): the panel then shows the price, the stock
    * and the two CTAs only, as upstream's detail page does; how to pay, a top-up and the wallet's state are the dialog's.
@@ -149,8 +146,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
     : (eligibility?.allowed ?? []).map((method) => ({ method, view: null, state: { kind: "unavailable" as const, missing: null } }));
   const primary: PaymentMethod | null = presentation?.primary ?? eligibility?.default ?? null;
   const manaOnly = presentation ? presentation.manaOnly : !!eligibility && !eligibility.allowed.includes("credits");
-  const reasons: Reason[] = presentation?.reasons ?? eligibility?.reasons ?? [];
-  const guidance = presentation?.guidance ?? eligibility?.guidance ?? null;
   const chainId = manaChainOf(offer, listing);
   const network = chainId === 1 || chainId === 11_155_111 ? "ethereum" : "polygon";
 
@@ -193,7 +188,10 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const current = rows.find((r) => r.method === selected) ?? rows[0]!;
   const manaQuote = presentation?.options.find((o) => o.method === "mana")?.quote;
   const requiredMana = manaQuote?.method === "mana" ? manaQuote.amount : (listing?.mana ?? null);
-  const ready = !!offer && current.state.kind === "ready" && !(current.method === "mana" && wallet.accountMismatch);
+  // A resale's Buy opens its own dialog, which says what the account holds: too little MANA doesn't turn it off, as too few
+  // Credits don't.
+  const short = current.state.kind === "insufficientMana" && offer?.sale === "secondary";
+  const ready = !!offer && (short || current.state.kind === "ready") && !(current.method === "mana" && wallet.accountMismatch);
   const buyLabel = current.method === "credits" ? t("itemDetail.buyWithCredits") : t("itemDetail.buyWithMana");
 
   const stock = props.stock ?? null;
@@ -201,13 +199,16 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const sale = current.method === "credits" ? (props.sale ?? null) : null;
   const resale = props.resale ?? null;
   const manaHint = pdpText("itemDetail.resaleManaHint", { network: chainLabel(chainId) });
-  const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart");
+  const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : t("itemDetail.addToCart");
   // An email account (web2) can't pay this MANA from its session (an Ethereum line, or Polygon without the relay): the
   // panel stays as ever, and Buy, like "What do I need to buy this?", opens what it takes instead of a dead button.
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
-  const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false || needsWallet;
-  const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
+  // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
+  const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
+  const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
+  const addTo = props.onAddToCart;
+  const addToCart = addTo ? () => addTo(current.method === primary ? null : current.method) : null;
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
   const primaryCta = (bar: boolean) => {
     const className = bar ? "shop-pay__barbuy" : "shop-pay__buy";
@@ -224,6 +225,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           {pdpText("assetCard.buyNow")}
         </Button>
       );
+    if (signInForMana)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
+          {buyLabel}
+        </Button>
+      );
     if (onEthereum)
       return (
         <Button variant="primary" size="lg" className={className} onClick={onEthereum.open} data-testid={id("buy-ethereum")}>
@@ -237,7 +244,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </Button>
       );
     if (current.state.kind === "topUpRequired" && !cardClosed) return <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} bar={bar} />;
-    if (current.state.kind === "walletRequired" && !guidance && wallet.onConnectWallet)
+    if (current.state.kind === "walletRequired" && wallet.onConnectWallet)
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onConnectWallet} data-testid={id("connect")}>
           {t("itemDetail.connectWallet")}
@@ -350,7 +357,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
                 {t("itemDetail.retryPrice")}
               </Button>
             </div>
-          ) : current.state.kind !== "ready" && current.state.kind !== "walletRequired" && !(current.state.kind === "signInRequired" && wallet.onSignIn) && !deferToSignIn ? (
+          ) : current.state.kind !== "ready" && !short && current.state.kind !== "walletRequired" && !(current.state.kind === "signInRequired" && wallet.onSignIn) && !deferToSignIn ? (
             <p className="shop-pay__state" role="status" data-testid={`state-${current.state.kind}`}>
               {optionStateText(current.method, current.state)}
               {current.state.kind === "topUpRequired" ? ` ${t("itemDetail.topUpShort", { credits: t("assetCard.credits", { count: creditsCeil(current.state.short) }) })}` : ""}
@@ -373,23 +380,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               ) : null}
             </div>
           ) : null}
-
-          {guidance && current.method === "mana" && !needsWallet ? (
-            <ManaGuidance
-              guidance={guidance}
-              required={requiredMana}
-              reasons={reasons}
-              item={item}
-              returnTo={item.href}
-              wallet={wallet.walletAccount ? { account: wallet.walletAccount, chainId: wallet.chainId, manaBalance: props.manaBalance ?? null, pendingChainId: wallet.pendingChainId } : undefined}
-              onSignIn={wallet.onSignIn}
-              onConnectWallet={wallet.onConnectWallet}
-              onSwitchAccount={wallet.onSwitchAccount}
-              onSwitchNetwork={wallet.onSwitchNetwork}
-              setupUrl={props.setupUrl}
-              revalidation={quoteFailed ? null : props.revalidation}
-            />
-          ) : null}
         </>
       )}
 
@@ -397,18 +387,20 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           the pinned mobile bar (paymentpanel.css), which keeps its own layout until the redesigned bar lands. */}
       <div className="shop-pay__ctas" ref={ctasRef}>
         {primaryCta(false)}
-        <Button
-          variant="secondary"
-          size="lg"
-          className="shop-pay__cart"
-          startIcon={<Icon name="cart" size={24} />}
-          onClick={addToCart}
-          disabled={cartDisabled}
-          aria-label={cartLabel}
-          data-testid="cta-add-to-cart"
-        >
-          <span className="shop-pay__cartlabel">{cartLabel}</span>
-        </Button>
+        {addToCart ? (
+          <Button
+            variant="secondary"
+            size="lg"
+            className="shop-pay__cart"
+            startIcon={<Icon name="cart" size={24} />}
+            onClick={addToCart}
+            disabled={cartDisabled}
+            aria-label={cartLabel}
+            data-testid="cta-add-to-cart"
+          >
+            <span className="shop-pay__cartlabel">{cartLabel}</span>
+          </Button>
+        ) : null}
         {needsWallet && !onEthereum ? (
           <Button variant="text" size="lg" className="shop-pay__resellers" onClick={() => setGuideOpen(true)} data-testid="what-you-need">
             {pdpText("itemDetail.whatYouNeed")}
@@ -436,9 +428,11 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <OptionPrice row={current} listing={listing} network={network} testId="" size="lg" />
         </span>
         {primaryCta(true)}
-        <Button variant="dark" iconOnly size="lg" viewport="mobile" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
-          <Icon name="cart" size={36} />
-        </Button>
+        {addToCart ? (
+          <Button variant="dark" iconOnly size="lg" viewport="mobile" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
+            <Icon name="cart" size={36} />
+          </Button>
+        ) : null}
       </div>
     </div>
   );
