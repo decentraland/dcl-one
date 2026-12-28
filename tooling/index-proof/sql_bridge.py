@@ -5,7 +5,7 @@ import os
 import subprocess
 import sql_queries
 from verify import audit_axioms
-from pglast import ast, parse_sql
+from sql_predicates import expression, translate
 
 here = Path(__file__).resolve().parent
 root = here.parents[1]
@@ -16,31 +16,6 @@ source = (root / "services/catalyst/shop/src/market/chain_walk.rs").read_text()
 def literal(start):
     text = source.split(start, 1)[1].split('"', 2)[1]
     return re.sub(r'\\\s+', '', text)
-
-
-def expression(s):
-    items = parse_sql("SELECT " + s)
-    if len(items) != 1:
-        raise ValueError(s)
-    stmt = items[0].stmt
-    val = stmt.targetList[0].val
-    dummy = parse_sql('SELECT 1')[0].stmt
-    dummy.targetList[0].val = val
-    if stmt != dummy:
-        raise ValueError(s)
-    return val
-
-
-# Translate only the TRUE set of positive AND/OR terms. A NULL comparison
-# cannot pass WHERE. NOT is supported only on two-valued EXISTS atoms.
-def translate(node, rules):
-    for sql, term in rules.items():
-        if node == expression(sql):
-            return '(' + term + ')'
-    if isinstance(node, ast.BoolExpr) and node.boolop.name in ('AND_EXPR', 'OR_EXPR'):
-        sep = ' && ' if node.boolop.name == 'AND_EXPR' else ' || '
-        return '(' + sep.join(translate(n, rules) for n in node.args) + ')'
-    raise ValueError(f"unmodelled SQL {node}")
 
 
 catalogue = (root / "services/catalyst/chain-index/src/catalogue.rs").read_text()

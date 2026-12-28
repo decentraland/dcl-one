@@ -172,7 +172,7 @@ pub(super) fn resolve_plates(
         local.single().ok(),
         others
             .iter()
-            .map(|(player, foreign)| (player, foreign.scene_id)),
+            .filter_map(|(player, foreign)| Some((player, foreign.scene_id?))),
         &plated,
         &holders,
         &mut players,

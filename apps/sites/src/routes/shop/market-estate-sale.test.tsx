@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 // Listing an Estate for sale, over its page: signed for the parcels on screen, with the fingerprint the Marketplace asks for.
 import "@/features/shop/test-setup";
+import { emptyBooks } from "./listing-test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
@@ -11,7 +13,7 @@ import { decodeFunctionData } from "viem";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import { reviewAttempt } from "@shop/model/review";
-import { createManaListing } from "@/features/shop/market/lib/trades";
+import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { nftRow } from "@/features/shop/market/fixtures";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
@@ -28,6 +30,11 @@ let approved: () => boolean;
 /** What the browser wallet was asked to sign that isn't what was confirmed: it is asked anyway, so this is how it shows. */
 let mismatches: IntentMismatchReport[];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   resetShopQueries();
   posted = [];
@@ -37,6 +44,7 @@ beforeEach(() => {
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
   restore = fakeChain({
     contracts: {
+      ...emptyBooks,
       [latestOffChainMarketplace(1).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [manaToken(1).address]: { abi: ERC20_ABI, answer: () => 0n },
       [estate]: { abi: ERC721_ABI, answer: (fn) => (fn === "isApprovedForAll" ? approved() : 0n) },
@@ -73,7 +81,7 @@ async function review(parcels = PARCELS, listed: "order" | "trade" | null = null
   const nft = { ...row.nft, contractAddress: estate, itemId: null, chainId: 1, network: "ETHEREUM", category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } };
   const order = row.order && { ...row.order, contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
   const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft, order }], total: 1 } }) };
-  const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: listed === "order" ? [order] : [], total: listed === "order" ? 1 : 0 } }) };
+  const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: order ? [order] : [], total: order ? 1 : 0 } }) };
   const old: FakeRoute = { method: "GET", path: /^\/v1\/trades\/t-old$/, reply: () => ({ body: { ok: true, data: { ...signedBefore, id: "t-old", contract: market } } }) };
   mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, orders, old, trades] });
   const dialog = () => within(screen.getByTestId("shop-sell"));
@@ -87,6 +95,13 @@ async function sell(until?: string) {
   fireEvent.click(within(screen.getByTestId("shop-sell")).getByRole("button", { name: "Continue" }));
   fireEvent.click(await within(await screen.findByTestId("shop-sell-confirm")).findByRole("button", { name: /^Sell for/ }));
 }
+
+/** Presses the two steps of a sale the Marketplace isn't authorized for: Authorize alone, and then Sign listing. */
+async function authorize() {
+  expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("on Ethereum to transfer your Estates when you sell them. Nothing is sold yet: you only pay the network fee.");
+  fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+}
+const signIt = async () => void fireEvent.click(await screen.findByRole("button", { name: "Sign listing" }));
 
 describe("listing an Estate", () => {
   it("should sign and post it with the fingerprint of the parcels its page shows", async () => {
@@ -118,7 +133,7 @@ describe("listing an Estate", () => {
     // The index has the Estate but not its parcels yet, until the seller asks again: neither the page nor the dialog knows them.
     let behind = true;
     const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft: behind ? { ...nft, data: {} } : nft }], total: 1 } }) };
-    mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, trades] });
+    mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) }, trades] });
     const dialog = () => within(screen.getByTestId("shop-sell"));
     const unread = "We couldn't read this Estate's parcels, so it can't be listed yet.";
     expect(await screen.findByText(unread)).toBeInTheDocument();
@@ -166,6 +181,8 @@ describe("putting an Estate up again at another price", () => {
     const { wallet } = await review(PARCELS, listed);
     approvalNeeded(wallet);
     await sell();
+    await authorize();
+    await signIt();
     expect(await screen.findByRole("dialog", { name: /^Your item is on sale!/ })).toBeInTheDocument();
     expect(sentCalls(wallet)).toEqual(["setApprovalForAll", cancel]);
     expect(wallet.sent[1]!.to.toLowerCase()).toBe((listed === "order" ? VENUE : latestOffChainMarketplace(1).address).toLowerCase());
@@ -182,7 +199,9 @@ describe("putting an Estate up again at another price", () => {
     approvalNeeded(wallet);
     changesAfter(wallet, "setApprovalForAll", then);
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(says);
+    await authorize();
+    await signIt();
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} The Marketplace stays authorized for your Estates.`);
     expect(dialog().queryByText(/earlier listing was taken down/)).toBeNull();
     expect(sentCalls(wallet)).toEqual(["setApprovalForAll"]);
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
@@ -192,7 +211,7 @@ describe("putting an Estate up again at another price", () => {
     const { wallet, dialog } = await review(PARCELS, "order");
     changesAfter(wallet, "cancelOrder", "changed");
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The earlier listing was taken down, so Dragon City isn't for sale now.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The earlier listing was removed. Check My items for any other listings of Dragon City.");
     expect(sentCalls(wallet)).toEqual(["cancelOrder"]);
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
   });
@@ -206,7 +225,7 @@ describe("putting an Estate up again at another price", () => {
     const tomorrow = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
     const { wallet, dialog } = await review(PARCELS, "order");
     vi.mocked(readEstateAsShown).mockImplementation(async () => {
-      clock = late + 2 * 60_000;
+      clock = late + 864e5 + 2 * 60_000;
       return { fingerprint: FINGERPRINT, asShown: true } as never;
     });
     await sell(tomorrow);
@@ -239,7 +258,7 @@ describe("putting an Estate up again at another price", () => {
     const { wallet, dialog } = await review(PARCELS, "order");
     const failed = unreadAfterCancel(wallet, 5);
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't read this Estate's parcels. The earlier listing was taken down, so Dragon City isn't for sale now.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't read this Estate's parcels. The earlier listing was removed. Check My items for any other listings of Dragon City.");
     expect([failed(), sentCalls(wallet), wallet.signed.length, posted.length]).toEqual([3, ["cancelOrder"], 0, 0]);
   });
 });

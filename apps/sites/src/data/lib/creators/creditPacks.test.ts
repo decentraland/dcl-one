@@ -47,8 +47,8 @@ describe('selectionTotals', () => {
 
 describe('formatUsd', () => {
   it('renders dollars with two decimals and thousands separators', () => {
-    expect(formatUsd(5.99)).toBe('$5.99')
-    expect(formatUsd(1199.9)).toBe('$1,199.90')
+    expect(formatUsd(5.99, 'en')).toBe('$5.99')
+    expect(formatUsd(1199.9, 'en')).toBe('$1,199.90')
   })
 })
 

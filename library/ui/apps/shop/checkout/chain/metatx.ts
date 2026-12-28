@@ -17,6 +17,8 @@ export {
   provedNotSent,
   readMetaTxNonce,
   refusedBeforeBroadcast,
+  relayCooldown,
+  readRelayRefusal,
   relayRefusal,
   type GaslessReason,
   type MetaTxTarget,

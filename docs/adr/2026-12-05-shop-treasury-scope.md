@@ -28,9 +28,8 @@ No Catalyst code writes or reads these tables. The only treasury code is
 `services/catalyst/shop/src/treasury`:
 
 - `GET /v1/payments/config`, `GET /v1/payments/nonce/{address}` and
-  `GET /v1/payments/balance/{address}`, also at
-  `/shop-api/v1/credit-topups/mana/{config,nonce,balance}`: the MANA top-up
-  guidance a buyer's wallet needs;
+  `GET /v1/payments/balance/{address}` expose the payment configuration,
+  token nonce and MANA balance. The Explorer reads the configuration for tips.
 - `POST /v1/payments/verify`: an administrator's check of a receipt for MANA
   sent to the relayer account. It reads the receipt and writes nothing.
 
@@ -42,8 +41,9 @@ spend MANA the relayer holds (`services/catalyst/shop/src/guards.rs`, `broker`).
 
 ## Decision
 
-The current treasury scope of Catalyst is the four payment routes above. The
-node does not run these treasury jobs:
+The four payment routes above are available both at the root and under
+`/transactions-api`. They do not issue Credits. The node does not run
+these treasury jobs:
 
 - recording card sales, USDC settlements, refunds or chargebacks in
   `shop.treasury_ledger`;

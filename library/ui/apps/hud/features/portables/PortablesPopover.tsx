@@ -18,7 +18,7 @@ const STATE_LABEL: Record<PortableState, string> = {
   stopped: 'Stopped'
 }
 
-const KIND_LABEL: Record<PortableInfoKind, string> = {
+export const KIND_LABEL: Record<PortableInfoKind, string> = {
   scene: 'Portable experience',
   smartWearable: 'Smart wearable'
 }

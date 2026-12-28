@@ -4,6 +4,7 @@ use crate::sync_test_support::{
 };
 use crate::sync_types::AuthLinkType;
 use futures::FutureExt;
+use serde_json::json;
 
 const ENTITY_BODY: &[u8] = br#"{"type":"scene","pointers":["0,0"],"timestamp":1,"content":[]}"#;
 
@@ -201,6 +202,89 @@ async fn metadata_guard_rejects_nul_even_on_conflict_and_rolls_back_mixed_batche
     assert_eq!(null, (false, "null".into()));
     cleanup(&pool, &prefix).await;
     pool.close().await;
+}
+
+/// A value the database refuses keeps only its own entity out of the batch.
+#[tokio::test]
+async fn an_entity_the_database_refuses_leaves_the_rest_of_its_batch_stored() {
+    let Some(pool) = test_pool(2).await else {
+        return;
+    };
+    let prefix = unique();
+    let ids = ["before", "refused", "after"].map(|n| format!("{prefix}-{n}"));
+    let entities = ids
+        .iter()
+        .map(|id| {
+            let name = if id.ends_with("refused") {
+                "a\0b"
+            } else {
+                "ab"
+            };
+            let raw = json!({
+                "type": "profile", "pointers": [id], "timestamp": 1, "metadata": {"name": name}
+            });
+            parse_entity_for_deploy(raw.to_string().as_bytes(), id, &Vec::new()).unwrap()
+        })
+        .collect();
+    let deployer = LiveSyncDeployer {
+        pool: pool.clone(),
+        ..lazy_deployer()
+    };
+    deployer.trigger_flush(entities);
+    deployer.flush().await.unwrap();
+
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT entity_id FROM content.deployments WHERE entity_id = ANY($1)")
+            .bind(&ids[..])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        HashSet::from_iter(&stored),
+        HashSet::from([&ids[0], &ids[2]])
+    );
+    let failed: Vec<String> = sqlx::query_scalar(
+        "SELECT entity_id FROM content.failed_deployments WHERE entity_id = ANY($1)",
+    )
+    .bind(&ids[..])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed, [ids[1].clone()]);
+    assert_eq!(deployer.lost_count(), 0);
+    delete_entity_rows(&pool, &[&ids[0], &ids[1], &ids[2]]).await;
+}
+
+/// No retry can store a NUL, so it is refused before it reaches a batch.
+#[tokio::test]
+async fn text_with_a_nul_is_refused_before_it_is_buffered() {
+    let mut accepted = Vec::new();
+    for (field, text) in [
+        ("metadata", json!({"a": ["b\0"]})),
+        ("metadata", json!({"a": {"b\0": 1}})),
+        ("pointers", json!(["p", "q\0"])),
+        ("content", json!([{"file": "a\0.glb", "hash": "Qm"}])),
+        ("version", json!("v3\0")),
+    ] {
+        let mut raw = json!({"type": "profile", "pointers": ["p"], "timestamp": 1});
+        raw[field] = text;
+        let deployer = lazy_deployer();
+        let refused = deployer
+            .deploy_entity(
+                raw.to_string().as_bytes(),
+                "nul",
+                &signed_chain("nul").await,
+                DeploymentContext::Synced,
+                None,
+                None,
+            )
+            .await;
+        if !matches!(refused, Err(SyncError::DeploymentRejected(_))) || deployer.flush_backlog() > 0
+        {
+            accepted.push(raw[field].to_string());
+        }
+    }
+    assert_eq!(accepted, Vec::<String>::new());
 }
 
 #[tokio::test]

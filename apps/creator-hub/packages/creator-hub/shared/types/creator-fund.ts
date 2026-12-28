@@ -81,6 +81,26 @@ export type CreatorFundPlace = {
   reasons: (PlaceReason | string)[];
   /** What the place was paid for the card's cycle; `null` when nothing is recorded. */
   payout: PlacePayout | null;
+  /**
+   * The place's totals over a closed cycle, kept by the service after the analytics export moves on.
+   * `null` for a running or upcoming cycle (read live through the analytics API), and for a closed one
+   * until the export covers it; absent from a service that predates it.
+   */
+  cycle_metrics?: CycleMetrics | null;
+};
+
+/**
+ * A place's totals over one closed cycle's UTC days, `from` through `to`. A `null` value is "no data".
+ * `final` is `false` while D3 retention can still change: it lands four days after a day ends.
+ */
+export type CycleMetrics = {
+  from: string;
+  to: string;
+  new_decentraland_players: number | null;
+  active_playtime_seconds: number | null;
+  d3_retention_rate: number | null;
+  exported_at: string;
+  final: boolean;
 };
 
 /** A recorded payment; `tx_url` links the transaction on a block explorer. */

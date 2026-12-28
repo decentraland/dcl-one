@@ -11,6 +11,9 @@ use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 
 pub const TIMEOUT: Duration = Duration::from_secs(3);
+/// How soon every replica that can read the database follows an edit.
+pub const PROPAGATION_TARGET_SECS: u64 = 11;
+const SWITCHES_TOPIC: &str = "content-operator-switches";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -153,9 +156,76 @@ impl CacheEpoch {
     }
 }
 
-/// Every serve refreshes, including replicas with fleet work disabled. Errors
-/// retain the observation; the response memo's independent five-second TTL holds.
+/// The console's switches, one row for every replica.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Switches {
+    pub read_only: bool,
+    pub accepting_users: bool,
+    pub challenge: Option<String>,
+    pub revision: i64,
+}
+
+pub enum SwitchEdit {
+    ReadOnly(bool),
+    AcceptingUsers(bool),
+    Challenge(String),
+}
+
+pub async fn read_switches(pool: &PgPool) -> sqlx::Result<Switches> {
+    let row = read_bounded(
+        pool,
+        "SELECT read_only, accepting_users, challenge, revision
+         FROM content.operator_switches WHERE singleton",
+    )
+    .await?;
+    Switches::from_row(&row)
+}
+
+pub async fn edit_switches(conn: &mut PgConnection, edit: SwitchEdit) -> sqlx::Result<Switches> {
+    let (read_only, accepting_users, challenge) = match edit {
+        SwitchEdit::ReadOnly(on) => (Some(on), None, None),
+        SwitchEdit::AcceptingUsers(on) => (None, Some(on), None),
+        SwitchEdit::Challenge(text) => (None, None, Some(text)),
+    };
+    sqlx::query_as(
+        "UPDATE content.operator_switches SET read_only = COALESCE($1, read_only),
+         accepting_users = COALESCE($2, accepting_users), challenge = COALESCE($3, challenge),
+         revision = revision + 1, updated_at = timezone('UTC', clock_timestamp())
+         WHERE singleton RETURNING read_only, accepting_users, challenge, revision",
+    )
+    .bind(read_only)
+    .bind(accepting_users)
+    .bind(challenge)
+    .fetch_one(conn)
+    .await
+}
+
+/// Tells the other replicas to read the switches now.
+pub fn hint_switches(pool: &PgPool) {
+    crate::jobs::hint(pool, SWITCHES_TOPIC);
+}
+
+/// Every serve refreshes the cache epoch and the switches, including replicas
+/// with fleet work disabled. Errors retain the last observation; the response
+/// memo's independent five-second TTL holds.
 pub fn spawn_cache_refresh(jobs: &crate::jobs::Jobs, content: Arc<crate::ContentState>) {
+    let state = content.clone();
+    jobs.watch_cache(
+        &content.pool.clone(),
+        SWITCHES_TOPIC,
+        "(SELECT revision FROM content.operator_switches WHERE singleton)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |seen: Option<i64>| {
+            let content = state.clone();
+            async move {
+                if seen.is_none() || seen != content.switches_revision() {
+                    content.load_switches().await?;
+                }
+                Ok(())
+            }
+        },
+    );
     jobs.watch_cache(
         &content.pool.clone(),
         "content-cache-epoch",
@@ -493,7 +563,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
-        sqlx::query("DROP TABLE content.sync_control, content.snapshot_control, content.deployment_cache_control")
+        sqlx::query("DROP TABLE content.sync_control, content.snapshot_control, content.deployment_cache_control, content.operator_switches")
             .execute(&pool).await.unwrap();
         crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
             .await
@@ -501,6 +571,9 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let paused = edit_sync(&mut conn, SyncAction::Pause).await.unwrap();
         let snapshot = request_snapshot(&mut conn).await.unwrap();
+        let switches = edit_switches(&mut conn, SwitchEdit::Challenge("example-challenge".into()))
+            .await
+            .unwrap();
         let epoch = flush_cache(&mut conn).await.unwrap();
         drop(conn);
         crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
@@ -509,5 +582,66 @@ mod tests {
         assert_eq!(read_sync(&pool).await.unwrap(), paused);
         assert_eq!(read_snapshot(&pool).await.unwrap(), snapshot);
         assert_eq!(read_cache_epoch(&pool).await.unwrap(), epoch);
+        assert_eq!(read_switches(&pool).await.unwrap(), switches);
+    }
+
+    /// No row or no answer changes nothing: before the first read the boot
+    /// setting holds, after it the last switches read do.
+    #[tokio::test]
+    async fn unreadable_switches_keep_the_boot_setting_then_the_last_value() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let nodes = |tag: &'static str, read_only: bool| {
+            let settings = crate::Settings {
+                read_only,
+                ..crate::Settings::for_tests()
+            };
+            crate::tests::support::TestNode::with_pool_settings(tag, pool.clone(), settings)
+        };
+        let writable = nodes("switches-writable", false).await;
+        let closed = nodes("switches-closed", true).await;
+        sqlx::query("ALTER TABLE content.operator_switches RENAME TO hidden")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (node, read_only) in [(&writable, false), (&closed, true)] {
+            node.state.load_switches().await.unwrap_err();
+            assert_eq!(node.state.is_read_only(), read_only, "the boot setting");
+            assert!(node.state.is_accepting_users());
+        }
+        sqlx::query("ALTER TABLE content.hidden RENAME TO operator_switches")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        edit_switches(&mut conn, SwitchEdit::ReadOnly(true))
+            .await
+            .unwrap();
+        writable.state.load_switches().await.unwrap();
+        assert!(writable.state.is_read_only());
+        sqlx::query("DELETE FROM content.operator_switches")
+            .execute(&pool)
+            .await
+            .unwrap();
+        writable.state.load_switches().await.unwrap_err();
+        assert!(writable.state.is_read_only(), "the last value read");
+    }
+
+    /// A slow read of older switches lands after a newer one.
+    #[tokio::test]
+    async fn an_older_read_does_not_undo_a_newer_switch() {
+        let node = crate::tests::support::TestNode::without_db("switches-order").await;
+        let switches = |read_only, revision| Switches {
+            read_only,
+            accepting_users: true,
+            challenge: None,
+            revision,
+        };
+        node.state.observe_switches(switches(true, 2));
+        node.state.observe_switches(switches(false, 1));
+        assert!(node.state.is_read_only());
+        node.state.observe_switches(switches(false, 3));
+        assert!(!node.state.is_read_only());
     }
 }

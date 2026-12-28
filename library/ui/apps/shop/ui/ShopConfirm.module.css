@@ -30,15 +30,11 @@
   text-align: center;
   overflow-wrap: anywhere;
 }
-/* Don't show this again: the design's checkbox-label (md box, body/sm on a 20px line), its text 8px past the box's
-   32px target, centred under the address. Its text takes the HUD's Inter, the face the page loads. */
+/* Don't show this again: the design's checkbox-label (md box, body/sm), its text 8px past the box's 32px target,
+   centred under the address. */
 .remember {
   align-self: center;
   gap: 8px;
-}
-.remember label {
-  font-family: var(--font-family);
-  line-height: 20px;
 }
 /* Three or more choices: one under the other across the column, 16px apart. */
 .column {

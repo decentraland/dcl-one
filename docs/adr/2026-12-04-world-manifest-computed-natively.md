@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-04
+- Amended on [2026-12-15](#default-source-policy-2026-12-15) and
+  [2026-12-21](#retirement-of-the-copy-writer-2026-12-21).
 
 ## Context
 
@@ -95,10 +97,12 @@ node.
   the two documents agree when every count is 0.
 - The lists are in a different order from Places' document. A reader that
   depends on the order would differ; none is known.
-- The shrink hold is counted in the memory of the process that holds the
-  job's lease. A restart, a lease change, a pass that waits for content or a
-  pass that fails starts the hour again. That includes a failure of the
-  write that would accept the smaller manifest.
+- The pass marker keeps when the shrink hold began, so a restart or a lease
+  change goes on with it when the last pass is at most five minutes old. A
+  pass that waits for content or a pass that fails starts the hour again.
+  That includes a failure of the write that would accept the smaller
+  manifest. On a node that syncs, every takeover of the sync lease, by any
+  process, is followed by a pass that waits for content.
 - The sync guard reads the configuration of the process that runs the job. In
   a fleet where that process does not sync while another one does, the job
   can publish before the sync finishes.
@@ -121,3 +125,22 @@ The mirror posture now publishes the manifest it computes from its own
 active scenes and roads. Operators restore wanted parcels by publishing
 their scenes locally. An explicit copy source still serves the held copy
 and reports differences against the computed manifest.
+
+## Retirement of the copy writer, 2026-12-21
+
+The local publisher is now the sole writer of `explore.world_manifest`.
+The explicit copy source and comparison mode are retired. A separate
+writer could overwrite the occupied parcels from local deployments.
+Stop all old copy writers and standbys before switching because their
+lease is independent of the publisher's.
+
+The node serves a stored document with `Cache-Control: no-cache` and its
+blob ID as the ETag until the publisher replaces or withdraws it. A node
+waiting for scene readiness or running read-through without sync can keep
+serving the held document indefinitely. Without one it returns 503.
+The desktop client's separate Places upload remains in use.
+
+Keep the nullable upstream validators for rollback. Reconsider their
+removal only when no rollback target needs them. See the
+[publication and rollout guide](../../services/catalyst/docs/places.md#genesis-city-world-manifest)
+and [world manifest workload](../../DATABASE.md#world-manifest-workload).

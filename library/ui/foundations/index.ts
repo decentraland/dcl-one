@@ -12,6 +12,7 @@ export {
   GeneralGameplay,
   GeneralLocked,
   GeneralPaste,
+  GeneralPolygonManaColor,
   GeneralPrivateAllowedUnlocked,
   GeneralShareOutline,
   GeneralStream,
