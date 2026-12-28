@@ -417,6 +417,8 @@ export function installCore(shared: Shared): void {
   /** `terrain.json` as this session last read or wrote it; null before the first load. */
   shared.settingsText = null;
 
+  shared.loadFailed = false;
+
   // Stroke state
   shared.stroking = false;
 

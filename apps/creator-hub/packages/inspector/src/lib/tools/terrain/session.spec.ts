@@ -1680,6 +1680,45 @@ describe('the terrain session with model previews', () => {
       await session.dispose();
     });
 
+    it('should not save from a job still running when the terrain is loaded again', async () => {
+      const bushPath = 'assets/models/bush.glb';
+      files.set(bushPath, bush());
+      const session = await start();
+      const text = () => new TextDecoder().decode(files.get(SETTINGS_PATH)!);
+      const first = slowSave();
+      edge(session, 1);
+      await first.started();
+      void session.perform({ type: 'removeLayer', index: 1 });
+      void session.perform({ type: 'addScatterModel', source: { src: bushPath } });
+      // The removal's save fails and so does reading the settings: memory lacks the layer.
+      const read = dataLayer.getFile.getMockImplementation()!;
+      let importing = false;
+      let imported = () => {};
+      let broken = true;
+      dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+        if (req.path === SETTINGS_PATH && broken) throw new Error('EBUSY');
+        if (req.path === bushPath && !importing) {
+          importing = true;
+          await new Promise<void>(resolve => (imported = resolve));
+        }
+        return read(req);
+      });
+      dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+      first.release();
+      await until(() => importing);
+      expect(session.getState().status).toBe('error');
+      const before = text();
+
+      broken = false;
+      const reloaded = session.perform({ type: 'reload' });
+      imported();
+      await reloaded;
+      expect(session.getState().status).toBe('ready');
+      expect(text()).toBe(before);
+      expect(session.getState().layers).toHaveLength(decodeSettings(null).layers.length);
+      await session.dispose();
+    });
+
     it('should leave the ground alone under a stroke held while it could not be read', async () => {
       const session = await start();
       await session.perform({ type: 'fill', height: 3 });

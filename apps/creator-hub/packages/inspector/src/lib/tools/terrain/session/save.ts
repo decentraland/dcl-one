@@ -439,7 +439,7 @@ export function installSave(shared: Shared): void {
   /** Commit, then learn the ids of entities the commit created. */
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
     // The session doesn't know what the scene holds: saves still queued would write over it.
-    if (shared.state.status === 'error') {
+    if (shared.loadFailed) {
       throw new Error(shared.state.error ?? 'The terrain could not be read. Try again.');
     }
     // Every edit rewrites terrain.json with a new revision, so its undo shows in that file

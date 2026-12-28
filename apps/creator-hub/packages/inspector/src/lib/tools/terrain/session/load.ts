@@ -279,7 +279,9 @@ export function installLoad(shared: Shared): void {
   const loadOrFail = async () => {
     try {
       await load();
+      shared.loadFailed = false;
     } catch (e) {
+      shared.loadFailed = true;
       shared.field = null;
       shared.setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
     }

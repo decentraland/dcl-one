@@ -162,6 +162,8 @@ export interface Shared {
   queue: Promise<void>;
   /** `terrain.json` as this session last read or wrote it; null before the first load. */
   settingsText: string | null;
+  /** The last load failed, so memory may not match the scene; only a load that works clears it. */
+  loadFailed: boolean;
   stroking: boolean;
   hit: { x: number; y: number; z: number } | null;
   /** Where B went down, and whether the pointer sets the brush's size or strength. */
