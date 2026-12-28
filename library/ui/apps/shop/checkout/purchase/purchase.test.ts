@@ -9,7 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
-import { ERROR_COPY } from "@shop/checkout/lib/errors";
+import { ERROR_COPY, wrongNetworkText } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
@@ -1742,6 +1742,18 @@ describe("when the relay's minimum is above a MANA line's price", () => {
       expect(h.wallet.sent).toHaveLength(1);
       expect(signatures(h)).toEqual([]);
       expect(h.relay.posts).toEqual([]);
+    });
+
+    it("should ask for no approval while the wallet is on another network", async () => {
+      h.chain.allowances.clear();
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => (args.method === "eth_chainId" ? "0x1" : original(args as never))) as typeof h.wallet.request;
+      const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { message: wrongNetworkText(1, 137) } });
+      expect(statusOf(h).status).toBe("failed");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.sent).toEqual([]);
+      expect(signatures(h)).toEqual([]);
     });
 
     it("should not wait on the chain's checkpoint, which only a relayed payment needs", async () => {

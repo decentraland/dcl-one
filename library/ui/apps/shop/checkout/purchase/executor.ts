@@ -37,7 +37,7 @@ import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrant
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
-import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { isWrongNetworkError, requireChain } from "@shop/checkout/chain/wallet-network";
 import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
@@ -755,6 +755,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
   try {
     // A group the relay can't run, that no wallet here may send, asks for no approval either.
     for (const { chainId } of spenders) assertSender({ chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
+    // The wallet will send this sale itself: on another network it is told so before it is asked for an approval.
+    if (ownFee) await requireChain(ctx.provider, group.key.chainId);
     const pending: { auth: ShopAuthorization; requiredWei: bigint; direct?: DirectApproval }[] = [];
     for (const { spender, chainId, requiredWei, usdPegged } of spenders) {
       const auth: ShopAuthorization = { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };

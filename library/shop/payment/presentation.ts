@@ -1,6 +1,12 @@
 import type { ManaWei, UsdCents } from "../model/money";
 import type { MissingFact, PaymentMethod, Quote, Reason, WalletGuidance } from "../model/payment";
 
+/** Why one ticked option doesn't pay, where Credits and MANA together do. */
+export const PAYS_ALONE = {
+  credits: "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
+  mana: "MANA can't pay for this on its own. Tick Credits too to pay part of it with them.",
+} as const;
+
 export type OptionState =
   | { kind: "ready" }
   /** Signed out: sign in (and buy credits as needed) to pay with credits. */

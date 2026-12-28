@@ -288,6 +288,17 @@ describe('a cart paid with Credits and MANA together', () => {
         await p.open([BOTH_A, BOTH_B])
         expect((await p.until('method')).view).toMatchObject({ mana: { pays: false }, split: { credits: 15 } })
       })
+
+      it('should split that line rather than a dearer one before it, which MANA pays whole', async () => {
+        const w = world()
+        const p = page(w, { creditsCents: 100, services: low(BOTH_B, 'wearable') })
+        await p.open([BOTH_A, BOTH_B])
+        const method = await p.until('method')
+        expect(method.view).toMatchObject({ mana: { pays: false }, split: { credits: 10 } })
+        method.handlers.onPay?.('split')
+        await p.until('success')
+        expect(relayedTo(w)).toEqual([MANAGER, STORE])
+      })
     })
 
     it('says the shell takes the cart’s acknowledgements, whatever the rollout says now', async () => {
