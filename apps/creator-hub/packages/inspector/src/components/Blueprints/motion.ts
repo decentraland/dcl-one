@@ -28,7 +28,7 @@ const BOUNDS_TIMEOUT = 300;
 
 const PICTURE_SIZE = 256;
 /** How long the camera can take to be where a picture is taken from. */
-const PICTURE_TIMEOUT = 5000;
+const PICTURE_TIMEOUT = 1500;
 /** Where a picture is taken from: in front, a bit to the side and above. */
 const PICTURE_SIDE = Vector3.normalize({ x: 0.65, y: 0.55, z: 1 });
 

@@ -261,12 +261,7 @@ function createCameraFacade(cm: CameraManager, context: SceneContext): RendererC
       camera.position.set(position.x, position.y, position.z);
       camera.setTarget(new BABYLON.Vector3(target.x, target.y, target.z));
     },
-    flyTo: (position, target, ms) => {
-      if (ms > 0) return cm.flyTo(position, target, ms / 1000);
-      const camera = cm.getCamera();
-      camera.position.set(position.x, position.y, position.z);
-      camera.setTarget(new BABYLON.Vector3(target.x, target.y, target.z));
-    },
+    flyTo: (position, target, ms) => cm.flyTo(position, target, ms / 1000),
     setControlEnabled: enabled => {
       const camera = cm.getCamera();
       if (enabled) cm.reattachControl();
