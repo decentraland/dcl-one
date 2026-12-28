@@ -328,6 +328,11 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
+      // While it is read again, Check again stays, never a Confirm the new fee turned off in between.
+      show({ review: null, send: feeMoved, funds: "checking", busy: true });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Check again" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       // Read again, the balance is known and enough: the new fee can be confirmed.
       show({ review: null, send: { ...feeMoved, ethBalance: 10n ** 18n } });
       dialog.rerender();
