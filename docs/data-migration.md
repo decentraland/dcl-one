@@ -1219,25 +1219,38 @@ additional historical archive or registry history from a missing SQL importer.
 
 #### Converted client files
 
-The converter writes Unity bundles, Bevy variants, distant views and satellite
-tiles to one bucket, and clients read it directly. No importer covers it. If the
-target keeps reading the source's bucket, closing the source account breaks the
-target.
+The converter publishes Unity bundles, Bevy variants and distant views to one
+bucket, which can also hold the satellite tiles. Clients read it directly. No
+importer covers it. If the target keeps reading the source's bucket, closing the
+source account breaks the target.
 
-1. Create a bucket and a public address in the target's account. A missing file
-   must answer 404, not 403, and browsers on other origins must be able to read it.
+1. Create a bucket and a public address in the target's account. Allow anonymous
+   reads of objects only, never listing or writing. A missing file must answer 404,
+   not 403: clients read 404 as "not converted". If the storage answers 403,
+   translate it at the CDN. Browsers on other origins must be able to read it.
 2. List the source bucket with sizes and checksums. A converter that publishes for
    several deployments can use one folder for each: compare them all, because a file
    converted for the source may be missing from the folder the target reads.
 3. Copy inside the storage service, headers included (`Cache-Control`,
    `Content-Encoding`). Copy manifests after the files they name. Keep the target's
    file when both exist and the target's is newer.
-4. List the target again and compare every key, size and checksum. Read each active
-   entity's Bevy manifest and check that every file it names exists.
-5. Make the converter write to the new bucket. Copy again what it wrote to the old
-   one in between. Then change every setting that names the old address together: the
-   converter's results, the Explorer's `PUBLIC_ABGEN_CDN` and the satellite map source.
-6. Publish one scene and one item, and check that their files reach the new bucket.
+4. List the target again and compare every key, size and checksum. A file uploaded in
+   parts can change its storage checksum when copied: compare its bytes. The only
+   accepted differences are the newer target files kept in step 3; list them. Read
+   each active entity's Bevy manifest and check that every file it names exists.
+5. Make the **target's** converter write to the new bucket. Leave the source's
+   unchanged until the freeze. Copy again what was written to the old bucket in
+   between. Then change every setting that names the old address together:
+   `ABGEN_RESULT_CDN`, `ABGEN_UPSTREAM_AB_CDN` if it names the old bucket,
+   `SATELLITE_MAPS_UPSTREAM_URL` and the Explorer's `PUBLIC_ABGEN_CDN`.
+6. Move the clients that ignore `PUBLIC_ABGEN_CDN`: native clients, and `/play` on a
+   subdomain of `decentraland.*`. They read `abgen-cdn.<base domain>`. Point that name
+   at the new bucket's public address, not at the gateway, whose `/ab-cdn` refuses Bevy
+   variants. If the target does not own that name, start native clients with
+   `--abgen-cdn`. When the name still serves a live source, move it with the rest of
+   the DNS, in the freeze.
+7. Publish one scene and one item, and check that their files reach the new bucket. Do
+   it on the rehearsal clone. On the target, only after its writes open.
 
 An active entity without a Bevy manifest at the source is not a failed copy: the
 Explorer loads the original files. Count those entities separately.

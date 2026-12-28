@@ -70,7 +70,7 @@ and every feed of a service that the import covers off. Stage 4 stops these jobs
 | Genesis content and profiles | [Content sync](data-migration.md#3-copy-genesis-content-before-dependent-database-imports), left running from its saved cursor | Required scenes present, rejections decided |
 | Chain and catalogue indexes | Index worker with every index the services read, including bids, curation committee, third-party registry, LAND and rentals | Each cursor has full history, is folded to its last block and has no quarantine |
 | Asset bundles | Fill the target's bundle store ([local registry reads](adr/2026-12-25-registry-local-reads.md)) and enable its converter | Every active entity that is complete at the source is stored |
-| Bevy variants, distant views and satellite tiles | [Copy the converter's bucket](data-migration.md#converted-client-files) to one in the target's account, then make the target's converter write there | Every source key is in the target with the same size and checksum, and clients load from the new address |
+| Bevy variants, distant views and satellite tiles | [Copy the converter's bucket](data-migration.md#converted-client-files) to one in the target's account, then make the target's converter write there | Every source key is in the target with the same content, except newer target files, which are listed. The new address serves them |
 | Profile pictures | Copy the active profiles' pictures | Every picture the source has is stored |
 | Lists, flags and remote denylists | Configured mirrors | Stored values match the source |
 | The old content server's own denylist file | [`catalyst content import-denylist`](../tooling/migration/README.md#before-a-cutover-run), before the target serves any content. No mirror brings it: without it, content that an operator hid becomes public. | The command's counts match the file |
@@ -209,9 +209,10 @@ pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
    indexes. Then record the target's recovery point, take the final snapshots,
    including the referral days in Redis, and confirm on every target replica that
    `GET /writes` reports all six planes closed.
-5. **Copy the last files.** Repeat the [converted-file copy](data-migration.md#converted-client-files),
-   then run the same `blobs` commands, plus `--retry-missing`
-   for `builder-server` and `worlds-content-server`. Without it, a file that an
+5. **Copy the last files.** Wait until the source's converter has no queued or running
+   work, then stop it. Repeat steps 2 to 4 of the
+   [converted-file copy](data-migration.md#converted-client-files), then run the
+   same `blobs` commands, plus `--retry-missing` for `builder-server` and `worlds-content-server`. Without it, a file that an
    earlier pass recorded as missing is skipped even if it exists now, its item is
    left out of the load, and step 7 cannot see it. Then compare
    `dcl_migration.blob_missing` with the exception register.
@@ -256,7 +257,7 @@ pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
    - Run `blobs SOURCE --verify` for every copied source except `social-service-ea`,
      which has none: check the counts its copy printed. Reconcile balances and run
      the clone's parity suite against the target.
-9. **Switch DNS** with writes still closed. Repeat the read checks through the
+9. **Switch DNS** with writes still closed, `abgen-cdn.<base domain>` included. Repeat the read checks through the
    production hostname, from outside the network.
 10. **Open once.** Merge the approved change, which opens the six planes and
     restores jobs and integrations, the badge processor included. First check that
@@ -270,8 +271,8 @@ pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
 2. Undo the read-only default of its database roles. A writer restarted before
    that cannot write.
 3. Restart everything that the freeze stopped: writers, queue consumers and their
-   login deliveries, callbacks, the badge processor, the events-notifier and
-   Credits checkout.
+   login deliveries, callbacks, the badge processor, the events-notifier, the
+   asset-bundle converter and Credits checkout.
 4. Accept scene and profile deployments again on the peers.
 5. Make one real write per service before announcing that the service is back.
 
