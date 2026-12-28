@@ -117,8 +117,8 @@ fn process_rss(system: &mut sysinfo::System) -> Option<u64> {
 
 /// Passes every call on to `heap` and keeps the size and time of the last allocation it refused.
 /// Running out of memory aborts the engine with a bare `unreachable`, so this is what tells the page
-/// why (`engine_refused_allocation` in `web.rs`), and how long ago. An engine that lives on after a refusal, as a caller
-/// of `try_reserve` can, leaves it recorded.
+/// why (`engine_refused_allocation` in `web.rs`), and how long ago. An engine that lives on after a
+/// refusal, as a caller of `try_reserve` can, leaves it recorded.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct RefusalRecorder<A> {
     heap: A,
@@ -160,7 +160,7 @@ impl<A> RefusalRecorder<A> {
     }
 }
 
-// SAFETY: every call forwards to the wrapped allocator unchanged; the record is an atomic.
+// SAFETY: every call forwards to the wrapped allocator unchanged; the record is two atomics.
 #[cfg(any(target_arch = "wasm32", test))]
 unsafe impl<A: GlobalAlloc> GlobalAlloc for RefusalRecorder<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

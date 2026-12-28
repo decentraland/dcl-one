@@ -839,6 +839,44 @@ describe('a death from memory', () => {
       expect(engine.crashEvent.mock.lastCall?.slice(2)).toEqual(memory)
     })
 
+    it('still confirms the trap of a refused allocation when the device is lost after it', () => {
+      const host = vi.fn()
+      page.__onEngineCrash = host
+      page.__engineHeartbeat?.()
+      refuseEngine()
+      trap()
+      tick()
+      lose('the GPU process ended')
+      expect(reported()).toEqual(['engine', 'confirmed', 0])
+      expect(host).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^The engine ran out of memory[^]*unreachable[^]*then \(gpu\): \[gpu fatal\]/),
+        'engine worker',
+        'memory'
+      )
+    })
+
+    it('still confirms it when the device was lost on its crash screen, and the player dismissed that', () => {
+      page.__engineHeartbeat?.()
+      refuseEngine()
+      trap()
+      expect(reported()).toEqual(['engine', 'confirmed', 0])
+      lose('the GPU process ended')
+      page.__rearmCrashWatchdog?.()
+      ticksUntil(() => engine.crashEvent.mock.calls.length > 1)
+      expect(engine.crashEvent.mock.lastCall?.slice(2)).toEqual(['engine', 'confirmed', 0])
+    })
+
+    it('has none of it when the device was lost before the trap', () => {
+      page.__engineHeartbeat?.()
+      lose('the GPU process ended')
+      expect(reported()).toEqual([])
+      refuseEngine()
+      trap()
+      page.__rearmCrashWatchdog?.()
+      ticksUntil(() => engine.crashEvent.mock.calls.length > 1)
+      expect(engine.crashEvent.mock.lastCall).toHaveLength(2)
+    })
+
     it('has none of it for a crash memory does not explain', () => {
       framesFor(4000)
       trap()

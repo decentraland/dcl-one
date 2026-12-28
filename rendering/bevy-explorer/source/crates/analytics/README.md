@@ -85,8 +85,10 @@ the source the crash surfaced through. Such a report, and no other, also carries
   the page's life, which may have nothing to do with the crash.
 - `memory_refused_ms_before`: from the last refusal to the crash, or to the last frame of a stall.
 
-Count deaths from memory by `confirmed`, and choose how old a `suspected` refusal may be. Nothing
-before the terms are accepted. Natively the next run reports the previous one's log (`crash_report.rs`).
+Count deaths from memory by the sessions (`session_id`) with a `confirmed` report, not by reports: a
+crash the player dismissed is reported again while the engine stays dead. Choose how old a
+`suspected` refusal may be. Nothing before the terms are accepted. Natively the next run reports the
+previous one's log (`crash_report.rs`).
 
 The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
 under the `--ff` / `?ff=` overrides) and reports them once the read settles as `Feature Flags

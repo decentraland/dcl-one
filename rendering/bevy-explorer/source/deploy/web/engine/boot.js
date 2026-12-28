@@ -181,7 +181,7 @@ publish()
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefusedAt = null
   // The line that told of a lost device, and when. It explains every crash after it, a refused
-  // buffer's included.
+  // buffer's included, unless the engine had already ended in a refused allocation's trap.
   let lostDevice = null
 
   // Which memory ran out: `says` so to the player, `domain` to analytics; when it was refused; and
@@ -234,13 +234,14 @@ publish()
     let ranOut = null
     // when the engine stopped, or its picture did
     let stoppedAt = lastBeat
-    if (lostDevice || source === 'runtime') {
+    const cause = stopCause()
+    const engineDied = cause?.ranOut?.domain === 'engine' && cause.ranOut.confirmed && cause.at < lostDevice?.at
+    if (source === 'runtime' || (lostDevice && !engineDied)) {
       const { text, at } = lostDevice ?? { text: msg, at: nowMs() }
       stoppedAt = at
       if (MEMORY_ERROR.test(text) || GPU_REFUSAL.test(text)) ranOut = graphicsRanOut(text, at)
       else if (gpuRefusedAt != null) ranOut = graphicsRanOut(null, gpuRefusedAt)
     } else {
-      const cause = stopCause()
       if (cause) stoppedAt = cause.at
       // a panic that came first tells its own cause
       ranOut = cause ? cause.ranOut : engineRanOut(false)
