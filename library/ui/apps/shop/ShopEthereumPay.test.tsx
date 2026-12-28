@@ -1019,6 +1019,22 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it('should say what a new try of a lost transfer reads first, over Try again, which waits while it is read', () => {
+    const onTryAgain = vi.fn()
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} retryNote="We couldn't read this Estate's parcels." onClose={noop} />
+    )
+    expect(screen.getByText("We couldn't read this Estate's parcels.")).toBeInTheDocument()
+    rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={onTryAgain} busy onClose={noop} />)
+    const button = screen.getByRole('button', { name: 'Try again' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    expect(onTryAgain).not.toHaveBeenCalled()
+    // With no new try, no note: it is about that try.
+    rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} retryNote="We couldn't read this Estate's parcels." onClose={noop} />)
+    expect(screen.queryByText("We couldn't read this Estate's parcels.")).toBeNull()
+  })
+
   it('should offer to dismiss a purchase Ethereum no longer knows when nothing is on sale to try again', () => {
     const onDismiss = vi.fn()
     const { rerender } = render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onDismiss={onDismiss} onClose={noop} />)

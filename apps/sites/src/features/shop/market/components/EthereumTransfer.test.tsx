@@ -417,6 +417,31 @@ describe("an email account's transfer on Ethereum", () => {
         expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
       });
 
+      it("should say why a lost transfer's Try again can't go yet, wait while the Estate is read again, and say it again when that read fails too", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        const tryAgain = vi.fn();
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain, lost: true });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByText("We couldn't read this Estate's parcels.")).toBeInTheDocument();
+        const button = screen.getByRole("button", { name: "Try again" });
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        // Read again, and it fails again.
+        let fail!: () => void;
+        estateHook.fingerprint = () => new Promise((_, reject) => (fail = () => reject(new EstateCheckError("This Estate's parcels changed. Check them before you send it.", true))));
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-busy", "true"));
+        expect(screen.queryByText("We couldn't read this Estate's parcels.")).toBeNull();
+        fail();
+        expect(await screen.findByText("This Estate's parcels changed. Check them before you send it.")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-busy", "true");
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(tryAgain).not.toHaveBeenCalled();
+      });
+
       it("should not read a transfer that went through over its done screen once its fingerprint arrives", async () => {
         show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
         let release!: () => void;
