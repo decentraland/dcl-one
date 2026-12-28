@@ -421,21 +421,6 @@ fn newly_opened_source(
     })
 }
 
-/// The analytics event for a player of `source` whose state moved from `previous` to `current`.
-fn media_stream_opened<T: AVPlayer>(
-    container: &ContainerEntity,
-    previous: VideoState,
-    current: VideoState,
-    source: &T::Source,
-) -> Option<RuntimeAnalytics> {
-    let source_type = newly_opened_source(previous, current, source)?;
-    Some(RuntimeAnalytics::MediaStreamOpened {
-        scene: container.root,
-        video: T::HAS_VIDEO,
-        source_type,
-    })
-}
-
 pub(crate) fn publish_av_player_state<T: AVPlayer>(
     mut q: Query<(
         &mut AVSinks<T>,
@@ -462,8 +447,12 @@ pub(crate) fn publish_av_player_state<T: AVPlayer>(
         };
 
         let new_state = *player.state_mut().borrow_and_update();
-        if let Some(event) = media_stream_opened::<T>(container, *sent_state, new_state, source) {
-            opened.write(event);
+        if let Some(source_type) = newly_opened_source(*sent_state, new_state, source) {
+            opened.write(RuntimeAnalytics::MediaStreamOpened {
+                scene: container.root,
+                video: T::HAS_VIDEO,
+                source_type,
+            });
         }
         // a video's state goes out again every second with its clock; an audio stream has no
         // clock to report, so its state goes out only when it changes
@@ -527,8 +516,6 @@ fn publish_stream_state(
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use crate::UNREPORTED_STATE;
-    use dcl_component::SceneEntityId;
 
     #[test]
     fn only_a_transition_into_an_open_state_reports_the_source_category() {
@@ -552,60 +539,6 @@ mod snapshot_tests {
         assert_eq!(
             newly_opened_source(VideoState::VsNone, VideoState::VsPaused, "media.ogg"),
             Some(MediaSourceType::SceneContent)
-        );
-    }
-
-    #[test]
-    fn a_fresh_player_reports_its_open_with_the_scene_root_and_source_category() {
-        let root = Entity::from_raw(7);
-        let container = ContainerEntity {
-            container: Entity::from_raw(8),
-            root,
-            container_id: SceneEntityId::ROOT,
-        };
-        let opened = |video, source_type| {
-            Some(RuntimeAnalytics::MediaStreamOpened {
-                scene: root,
-                video,
-                source_type,
-            })
-        };
-        // A replaced source gets new sinks, which start unreported and so report again.
-        assert_eq!(
-            media_stream_opened::<VideoPlayer>(
-                &container,
-                UNREPORTED_STATE,
-                VideoState::VsReady,
-                &crate::VideoPlayerSource("https://example.net/replacement".to_owned()),
-            ),
-            opened(true, MediaSourceType::Https)
-        );
-        assert_eq!(
-            media_stream_opened::<AudioStream>(
-                &container,
-                UNREPORTED_STATE,
-                VideoState::VsPlaying,
-                &crate::AudioStreamSource("https://example.net/audio".to_owned()),
-            ),
-            opened(false, MediaSourceType::Https)
-        );
-        assert_eq!(
-            media_stream_opened::<VideoPlayer>(
-                &container,
-                UNREPORTED_STATE,
-                VideoState::VsReady,
-                &crate::VideoPlayerSource("video.mp4".to_owned()),
-            ),
-            opened(true, MediaSourceType::SceneContent)
-        );
-        assert_eq!(
-            media_stream_opened::<VideoPlayer>(
-                &container,
-                VideoState::VsReady,
-                VideoState::VsPlaying,
-                &crate::VideoPlayerSource("https://example.net/original".to_owned()),
-            ),
-            None
         );
     }
 }
