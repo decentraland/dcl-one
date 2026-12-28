@@ -952,6 +952,17 @@ class SelfReplicaTableTest(unittest.TestCase):
             return x, y, z + (5.0 if t >= 4.0 else 0.0), yaw, grounded
         self.assertEqual(self.perceive(at=teleported, until=8.0)['-']['m8_ghost_jumps'], 0)
 
+    def test_m8_a_long_frame_is_no_ghost_step(self):
+        # a perfect ghost of a run at 11 m/s across one 200 ms frame steps 2.2 m, all of it the player's own motion
+        path = self.dir / 'custom__hitch.jsonl'
+        write_perfect(path, at=lambda t: run_along_x(t, speed=11.0), until=8.0, delay=0.15)
+        lines = [json.loads(x) for x in path.read_text(encoding='utf-8').splitlines()]
+        kept = [d for d in lines if d['type'] != 'frame' or not 3.0 + 1e-6 < d['t'] < 3.2 - 1e-6]
+        next(d for d in kept if d['type'] == 'frame' and d['t'] > 3.1)['dt'] = 0.2
+        write_jsonl(path, kept)
+        got = srt.measure(str(path), with_perception=True)[0].perception['-']
+        self.assertEqual(got['m8_ghost_jumps'], 0)
+
     def test_perception_from_the_command_line(self):
         one, before = self.dir / 'custom__one.jsonl', self.dir / 'custom__before.jsonl'
         write_perfect(one, run_along_x, 8.0, ghost=wobble(5, 0.004, 1.1, 7.3), playback='two-piece')
