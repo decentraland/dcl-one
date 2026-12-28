@@ -73,15 +73,16 @@ function errorsOf(draft: Draft, saved: WorldSettings) {
 
 function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSettings }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const [thumbnailTooLarge, setThumbnailTooLarge] = useState(false);
   const [draft, setDraft] = useWorldSettingsDraft({
     worldName,
     saved,
     toDraft,
     changesOf,
     valid: current => Object.values(errorsOf(current, saved)).every(error => !error),
+    onLeave: () => setThumbnailTooLarge(false),
   });
   const errors = errorsOf(draft, saved);
-  const [thumbnailTooLarge, setThumbnailTooLarge] = useState(false);
 
   const pickThumbnail = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

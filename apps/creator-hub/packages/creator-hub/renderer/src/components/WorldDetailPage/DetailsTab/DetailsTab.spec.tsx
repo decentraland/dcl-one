@@ -170,6 +170,19 @@ describe('World DetailsTab', () => {
       });
     });
 
+    it.each(['Cancel', 'Save'])('should drop the refusal at %s', async button => {
+      await renderTab();
+      edit(nameField(), 'Fixture Plaza');
+      pick(LIMIT + 1);
+      expect(tooLarge()).toBeDefined();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: button }));
+      });
+
+      expect(tooLarge()).toBeUndefined();
+    });
+
     it('should take one at the limit, also after a refused one', async () => {
       await renderTab();
       pick(LIMIT + 1);
