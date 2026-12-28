@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, Skeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -961,13 +961,19 @@ export default function ItemDetail() {
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
   const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  // It goes above Make offer, which waits for it: a button that came later would push the other from under the pointer.
+  const awaitsResales = canBuyResale && !offersResale && !isTokenRoute && network === "ethereum" && !listingsRead.loaded && !listingsRead.failed;
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
-  const notForSaleHint = isCopy
-    ? "This copy isn't for sale right now."
-    : network === "ethereum" && !isTokenRoute
-      ? `No new copies are for sale.${offersResale ? " You can buy one from its owners." : ""}`
-      : `This item isn't listed for sale right now.${notifies ? " Get notified when it becomes available." : ""}`;
+  const notForSaleHint = (
+    isCopy
+      ? ["itemDetail.copyNotForSale"]
+      : network === "ethereum" && !isTokenRoute
+        ? ["itemDetail.noNewCopies", ...(offersResale ? ["itemDetail.fromOwners"] : [])]
+        : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
+  )
+    .map((key) => pdpText(key))
+    .join(" ");
   const buyResale = offersResale ? (
     <Button
       variant={resaleLeads ? "primary" : "text"}
@@ -1269,7 +1275,7 @@ export default function ItemDetail() {
               ) : (
                 // Figma pdp-buy-section, type=not-on-sale: "Not for Sale" and why, the stock (or that it is out), then notify me
                 // and the resale, then a few similar items on sale.
-                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")}>
+                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")} aria-busy={awaitsResales || undefined}>
                   <div className="shop-pdp__status">
                     <div className="shop-pay__price" data-variant="none" data-testid="item-price">
                       <span>{t("itemDetail.notForSale")}</span>
@@ -1300,7 +1306,7 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                   {resaleLeads ? buyResale : null}
-                  {makeOffer}
+                  {awaitsResales ? <Skeleton tone="neutral" className="shop-pdp__resale-wait" data-testid="resales-loading" /> : makeOffer}
                   {notifies || (buyResale && !resaleLeads) ? (
                     <div className="shop-pdp__ctas">
                       {/* The alert is the item's: on one copy's page it would not tell of that copy. */}

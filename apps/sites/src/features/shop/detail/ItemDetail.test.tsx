@@ -846,7 +846,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
   });
 
   describe("with copies on resale, by network", () => {
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3") => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve()) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? [{ ...RESALE_WEARABLE, ...chain }] : [])];
@@ -855,8 +855,9 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
-          "/v3/catalog/unified": (url: URL) => {
+          "/v3/catalog/unified": async (url: URL) => {
             const secondary = url.searchParams.get("listingType") === "secondary";
+            if (secondary) await read;
             if (secondary && copies === "unread") throw new Error("The copies can't be read.");
             const data = secondary ? rows.slice(1) : rows;
             return { data, total: data.length };
@@ -877,6 +878,8 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(within(section).queryByText(/notif/i)).toBeNull();
       expect(buy.compareDocumentPosition(await within(section).findByTestId("cta-make-offer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(hint()).toBe("No new copies are for sale. You can buy one from its owners.");
+      // Its links' row has nothing left to hold.
+      expect(section.querySelector(".shop-pdp__ctas")).toBeNull();
       fireEvent.click(buy);
       expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
     });
@@ -887,14 +890,36 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     ] as const)("should promise nothing on Ethereum while %s", async (_, copies) => {
       show(ETHEREUM, copies);
       const section = await screen.findByTestId("detail-not-for-sale");
+      if (copies) expect(await within(await screen.findByRole("tabpanel", { name: /Listings/ })).findByRole("alert")).toBeInTheDocument();
       expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
       expect(within(section).queryByText(/notif/i)).toBeNull();
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
       expect(hint()).toBe("No new copies are for sale.");
     });
 
+    it.each([
+      ["a copy is on resale", true],
+      ["none is", false],
+    ])("should keep its buttons' place on Ethereum until it knows whether %s", async (_, copies) => {
+      let answer = () => {};
+      show(ETHEREUM, copies, "web3", new Promise<void>((resolve) => (answer = resolve)));
+      const section = await screen.findByTestId("detail-not-for-sale");
+      expect(within(section).getByTestId("resales-loading")).toBeInTheDocument();
+      expect(section).toHaveAttribute("aria-busy", "true");
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      await act(async () => answer());
+      expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
+      expect(within(section).queryByTestId("resales-loading")).toBeNull();
+      expect(!!within(section).queryByTestId("buy-resale")).toBe(copies);
+    });
+
     it("should keep Notify me first on Polygon, and Buy resale as a link under it", async () => {
-      show(MATIC, true);
+      let answer = () => {};
+      show(MATIC, true, "web3", new Promise<void>((resolve) => (answer = resolve)));
+      // It goes under them, so they don't wait for it.
+      expect(await screen.findByTestId("cta-make-offer")).toBeInTheDocument();
+      expect(screen.queryByTestId("resales-loading")).toBeNull();
+      await act(async () => answer());
       const buy = await screen.findByTestId("buy-resale");
       expect(red(buy)).toBe("text");
       expect(screen.getByTestId("notify").compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -920,6 +945,23 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       });
       await screen.findByTestId("detail-not-for-sale");
       await waitFor(() => expect(hint()).toBe(text));
+    });
+
+    it("should keep another copy's resale as a link on a copy's own page, on Ethereum too", async () => {
+      onTestFinished(marketplaceOn());
+      const row = tokenNft();
+      const copy = { ...RESALE_WEARABLE, ...ETHEREUM, tokenId: "43" };
+      tokenPage({
+        tokenId: "42",
+        session: "web3",
+        overrides: {
+          "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: ITEM_ID, ...ETHEREUM }, order: null }], total: 1 } : { data: [], total: 0 }),
+          "/v3/catalog/unified": (url: URL) => (url.searchParams.get("listingType") === "secondary" ? { data: [copy], total: 1 } : { data: [], total: 0 }),
+        },
+      });
+      const buy = await screen.findByTestId("buy-resale");
+      expect(red(buy)).toBe("text");
+      expect((await screen.findByTestId("cta-make-offer")).compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
   });
 

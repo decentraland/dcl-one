@@ -365,6 +365,12 @@
 .shop-pdp__make-offer > button {
   width: 100%;
 }
+/* A large button's place, until its reads say whether it is drawn. */
+.shop-pdp__resale-wait {
+  width: 100%;
+  height: 48px;
+  border-radius: var(--dcl-radius-md);
+}
 .shop-pdp__make-offer > p {
   margin: var(--dcl-space-8) 0 0;
   font-size: var(--dcl-font-size-body-sm);
