@@ -1138,6 +1138,50 @@ describe("a credits group whose authorization names its purchase (operationId)",
   });
 });
 
+describe("a credits group whose request is kept until its credit comes back (keepCreditRequests)", () => {
+  const ok = ({ body }: { body: unknown }) => batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+  const lost = () => {
+    throw new Error("the connection dropped");
+  };
+  /** A harness whose batch route answers each post in turn, and the ids it was asked under. */
+  async function kept(answers: ((r: { body: unknown }) => unknown)[]) {
+    let n = 0;
+    const h = await harness({ handlers: { authorizeCreditBatch: (r) => answers[Math.min(n++, answers.length - 1)]!(r) } });
+    const run = () => runGroup({ ...h.deps, keepCreditRequests: true }, h.group, h.resolved);
+    const asked = () => h.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => (r.body as { operationId?: string }).operationId);
+    return { h, run, asked };
+  }
+
+  it("fails when no answer is read, and asks under the same id on the next try", async () => {
+    const { h, run, asked } = await kept([lost, lost, ok]);
+    expect(await run()).toMatchObject({ status: "failed", released: [], failure: { kind: "error", message: expect.stringMatching(/didn't get an answer about your Credits/) } });
+    expect(statusOf(h)).toMatchObject({ status: "failed", creditIds: [] });
+    expect(h.relay.posts).toHaveLength(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+    expect(asked()[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("keeps the id when the node refuses the next try: the first request may still hold a credit", async () => {
+    const busy = () => ({ status: 429, body: { ok: false, error: "Too many requests" } });
+    const { run, asked } = await kept([lost, lost, busy, ok]);
+    await run();
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(1);
+  });
+
+  it("asks under another id once a credit came back, whatever became of it", async () => {
+    const { h, run, asked } = await kept([ok]);
+    h.wallet.next = "reject";
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "rejected" }, released: [`0x${"a1".repeat(32)}`] });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
+  });
+});
+
 describe("a checkout's groups, while one of them is in flight", () => {
   it("holds the next group while the first is handed off but not mined: no second credit, no second signature", async () => {
     const h = await pairHarness({ confirm: "none" });

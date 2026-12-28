@@ -140,6 +140,12 @@ export type CheckoutDeps = {
    * (runGroups and resumeCheckout run nothing with it).
    */
   operationId?: string;
+  /**
+   * Names each credits group's authorization with an id the store keeps until its credit comes back (`CartStore.creditRequest`),
+   * so a try after a lost answer gets the credit the node already holds. A group whose answer is still unread after the one
+   * retry fails, to be tried again. Absent for a caller that keeps a record of its own (the in-world shell).
+   */
+  keepCreditRequests?: boolean;
   /** With `operationId`: how long one post may take, its answer read whole, before it is taken as unanswered (AUTHORIZE_MS). */
   authorizeTimeoutMs?: number;
   /**
@@ -188,6 +194,7 @@ export type GroupResult =
   | { status: "authUnknown"; operationId: string };
 
 const FALLBACK = "We couldn't complete this part of your purchase. Nothing was charged for it.";
+const NO_CREDIT_ANSWER = "We didn't get an answer about your Credits, so nothing was bought. Try again now: Credits already held for this purchase are used for it, or come back on their own.";
 
 function dispatchSafe(store: CartStore, keyId: string, event: GroupEvent): void {
   try {
@@ -403,6 +410,9 @@ async function authorizeNamed(
   }
 }
 
+/** The Credits the group's credit takes from the balance. */
+const chargedCents = (group: CartGroup, split: SplitPlan | undefined) => split?.creditsCents ?? (group.total.method === "credits" ? group.total.charged : 0);
+
 /** Credits group: one credit, one useCredits. */
 async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
   const { ctx, store } = deps;
@@ -443,8 +453,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
-  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
-  if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
+  const operationId = deps.operationId ?? (deps.keepCreditRequests ? store.creditRequest(keyId, JSON.stringify(items), chargedCents(group, split), () => crypto.randomUUID()) : undefined);
+  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
+  if (asked.kind === "unknown") {
+    if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
+    const failure: GroupFailure = { kind: "error", message: NO_CREDIT_ANSWER };
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: [] };
+  }
   if (asked.kind === "unkept") {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
@@ -478,6 +494,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     return { status: "failed", failure, released: await release(deps, [creditId]) };
   }
   dispatchSafe(store, keyId, { type: "authorized", creditIds: [creditId] });
+  // From here the credit may be spent or given back, and the node would still answer its id with it.
+  if (deps.keepCreditRequests) store.creditAnswered(keyId);
   const credit = { ...auth.credit };
   let purchases: AnyPurchase[];
   if (split) {

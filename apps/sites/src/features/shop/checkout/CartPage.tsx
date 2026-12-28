@@ -174,7 +174,7 @@ function CartScreen() {
   const summaryRails = cartRails({
     lines: buyable,
     views: co.views,
-    creditsBalance: co.balance?.balanceCents ?? null,
+    creditsBalance: co.creditsBalance,
     manaBalance: (co.railManaBalance ?? null) as ManaWei | null,
     manaChain: settlementChainId(),
     manaChainOf: (l) => {
