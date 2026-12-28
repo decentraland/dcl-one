@@ -23,6 +23,7 @@ import {
   COPY_COLOR,
   LOCK_COLOR,
   GUIDE_REACH,
+  NO_TERRAIN_HINT,
   RUNOFF_COLOR,
   OUTLINE_LIFT,
   MAX_COPY_MARKERS,
@@ -105,6 +106,39 @@ export function installCursor(shared: Shared): void {
     if (open) lines.push(...waterBorder(shared.field, region));
     shore = { level, open, region, lines };
     return shore;
+  };
+
+  /** The highest water over each vertex, for the ground and the bodies as they were then. */
+  let covered: { hash: number; field: TerrainField; water: unknown; levels: Float32Array } | null =
+    null;
+
+  const waterOver = (point: { x: number; z: number }): number => {
+    const { field } = shared;
+    const { water } = shared.settings;
+    if (!field || water.length === 0) return -Infinity;
+    const hash = heightsHash(field.heights);
+    if (covered?.hash !== hash || covered.field !== field || covered.water !== water) {
+      const levels = new Float32Array(field.heights.length).fill(-Infinity);
+      for (const body of water) {
+        const region = floodRegion(field, body);
+        for (let i = 0; i < region.length; i++) {
+          if (region[i] && body.level > levels[i]) levels[i] = body.level;
+        }
+      }
+      covered = { hash, field, water, levels };
+    }
+    const index = vertexAt(field, point.x, point.z);
+    return index < 0 ? -Infinity : covered.levels[index];
+  };
+
+  const waterBlock: Shared['waterBlock'] = (point, water) => {
+    if (shared.bareParcelAt(point)) return NO_TERRAIN_HINT;
+    if (!water) return 'No room for water here: the ground is at the scene’s height limit.';
+    const over = waterOver(point);
+    // Open water spreads over all the lower ground, so under or over other water it makes a
+    // second sheet. A hollow may still be filled higher than the water in it.
+    const again = water.open ? over > -Infinity : over >= water.level - 0.01;
+    return again ? 'This water is already here. Change its level or look in More settings.' : null;
   };
 
   const drawCursor = () => {
@@ -251,7 +285,8 @@ export function installCursor(shared: Shared): void {
         break;
       }
       case 'water': {
-        const water = waterAt(shared.hit);
+        const found = waterAt(shared.hit);
+        const water = waterBlock(shared.hit, found) === null ? found : null;
         if (water) {
           const y = water.level + OUTLINE_LIFT;
           for (const points of water.lines) {
@@ -319,6 +354,7 @@ export function installCursor(shared: Shared): void {
   Object.assign(shared, {
     sculptKind,
     waterAt,
+    waterBlock,
     drawCursor,
     onAxis,
     readoutAt,

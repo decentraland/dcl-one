@@ -246,7 +246,10 @@ The tools' pictures (presets, textures) are files beside the bundle
 - **Water:** a click floods the hollow under the pointer up to where it would spill over the
   scene's edge or onto an unowned parcel. Where no hollow holds water, the click puts open water
   0.5 m over the ground there: it covers all the connected lower ground and stops flat at the
-  scene's border, as the Island preset's sea does. Before the click, the pointer shows the
+  scene's border, as the Island preset's sea does. It is refused where water already covers the
+  point, since a second sheet would lie over or under the first. A body fills from one saved
+  point; when an edit raises the ground over that point, the save moves it to ground the body
+  still covers, so an island doesn't remove the sea around it. Before the click, the pointer shows the
   outline that click would fill and its level; one pass from the scene's edges gives every
   point's spill level, so hovering stays cheap. Each body bakes to
   `assets/terrain/chunks/water-<id>.<hash>.glb`: flat rectangles at its level, a see-through

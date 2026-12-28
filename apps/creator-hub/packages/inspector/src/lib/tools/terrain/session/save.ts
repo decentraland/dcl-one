@@ -8,7 +8,14 @@ import type { ScatterCopy, WaterBody } from '../codec';
 import { encodeScatter, scatterPath } from '../codec';
 import type { BakedGrass } from '../grass';
 import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from '../grass';
-import { WATER_NORMAL_PATH, bakeWater, waterNormalBytes, waterProbe, wetParcels } from '../water';
+import {
+  WATER_NORMAL_PATH,
+  bakeWater,
+  keepWet,
+  waterNormalBytes,
+  waterProbe,
+  wetParcels,
+} from '../water';
 import type { WaterProbe } from '../water';
 import { bakeScatter } from '../scatter';
 import type { SpawnPointValue } from '../spawn';
@@ -272,6 +279,16 @@ export function installSave(shared: Shared): void {
     const kept = parcels.filter(p => shared.chunks.has(parcelKey(p)));
     if (ground) quantizeParcels(live, kept);
     shared.touch(kept, ground);
+    const field = live.clone();
+    if (ground) {
+      const before = shared.settled;
+      if (before) {
+        const water = shared.settings.water.map(body => keepWet(live, body, before));
+        if (water.some((body, i) => body !== shared.settings.water[i]))
+          shared.settings = { ...shared.settings, water };
+      }
+      shared.settled = field;
+    }
     const scattered =
       (what.scatter ?? true) &&
       kept.some(p => (shared.scatterCopies.get(parcelKey(p))?.length ?? 0) > 0);
@@ -284,7 +301,7 @@ export function installSave(shared: Shared): void {
     });
     bake.catch(() => {}); // awaited by the save, which reports it
     return {
-      field: live.clone(),
+      field,
       baked: scattered ? shared.bakedNow().clone() : null,
       bake,
     };

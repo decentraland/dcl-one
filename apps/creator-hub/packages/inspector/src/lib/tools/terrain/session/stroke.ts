@@ -18,7 +18,7 @@ import { NO_MASK, strokeMask } from '../masks';
 import { applyStamp, isPresetStamp, presetStamp } from '../stamps';
 import type { GreyImage } from '../generate';
 import { eraseCopies } from '../scatter';
-import { floodRegion, vertexAt } from '../water';
+import { keepWet } from '../water';
 import { SETTINGS_PATH, encodeSettings } from '../codec';
 import {
   MAX_SUBSTEPS,
@@ -369,33 +369,27 @@ export function installStroke(shared: Shared): void {
   const addWaterAt = (point: { x: number; z: number }) => {
     if (!shared.field) return;
     const water = shared.waterAt(point);
-    if (!water) {
-      shared.setState({
-        hint: 'No room for water here: the ground is at the scene’s height limit.',
-      });
-      return;
-    }
-    const { open } = water;
-    const level = Math.round(water.level * 100) / 100;
-    // A second sheet at the same level would flicker against the first.
-    const field = shared.field;
-    const at = vertexAt(field, point.x, point.z);
-    if (shared.settings.water.some(w => w.level === level && floodRegion(field, w)[at] === 1)) {
-      shared.setState({
-        hint: 'This water is already here. Change its level or look in More settings.',
-      });
-      return;
-    }
-    shared.setState({ hint: null });
+    const hint = shared.waterBlock(point, water);
+    shared.setState({ hint });
+    if (hint !== null || !water) return;
+    const grid = shared.field;
     void shared.enqueue(async () => {
       if (!shared.field || shared.root === null) return;
+      // Another click or a stroke may have been saved while this one waited its turn.
+      const late = shared.waterBlock(point, water);
+      if (late !== null) {
+        shared.setState({ hint: late });
+        return;
+      }
+      const spot = { ...point, level: Math.round(water.level * 100) / 100 };
+      const { x, z, level } = keepWet(shared.field, spot, grid, water.region);
       const body: WaterBody = {
         id: freshId(
-          open ? 'sea' : 'pond',
+          water.open ? 'sea' : 'pond',
           shared.settings.water.map(w => w.id),
         ),
-        x: point.x,
-        z: point.z,
+        x,
+        z,
         level,
         style: shared.state.brush.waterStyle,
       };
@@ -408,6 +402,7 @@ export function installStroke(shared: Shared): void {
       await shared.saveAroundWater([body], files, ecs);
       await shared.commit({ files, ecs });
       shared.showLists();
+      shared.drawCursor();
     });
   };
 

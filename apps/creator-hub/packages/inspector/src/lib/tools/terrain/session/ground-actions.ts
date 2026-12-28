@@ -11,7 +11,13 @@ import { exportHeightmap } from '../png-write';
 import { readHeightmap } from '../heightmap';
 import type { GenerateRecipe, Preset } from '../generate';
 import { generate, heightPicture } from '../generate';
-import { DEFAULT_DEPTH_RANGE, WATER_DEPTH_COLOURS, lowestPoint, spillLevel } from '../water';
+import {
+  DEFAULT_DEPTH_RANGE,
+  WATER_DEPTH_COLOURS,
+  keepWet,
+  lowestPoint,
+  spillLevel,
+} from '../water';
 import { clampPaint } from '../layer-edits';
 import { SETTINGS_PATH, encodeParcel, encodeSettings, quantizeParcels, sourcePath } from '../codec';
 import type { TerrainMode, TerrainAction } from './state';
@@ -147,6 +153,13 @@ export function groundActions(shared: Shared) {
       const next = loaded.field;
       shape?.(next);
       quantizeParcels(next, layout.parcels);
+      const before = shared.settled;
+      if (before) {
+        shared.settings = {
+          ...shared.settings,
+          water: shared.settings.water.map(body => keepWet(next, body, before)),
+        };
+      }
       const ecs: EcsEdit[] = [];
       const files: Record<string, Uint8Array> = shared.takePendingTextures();
       const wanted = new Set(layout.parcels.map(parcelKey));

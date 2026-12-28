@@ -394,6 +394,7 @@ export function installLoad(shared: Shared): void {
     shared.field = loaded.field;
     shared.chunkTriangles.clear();
     clampPaint(shared.field, shared.settings.layers.length);
+    shared.settled = shared.field.clone();
     shared.scatterCopies = new Map();
     shared.scatterDirty.clear();
     await Promise.all(

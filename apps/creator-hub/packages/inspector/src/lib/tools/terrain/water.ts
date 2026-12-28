@@ -329,6 +329,49 @@ export function floodRegion(
   return region;
 }
 
+/**
+ * The body, with its point moved when the ground has risen over it. A body fills from its
+ * point, so an island raised there would take away all of the water around it. The point
+ * goes to the deepest spot of the largest part of `region` that is still under water, so
+ * the body never moves to ground it did not cover. `region` is what the body filled before,
+ * over the vertices of `grid`. A body that holds no water any more is returned as it was.
+ */
+export function keepWet<Body extends Pick<WaterBody, 'x' | 'z' | 'level'>>(
+  field: TerrainField,
+  body: Body,
+  grid: TerrainField,
+  region?: Uint8Array,
+): Body {
+  const point = vertexAt(field, body.x, body.z);
+  if (point < 0 || field.heights[point] < body.level) return body;
+  const was = region ?? floodRegion(grid, body);
+  const seen = new Uint8Array(field.heights.length);
+  let best = { size: 0, lowest: -1 };
+  for (let i = 0; i < seen.length; i++) {
+    if (seen[i] || field.heights[i] >= body.level) continue;
+    const x = field.xOf(i % field.columns);
+    const z = field.zOf(Math.floor(i / field.columns));
+    const before = vertexAt(grid, x, z);
+    if (before < 0 || !was[before]) continue;
+    const part = floodRegion(field, { x, z, level: body.level });
+    let size = 0;
+    let lowest = -1;
+    for (let j = 0; j < part.length; j++) {
+      if (!part[j]) continue;
+      seen[j] = 1;
+      size++;
+      if (lowest < 0 || field.heights[j] < field.heights[lowest]) lowest = j;
+    }
+    if (size > best.size) best = { size, lowest };
+  }
+  if (best.lowest < 0) return body;
+  return {
+    ...body,
+    x: field.xOf(best.lowest % field.columns),
+    z: field.zOf(Math.floor(best.lowest / field.columns)),
+  };
+}
+
 export type WaterMesh = ChunkMesh & {
   tangents: Float32Array;
   /** Scene position of the mesh's origin: the middle of the water at its level. */

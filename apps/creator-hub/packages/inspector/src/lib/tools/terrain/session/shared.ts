@@ -73,6 +73,8 @@ export interface Shared {
   ) => Promise<EngineReply[K]>;
   /** The field as the bake reads it now (`bakeField`), without working out all of it again. */
   bakedNow: () => TerrainField;
+  /** The ground as last loaded or saved: what the water filled before the edit under way. */
+  settled: TerrainField | null;
   countsTimer: ReturnType<typeof setTimeout> | null;
   /** Show the triangle and scatter counts soon: a stroke changes them every frame. */
   showCountsSoon: () => void;
@@ -336,6 +338,13 @@ export interface Shared {
     region: Uint8Array;
     lines: { x: number; z: number }[][];
   } | null;
+  /** Why a click at `point` puts no water there, for the panel to say; null when it does. */
+  waterBlock: (
+    point: { x: number; z: number },
+    water: { level: number; open: boolean } | null,
+  ) => string | null;
+  /** Whether `point` is over a parcel the scene gained since the terrain was made. */
+  bareParcelAt: (point: { x: number; z: number }) => boolean;
   drawCursor: () => void;
   /** Where the brush last went down this stroke, which the next frame continues from. */
   lastApplied: { x: number; z: number } | null;

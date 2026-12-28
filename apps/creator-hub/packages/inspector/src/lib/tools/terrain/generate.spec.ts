@@ -11,6 +11,7 @@ import {
   OPEN_WATER_DEPTH,
   bakeWater,
   floodRegion,
+  keepWet,
   levelFromSpill,
   openWaterLevel,
   spillLevel,
@@ -304,6 +305,38 @@ describe('water', () => {
     expect(openWaterLevel(f, vertexAt(f, 24, 24))).toBeNull();
     f.heights.fill(f.maxHeight);
     expect(openWaterLevel(f, vertexAt(f, 8, 8))).toBeNull();
+  });
+
+  it('moves the point of a body only when the ground rises over it, and within its water', () => {
+    const f = field();
+    const level = 0.5;
+    const spot = { x: 8, z: 8, level };
+    const before = f.clone();
+    f.heights[vertexAt(f, 2, 2)] = 3;
+    expect(keepWet(f, spot, before)).toBe(spot);
+    f.heights[vertexAt(f, 8, 8)] = 3;
+    const moved = keepWet(f, spot, before);
+    expect(floodRegion(f, spot).some(wet => wet === 1)).toBe(false);
+    expect(floodRegion(f, moved).filter(wet => wet === 0)).toHaveLength(2);
+    // Again, where it went.
+    const between = f.clone();
+    f.heights[vertexAt(f, moved.x, moved.z)] = 3;
+    const again = keepWet(f, moved, between);
+    expect(floodRegion(f, again).filter(wet => wet === 0)).toHaveLength(3);
+  });
+
+  it('leaves the point of a filled-in pond, rather than flood the ground around it', () => {
+    // A pond at 2 m on a plateau; the scene around the plateau lies lower than the pond.
+    const f = field();
+    f.heights.fill(0);
+    for (let row = 8; row <= 24; row++) {
+      for (let col = 8; col <= 24; col++) f.heights[f.index(col, row)] = 3;
+    }
+    f.heights[f.index(16, 16)] = 1;
+    const pond = { x: f.xOf(16), z: f.zOf(16), level: 2 };
+    const before = f.clone();
+    f.heights[f.index(16, 16)] = 3;
+    expect(keepWet(f, pond, before)).toBe(pond);
   });
 
   it('draws the border of an L-shaped scene where the water meets it', () => {
