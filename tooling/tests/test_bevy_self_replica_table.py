@@ -931,6 +931,15 @@ class SelfReplicaTableTest(unittest.TestCase):
         got = srt.measure(str(path), with_perception=True)[0].perception['-']
         self.assertEqual(got['m8_ghost_jumps'], 0)
 
+    def test_m8_a_playhead_skip_over_2_m_is_a_ghost_step(self):
+        # a perfect ghost of a run at 8 m/s whose playhead skips 0.3 s at once: a 2.4 m step on one frame
+        def skip(by):
+            return lambda t: t - 0.2 + (by if t >= 3.0 else 0.0)
+        for by, jumps in ((0.2, 0), (0.3, 1), (-0.4, 1)):
+            with self.subTest(by=by):
+                got = self.perceive(at=lambda t: run_along_x(t, speed=8.0), until=8.0, tau_of=skip(by))['-']
+                self.assertEqual(got['m8_ghost_jumps'], jumps)
+
     def test_perception_from_the_command_line(self):
         one, before = self.dir / 'custom__one.jsonl', self.dir / 'custom__before.jsonl'
         write_perfect(one, run_along_x, 8.0, ghost=wobble(5, 0.004, 1.1, 7.3), playback='two-piece')
