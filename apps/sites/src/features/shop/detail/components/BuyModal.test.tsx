@@ -200,6 +200,37 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(closed()).toBe(1);
   });
 
+  it.each([
+    ["accepts it", 200, 0],
+    ["refuses it", 400, 1],
+  ])("the page left while the sale is on its way: it is off that cart only once the relay %s", async (_what, status, left) => {
+    onTestFinished(marketplaceOn());
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let sales = 0;
+    const { demo, line, unmount } = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: (d) => {
+      holdMana(10n ** 21n)(d);
+      const post = d.services.fetchImpl!;
+      d.services.fetchImpl = (async (...args: Parameters<typeof post>) => {
+        if (relayedApproval(JSON.parse(String(args[1]?.body ?? "null")))) return post(...args);
+        sales++;
+        await answered;
+        return status === 200 ? post(...args) : new Response(JSON.stringify({ ok: false, error: "refused" }), { status, headers: { "content-type": "application/json" } });
+      }) as typeof post;
+    } });
+    act(() => void demo.cart.add(line));
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    await waitFor(() => expect(sales).toBe(1), { timeout: 5000 });
+    unmount();
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    await act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(demo.cart.getSnapshot().lines).toHaveLength(left);
+  });
+
   it("doesn't wait for the Credits balance, which never pays it", async () => {
     onTestFinished(marketplaceOn());
     renderBuy({ session: "web3", handlers: { userCredits: () => new Promise(() => {}) } }, { item: RESALE, tweak: holdMana(10n ** 21n) });
