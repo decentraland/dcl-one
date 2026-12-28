@@ -178,6 +178,12 @@ handed where the scene's time went. How the hosts run it and what it can call is
   frame's line and column are where that function last made a call. Stacks are kept up to a
   mebibyte of text. Outside those two calls QuickJS does as it does unpatched, but for one
   comparison as such a call returns.
+- `src/memory.rs`: what the guest has free, for a server to give back to the system
+  (`crates/dcl_wasmtime/src/wasm_guest/free_pages.rs`). `dcl_hold_free_memory(most)` takes it
+  from both allocators, QuickJS's and Rust's, in at most `most` blocks of 64 KiB and more, and
+  answers with where the list of them is and how many there are; `dcl_release_free_memory()`
+  frees them again. The host calls both between entry points, and keeps the memory from
+  growing during the first.
 - `src/web.js`: what a scene expects of a browser. Over the `Http` and `WebSocket` services:
   `fetch`, `Headers`, `Request`, `Response` and `WebSocket`; a socket is a call that answers
   with a stream of events. In JavaScript alone: `Event`, `EventTarget`, `AbortController`,
