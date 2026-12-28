@@ -31,8 +31,6 @@ export type ListingPrice = {
 export type WalletView = {
   account: string | null;
   walletAccount: string | null;
-  chainId: number | null;
-  pendingChainId: number | null;
   accountMismatch: boolean;
   onSignIn?(): void;
   onConnectWallet?(): void;

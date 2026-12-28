@@ -131,6 +131,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\. This action can't be undone\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Accept the offer" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(did.confirm).toHaveBeenCalledOnce();
   });
 
@@ -419,6 +420,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.views.acceptOffer = view({ review: null, done: { kind: "sold", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
     open(await offer());
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("for 8 MANA. Any fees and royalties came out of that amount before it reached your account.");
+    expect(screen.getByTestId("shop-accept-done").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
     expect(isOfferAcceptLocked(KEY)).toBe(true);
   });
@@ -707,6 +709,25 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(says);
     expect(screen.queryByText(/Nothing was sent/)).toBeNull();
     expect(s.seen).toEqual([]);
+  });
+
+  it("should say that it is checking, not that it still waits for that transfer, while a check that failed is done again", async () => {
+    s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+    open(await offer());
+    await screen.findByRole("dialog", { name: "Another transaction is on its way" });
+    s.rival = null;
+    s.states = { acceptOffer: { kind: "unknown" } };
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    let answer = () => {};
+    s.trade = new Promise<void>((resolve) => (answer = resolve));
+    s.states = { acceptOffer: { kind: "live" } };
+    fireEvent.click(retry);
+    expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    answer();
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+    expect(names()).not.toContain("allowSales");
   });
 
   it("should say that another send goes first when the sender finds one", async () => {
