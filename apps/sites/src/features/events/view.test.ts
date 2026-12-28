@@ -171,6 +171,12 @@ describe("bucketByDay", () => {
       expect(ids([nightly])).toEqual([["nightly live", "nightly"], [], []]);
     });
 
+    it("should show the running date of a recurring event that an edit took out of its list", () => {
+      const edited = { ...night, recurrent: true, recurrent_dates: ["2099-06-01T20:00:00Z"] };
+      expect(ids([edited])).toEqual([["night live", "night"], [], []]);
+      expect(ids([{ ...edited, next_start_at: "2099-05-31T23:00:00.000Z", recurrent_dates: ["2099-05-31T23:00:00Z"] }])).toEqual([["night live"], [], []]);
+    });
+
     it("should keep one with no known end while the server calls it live", () => {
       const open = eventRecord({ id: "open", next_start_at: "2099-05-31T23:00:00Z", next_finish_at: null, finish_at: null, duration: null });
       expect(ids([{ ...open, live: true }])).toEqual([["open live"], [], []]);

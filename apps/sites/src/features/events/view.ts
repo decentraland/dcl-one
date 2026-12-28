@@ -267,7 +267,10 @@ export type Occurrence = { event: Event; start: string; finish: string | undefin
 export function occurrences(event: Event, now: number, within?: { from: number; to: number }): Occurrence[] {
   const { start, finish } = eventOccurrence(event);
   const duration = start && finish ? Date.parse(finish) - Date.parse(start) : undefined;
-  const dates = event.recurrent && event.recurrent_dates?.length ? event.recurrent_dates : start ? [start] : [];
+  const listed = event.recurrent ? (event.recurrent_dates ?? []) : [];
+  // An edit can drop the running date from the list while it goes on.
+  const missing = start && (!listed.length || (event.live && !listed.some((date) => Date.parse(date) === Date.parse(start))));
+  const dates = missing ? [start, ...listed] : listed;
   const out: Occurrence[] = [];
   for (const date of dates) {
     const at = Date.parse(date);
