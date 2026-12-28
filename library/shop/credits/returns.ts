@@ -22,9 +22,13 @@ const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 /**
  * `orderId`: the pack order the top-up created, once known; a return bound to one resumes only after that order.
- * `confirmAgain`: the order was continued later, so the page it returns to waits for the buyer's press.
+ * `confirmAgain`: the order was continued later, or left a cart with no price to compare, so the page it returns to waits for
+ * the buyer's press.
  */
 export type TopUpReturn = { path: string; at: number; attempt?: string; orderId?: string; confirmAgain?: true };
+
+/** The cart and prices Checkout was pressed on before a top-up, as its page writes them, and the account that pressed. */
+export type PressedCart = { cart: string; account: string };
 
 /** What Buy now's buyer confirmed before leaving for the pack checkout. */
 export type BuyNowReturn = {
@@ -56,15 +60,39 @@ export function createTopUpReturns(store: () => CartStorage | null) {
    * Remember where to resume after the credits land (a same-origin /shop path only). A top-up that is not Buy now's
    * (no `attempt`) replaces Buy now's record too: it is the one hand-off, and its page has nothing to finish.
    */
-  function stashTopUpReturn(path: string, now: number = Date.now(), attempt?: string): void {
+  function stashTopUpReturn(path: string, now: number = Date.now(), attempt?: string, confirmAgain = false): void {
     if (!path.startsWith("/shop") || path.startsWith("//")) return;
     try {
       const s = store();
       if (!attempt) s?.removeItem(BUY_NOW_KEY);
-      s?.setItem(KEY, JSON.stringify({ path, at: now, ...(attempt ? { attempt } : {}) }));
+      s?.removeItem(RESUME_CART_KEY);
+      s?.setItem(KEY, JSON.stringify({ path, at: now, ...(attempt ? { attempt } : {}), ...(confirmAgain ? { confirmAgain } : {}) }));
     } catch {
       // The purchase is still in the cart or on its page; the buyer returns by hand.
     }
+  }
+
+  /** The cart leaves for the pack checkout: come back to it to finish `pressed`, or to wait for a press without one. */
+  function stashCartTopUp(pressed: PressedCart | null, now: number = Date.now()): void {
+    stashTopUpReturn("/shop/cart", now, undefined, !pressed);
+    if (!pressed) return;
+    try {
+      store()?.setItem(RESUME_CART_KEY, JSON.stringify({ cart: pressed.cart, account: pressed.account.toLowerCase(), at: now }));
+    } catch {
+      // The buyer comes back to the cart and presses Checkout again.
+    }
+  }
+
+  /** Read and clear the cart that `account` pressed Checkout on before its top-up, if it is recent. */
+  function takePressedCart(account: string, now: number = Date.now()): string | null {
+    const r = read<Partial<PressedCart & { at: number }>>(RESUME_CART_KEY);
+    try {
+      store()?.removeItem(RESUME_CART_KEY);
+    } catch {
+      // Nothing to clear.
+    }
+    if (typeof r?.cart !== "string" || typeof r.at !== "number" || now - r.at > MAX_AGE_MS || r.at > now) return null;
+    return r.account === account.toLowerCase() ? r.cart : null;
   }
 
   /**
@@ -90,9 +118,8 @@ export function createTopUpReturns(store: () => CartStorage | null) {
 
   /**
    * Continuing an unpaid pack order: keep the hand-off that order's own top-up left, drop any other, so crediting this
-   * order finishes only what it was bought for. Buy now's record says what the buyer confirmed and is checked against
-   * it; the cart's says nothing of its basket, which may have changed since, so the buyer comes back to it and confirms
-   * again rather than paying whatever it holds by then.
+   * order finishes only what it was bought for. Buy now's record is checked against what the buyer confirmed; the
+   * cart's is dropped, so the buyer comes back to the cart and confirms again.
    */
   function keepHandoffsOf(orderId: string): void {
     const s = store();
@@ -127,8 +154,6 @@ export function createTopUpReturns(store: () => CartStorage | null) {
     const attempt = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     stashTopUpReturn(`${r.path}?buy=resume`, now, attempt);
     try {
-      // The one hand-off, in this direction too: a cart top-up left behind must not pay the basket later.
-      store()?.removeItem(RESUME_CART_KEY);
       const record: BuyNowReturn = { path: r.path.toLowerCase(), account: r.account.toLowerCase(), lineId: r.lineId, credits: r.credits, attempt, at: now };
       store()?.setItem(BUY_NOW_KEY, JSON.stringify(record));
     } catch {
@@ -193,6 +218,8 @@ export function createTopUpReturns(store: () => CartStorage | null) {
 
   return {
     stashTopUpReturn,
+    stashCartTopUp,
+    takePressedCart,
     takeTopUpReturn,
     keepHandoffsOf,
     clearTopUpHandoffs,

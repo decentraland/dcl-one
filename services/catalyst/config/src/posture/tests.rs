@@ -2303,7 +2303,6 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             ("SHOP_SLACK_BOT_TOKEN", "Slack"),
             ("TURNSTILE_SECRET_KEY", "Turnstile"),
             ("STRIPE_SECRET_KEY", "Stripe"),
-            ("CREDITS_CAPTCHA_SECRET", "hCaptcha"),
         ] {
             let err = refusal(&[db, (ENV, posture), (secret, "s3cr3t")]).unwrap();
             assert!(err.contains(secret) && err.contains(api), "{err}");
@@ -2314,19 +2313,21 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             let map = env(&[(ENV, posture), (file, "/run/credentials/sg")]);
             assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
         }
-        // A captcha verifier named on loopback is the journey's own fake.
-        assert_eq!(
-            refusal(&[
-                db,
-                (ENV, posture),
-                ("CREDITS_CAPTCHA_SECRET", "s3cr3t"),
-                (
-                    "CREDITS_CAPTCHA_VERIFY_URL",
-                    "http://127.0.0.1:9/siteverify"
-                ),
-            ]),
-            None
-        );
+        let mut config = parsed(&[db, (ENV, posture)]);
+        for name in [
+            "CREDITS_CAPTCHA_SECRET",
+            "CREDITS_CAPTCHA_SECRET_FILE",
+            "CREDITS_CAPTCHA_VERIFY_URL",
+            "CREDITS_TRIAL_PHOTO_SCAN_DISABLED",
+        ] {
+            assert!(!Config::env_names_for_tests().contains(name));
+            assert!(!config.secret_slots().iter().any(|(slot, _)| *slot == name));
+            let map = env(&[(ENV, posture), (name, "/missing/unused")]);
+            assert!(
+                refuse_third_party_secrets(p, &lookup(&map)).is_ok(),
+                "{name}"
+            );
+        }
     }
     for secret in ["SENDGRID_API_KEY", "SENDGRID_ACCOUNT_API_KEY"] {
         assert_eq!(refusal(&[db, (ENV, "mirror"), (secret, "s3cr3t")]), None);

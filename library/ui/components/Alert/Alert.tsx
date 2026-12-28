@@ -1,5 +1,5 @@
 import type { HTMLAttributes, ReactNode } from 'react'
-import { GeneralCheckCircle } from '../../foundations/icons/general'
+import { GeneralCheck, GeneralCheckCircle, GeneralInfoButton, GeneralWarningError } from '../../foundations/icons/general'
 import styles from './Alert.module.css'
 
 export type AlertTone = 'warning' | 'error' | 'info' | 'success'
@@ -9,9 +9,10 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   tone?: AlertTone
   /**
    * Not in Figma: the live region's role apart from the tone, for a message that must interrupt without the error
-   * colour (a price that changed before a purchase, drawn as a warning) or wait its turn in it. Defaults to the tone's.
+   * colour (a price that changed before a purchase, drawn as a warning) or wait its turn in it. `note` is no live region:
+   * for a message that changes with each key the visitor types. Defaults to the tone's.
    */
-  role?: 'alert' | 'status'
+  role?: 'alert' | 'status' | 'note'
   /**
    * `lg` is the notice a purchase ends on (Figma "Purchase completed"): a 2px rim in the tone's colour, a 44px icon centred
    * against the message and 20px text.
@@ -33,6 +34,9 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   control?: ReactNode
 }
 
+/** Each tone's icon in Figma's `alert`. A warning's `general/alert` is drawn as a mask, in the tone's colour. */
+const ICONS = { error: GeneralWarningError, info: GeneralInfoButton, success: GeneralCheck, warning: null }
+
 /**
  * An inline message inside content (Figma `alert`): a tinted box with the tone's icon, an optional title and the
  * message. It fills its container's width. For a floating notification use Toast.
@@ -49,6 +53,7 @@ export function Alert({
   className,
   ...rest
 }: AlertProps) {
+  const Icon = tone === 'success' && size === 'lg' ? GeneralCheckCircle : ICONS[tone]
   return (
     <div
       {...rest}
@@ -58,8 +63,13 @@ export function Alert({
       data-control={control != null ? '' : undefined}
       role={role ?? (tone === 'error' ? 'alert' : 'status')}
     >
-      {/* In the tone's colour: the check for a success, else Figma's `general/alert`, drawn as a mask. */}
-      {icon != null ? <span className={styles.custom} aria-hidden="true">{icon}</span> : tone === 'success' ? <GeneralCheckCircle className={styles.check} size={20} aria-hidden="true" /> : <span className={styles.icon} aria-hidden="true" />}
+      {icon != null ? (
+        <span className={styles.custom} aria-hidden="true">{icon}</span>
+      ) : Icon ? (
+        <Icon className={styles.drawn} size={20} aria-hidden="true" />
+      ) : (
+        <span className={styles.icon} aria-hidden="true" />
+      )}
       <div className={styles.content}>
         {title != null ? <p className={styles.title}>{title}</p> : null}
         <p className={styles.text}>

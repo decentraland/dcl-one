@@ -4,6 +4,7 @@ use crate::{
         chain_walk::ChainNet,
         sale_fold::test_support::{self, Sale},
     },
+    shared::test_wait,
     test_db::OwnDatabase,
 };
 use serde_json::json;
@@ -190,6 +191,35 @@ async fn a_missing_profile_leaves_the_pending_row_available_to_the_sender() {
     db.drop().await;
 }
 
+/// The data of event `identity` once the background task that `write` starts has added `field`.
+/// That task gives up without an idle connection or after 150 ms, so connections are idle before
+/// it and the clock stands still during it.
+async fn decorated(pool: &PgPool, identity: &str, field: &str, write: impl AsyncFnOnce()) -> Value {
+    let connections = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+    drop(connections);
+    assert!(test_wait::until(async || pool.num_idle() > 1).await);
+    tokio::time::pause();
+    let clock = test_wait::hold_paused_clock();
+    write().await;
+    let started = std::time::Instant::now();
+    let data = loop {
+        let data: Value =
+            sqlx::query_scalar("SELECT data FROM credits.shop_activity WHERE identity=$1")
+                .bind(identity)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if data[field].is_string() {
+            break data;
+        }
+        assert!(started.elapsed() < test_wait::HANG_GUARD, "{data}");
+        tokio::task::yield_now().await;
+    };
+    drop(clock);
+    tokio::time::resume();
+    data
+}
+
 #[tokio::test]
 async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() {
     let Some(db) = OwnDatabase::create("shop_sale_recipient").await else {
@@ -205,23 +235,10 @@ async fn a_purchase_can_name_the_recipient_even_when_the_payer_has_no_profile() 
     let mut e = event("delivery", Utc::now().timestamp());
     e.data["lines"][0]["deliveredTo"] = json!(to);
     e.data["lines"][0]["recipient"] = json!(ADDRESS);
-    admit(pool, &s, &e).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            e.data = sqlx::query_scalar(
-                "SELECT data FROM credits.shop_activity WHERE identity='delivery'",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if e.data["deliveryProfile"].is_string() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    e.data = decorated(pool, "delivery", "deliveryProfile", async || {
+        admit(pool, &s, &e).await.unwrap();
     })
-    .await
-    .unwrap();
+    .await;
     let mut conn = pool.acquire().await.unwrap();
     let unchanged = cards::write_profiles(&mut conn, s.live, &e.identity, ADDRESS)
         .await
@@ -639,27 +656,13 @@ async fn activity_requires_settled_credit_evidence_and_resolves_local_names() {
         chain::resolve(pool, &s).await.unwrap();
         assert_eq!(method().await.unwrap(), expected);
     }
-    sqlx::query("SELECT 1").execute(pool).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    cards::decorate(pool.clone(), false, "purchase".into(), ADDRESS.into());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let value: Value = sqlx::query_scalar(
-                "SELECT data FROM credits.shop_activity WHERE identity='purchase'",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if value["profile"] == "Sky" {
-                assert_eq!(value["payment"], "50 Credits + 10 MANA");
-                assert_eq!(value["source"], "mobile");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let named = decorated(pool, "purchase", "profile", async || {
+        cards::decorate(pool.clone(), false, "purchase".into(), ADDRESS.into());
     })
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(named["profile"], "Sky");
+    assert_eq!(named["payment"], "50 Credits + 10 MANA");
+    assert_eq!(named["source"], "mobile");
     // A cart can have two valid debits without a common checkout origin.
     let other = format!("0x{:064x}", 9);
     sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,credit_id,salt,credit_value,credit_expires_at,value_wei)

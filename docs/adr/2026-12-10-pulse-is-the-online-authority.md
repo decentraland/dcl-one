@@ -200,9 +200,6 @@ place's count is the number of distinct wallets on its parcels now.
 **Readers that are not online status.** These keep their sources and are not
 exceptions to the rule, because none of them answers who is online:
 
-- Credits room goals read `Presence::session_observed_at`, which says whether a
-  LiveKit session was observed in a room; complete LiveKit roster reads own it and
-  webhooks only invalidate it. It is a media-room fact, like `/scene-participants`.
 - World admission and capacity, below.
 
 **Readers that move to the view**, so that no answer reads two sources:

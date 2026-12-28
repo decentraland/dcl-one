@@ -40,6 +40,7 @@ use axum::response::Response;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
+use crate::evm::rpc::Reads;
 use crate::http::Outbound;
 use crate::market::MarketplaceState;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
@@ -194,10 +195,12 @@ impl State {
     }
 
     /// The chain's reader: None when no endpoint is configured, a refusal
-    /// when the endpoint serves another chain than the book's.
+    /// when the endpoint serves another chain than the book's. `reads`
+    /// makes it one request's.
     pub async fn reader(
         &self,
         chain_id: ChainId,
+        reads: Option<Arc<Reads>>,
     ) -> Result<Option<chain::Reader>, chain::EndpointRefusal> {
         let Some(url) = self
             .venues
@@ -206,9 +209,11 @@ impl State {
         else {
             return Ok(None);
         };
-        chain::verified_reader(self.http.clone(), url, chain_id.0)
-            .await
-            .map(Some)
+        let mut reader = chain::Reader::new(self.http.clone(), url);
+        if let Some(reads) = reads {
+            reader = reader.within(reads);
+        }
+        chain::verified(reader, url, chain_id.0).await.map(Some)
     }
 
     async fn verify(
@@ -498,6 +503,9 @@ mod tests {
         };
         let refusal = crate::reported::Refusal::Reported.to_string();
         let rates = quote::QuoteRates::default();
+        let reads = Arc::new(crate::evm::rpc::Reads::until(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        ));
         for (token_id, reported) in [("359", true), ("358", false)] {
             let listing = store("public_nft_order", token_id).await;
             let line: wire::LineRequest = serde_json::from_value(serde_json::json!({
@@ -512,7 +520,7 @@ mod tests {
             let session = Session::Web3 {
                 wallet: EvmAddress::new(actor),
             };
-            let answer = quote::quote_line(&state, session, 0, &line, &rates, 1_000).await;
+            let answer = quote::quote_line(&state, session, 0, &line, &rates, 1_000, &reads).await;
             let refused = matches!(
                 &answer,
                 wire::OfferAnswer::Error(e) if e.error == "Forbidden" && e.message == refusal

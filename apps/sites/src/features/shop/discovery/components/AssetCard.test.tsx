@@ -176,6 +176,14 @@ describe("the card's price row", () => {
     expect(screen.queryByText(/left at this price/i)).toBeNull();
   });
 
+  it.each(["web3", "web2", "signedOut"] as const)("a resale leads to its page, where it is bought: no cart button (%s)", async (session) => {
+    card(item({ listingType: "secondary", tokenId: "7", manaWei: "4020000000000000000" }), session);
+    await settle();
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.queryByTestId("card-add-round")).toBeNull();
+    expectViewLinks();
+  });
+
   it("a resale never shows the sale: no badge over its Resale tag and no struck price", async () => {
     card(item({ ...sale, listingType: "secondary", tokenId: "7", manaWei: "4020000000000000000" }), "web3");
     await settle();

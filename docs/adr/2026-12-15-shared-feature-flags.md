@@ -49,7 +49,6 @@ the listener skips the Explorer reload and still updates policy readers.
 | Social | Without `FF_URL`, use only local settings and overrides. With it, load the shared dapps document and retain the last good answer on failure. |
 | Explorer | Apply local overrides to the last mirrored document or bundled defaults. Startup, explicit admin reloads and other replicas follow the same rule with mirrors on or off. Credits-only publications leave this base intact. Bundled defaults remain unsourced until an actual mirror succeeds. |
 | Shop | Require an initial override read. Keep the remote answer for up to ten refresh periods or ten minutes, whichever is longer. Then apply only local overrides. |
-| Credits goals | Require each remote policy to be successful and at most two effective Credits refresh periods old. The reader and publisher both apply a ten-second minimum per period. Keep trial and local rules. Missing Explorer evidence cannot establish an empty allowlist. |
 | Builder and Events | Builder reads the stored switch on its transaction. Event reads refresh the Foundation list from storage at most once every five minutes. |
 
 ## Deployment and rollback
