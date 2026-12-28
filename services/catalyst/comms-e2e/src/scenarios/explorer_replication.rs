@@ -575,7 +575,8 @@ fn observation(accepted_s: f64, report: &Value, wallet: &str) -> Result<Observat
 /// Puts each reply at the frame that drew its pose. A command can wait a frame for its answer, so
 /// its acceptance time would show as speed the avatar never had. The engine's clock is moved onto
 /// the run's by one constant, the median distance between the two, which the fitted lag takes up.
-/// Replies from one frame hold the same pose and count once.
+/// Replies from one frame hold the same pose and count once. The engine puts back a command it could
+/// not run in its frame, behind later ones, so replies are ordered by their frames too.
 fn on_run_clock(observations: &[Observation]) -> Result<Vec<Sample>> {
     let mut offsets: Vec<f64> = observations
         .iter()
@@ -586,6 +587,7 @@ fn on_run_clock(observations: &[Observation]) -> Result<Vec<Sample>> {
         .get(offsets.len() / 2)
         .context("no observer samples")?;
     let mut frames = observations.to_vec();
+    frames.sort_by(|a, b| a.drawn_s.total_cmp(&b.drawn_s));
     frames.dedup_by_key(|seen| seen.drawn_s);
     Ok(frames
         .into_iter()
@@ -1102,6 +1104,38 @@ mod tests {
             on_run_clock(&[seen(1.0, 41.0), seen(1.004, 41.0), seen(1.02, 41.02)]).unwrap();
         assert_eq!(samples.len(), 2);
         assert!((samples[1].at_s - samples[0].at_s - 0.02).abs() < 1e-9);
+    }
+
+    /// The engine can answer a command after one it accepted later.
+    #[test]
+    fn replies_are_placed_in_the_order_of_their_frames() {
+        let source = trace(34, 0.0, shuttle);
+        let mut observations: Vec<Observation> = trace(34, 0.3, shuttle)
+            .iter()
+            .map(|sample| Observation {
+                accepted_s: sample.at_s,
+                drawn_s: sample.at_s + 41.5,
+                position: sample.position,
+                server_time_s: sample.at_s,
+                receipt_age_s: 0.0,
+            })
+            .collect();
+        for index in (100..observations.len() - 1).step_by(200) {
+            let accepted = (
+                observations[index].accepted_s,
+                observations[index + 1].accepted_s,
+            );
+            observations.swap(index, index + 1);
+            (
+                observations[index].accepted_s,
+                observations[index + 1].accepted_s,
+            ) = accepted;
+        }
+
+        let observed = on_run_clock(&observations).unwrap();
+        assert_eq!(observed.len(), observations.len());
+        let metrics = movement_metrics(&source, &observed, &shuttle_legs()).unwrap();
+        assert!(metrics.velocity_change_m_s.p99 < 1e-6);
     }
 
     #[test]

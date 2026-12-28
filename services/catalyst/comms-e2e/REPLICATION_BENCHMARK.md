@@ -125,12 +125,13 @@ Each repeat provides a `replication` note in `results[].notes[]`. Within the not
   `wire.idle` gives the corresponding five-second idle measurement. `pulse_fronts` names both relay addresses, and `pulse_flows` confirms each link handled exactly one client flow.
 - `trace` names the saved `replication-trace.json` containing both sampled paths, timing and leg
   boundaries. The observer's samples carry the time of the frame that drew them
-  (`timeline.drawn_secs`), moved onto the run's clock by one constant, so when a command reached the
-  engine adds no jitter to them. The sender's samples use console acceptance time, which can be a
-  frame off. That noise shows in `sender_velocity_change_m_s` and is part of the residual: compare
-  it across runs, and repeat runs with unusually high sender jitter before attributing the residual
-  to the network. The `console_trace` file contains redacted raw timed console responses and is
-  retained before metric validation.
+  (`timeline.drawn_secs`), moved onto the run's clock by one constant, so neither when a command
+  reached the engine nor the order the engine answered in adds jitter to them. The sender's
+  samples use console acceptance time, which can be a frame off. That noise shows in
+  `sender_velocity_change_m_s` and is part of the residual: compare it across runs, and repeat runs
+  with unusually high sender jitter before attributing the residual to the network. The
+  `console_trace` file contains redacted raw timed console responses and is retained before metric
+  validation.
 
 Compare these percentiles only across runs of this runner. Explorer's replication tools use
 the observer's playback time for each frame. This runner fits one lag to the whole trace, so
