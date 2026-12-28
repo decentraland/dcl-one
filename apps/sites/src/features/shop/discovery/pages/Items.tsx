@@ -77,8 +77,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   // "All" is the default only in a search, or on Ethereum without its resales: picked by hand, it stays when either goes.
   const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
-  const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, resold, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
+  const { subCategory, rarities, priceMin, priceMax } = filterState;
+  const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
   // Ethereum's resales are priced in MANA and every other grid in Credits: a range typed for one says nothing of the other.
   const inMana = (grid: { network: string; deals: boolean }) => ethereumResales && grid.network === "ethereum" && !grid.deals;
   const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ network, deals, ...patch }) !== resold ? { priceMin: "", priceMax: "" } : {}) });
@@ -92,7 +92,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const request = itemsPageRequest(key, page);
   // The public loader already knows the primary results. Keep them visible during hydration,
   // but on a cold navigation wait for the session before asking which listings to show.
-  const waitingForAccess = (resold ? ethereumResaleAccess === "pending" : marketplaceAccess === "pending" && isUnified) && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
+  const waitingForAccess = (resold || unsold ? ethereumResaleAccess === "pending" : marketplaceAccess === "pending" && isUnified) && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
   const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
   const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated
@@ -198,7 +198,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             priceUnit={resold ? "mana" : "credits"}
             hideNames={hideNames}
             smart={smart}
-            onSmart={(v) => setFilters({ smart: v })}
+            onSmart={category !== "emote" ? (v) => setFilters({ smart: v }) : undefined}
             {...emoteFilters.props}
             deals={deals}
             onDeals={flags.creatorSales ? (v) => setPriced({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}

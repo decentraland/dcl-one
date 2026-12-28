@@ -224,8 +224,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>
       )
-    ) : resold.reading ? (
-      // Not said to be out of sale until the read of its copies answers.
+    ) : resold.unknown ? (
+      // Not said to be out of sale until the read of its copies answers, nor when it fails.
       <span className={styles.price}>&nbsp;</span>
     ) : (
       <PriceTag price={price} network={network} />

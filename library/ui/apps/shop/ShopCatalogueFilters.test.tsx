@@ -230,6 +230,13 @@ describe('ShopCatalogueFilters price slider', () => {
     />
   )
 
+  it('should offer the Smart switch only where a page takes it', () => {
+    const view = render(filters('', '', noop, noop))
+    expect(screen.getByRole('switch', { name: /smart/i })).toBeInTheDocument()
+    view.rerender(cloneElement(filters('', '', noop, noop), { onSmart: undefined }))
+    expect(screen.queryByRole('switch', { name: /smart/i })).toBeNull()
+  })
+
   it('should name its money, Credits unless told it is MANA', () => {
     const view = render(filters('', '', noop, noop))
     if (!screen.queryByRole('spinbutton', { name: 'Minimum price in Credits' })) fireEvent.click(screen.getByRole('button', { name: 'Price' }))

@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { useLocation } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { catalogClient, COLLECTION, CREATOR, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { catalogClient, COLLECTION, CREATOR, ethereumRow, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { marketplaceOn } from "../../market/testing-flags";
 import Collection from "./Collection";
 import Creator from "./Creator";
 import Event from "./Event";
@@ -94,6 +95,50 @@ describe("the creator storefront", () => {
   it("error: says so with a retry", async () => {
     mount("/shop/items/creator/:address", `/shop/items/creator/${CREATOR}`, <Creator />, "error");
     expect(await screen.findByTestId("creator-error")).toHaveTextContent("Couldn't load this creator");
+  });
+});
+
+describe.each([
+  ["collection", "/shop/collection/:contractAddress", `/shop/collection/${COLLECTION}`, <Collection key="collection" />, "contractAddress", COLLECTION],
+  ["creator", "/shop/items/creator/:address", `/shop/items/creator/${CREATOR}`, <Creator key="creator" />, "creator", CREATOR],
+] as const)("the %s storefront's filters", (_, path, entry, page, scope, id) => {
+  /** The reads of the page's grid: the creator's page also counts all it has. */
+  const grid = (client: ReturnType<typeof catalogClient>) => client.calls.map((c) => new URL(c.url)).filter((u) => /\/(v3\/catalog\/items|v2\/catalog)$/.test(u.pathname) && u.searchParams.has("sortBy"));
+
+  it("ignore Smart among emotes, and offer it elsewhere", async () => {
+    const client = mount(path, `${entry}?category=emote&smart=true`, page);
+    await screen.findAllByTestId("card");
+    expect(Object.fromEntries(grid(client).at(-1)!.searchParams)).toMatchObject({ category: "emote" });
+    expect(grid(client).at(-1)!.searchParams.has("isWearableSmart")).toBe(false);
+    expect(screen.queryByRole("switch", { name: /smart/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove .*smart/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(grid(client).at(-1)!.searchParams.get("isWearableSmart")).toBe("true"));
+    expect(screen.getByRole("switch", { name: /smart/i })).toBeChecked();
+  });
+
+  it("leave an item whose copy is on sale out of Not for Sale, for who sees resales", async () => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?status=not_for_sale&sort=name`, page, "ok", {
+      "/v3/catalog/items": { data: [], total: 0 },
+      "/v2/catalog": { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 },
+    });
+    expect(await screen.findByTestId("card-link")).toHaveTextContent("Nobody's Hat");
+    expect(grid(client).map((u) => [u.searchParams.get("network"), u.searchParams.get("isOnSale"), u.searchParams.get(scope)])).toEqual([
+      ["MATIC", "false", id],
+      ["ETHEREUM", "false", id],
+      ["ETHEREUM", "false", id],
+    ]);
+    // Its orders are those both reads have.
+    expect(grid(client).map((u) => u.searchParams.get("sortBy"))).toEqual(["newest", "newest", "newest"]);
+    fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
+    expect(within(screen.getByTestId("sort-select")).queryByRole("option", { name: /name/i })).toBeNull();
+  });
+
+  it("keep one read of it for who doesn't", async () => {
+    const client = mount(path, `${entry}?status=not_for_sale`, page);
+    await screen.findAllByTestId("card");
+    expect(grid(client).map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", null]]);
   });
 });
 

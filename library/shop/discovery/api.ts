@@ -502,6 +502,18 @@ export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filter
   return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
 }
 
+/**
+ * What nothing sells on either network: Polygon's items, then Ethereum's with no copy on sale either. Every item on Ethereum
+ * is older than Polygon's first one, so the newest still go first.
+ */
+export async function fetchItemsNotForSale({ first = 24, skip = 0, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale">, opts: Opts): Promise<ItemsPage> {
+  const onEthereum = (first: number, skip: number) => fetchEthereumItems({ ...filters, first, skip, isOnSale: false, sortBy: "newest" }, opts);
+  const [polygon, ethereum] = await Promise.all([fetchCatalogItems({ ...filters, first, skip, network: "MATIC", isOnSale: false }, opts), onEthereum(1, 0)]);
+  const room = Math.min(first, skip + first - polygon.total);
+  const rest = room > 0 && ethereum.total > 0 ? (await onEthereum(room, Math.max(0, skip - polygon.total))).items : [];
+  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: polygon.meta };
+}
+
 /** What the cheapest copy on sale of each of these items on Ethereum (`<contract>-<itemId>`) costs, by lowercased ID. */
 export async function fetchEthereumResalePrices(ids: string[], opts: Opts): Promise<Map<string, string>> {
   const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>({ network: "ETHEREUM", id: ids, first: ids.length }, o(opts));

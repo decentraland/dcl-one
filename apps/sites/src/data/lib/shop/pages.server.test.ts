@@ -514,9 +514,9 @@ describe("the other pages", () => {
     const polygon = await loadShopPage("items", { request: request("/shop/items?network=polygon"), params: {}, client, now, env: {} });
     expect(own(polygon.data.queries)[0]![0]).toMatchObject(["shop-items", { network: "MATIC" }]);
     expect(asked.at(-1)).toContain("network=MATIC");
-    for (const query of ["", "&status=on_sale", "&status=all"]) {
+    for (const query of ["network=ethereum", "network=ethereum&status=on_sale", "network=ethereum&status=all", "status=not_for_sale"]) {
       const before = asked.length;
-      const ethereum = await loadShopPage("items", { request: request(`/shop/items?network=ethereum${query}`), params: {}, client, now, env: {} });
+      const ethereum = await loadShopPage("items", { request: request(`/shop/items?${query}`), params: {}, client, now, env: {} });
       expect(own(ethereum.data.queries), query).toEqual([]);
       expect(asked.slice(before).filter((url) => url.includes("/catalog/")), query).toEqual([]);
     }

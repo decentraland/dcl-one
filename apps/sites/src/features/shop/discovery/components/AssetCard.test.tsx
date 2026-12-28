@@ -3,7 +3,7 @@ import "../../test-setup";
 // The product card's own parts: the rarity flap, the creator line while its profile loads and when its
 // picture fails, the sale price with what a screen reader hears, and which row the cart button replaces.
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -111,10 +111,18 @@ describe("an item on Ethereum, which only its owners sell", () => {
     expect(reads()).toEqual([]);
   });
 
-  it("says Not for Sale when its copies couldn't be read", async () => {
-    const reads = cards([onEthereum()], () => Promise.reject(new Error("down")));
+  it("says Not for Sale once the read answers that no copy is, and nothing of its price when the read fails", async () => {
+    const answered = cards([onEthereum()], { data: [], total: 0 });
     expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
-    expect(reads().length).toBeGreaterThan(0);
+    expect(answered()).toHaveLength(1);
+    cleanup();
+    invalidateShopQueries();
+    const failed = cards([onEthereum(), onEthereum({ itemId: "8" })], () => Promise.reject(new Error("down")));
+    await waitFor(() => expect(failed().length).toBeGreaterThan(0));
+    await settle();
+    expect(screen.getAllByTestId("card")).toHaveLength(2);
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    expect(screen.queryByTestId("card-price")).toBeNull();
   });
 
   it("doesn't say Not for Sale before it knows whether the account sees resales, except of one with no copy on sale and of one on Polygon", async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -22,7 +22,10 @@ beforeEach(() => {
   invalidateShopQueries();
 });
 // The cards of a page ask for their prices on Ethereum a moment later: a page that is gone must not ask the next test's client.
-afterEach(() => new Promise((asked) => setTimeout(asked, 20)));
+afterEach(() => {
+  cleanup();
+  return new Promise((asked) => setTimeout(asked, 20));
+});
 afterEach(() => vi.unstubAllGlobals());
 
 function Where() {
@@ -254,10 +257,31 @@ describe("the collectibles grid", () => {
       expect(lastUrl(client).searchParams.get("isOnSale")).toBeNull();
     });
 
-    it("waits for the account before it reads or says that nothing is on sale", async () => {
+    it("leaves an item whose copy is on sale out of Not for Sale on every network, and out of its count", async () => {
+      const client = catalogClient("ok", {
+        "/v3/catalog/items": { data: [catalogRow({ ...PRIMARY_WEARABLE, name: "Polygon Hat" }, false)], total: 1 },
+        "/v2/catalog": (url: URL) => ({ data: url.searchParams.get("isOnSale") === "false" ? [ethereumRow("16", "Nobody's Hat", null)] : [ethereumRow("15", "Pumpkin Mouth", 80)], total: 1 }),
+      });
+      items("/shop/items?status=not_for_sale", { client, marketplace: true });
+      const cards = await screen.findAllByTestId("card");
+      expect(cards.map((card) => within(card).getByTestId("card-link").textContent)).toEqual(["Polygon Hat", "Nobody's Hat"]);
+      expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+      expect(screen.getByTestId("browse-count")).toHaveTextContent("2");
+      fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
+      expect(within(screen.getByTestId("sort-select")).queryByRole("option", { name: /name/i })).toBeNull();
+    });
+
+    it("keeps that list as it was for an account that doesn't see resales", async () => {
+      const client = catalogClient("ok", { "/v3/catalog/items": { data: [ethereumRow("15", "Pumpkin Mouth", null)], total: 1 } });
+      items("/shop/items?status=not_for_sale", { client, marketplace: true, session: "web2", manaHeld: false });
+      expect(within(await screen.findByTestId("card")).getByTestId("card-nfs")).toBeTruthy();
+      expect(client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog")).map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", null]]);
+    });
+
+    it.each(["?network=ethereum", "?status=not_for_sale"])("waits for the account before it reads or says that nothing is on sale (%s)", async (query) => {
       const client = resold();
       // A managed account's MANA isn't read yet: whether it sees resales is unknown.
-      items("/shop/items?network=ethereum", { client, marketplace: true, session: "web2", manaHeld: null });
+      items(`/shop/items${query}`, { client, marketplace: true, session: "web2", manaHeld: null });
       await act(async () => new Promise((r) => setTimeout(r, 50)));
       expect(screen.getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
       expect(screen.queryByTestId("browse-empty")).toBeNull();
@@ -491,6 +515,19 @@ describe("the collectibles grid", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
     fireEvent.click(within(screen.getByTestId("sort-select")).getByRole("option", { name: /cheapest/i }));
     await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(before));
+  });
+
+  it("offers no Smart switch among emotes and ignores a link's, which comes back with the wearables", async () => {
+    const client = catalogClient();
+    items("/shop/items?category=emote&network=ethereum&smart=true", { client, marketplace: true });
+    await waitFor(() => expect(lastUrl(client)?.searchParams.get("category")).toBe("emote"));
+    expect(lastUrl(client).searchParams.has("isWearableSmart")).toBe(false);
+    expect(screen.queryByRole("switch", { name: /smart/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove .*smart/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(lastUrl(client).searchParams.get("isWearableSmart")).toBe("true"));
+    expect(lastUrl(client).searchParams.get("category")).toBe("wearable");
+    expect(screen.getByRole("switch", { name: /smart/i })).toBeChecked();
   });
 
   it("Not for Sale reads the catalogue as view cards with no purchase", async () => {

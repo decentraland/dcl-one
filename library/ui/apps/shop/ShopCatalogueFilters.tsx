@@ -107,7 +107,8 @@ export type ShopCatalogueFiltersProps = {
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
-  onSmart: (v: boolean) => void
+  /** Absent while browsing emotes: only a wearable is smart. */
+  onSmart?: (v: boolean) => void
   deals?: boolean
   onDeals?: (v: boolean) => void
   /** The emote attributes, offered while browsing emotes (the handlers' presence shows them). */
@@ -405,14 +406,16 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
         {props.onDeals ? (
           <FilterSwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
         ) : null}
-        <FilterSwitchRow
-          icon={<EditorSmartOutline size={20} aria-hidden="true" />}
-          label={t('filter.smart')}
-          upper
-          checked={smart}
-          onChange={props.onSmart}
-          testId="smart-toggle"
-        />
+        {props.onSmart ? (
+          <FilterSwitchRow
+            icon={<EditorSmartOutline size={20} aria-hidden="true" />}
+            label={t('filter.smart')}
+            upper
+            checked={smart}
+            onChange={props.onSmart}
+            testId="smart-toggle"
+          />
+        ) : null}
         {props.onEmoteSound ? (
           <FilterSwitchRow
             label={t('filter.emoteWithSound')}

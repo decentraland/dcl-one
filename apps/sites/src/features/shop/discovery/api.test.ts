@@ -21,6 +21,7 @@ import {
   fetchCollection,
   fetchEthereumItems,
   fetchEthereumResalePrices,
+  fetchItemsNotForSale,
   fetchRelatedItems,
   fetchShopItems,
   fetchSuggestions,
@@ -361,6 +362,54 @@ describe("the items resold on Ethereum", () => {
     expect(asked(client).get("network")).toBe("ETHEREUM");
     expect(asked(client).getAll("id")).toEqual([`${COLLECTION}-15`, `${COLLECTION}-16`]);
     expect(prices).toEqual(new Map([[`${COLLECTION}-15`.toLowerCase(), "60000000000000000000"]]));
+  });
+});
+
+describe("the items not for sale on either network", () => {
+  // Five on Polygon, then three on Ethereum: both routes answer the page asked for.
+  const POLYGON = ["p1", "p2", "p3", "p4", "p5"];
+  const ETHEREUM = ["e1", "e2", "e3"];
+  const paged = (names: string[], row: (name: string) => unknown) => (url: URL) => {
+    const [first, skip] = ["first", "skip"].map((key) => Number(url.searchParams.get(key)));
+    return { data: names.slice(skip, skip! + first!).map(row), total: names.length };
+  };
+  const both = (onEthereum = ETHEREUM) =>
+    catalogClient("ok", {
+      "/v3/catalog/items": paged(POLYGON, (name) => catalogRow({ ...PRIMARY_WEARABLE, name }, false)),
+      "/v2/catalog": paged(onEthereum, (name) => ethereumRow("15", name, null)),
+    });
+  const read = async (client: ReturnType<typeof catalogClient>, skip: number) => {
+    const page = await fetchItemsNotForSale({ first: 3, skip, category: "wearable", rarities: ["epic"], isWearableSmart: true, creators: [CREATOR], search: "hat", sortBy: "relevance" }, { client, creatorSales: OFF });
+    return { names: page.items.map((i) => i.name), total: page.total };
+  };
+
+  it("lists Polygon's, then Ethereum's, each once whatever the page, and counts both", async () => {
+    const client = both();
+    expect(await read(client, 0)).toEqual({ names: ["p1", "p2", "p3"], total: 8 });
+    expect(await read(client, 3)).toEqual({ names: ["p4", "p5", "e1"], total: 8 });
+    expect(await read(client, 6)).toEqual({ names: ["e2", "e3"], total: 8 });
+  });
+
+  it("asks each network's catalogue under the same filters, and Ethereum's for what has no copy on sale", async () => {
+    const client = both();
+    await read(client, 0);
+    const asked = client.calls.map((c) => new URL(c.url));
+    expect(asked.map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", "MATIC"], ["/shop-api/v2/catalog", "ETHEREUM"]]);
+    for (const url of asked) {
+      expect(Object.fromEntries(url.searchParams), url.pathname).toMatchObject({ isOnSale: "false", category: "wearable", rarity: "epic", isWearableSmart: "true", creator: CREATOR, search: "hat" });
+    }
+    expect(asked.map((u) => u.searchParams.get("sortBy"))).toEqual(["relevance", "newest"]);
+  });
+
+  it("asks nothing more of Ethereum when it has none", async () => {
+    const client = both([]);
+    expect(await read(client, 3)).toEqual({ names: ["p4", "p5"], total: 5 });
+    expect(client.calls).toHaveLength(2);
+  });
+
+  it("fails when either couldn't be read, rather than leave items out", async () => {
+    const client = catalogClient("ok", { "/v2/catalog": () => Promise.reject(new Error("down")) });
+    await expect(read(client, 0)).rejects.toThrow();
   });
 });
 

@@ -275,6 +275,8 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
       const rows = [PRIMARY_WEARABLE, STORE_EMOTE, L1_MINT].map((r) => catalogRow(r, onSale !== "false"));
       return { data: rows, total: rows.length };
     },
+    // No item on Ethereum has a copy on sale.
+    "/v2/catalog": () => ({ data: [], total: 0 }),
     "/v3/catalog/trending": () => ({ data: [PRIMARY_WEARABLE, STORE_EMOTE] }),
     "/v3/catalog/related": () => ({ data: [STORE_EMOTE] }),
     "/v3/catalog/suggested": () => ({ data: [], personalized: false, algorithm: "fixture" }),

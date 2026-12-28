@@ -263,8 +263,13 @@ export function cardPayment(item: CardSaleFacts, credits: string | null): CardPa
     const mana = exactMana(item.price);
     return mana ? { kind: "mana", mana } : { kind: "none" };
   }
-  const resale = exactMana(item.minListingPrice);
-  return resale ? { kind: "mana", mana: resale } : { kind: "none" };
+  return resalePayment(item.minListingPrice);
+}
+
+/** What a card shows of an item nothing sells new: its cheapest resale's MANA, or nothing. */
+export function resalePayment(wei: string | null | undefined): CardPayment {
+  const mana = exactMana(wei);
+  return mana ? { kind: "mana", mana } : { kind: "none" };
 }
 
 /** The price line of a Shop card on a website page, or null when the card is not priced. */

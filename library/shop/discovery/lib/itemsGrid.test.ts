@@ -82,6 +82,19 @@ describe("itemsGrid", () => {
       expect(read("network=ethereum", {}, "hat").sortOption.key).toBe("newest");
     });
 
+    it("leaves what has a copy on sale out of Not for Sale on every network, in an order both networks' reads have", () => {
+      const grid = read("status=not_for_sale&sort=name");
+      expect(grid).toMatchObject({ unsold: true, resold: false, isUnified: false });
+      expect(grid.key).toEqual(["items-not-for-sale", expect.objectContaining({ isOnSale: false, network: undefined, sortBy: "newest" })]);
+      expect(grid.sortOptions.map((s) => s.key)).toEqual(["newest", "price-asc", "price-desc"]);
+      expect(read("status=not_for_sale", {}, "hat").sortOption.key).toBe("relevance");
+      for (const [query, scope] of [["status=not_for_sale", { ethereumResales: false }], ["status=not_for_sale&network=polygon", {}], ["status=not_for_sale&network=ethereum", {}], ["status=all", {}], ["", {}]] as const) {
+        expect(read(query, scope).unsold, query).toBe(false);
+        expect(read(query, scope).key?.[0], query).not.toBe("items-not-for-sale");
+      }
+      expect(read("status=not_for_sale&deals=true")).toMatchObject({ unsold: false, key: null });
+    });
+
     it("changes nothing of the other networks, of Deals nor of a page scoped to its contracts", () => {
       for (const [query, scope] of [["", {}], ["network=polygon", {}], ["network=polygon&status=all", {}], ["network=ethereum&deals=true", {}], ["network=ethereum", { contracts: ["0xc1"], lockStatus: "on_sale" }]] as const) {
         const params = new URLSearchParams(query);
@@ -92,6 +105,23 @@ describe("itemsGrid", () => {
         expect(grid.sortOptions, query).toEqual(without.sortOptions);
       }
     });
+  });
+
+  it("sends Smart with wearables only, on every read", () => {
+    const read = (category: string, state: object, scope = {}) => itemsGrid({ ...itemsFilterDefaults("", false), category, smart: true, ...state }, "", false, scope);
+    for (const [name, state, scope, field] of [
+      ["the listings feed", { status: "on_sale" }, {}, "isSmart"],
+      ["the catalogue", { status: "all" }, {}, "isWearableSmart"],
+      ["Ethereum's", { network: "ethereum" }, { ethereumResales: true }, "isWearableSmart"],
+      ["what is not for sale", { status: "not_for_sale" }, { ethereumResales: true }, "isWearableSmart"],
+    ] as const) {
+      for (const category of ["all", "wearable"]) {
+        expect(read(category, state, scope).smart, name).toBe(true);
+        expect(read(category, state, scope).key?.[1], name).toMatchObject({ category, [field]: true });
+      }
+      expect(read("emote", state, scope).smart, name).toBe(false);
+      expect(read("emote", state, scope).key?.[1], name).toMatchObject({ category: "emote", [field]: undefined });
+    }
   });
 
   it("asks for items not on sale when the status says so", () => {
