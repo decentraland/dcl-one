@@ -268,6 +268,25 @@ where
     handler(State(st.clone()), ConnectInfo(peer), HeaderMap::new(), body).await
 }
 
+/// [`post`] from a page that carries the run's token.
+async fn post_with_token<B, F, Fut>(
+    st: &Arc<AppState>,
+    peer: SocketAddr,
+    body: B,
+    handler: F,
+) -> Response
+where
+    F: FnOnce(State<Arc<AppState>>, ConnectInfo<SocketAddr>, HeaderMap, B) -> Fut,
+    Fut: std::future::Future<Output = Response>,
+{
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", st.token).parse().unwrap(),
+    );
+    handler(State(st.clone()), ConnectInfo(peer), headers, body).await
+}
+
 async fn fetch(st: &Arc<AppState>, peer: SocketAddr) -> Response {
     route(State(st.clone()), ConnectInfo(peer), HeaderMap::new()).await
 }
@@ -1185,7 +1204,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         ))
     };
 
-    let blocked = post(&st, LAN, sig_req(), sign_submit).await;
+    let blocked = post_with_token(&st, LAN, sig_req(), sign_submit).await;
     assert_eq!(
         blocked.status(),
         StatusCode::FORBIDDEN,
@@ -1197,7 +1216,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         pending_sign_panel(&st, "").is_none(),
         "no signer, no panel to draw"
     );
-    let idle = post(&st, LOCAL, sig_req(), sign_submit).await;
+    let idle = post_with_token(&st, LOCAL, sig_req(), sign_submit).await;
     assert_eq!(
         idle.status(),
         StatusCode::NOT_FOUND,
@@ -2292,7 +2311,7 @@ async fn the_preflight_answers_before_the_wallet_signs() {
     let (_dir, project) = gather("preflight");
     let st = state(project);
     let ask = |peer: SocketAddr, addr: &str| {
-        post(
+        post_with_token(
             &st,
             peer,
             Ok(axum::Json(
@@ -3194,6 +3213,106 @@ async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
             .status(),
         StatusCode::CONFLICT
     );
+}
+
+/// The panel's two POSTs answer a page that was handed a token of the run:
+/// the bearer of the edit link's page, or the deploy token of the signing
+/// link. A local request with neither is refused before the signer is asked.
+#[tokio::test]
+async fn the_panel_routes_need_a_token_of_the_run() {
+    let (_dir, project) = gather("sign-token");
+    let st = state(project);
+    adopt_cli_signing(&st, parked_signer());
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let sign = |headers: HeaderMap| {
+        sign_submit(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({
+                    "address": "0x0", "signature": "0x0", "entityId": "bogus"
+                }))
+                .unwrap(),
+            )),
+        )
+    };
+    let check = |headers: HeaderMap| {
+        preflight(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({ "address": ADDR })).unwrap(),
+            )),
+        )
+    };
+    let bearer = format!("Bearer {}", st.token);
+
+    for (who, headers) in [
+        ("no token", with(&[])),
+        (
+            "another token",
+            with(&[("x-deploy-token", "fedcba9876543210")]),
+        ),
+        ("an empty token", with(&[("x-deploy-token", "")])),
+        ("another bearer", with(&[("authorization", "Bearer nope")])),
+    ] {
+        let refused = sign(headers.clone()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "sign with {who}");
+        assert!(
+            body_of(refused).await.contains("edit link"),
+            "the refusal says how to get a page that signs"
+        );
+        assert_eq!(
+            check(headers).await.status(),
+            StatusCode::FORBIDDEN,
+            "preflight with {who}"
+        );
+    }
+    let signer = signer_slot(&st).clone().expect("still pending");
+    assert!(
+        signer.signer_address().is_none() && signer.progress().phase == "idle",
+        "a refused request never reaches the signer"
+    );
+
+    for (who, headers) in [
+        ("the bearer", with(&[("authorization", &bearer)])),
+        (
+            "the deploy token",
+            with(&[("x-deploy-token", "0123456789abcdef")]),
+        ),
+    ] {
+        let passed = check(headers.clone()).await;
+        assert_eq!(passed.status(), StatusCode::OK, "preflight with {who}");
+        let answered = sign(headers).await;
+        assert_eq!(answered.status(), StatusCode::OK, "sign with {who}");
+        assert_eq!(
+            json_of(answered).await["stale"],
+            true,
+            "the signer itself answered {who}: the id is not the pending one"
+        );
+    }
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        signing_token_refusal(&open, &with(&[])).is_none(),
+        "--allow-remote-deploy signs from a device that is handed no token"
+    );
+    assert!(
+        SCRIPT.contains("headers: signHeaders()")
+            && SCRIPT.contains("'x-deploy-token': deployToken"),
+        "the panel sends what its page was handed"
+    );
+    *signer_slot(&st) = None;
+    *runs(&st) = None;
 }
 
 /// After a DNS rebind `Origin` and `Host` agree on the attacker's domain and

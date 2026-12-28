@@ -582,8 +582,11 @@ address of this machine. A server on one address prints no note: the URL names t
 The signing URL of a run on this machine alone is `/deploy?edit=<key>#token=…`: the key signs the
 browser in to edit ([Token](#token)). With remote signing on, the URL goes without the key, since
 another device opens it, and a server on `0.0.0.0` prints a second link with the key for a browser
-on this machine. A browser without the key signs the deployment all the same; it cannot change the
-target or the remembered wallet.
+on this machine. A browser without the key signs the deployment all the same, with the `#token=…`
+of its URL (the page sends it as `X-Deploy-Token`); it cannot change the target or the remembered
+wallet. Without remote signing (and without `start --allow-remote-deploy`), `POST /deploy/sign` and `POST /deploy/preflight`, the routes of the
+page's signing panel, answer `403` to a request that carries neither that token nor the bearer of
+[Token](#token).
 The signing page of the `world` commands reads `DCL_SCENE_CLI_LINKER_HOST` by the same rule: the
 value is an IP address, and a value that is not one stops the command. Its URL and its note follow
 the same rules. The name `localhost` is the
