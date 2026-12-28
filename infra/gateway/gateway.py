@@ -57,9 +57,12 @@ STORAGE_TOO_LARGE = {"error": "Payload Too Large",
 # budget (reads and trusted callers are not counted): each body is buffered in
 # the gateway's temp space before the service answers.
 STORAGE_UPLOADS_PER_ADDRESS = 10
+# Connections one worker of the public gateway can hold. A proxied one takes two, and the
+# players' WebSockets stay open for the whole session. README.md, "Connections and memory".
+CONNECTIONS_PER_WORKER = 16384
 # File downloads in flight, on average per nginx worker: the workers share one count. Each
-# takes two of a worker's 1,024 connection slots, so while nginx spreads them evenly,
-# downloads waiting on a hung mount leave half of the slots to other requests.
+# takes two of a worker's connection slots and a 32 KiB buffer, so downloads waiting on a
+# hung mount leave nearly all of the slots to other requests.
 FILE_CONNECTIONS_PER_WORKER = 256
 # File downloads one address may have in flight. The Explorer asks for at most 64 at once.
 FILE_CONNECTIONS_PER_ADDRESS = 128
@@ -834,10 +837,11 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     drain = f'worker_shutdown_timeout {cfg["worker_drain"]}s;' if active else ""
     config = f"""
 worker_processes auto;
+worker_rlimit_nofile {2 * CONNECTIONS_PER_WORKER};
 {drain}
 pid {folder}/nginx.pid;
 error_log /dev/stderr warn;
-events {{ worker_connections 1024; }}
+events {{ worker_connections {CONNECTIONS_PER_WORKER}; }}
 http {{
     include {mime};
     server_tokens off;

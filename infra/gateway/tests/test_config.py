@@ -26,6 +26,15 @@ class ConfigurationTest(unittest.TestCase):
                 request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
                 self.assertEqual(request["gateway_referrer_policy"], expected)
 
+    def test_a_worker_has_room_for_long_sockets_and_a_file_beside_each(self):
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        for active in ("false", "true"):
+            with self.subTest(active=active):
+                cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_ACTIVE_READINESS": active})
+                text = gateway.render(table, cfg, "/mime.types")
+                self.assertEqual(re.findall(r"worker_connections (\d+);", text), ["16384"])
+                self.assertEqual(re.findall(r"(?m)^worker_rlimit_nofile (\d+);", text), ["32768"])
+
     def test_every_level_that_hides_a_header_also_hides_the_upstream_referrer_policy(self):
         # nginx inherits proxy_hide_header only where a level declares none of its own.
         table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
