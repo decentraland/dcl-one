@@ -42,7 +42,7 @@ function pieces(width: number, height: number): Piece[] {
     const reach = between(0.02, 0.62) * width
     const rise = between(0.35, 0.95) * height
     const round = Math.random() < 0.25
-    const size = between(7, 12)
+    const size = between(9, 15)
     return {
       born: (i / count) * BURST,
       x: left ? -10 : width + 10,
