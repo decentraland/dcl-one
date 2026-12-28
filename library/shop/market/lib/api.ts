@@ -101,7 +101,7 @@ export function toMyAsset(r: NftResult): MyAsset {
 }
 
 export type MyAssetsSort = "newest" | "name" | "cheapest";
-export type MyAssetsCategory = "wearable" | "emote" | "ens" | "parcel" | "estate";
+export type MyAssetsCategory = "wearable" | "emote" | "ens";
 
 export type MyAssetsFilters = {
   category?: MyAssetsCategory;

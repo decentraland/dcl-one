@@ -433,10 +433,9 @@ fn input_keys(bytes: &[u8]) -> Vec<String> {
             let mut keys = Vec::new();
             while let Some(key) = map.next_key::<String>()? {
                 map.next_value::<serde::de::IgnoredAny>()?;
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
+                keys.push(key);
             }
+            let mut keys = crate::communities::profiles::first_seen(keys.into_iter());
             let index = |key: &str| {
                 key.parse::<u32>()
                     .ok()
@@ -1395,6 +1394,15 @@ async fn remove_speak_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_body_keeps_its_first_unknown_field() {
+        let fields: Vec<String> = (0..100_000).map(|n| format!("\"f{n}\":1")).collect();
+        let body = format!("{{\"address\":\"0x\",{},\"f0\":2}}", fields.join(","));
+        let keys = input_keys(body.as_bytes());
+        assert_eq!(keys.len(), 100_001);
+        assert_eq!(keys[..3], ["address", "f0", "f1"]);
+    }
 
     #[test]
     fn metrics_handler_catalog_matches_actual_pinned_source_router() {

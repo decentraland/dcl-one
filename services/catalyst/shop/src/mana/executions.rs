@@ -593,7 +593,7 @@ async fn check_reporter(
     actor: Address,
     e: &Expectation,
 ) -> Reporter {
-    let Ok(Some(reader)) = state.reader(chain_id).await else {
+    let Ok(Some(reader)) = state.reader(chain_id, None).await else {
         return Reporter::Unknown;
     };
     let Ok(Some((from, input))) = reader.transaction_sender(tx_hash).await else {

@@ -88,14 +88,10 @@ describe("itemsGrid", () => {
     expect(key?.[0]).toBe("catalog-items");
   });
 
-  it("without the Marketplace a ?listingType= selects nothing and the read asks for primary sales", () => {
-    const resale = { ...itemsFilterDefaults("", false), status: "on_sale", listingType: "secondary" };
-    const off = itemsGrid(resale, "", false);
-    expect(off.listingType).toBeUndefined();
-    expect(off.key?.[1]).toMatchObject({ listingType: "primary" });
-    const on = itemsGrid(resale, "", false, { marketplace: true });
-    expect(on.listingType).toBe("secondary");
-    expect(on.key?.[1]).toMatchObject({ listingType: "secondary" });
+  it("asks for primary sales only without the Marketplace, and for every kind with it", () => {
+    const onSale = { ...itemsFilterDefaults("", false), status: "on_sale" };
+    expect(itemsGrid(onSale, "", false).key?.[1]).toMatchObject({ listingType: "primary" });
+    expect(itemsGrid(onSale, "", false, { marketplace: true }).key?.[1]).toMatchObject({ listingType: undefined });
   });
 
   it("asks the listings feed for a page's single items beside its contracts, and for them alone when it has no contracts", () => {

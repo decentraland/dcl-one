@@ -160,6 +160,54 @@ async fn a_pulse_restart_mid_quarantine_gives_the_player_nearby_chat_again() {
     d.close().await;
 }
 
+/// The wait is a stored state, not a task in the wallet's lane: a newer takeover of the same room
+/// is taken up while the first one waits, and only its session is admitted.
+#[tokio::test]
+async fn a_newer_takeover_mid_quarantine_admits_only_the_newest_session() {
+    let d = Deployment::new().await;
+    let pulse = d.start_pulse().await;
+    let (store, h) = d.connector(true);
+    d.assign(&h, &pulse, "old", vec![retained_operation()]);
+    h.connect(&d.wallet, SESSION_B).await;
+    assert_eq!(d.states(&d.wallet).await, ["quarantine"]);
+
+    h.snapshot(&d.wallet, "old", SESSION_C);
+    {
+        let mut assignments = h.source.lock();
+        let assignment = assignments.get_mut(&d.wallet).unwrap();
+        assignment.source_incarnation = pulse;
+        assignment.pending_takeovers.push(PendingTakeover {
+            takeover_id: "newer-operation".into(),
+            displaced_session: SESSION_B.into(),
+            ..retained_operation()
+        });
+    }
+    let mut newer = change("old", SESSION_C);
+    newer.displaced_session = SESSION_B.into();
+    newer.displaced_cluster_id = "old".into();
+    h.bus.inject(
+        &format!("peer.{}.cluster_change", d.wallet),
+        &newer.encode_to_vec(),
+    );
+    h.subscriber.settle().await;
+    assert_eq!(h.gateway.removals().len(), 1, "the quarantine still runs");
+    assert!(h.gateway.minted().is_empty());
+
+    // One wait for each takeover.
+    for _ in 0..2 {
+        assert!(h.gateway.minted().is_empty());
+        d.pass_quarantine(&store).await;
+        d.tick(&h).await;
+    }
+    let minted = h.gateway.minted();
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(minted[0].session.as_deref(), Some(SESSION_C));
+    assert_eq!(minted[0].room, OLD_ROOM);
+    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(h.gateway.removals().len(), 4);
+    d.close().await;
+}
+
 #[tokio::test]
 async fn a_connector_handoff_mid_quarantine_restarts_the_wait_and_finishes() {
     let d = Deployment::new().await;

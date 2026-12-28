@@ -5,7 +5,7 @@
 //       webapp/src/modules/bid/sagas.ts (ACCEPT_BID, CANCEL_BID); catalyrst-v2 ui3/src/marketplace/workflows/MkAcceptBidWizardView.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, Dropdown, EmptyState, GeneralLeftArrow, ShopLoadMore, Table, useMediaQuery, type TableColumn } from "@dcl/one-ui";
+import { Alert, Button, Dropdown, EmptyState, GeneralLeftArrow, ShopLoadMore, Table, useMediaQuery, type TableColumn } from "@dcl/one-ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
@@ -21,9 +21,11 @@ import { AcceptEthereumOffer } from "../components/AcceptEthereumOffer";
 import { AcceptOfferDialog } from "../components/AcceptOfferDialog";
 import { CancelEthereumOffer } from "../components/CancelEthereumOffer";
 import { CancelOfferDialog } from "../components/CancelOfferDialog";
+import { EarlierAcceptance } from "../components/earlierAcceptance";
 import { tokenKind, tokenName } from "../components/tokenDialog";
 import { useAcceptingEnds } from "../components/useAcceptingEnds";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
+import { REPORTED_LINE, useReportedToken } from "../../detail/reportedToken";
 import { useEmailTrading, useTradesOnEthereum } from "../emailTrading";
 import { acceptablePrice, bidPrice, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../components/kit";
@@ -66,7 +68,7 @@ function BidOffer({ bid, canAccept, resumes, takes, isMine, pays, onAccept, onCa
   const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   // An email account's own offer pays itself: its acceptance would be refused.
-  const offered = canAccept && !(relaysOnly && isMine) && !isBidExpired(bid);
+  const offered = canAccept && !(relaysOnly && isMine) && (resumes || !isBidExpired(bid));
   const unreadable = offered && acceptablePrice(bid) === null;
   const older = offered && !unreadable && !takes;
   const reasonId = useId();
@@ -113,7 +115,10 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const sends = useTradesOnEthereum(token);
   const [reviewing, open] = useState<{ bid: Bid; sends: boolean } | null>(null);
   const setReviewing = (bid: Bid) => open({ bid, sends });
-  const accepts = owner && (!relaysOnly || trades || sends);
+  // A token reported as stolen isn't sold, by an offer either: its bidders still cancel theirs here.
+  const reported = useReportedToken(token);
+  const seller = owner && (!relaysOnly || trades || sends);
+  const accepts = seller && !reported;
   // The older kind of offer is taken by another contract, from a web3 wallet only.
   const takes = (bid: Bid) => !relaysOnly || (sends ? isBidTrade(bid) : relayedAccept(bid));
   // And it cancels its own offer from there, in a dialog that says what it costs.
@@ -145,22 +150,26 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const linkedId = params.get("bid");
   const opened = useRef(false);
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = bids;
+  // No row opens the acceptance on its way again: its offer left the list, or the page was reloaded since.
+  const followed = seller && rows.some((bid) => accepting === offerKey(bid));
   // The bid a link names can be on any page: the next ones are read until it shows, or there are no more.
   useEffect(() => {
-    if (opened.current || !accepts || !linkedId || !bids.data) return;
+    // One whose acceptance is on its way opens whatever stops the others: a report, or its own lock.
+    if (opened.current || !linkedId || !bids.data || !(accepts || (seller && accepting !== null))) return;
     const bid = rows.find((b) => b.id === linkedId);
     if (!bid && hasNextPage) {
       if (!isFetching && !isFetchNextPageError) void fetchNextPage();
       return;
     }
-    // While an acceptance on this token may go out, the link waits, found or not: it opens once that lock is released, and
-    // never while it lasts.
-    if (accepted) return;
+    const resumes = bid !== undefined && seller && accepting === offerKey(bid);
+    // While another acceptance on this token may go out, the link waits, found or not: it opens once that lock is released,
+    // and never while it lasts.
+    if (!resumes && (accepted || !accepts)) return;
     // A bid the list doesn't show yet may come with the read on its way.
     if (!bid && isFetching) return;
     opened.current = true;
-    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid) && !(relaysOnly && isMine(bid))) setReviewing(bid);
-  }, [accepts, relaysOnly, sends, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+    if (bid && (resumes || (!isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid) && !(relaysOnly && isMine(bid))))) setReviewing(bid);
+  }, [accepts, seller, accepting, relaysOnly, sends, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
     opened.current = true;
@@ -190,7 +199,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepts && (!accepted || accepting === offerKey(bid))} resumes={accepting === offerKey(bid)} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={accepting === offerKey(bid) ? seller : accepts && !accepted} resumes={accepting === offerKey(bid)} takes={takes(bid)} isMine={isMine(bid)} pays={pays(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
   ];
 
   return (
@@ -207,6 +216,14 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             {token.name} #{token.tokenId.length > 12 ? `${token.tokenId.slice(0, 6)}…` : token.tokenId}
           </Link>
         </h1>
+        {reported ? (
+          <div className="shop-bids__notice" data-testid="token-reported">
+            <Alert tone="warning" role="status">
+              {REPORTED_LINE}
+            </Alert>
+          </div>
+        ) : null}
+        {account && !followed && !reviewing && !bids.isPending ? <EarlierAcceptance token={token} account={account} className="shop-bids__notice" /> : null}
         <section className="shop-bids__table" aria-labelledby={`${sortId}-title`}>
           <div className="shop-bids__tabs">
             <h2 id={`${sortId}-title`} className="shop-bids__tab">
@@ -231,7 +248,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
               icon={<img src={emptyBids} alt="" width={100} />}
               title="There are no offers yet"
               actions={
-                owner ? null : (
+                owner || reported ? null : (
                   <Button variant="secondary" size="md" href={offerHref} onClick={openOffer}>
                     Make an offer
                   </Button>
@@ -245,8 +262,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
-        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
+        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
+        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
         {cancelling && pays(cancelling) ? <CancelEthereumOffer key={cancelling.id} bid={cancelling} item={{ name: tokenName(token), kind: tokenKind(token) }} onClose={() => setCancelling(null)} /> : null}
         {cancelling && !pays(cancelling) ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={relaysOnly && cancelsByRelay(cancelling)} onClose={() => setCancelling(null)} /> : null}
       </div>

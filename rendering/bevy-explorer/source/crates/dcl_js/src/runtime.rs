@@ -122,11 +122,12 @@ pub async fn realm_information(
 #[serde(rename_all = "camelCase")]
 pub struct WorldTime {
     pub seconds: f32,
-    /// The scene the player stands in holds the time of day and the player may not change it.
+    /// The scene the player stands in, or the realm, holds the time of day and the player may not
+    /// change it.
     pub locked: bool,
     /// The speed of the player's clock; 0 when it is stopped.
     pub speed: f32,
-    /// The player's clock sets the sky: no scene's time does.
+    /// The player's clock sets the sky: no scene's or realm's time does.
     pub follows_clock: bool,
 }
 
