@@ -56,7 +56,7 @@ describe("when submitting a hangout", () => {
       expect(postJSON).toHaveBeenCalledWith("/events/api/events", expect.objectContaining({ world: false, x: coordX, y: coordY }), expect.any(Object));
     });
 
-    it.each([[-151, 0], [151, 0], [163, 144], [20, 155]])("should not send %i,%i, which the city does not have", async (coordX, coordY) => {
+    it.each([[-151, 0], [151, 0], [163, 144], [20, 155], [155.5, 100], [10, 0.5]])("should not send %s,%s, which the city does not have", async (coordX, coordY) => {
       await expect(submit({ draft: { ...draft, coordX, coordY } })).rejects.toThrow("Complete the hangout details, location");
       expect(postJSON).not.toHaveBeenCalled();
     });

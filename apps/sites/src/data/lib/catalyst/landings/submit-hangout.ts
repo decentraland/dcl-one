@@ -194,7 +194,7 @@ function validateStep(step: string, draft: HangoutDraft): DraftIssues {
   if (step === "location") {
     if (draft.location === "world") {
       if (!draft.worldName) issues.worldName = "Select a world";
-    } else if (!isCityParcel({ x: draft.coordX, y: draft.coordY })) {
+    } else if (!Number.isInteger(draft.coordX) || !Number.isInteger(draft.coordY) || !isCityParcel({ x: draft.coordX, y: draft.coordY })) {
       issues.coordX = "Choose a parcel in Genesis City";
     }
   }
