@@ -691,6 +691,58 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(await screen.findByTestId("buy-resale")).toBeTruthy();
   });
 
+  describe("with copies on resale, by network", () => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean, session: SessionKind = "web3") => {
+      onTestFinished(marketplaceOn());
+      const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
+      const rows = [row, ...(copies ? [{ ...RESALE_WEARABLE, ...chain }] : [])];
+      itemPage({
+        session,
+        host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
+        overrides: {
+          "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
+          "/v3/catalog/unified": (url: URL) => {
+            const data = url.searchParams.get("listingType") === "secondary" ? rows.slice(1) : rows;
+            return { data, total: data.length };
+          },
+          "/v1/items": { data: [{ ...ITEM_META, ...chain }], total: 1 },
+        },
+      });
+    };
+    const [ETHEREUM, MATIC] = [{ chainId: 1, network: "ETHEREUM" }, { chainId: 137, network: "MATIC" }];
+    const hint = () => screen.getByRole("img", { name: "Availability information" }).getAttribute("aria-description");
+    const red = (button: HTMLElement) => button.dataset.variant;
+
+    it.each(["web3", "signedOut"] as const)("should lead with Buy resale on Ethereum, with no Notify me: its creator doesn't sell there (%s)", async (session) => {
+      show(ETHEREUM, true, session);
+      const buy = await screen.findByTestId("buy-resale");
+      const section = screen.getByTestId("detail-not-for-sale");
+      expect(red(buy)).toBe("primary");
+      expect(within(section).queryByText(/notif/i)).toBeNull();
+      expect(buy.compareDocumentPosition(await within(section).findByTestId("cta-make-offer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(hint()).toBe("This item isn't listed for sale right now. You can buy a copy from its owners.");
+      fireEvent.click(buy);
+      expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+    });
+
+    it("should promise nothing on Ethereum while no copy is on resale", async () => {
+      show(ETHEREUM, false);
+      const section = await screen.findByTestId("detail-not-for-sale");
+      expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
+      expect(within(section).queryByText(/notif/i)).toBeNull();
+      expect(within(section).queryByTestId("buy-resale")).toBeNull();
+      expect(hint()).toBe("This item isn't listed for sale right now.");
+    });
+
+    it("should keep Notify me first on Polygon, and Buy resale as a link under it", async () => {
+      show(MATIC, true);
+      const buy = await screen.findByTestId("buy-resale");
+      expect(red(buy)).toBe("text");
+      expect(screen.getByTestId("notify").compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(hint()).toBe("This item isn't listed for sale right now. Get notified when it becomes available.");
+    });
+  });
+
   describe("the network an item's sales are read on", () => {
     const ON = { MATIC: { chainId: 137, network: "MATIC" }, ETHEREUM: { chainId: 1, network: "ETHEREUM" } };
     const other = (n: keyof typeof ON) => (n === "MATIC" ? ON.ETHEREUM : ON.MATIC);
@@ -742,8 +794,8 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       });
       const retry = await screen.findByRole("button", { name: "Try again" });
       expect(screen.queryByTestId("item-not-found")).toBeNull();
-      asked.resales.clear();
-      asked.orders.clear();
+      // Neither network's sales are read until the page knows which one the item is on.
+      expect(asked).toEqual({ resales: new Set(), orders: new Set() });
       down = false;
       fireEvent.click(retry);
       await waitFor(() => expect(asked).toEqual(only("ETHEREUM")));

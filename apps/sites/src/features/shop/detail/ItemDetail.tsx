@@ -112,7 +112,7 @@ type RouteState = { item?: CatalogItem } | null;
 
 const PERSONAL_RAIL_SIZE = 8;
 
-const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now. Get notified when it becomes available.";
+const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now.";
 /** A listing whose own rows don't agree on what it sells. */
 const PURCHASE_REFUSED = "This listing can't be bought right now. Try again later.";
 function rarityTip(rarity: string): string {
@@ -420,7 +420,7 @@ export default function ItemDetail() {
   const itemRow = listing ?? (listingQ.isLoading ? passedItem : (itemQ.data ?? passedItem));
   const saleNetwork = isTokenRoute
     ? ((token && catalogNetwork(token)) ?? "MATIC")
-    : itemRow || !(listingQ.isLoading || itemQ.isLoading)
+    : itemRow || !(listingQ.isLoading || itemQ.isLoading || itemQ.error)
       ? ((itemRow && catalogNetwork(itemRow)) ?? "MATIC")
       : null;
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
@@ -952,6 +952,24 @@ export default function ItemDetail() {
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
       </div>
     ) : null;
+  // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
+  // so it is the main action, and comes first.
+  const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
+  const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  const notForSaleHint = `${NOT_FOR_SALE_HINT}${notifies ? " Get notified when it becomes available." : offersResale ? " You can buy a copy from its owners." : ""}`;
+  const buyResale = offersResale ? (
+    <Button
+      variant={resaleLeads ? "primary" : "text"}
+      size="lg"
+      className="shop-pdp__resale"
+      startIcon={<ShopSale size={20} aria-hidden="true" />}
+      data-testid="buy-resale"
+      aria-controls="shop-resales"
+      onClick={openResales}
+    >
+      {pdpText("itemDetail.buyResale")}
+    </Button>
+  ) : null;
   const reportedNotice = reported ? (
     <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
@@ -1244,8 +1262,8 @@ export default function ItemDetail() {
                   <div className="shop-pdp__status">
                     <div className="shop-pay__price" data-variant="none" data-testid="item-price">
                       <span>{t("itemDetail.notForSale")}</span>
-                      <Tooltip anchor={availabilityAnchor} label={NOT_FOR_SALE_HINT} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
-                        <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={NOT_FOR_SALE_HINT}>
+                      <Tooltip anchor={availabilityAnchor} label={notForSaleHint} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                        <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={notForSaleHint}>
                           <Icon name="info" size={16} />
                         </span>
                       </Tooltip>
@@ -1270,24 +1288,13 @@ export default function ItemDetail() {
                       {pdpText("itemDetail.viewPurchase")}
                     </Button>
                   ) : null}
+                  {resaleLeads ? buyResale : null}
                   {makeOffer}
-                  {(pageItemId && !isTokenRoute) || offersResale ? (
+                  {notifies || (buyResale && !resaleLeads) ? (
                     <div className="shop-pdp__ctas">
                       {/* The alert is the item's: on one copy's page it would not tell of that copy. */}
-                      {pageItemId && !isTokenRoute ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
-                      {offersResale ? (
-                        <Button
-                          variant="text"
-                          size="lg"
-                          className="shop-pdp__resale"
-                          startIcon={<ShopSale size={20} aria-hidden="true" />}
-                          data-testid="buy-resale"
-                          aria-controls="shop-resales"
-                          onClick={openResales}
-                        >
-                          {pdpText("itemDetail.buyResale")}
-                        </Button>
-                      ) : null}
+                      {notifies ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
+                      {resaleLeads ? null : buyResale}
                     </div>
                   ) : null}
                   {similar.length > 0 ? (
