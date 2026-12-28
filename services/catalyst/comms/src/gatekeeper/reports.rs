@@ -50,6 +50,7 @@ use super::moderation::handlers::moderator_creds;
 use super::{CommsState, SharedState};
 use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::identity::is_valid_eth_address;
+use crate::shared::image_type::image_type;
 use crate::shared::signed_fetch::SignedPath;
 use crate::shared::{cors, nul_guard};
 
@@ -309,10 +310,9 @@ fn parse_report_id(raw: &str) -> Result<Uuid, ApiError> {
 /// another kind of file.
 fn starts_as(content_type: &str, bytes: &[u8]) -> bool {
     match content_type {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..]),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+            image_type(bytes) == Some(content_type)
+        }
         "video/mp4" => bytes.get(4..8) == Some(&b"ftyp"[..]),
         "video/webm" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
         "application/pdf" => bytes.starts_with(b"%PDF-"),

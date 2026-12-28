@@ -223,14 +223,22 @@ export class EthereumPurchaseStore {
   /**
    * Takes the page's newer object for this same purchase: the listing's price, order, quote or fingerprint may have
    * changed. The next review is made from it, and so is one still being read; a review on screen, and what was confirmed,
-   * keep the one they were made from. An offer's amounts are the form's, so another one is read again at once: what was
-   * shown for the old one is neither shown nor confirmed any more.
+   * keep the one they were made from. An offer's amounts are the form's, and a permission is the same purchase for every
+   * token of its collection, so another offer, or the permission for another token, is read again at once: what was shown
+   * for the old one is neither shown nor confirmed any more.
    */
   adopt(purchase: EthereumPurchase): void {
-    const another = purchase.kind === "offer" && stringify(purchase) !== stringify(this.purchase);
+    const before = this.purchase;
+    const another = purchase.kind === "offer" ? stringify(purchase) !== stringify(before) : purchase.kind === "action" && before.kind === "action" && stringify(purchase.token) !== stringify(before.token);
     this.purchase = purchase;
+    if (!another) return;
+    // A new fee waiting to be confirmed was for the old one: it goes even if the read below fails.
+    if (this.pendingFee) {
+      this.pendingFee = null;
+      this.set({ send: null });
+    }
     // One that is being read, or approved, is read again at its end (`latestPlan`, `readAfter`).
-    if (another) void this.refresh();
+    void this.refresh();
   }
 
   get key(): string {
@@ -358,14 +366,15 @@ export class EthereumPurchaseStore {
   }
 
   /** Confirms what the review shows, with its fee as the ceiling, and starts sending. Answers whether it ended `done`. */
-  confirm = (): Promise<boolean> => this.confirmWith(this.walletNow());
+  confirm = (holds?: () => boolean): Promise<boolean> => this.confirmWith(this.walletNow(), undefined, undefined, holds);
 
   /**
    * `confirm`, held to `wallet`: the one the account had when it pressed, read by whoever pressed before reading anything
    * else. Null sends nothing. `reviewed`: the review on screen on that press. One read since, as when an order of ETH ends,
    * may cost more, so it isn't confirmed: it is there to be pressed itself. `onUpdated` tells that this is why nothing was sent.
+   * `holds`: asked again up to the signature, what the page needs besides (the date of the listing a permission is for).
    */
-  confirmWith = async (wallet: EthereumWallet | null, reviewed?: Review | null, onUpdated?: () => void): Promise<boolean> => {
+  confirmWith = async (wallet: EthereumWallet | null, reviewed?: Review | null, onUpdated?: () => void, holds?: () => boolean): Promise<boolean> => {
     const plan = this.plan;
     // Read again, or being read: not one that was sent, or that ended, meanwhile.
     if (reviewed && this.view.send === null && (this.reading !== null || (plan !== null && plan.review !== reviewed))) onUpdated?.();
@@ -378,7 +387,7 @@ export class EthereumPurchaseStore {
     if (intent) {
       // Confirmed on the press and held to its wallet: not to the one there once the account's turn comes.
       const confirmed = this.confirmed(intent, wallet);
-      await this.inTurn(() => this.send(confirmed, plan));
+      await this.inTurn(() => this.send(confirmed, plan, holds));
     } else this.fail("rejected", null);
     return this.view.done !== null;
   };
@@ -402,10 +411,10 @@ export class EthereumPurchaseStore {
   }
 
   /** After the fee moved: binds the new ceiling and sends the steps left. Answers whether it ended `done`. */
-  confirmFee = (): Promise<boolean> => this.confirmFeeWith(this.walletNow());
+  confirmFee = (holds?: () => boolean): Promise<boolean> => this.confirmFeeWith(this.walletNow(), holds);
 
   /** `confirmFee`, held to `wallet`, as `confirmWith` is. */
-  confirmFeeWith = async (wallet: EthereumWallet | null): Promise<boolean> => {
+  confirmFeeWith = async (wallet: EthereumWallet | null, holds?: () => boolean): Promise<boolean> => {
     const next = this.pendingFee;
     if (!next || this.view.busy || this.view.mustStayOpen) return false;
     const done = (step: SendStep) => this.steps.some((s) => s.step === step && s.state === "confirmed");
@@ -416,7 +425,7 @@ export class EthereumPurchaseStore {
     if (intent) {
       this.pendingFee = null;
       const confirmed = this.confirmed(intent, wallet);
-      await this.inTurn(() => this.send(confirmed, next));
+      await this.inTurn(() => this.send(confirmed, next, holds));
     } else this.fail("rejected", null);
     return this.view.done !== null;
   };
@@ -768,11 +777,11 @@ export class EthereumPurchaseStore {
     return { stillHeld: owner === null ? null : owner === deps.account.toLowerCase(), stillGiven, halfway: true };
   }
 
-  private async send(intent: ConfirmedIntent<EthereumPurchaseIntent>, plan: Plan): Promise<void> {
+  private async send(intent: ConfirmedIntent<EthereumPurchaseIntent>, plan: Plan, holds: () => boolean = () => true): Promise<void> {
     const provider = this.deps.provider();
     if (!provider) return this.fail("rejected", null);
     const mine = this.take();
-    const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn());
+    const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn() && holds());
     this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, send: { kind: "sending", steps: this.screenSteps() } });
     for (const step of stepsOf(intent)) {
       const current = this.steps.find((s) => s.step === step)!;

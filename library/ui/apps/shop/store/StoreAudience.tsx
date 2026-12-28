@@ -375,11 +375,12 @@ const OWNER_COLUMNS: { key: TopOwnersSort; label: string; first: SortDir }[] = [
 ]
 
 /**
- * Who holds the creator's items today, however they got them, ranked and paged on the server. Without an answer
- * (a store too large to rank) it says so; hidden by the host while the read fails for any other reason.
+ * Who holds the creator's items today, however they got them, ranked and paged on the server. Without a ranking it
+ * says whether the store is too large for one or none can be read now; the host hides it for any other failure.
  */
 export function StoreOwners({
   owners,
+  tooLarge = false,
   sort,
   onSort,
   page,
@@ -390,6 +391,7 @@ export function StoreOwners({
   onTrack = () => {}
 }: {
   owners: { data: TopOwner[]; total: number } | undefined
+  tooLarge?: boolean
   sort: ColumnSort<TopOwnersSort>
   onSort: (sort: ColumnSort<TopOwnersSort>) => void
   page: number
@@ -418,7 +420,9 @@ export function StoreOwners({
       }
     >
       {!owners ? (
-        <StoreEmpty testId="store-owners-unavailable">{t('myStore.ownersUnavailable')}</StoreEmpty>
+        <StoreEmpty testId="store-owners-unavailable">
+          {t(tooLarge ? 'myStore.ownersTooMany' : 'myStore.ownersUnavailable')}
+        </StoreEmpty>
       ) : owners.total === 0 ? (
         <StoreEmpty testId="store-owners-none">{t('myStore.noOwners')}</StoreEmpty>
       ) : (

@@ -1637,7 +1637,11 @@ mod tests {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Room for every first connection at once. Linux drops one that finds the queue full, and
+        // its retries, after 1, 3, 7, 15 and 31 s, can pass the call's 30 s.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(4096).unwrap();
         let rpc = RpcEip1654Validator::new(
             format!("http://{}/", listener.local_addr().unwrap()),
             Client::new(),

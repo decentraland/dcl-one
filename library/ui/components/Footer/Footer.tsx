@@ -25,7 +25,7 @@ export type FooterProps = {
   logo: ReactNode
   /** Drawn under the logo, for example a newsletter title and form. */
   newsletter?: ReactNode
-  /** The link columns; below 991px they become an accordion under `menuLabel`, one section open at a time. */
+  /** The desktop layout fits at most two link columns. Below 991px they become an accordion under `menuLabel`, one section open at a time. */
   columns: readonly FooterColumn[]
   menuLabel: string
   /** The title over the social links. */

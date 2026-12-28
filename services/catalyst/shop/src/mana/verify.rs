@@ -20,7 +20,7 @@ use crate::auth::eip712::{hash_dynamic, struct_hash, typed_data_digest, word_add
 use crate::checkout::trade::TradeIn;
 use crate::market::listings;
 use crate::rentals::calls as rentals_calls;
-use crate::types::{ManaWei, TokenRef, TradeAssetType};
+use crate::types::{ManaWei, TokenRef};
 
 /// The EIP-712 domain of an off-chain marketplace: name, version, the
 /// verifying contract and the chain id as the `salt` (the contracts'
@@ -530,14 +530,6 @@ async fn estate_fingerprint(
 /// Every check that could run passed.
 pub fn executable(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.ok != Some(false))
-}
-
-/// The asset type of a trade's first sent asset.
-pub fn sent_kind(trade: &TradeIn) -> Option<TradeAssetType> {
-    trade
-        .sent
-        .first()
-        .map(|a| TradeAssetType::from_code(u64::try_from(a.asset_type).unwrap_or(u64::MAX)))
 }
 
 #[cfg(test)]

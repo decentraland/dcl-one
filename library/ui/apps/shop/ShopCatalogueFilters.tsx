@@ -100,8 +100,6 @@ export type ShopCatalogueFiltersProps = {
   onToggleRarity: (r: string) => void
   bodyShape?: string
   onBodyShape?: (v: string) => void
-  listingType?: string
-  onListingType?: (v: string) => void
   /** `all`, `ethereum` or `polygon`: the design's Advanced filters, shown with `onNetwork`. */
   network?: string
   onNetwork?: (v: string) => void
@@ -138,9 +136,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openBodyShape, setOpenBodyShape] = useState(
     () => !!props.bodyShape && props.bodyShape !== 'all'
   )
-  const [openSaleType, setOpenSaleType] = useState(
-    () => !!props.listingType && props.listingType !== 'all'
-  )
   const [openPlayMode, setOpenPlayMode] = useState(
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
@@ -151,11 +146,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
     ['female', t('itemDetail.genderFemale'), BackpackGenderFemale],
     ['unisex', t('itemDetail.genderUnisex'), BackpackGenderUnisex]
-  ]
-  const saleTypeOptions: Option[] = [
-    ['all', t('filter.statusAll')],
-    ['primary', t('filter.primary')],
-    ['secondary', t('filter.secondary')]
   ]
   const networkOptions: Option[] = [
     ['all', t('filter.networkAll')],
@@ -365,24 +355,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 value={props.bodyShape ?? 'all'}
                 options={bodyShapeOptions}
                 onChange={props.onBodyShape}
-              />
-            </ShopFilterSection>
-          )
-        : null}
-      {props.onListingType
-        ? (
-            <ShopFilterSection
-              variant="filterSection"
-              divider
-              title={t('filter.saleType')}
-              open={openSaleType}
-              onToggle={() => setOpenSaleType((o) => !o)}
-            >
-              <RadioGroup
-                label={t('filter.saleType')}
-                value={props.listingType ?? 'all'}
-                options={saleTypeOptions}
-                onChange={props.onListingType}
               />
             </ShopFilterSection>
           )

@@ -136,7 +136,7 @@ pub fn detect_and_validate_mime(
             allowed.join(", ")
         ))
     };
-    let detected = crate::api::posters::sniff(data).ok_or_else(reject)?;
+    let detected = crate::shared::image_type::image_type(data).ok_or_else(reject)?;
     if detected != declared.as_str() || !allowed.contains(&detected) {
         return Err(reject());
     }
