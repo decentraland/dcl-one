@@ -1719,15 +1719,20 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       expect(await screen.findByText(HAS_ONE)).toBeInTheDocument();
       m.untouched();
       expect(m.wallet.signed).toHaveLength(0);
+      // It ended elsewhere: the form comes back without what was said about it.
+      rows = [];
+      await act(() => m.client.refetchQueries({ queryKey: ["bids-by-asset"] }));
+      expect(await screen.findByLabelText("Offer amount")).toHaveValue("2.5");
+      expect(screen.queryByText(/You already have an offer on this/)).toBeNull();
     });
 
-    it("says in the same words that the Shop refused a second one the list didn't show, and shows it once it does", async () => {
+    it("says that the Shop already has an offer the list didn't show, and shows it once it does", async () => {
       let rows: ((bidder: string) => unknown)[] = [];
       mount({ trades: [REFUSED], bids: bids((url) => own(...rows).reply({ url, body: null, headers: {} })) });
       await type("2.5");
       await waitFor(() => expect(send()).toBeEnabled());
       fireEvent.click(send());
-      expect(await screen.findByText(/^You already have an offer on this, so this one wasn't sent\. To make another one, cancel it in My items first or let it expire\.$/)).toBeInTheDocument();
+      expect(await screen.findByText(/^You already have an offer on this\. To make another one, cancel it in My items first or let it expire\.$/)).toBeInTheDocument();
       expect(screen.queryByText(/same parameters/)).toBeNull();
       expect(screen.getByLabelText("Offer amount")).toHaveValue("2.5");
       rows = [(bidder) => bidOf(bidder, "late")];

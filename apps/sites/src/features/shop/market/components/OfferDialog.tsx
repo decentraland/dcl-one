@@ -8,7 +8,7 @@
 
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
 
 import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
@@ -53,6 +53,8 @@ function openOfferOn(target: BidTarget, bids: Bid[] | undefined, now: number): B
 }
 
 const HAS_OFFER = "You already have an offer on this, so this one wasn't sent. To make another one, cancel it in My items first or let it expire.";
+/** The Shop refuses a second offer, and an offer it already has: a lost answer to the first press leaves that one out. */
+const REFUSED_OFFER = "You already have an offer on this. To make another one, cancel it in My items first or let it expire.";
 
 /** An offer, or its approval, being sent: the phase it is in, none while its balance is checked, and the MANA its approval covers, if it takes one. */
 type Sending = { phase: BidPhase | null; approves: string | null };
@@ -262,6 +264,15 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   if (completing && (at === null || (openOffer && !busy))) setCompleting(null);
   // Authorized by what was read, as one still confirming is once it gets in: from here on the same as authorized by its press.
   if (completing && at === "sign" && !completing.authorized && !write.busy && needed !== null) setCompleting({ ...completing, authorized: { terms: offers }, pending: null });
+  // An open offer takes the form's place. Once it ended, what failed because of it has nothing more to say in the form.
+  const stood = useRef(false);
+  useEffect(() => {
+    if (openOffer) stood.current = true;
+    else if (stood.current) {
+      stood.current = false;
+      for (const run of [write, permit]) if (run.state.kind === "failed") run.reset();
+    }
+  });
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -355,7 +366,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         if (phases.at(-1) === "publishing") {
           // Whatever the answer, an offer on this may be out: read again, it takes the form's place.
           void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-          if (isShopApiError(e) && e.status === 409) throw inForm(new Error(HAS_OFFER, { cause: e }));
+          if (isShopApiError(e) && e.status === 409) throw inForm(new Error(REFUSED_OFFER, { cause: e }));
         }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
