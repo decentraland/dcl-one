@@ -12,7 +12,7 @@ const BOB = '0x2b6d2d8cd70b5e9548e87f871d4642e0d6387cd7'
 
 afterEach(() => resetPopups())
 
-async function renderHud(): Promise<{ session: () => EngineSession }> {
+async function renderHud(): Promise<{ session: () => EngineSession; driver: FakeDriver }> {
   const driver = new FakeDriver()
   let current: EngineSession | null = null
   function Hud(): React.JSX.Element {
@@ -28,7 +28,7 @@ async function renderHud(): Promise<{ session: () => EngineSession }> {
   render(<Hud />)
   const session = (): EngineSession => current as EngineSession
   await enterAsGuest({ driver, session })
-  return { session }
+  return { session, driver }
 }
 
 describe('opening a conversation focuses the chat input', () => {
@@ -57,5 +57,47 @@ describe('opening a conversation focuses the chat input', () => {
     act(() => session().chat.openCommunity({ id: 'c1', name: 'Foundation', thumbnail: '', role: 'member' }))
     expect(session().chat.channel).toBe('community:c1')
     expect(screen.getByRole('textbox')).toHaveFocus()
+  })
+})
+
+describe('chat drafts', () => {
+  it.each(['removal', 'refresh'])('keeps a community draft out of Nearby after a membership %s', async (event) => {
+    const { session, driver } = await renderHud()
+    const user = userEvent.setup()
+    const team = { id: 'c1', name: 'Builders', thumbnail: '', role: 'member' as const }
+    act(() => driver.emit({ kind: 'communityChannels', communities: [team] }))
+    act(() => session().chat.openCommunity(team))
+    act(() => driver.emit({ kind: 'dmUserState', address: 'community:c1', state: 'connected', online: true }))
+    const input = screen.getByRole('textbox')
+    await user.type(input, 'members only')
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('members only')
+
+    act(() => driver.emit(event === 'removal' ? { kind: 'communityChannelRemoved', id: team.id } : { kind: 'communityChannels', communities: [] }))
+    expect(session().chat.channel).toBe('Nearby')
+    expect(input).not.toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(driver.sentOf('sendChat')).toEqual([])
+    expect(input).toHaveValue('')
+    await user.type(input, 'hello nearby{Enter}')
+    expect(driver.sentOf('sendChat')).toEqual([{ kind: 'sendChat', channel: 'Nearby', message: 'hello nearby' }])
+  })
+
+  it('keeps the draft when refocusing the same DM and clears it when opening another', async () => {
+    const { session, driver } = await renderHud()
+    const user = userEvent.setup()
+    const open = (address: string): void => {
+      act(() => session().chat.openConversation(address))
+      act(() => driver.emit({ kind: 'dmUserState', address, state: 'connected', online: true }))
+    }
+    open(BOB)
+    await user.type(screen.getByRole('textbox'), 'for Bob')
+    open(BOB)
+    expect(screen.getByRole('textbox')).toHaveValue('for Bob')
+    open('0x3333333333333333333333333333333333333333')
+    expect(screen.getByRole('textbox')).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(driver.sentOf('sendChat')).toEqual([])
+    expect(screen.getByRole('textbox')).toHaveValue('')
   })
 })
