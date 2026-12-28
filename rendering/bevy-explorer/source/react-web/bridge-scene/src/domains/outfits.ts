@@ -233,14 +233,9 @@ async function currentMetadata(address: string, shown: OutfitsMetadata): Promise
   const latest = await getJson<OutfitEntity>(`${base}/lambdas/outfits/${address}`)
   if (latest?.id !== active.id) throw new Error('Waiting for the latest outfits')
   const filtered = normalizedMetadata(latest.metadata)
-  // Losing the last NAME hides the extra row. Show the active row so a changed
-  // look can be confirmed on the next attempt. The current confirmation still
-  // applies only to the looks the player saw.
-  if (
-    shown.outfits.some((o) => o.slot >= FREE_SLOTS) &&
-    filtered.namesForExtraSlots?.length === 0 &&
-    !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)
-  ) {
+  // Losing the last NAME hides the extra row even on the first read. Keep
+  // those slots visible for explicit deletion instead of silently dropping them.
+  if (filtered.namesForExtraSlots?.length === 0 && !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)) {
     filtered.outfits.push(...slots.filter((o) => o.slot >= FREE_SLOTS))
   }
   return filtered
@@ -254,7 +249,9 @@ function sameSlots(a: OutfitsMetadata['outfits'], b: OutfitsMetadata['outfits'])
 function outfitPrint(o: Outfit): string {
   // Match the engine's f32 colours for comparisons and stored thumbnail keys.
   const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a].map(Math.fround)
-  return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), o.wearables, o.forceRender])
+  // The filtered list lowercases wearable URNs.
+  const wearables = o.wearables.map((urn) => urn.toLowerCase())
+  return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), wearables, o.forceRender])
 }
 
 function sameOutfit(a: Outfit, b: Outfit): boolean {

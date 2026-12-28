@@ -219,6 +219,43 @@ describe('the bridge outfits domain', () => {
       expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([6, 7, 8])
     })
 
+    it('keeps a hidden extra row on the first edit after reloading without a NAME', async () => {
+      const visible = stored
+      stored = { outfits: [...visible.outfits, { slot: 6, outfit: deployed(['urn:extra']) }], namesForExtraSlots: ['sold'] }
+      getJson.mockResolvedValue({ id: 'latest', metadata: visible })
+      const { request, failures, lastOutfits } = await bridge()
+      await request({ kind: 'getOutfits' })
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0])
+      await request({ kind: 'saveOutfit', slot: 1 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 6])
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      await request({ kind: 'saveOutfit', slot: 1 })
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1])
+    })
+
+    it.each(['save', 'delete'])('ignores wearable case on a later %s after the list lowercases it', async (action) => {
+      const { request, failures, lastOutfits } = await bridge()
+      const urn = 'urn:decentraland:off-chain:base-avatars:Espadrilles'
+      look = { ...look!, wearables: [urn] }
+      await request({ kind: 'saveOutfit', slot: 1 })
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 2, outfit: deployed(['urn:new']) }] }
+      active.mockResolvedValueOnce([{ id: 'latest', timestamp: Date.now() + 1000, metadata: stored }])
+      const filtered = structuredClone(stored)
+      filtered.outfits[1].outfit.wearables = [urn.toLowerCase()]
+      getJson.mockResolvedValue({ id: 'latest', metadata: filtered })
+      if (action === 'save') {
+        await request({ kind: 'saveOutfit', slot: 3 })
+        expect(lastOutfits()?.outfits[1]?.thumbnail).toBe(PICTURE)
+        expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1, 2, 3])
+      } else {
+        await request({ kind: 'deleteOutfit', slot: 1 })
+        expect(stored.outfits.map((o) => o.slot)).toEqual([0, 2])
+      }
+      expect(failures()).toEqual([])
+    })
+
     it('keeps a shown look when the filtered read hides it during an unrelated save', async () => {
       stored = { outfits: [...stored.outfits, { slot: 6, outfit: deployed(['urn:extra']) }], namesForExtraSlots: ['sold'] }
       getJson.mockResolvedValue({ id: 'older', metadata: stored })
