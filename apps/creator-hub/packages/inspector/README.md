@@ -34,7 +34,7 @@ A React-based scene editor interface for Decentraland, providing a modular archi
 
 ### Prerequisites
 
-- **Node.js** 22.x or higher
+- **Node.js** 24.x or higher to run it from the monorepo (method 1 below)
 - **A Decentraland SDK7 scene** (or create one with `npx @dcl/sdk-commands init`)
 - **Basic understanding** of WebSockets or IFrame communication
 

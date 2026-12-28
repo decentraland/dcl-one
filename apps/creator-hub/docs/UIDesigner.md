@@ -31,7 +31,7 @@ Two environments run the UI Designer, and they differ in ways that decide what a
 
 - **Standalone dev inspector** (`pnpm run start` in `packages/inspector`, open the printed port). Fastest loop, but limited:
   - It runs the **Babylon** renderer, so `sdk.renderer.sceneRun`, `editorCamera`, and `interaction` are absent. The toolbar's Play/Pause/Stop, camera dropdown, and interact toggle only render under **Bevy**, so they can't be exercised here.
-  - Its scene is the in-memory `feeded-local-fs` fixture, which re-seeds on every reload. Anything that must survive a reload — notably 2D/3D mode persistence (`inspector::UIState.uiDesignerOpen`) — can't be verified here.
+  - Its scene is the in-memory `feeded-local-fs` fixture, which re-seeds on every reload. Anything that must survive a reload — notably 2D/3D mode persistence, which Creator Hub writes to `.editor/project.json` — can't be verified here.
 - **Creator Hub app.** Loads the inspector iframe from `packages/inspector/public` at runtime, so rebuilding the inspector's `public/` (the `pnpm run start` watch) is enough — no Creator Hub rebuild. Use it to test the Bevy scene-run controls and mode persistence.
 
 ### Browser automation traps
@@ -101,9 +101,9 @@ Dragging a multi-selection moves every selected absolute node together and commi
 
 ## Mode persistence
 
-The 2D/3D mode rides `inspector::UIState.uiDesignerOpen` on the scene root and is serialized into the composite, so it survives a reload in the Creator Hub app. `useRestorePersistedMode` replays it into Redux on load.
+The 2D/3D mode is stored per scene in `.editor/project.json` (`ProjectInfo.uiDesignerOpen`), not in the composite, so it never ships with the scene and survives an app relaunch. `buildInspectorUrl` passes it to the inspector as the `uiDesignerOpen` param, and `useRestorePersistedMode` replays it into Redux once, synchronously, on load, when `uiEditorEnabled` is on. A toggle writes it back through the `set_ui_designer_mode` scene RPC. A scene that never chose a mode gets `false` and opens in 3D. `packages/inspector/docs/gotchas.md` says why neither the composite nor `localStorage` can hold it.
 
-The restore must wait for a **defined** `uiDesignerOpen`, not merely a non-null `uiState`. `useInspectorUIState` surfaces a default (with `uiDesignerOpen` undefined) the instant the sdk exists, before the CRDT stream hydrates the component. Latching on that premature default locks in 3D and ignores a persisted 2D. A scene that never chose a mode keeps `uiDesignerOpen` undefined and correctly stays in the 3D default.
+State that does live in `inspector::UIState` (the Scene Info panel's visibility) has a trap: `useInspectorUIState` surfaces a default the instant the sdk exists, before the CRDT stream hydrates the component. Never latch on its first value, or the default overrides the stored one.
 
 Never add a member to an already-released `inspector::UIState` version in `versioning/registry.ts`: an object schema is a positional `Schemas.Map`, so an extra member overruns buffers written by an older engine ("Outside of the bounds of writen data") even when `Optional`. Append a new version diff to the array instead.
 

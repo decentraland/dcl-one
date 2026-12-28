@@ -61,7 +61,7 @@ engine.addEntity({
 
 ### Prerequisites for Development
 
-- **Node.js** 22.x or higher
+- **Node.js** 24.x or higher
 - **pnpm**, at the version the workspace's `package.json` pins (`corepack enable` provides it)
 - **Docker** (for running local content server)
 - **@dcl/sdk-commands** installed globally or locally

@@ -146,7 +146,7 @@ Component styles in dcl-one are CSS Modules (`Component.module.css`), per [`docs
 
 Guardrails that always apply; the rest is in `docs/gotchas.md`.
 
-- **`DEFAULT_CONFIG` changes reach only new installs.** `mergeConfig` lets stored values win. To change a default for the installed base, add a one-time fix-up in `getConfigStorage` (`promoteAiAssistantSetting` is the example) with an optional marker field on `AppSettings` that stays out of `DEFAULT_CONFIG`, and mutate `mergedConfig.settings`, never `existingConfig.settings`.
+- **`DEFAULT_CONFIG` changes reach only new installs.** `mergeConfig` lets stored values win. To change a default for the installed base, add a one-time fix-up in `getConfigStorage` (`promoteAiAssistantSetting` is the example) plus a marker that stops it from re-running and reverting the user's later choice. Declare the marker as an optional field on `AppSettings`, leave it out of `DEFAULT_CONFIG`, and mutate `mergedConfig.settings`, never `existingConfig.settings`.
 - **Redux state is frozen.** `structuredClone` Redux-sourced data before passing it to a helper that mutates in place (`deepReplaceAssetPath`, `substituteAssetPathInComposite`).
 - **Asset-pack placeholders must resolve before the engine serializes** (`{assetPath}/…`, `{self}`, `{self:Component}`, `{N:Component}`, and `SyncComponents.componentIds` as component names): in the inspector on ingest (`add-asset`'s `parseSyncComponents`) and in the SPAWN_ENTITY runtime path (`add-child.ts`'s `remapSyncComponentIds`). A new placeholder-bearing field needs both.
 - **Override Electron response headers case-insensitively:** drop every casing of a name before setting it (`setHeader` in `main/src/security-restrictions.ts`), and assert header counts case-insensitively in tests.
@@ -158,7 +158,7 @@ Guardrails that always apply; the rest is in `docs/gotchas.md`.
 
 - The UI is moving to dcl-one's [`library/ui`](../../library/ui) (`@dcl/one-ui`), a plain-CSS React UI. Until the renderer and the inspector can import it, they build on the atoms in `packages/creator-hub/renderer/src/atoms`; the inspector imports Button, Spinner and DclLogomark from there through its `@atoms` alias. Our tokens don't follow ui3's names yet, and some shared names carry different values (`--brand-dark`, `--r-card`, `--text`); ui3's values win when the UI moves. Until the move, `docs/DESIGN.md` documents the current inspector and Creator Hub.
 - Owner: `dcl-designer-specialist` pulls frames into specs, syncs `docs/DESIGN.md` and the token blocks, and validates the render against Figma.
-- On any Figma cue (a `figma.com` URL or the word "figma"), read [`.ai/skills/figma/SKILL.md`](.ai/skills/figma/SKILL.md) FIRST: it holds the design loop, the Figma MCP budget and the browser fallback. A `UserPromptSubmit` hook (`.ai/hooks/figma/hook.py`) fires the reminder when the session starts in `apps/creator-hub`.
+- On any Figma cue (a `figma.com` URL or the word "figma"), read [`.ai/skills/figma/SKILL.md`](.ai/skills/figma/SKILL.md) FIRST: it holds the design loop, the Figma MCP budget and the browser fallback. A `UserPromptSubmit` hook (`.ai/hooks/figma/hook.py`; its docstring says why `.claude/settings.json` wraps it in a shell `case`) fires the reminder when the session starts in `apps/creator-hub`.
 
 ## Skills
 
