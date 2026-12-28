@@ -52,17 +52,13 @@ fn media_retry_delay(mut cmd: ConsoleCommand<MediaRetryDelay>) {
     let Some(Ok(MediaRetryDelay { milliseconds })) = cmd.take() else {
         return;
     };
-    if let Some(milliseconds) = milliseconds {
-        let delay = std::time::Duration::from_millis(milliseconds);
-        if media_player::set_media_first_reopen_delay(delay).is_err() {
-            cmd.reply_failed(format!(
-                "{} does not reopen failed sources",
-                media_player::MEDIA_PLAYER_BACKEND_NAME
-            ));
-            return;
-        }
-    }
-    match media_player::media_reopen_schedule() {
+    let schedule = match milliseconds {
+        Some(milliseconds) => media_player::set_media_first_reopen_delay(
+            std::time::Duration::from_millis(milliseconds),
+        ),
+        None => media_player::media_reopen_schedule(),
+    };
+    match schedule {
         Some(schedule) => cmd.reply_ok(
             json!({"firstDelayMs": schedule.first_delay.as_millis() as u64, "maxReopens": schedule.max_reopens})
                 .to_string(),

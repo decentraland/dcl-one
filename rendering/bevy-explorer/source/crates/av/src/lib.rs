@@ -74,9 +74,9 @@ pub trait AVPlayerConfig {
 #[cfg(feature = "media-player")]
 #[derive(Component)]
 pub struct AVSinks<T: AVPlayer> {
-    pub player: MediaPlayer,
+    pub(crate) player: MediaPlayer,
     /// The image took a new size: what samples it rebinds once the next frame reaches it.
-    pub rebind_pending: bool,
+    pub(crate) rebind_pending: bool,
     pub sent_event: f64,
     /// The last volume sent, to send only changes.
     pub sent_volume: Option<f32>,

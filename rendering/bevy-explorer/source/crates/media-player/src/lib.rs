@@ -19,7 +19,7 @@ pub use av::{AVCommand, VideoInfo};
 pub use player::{
     MEDIA_PLAYER_BACKEND_NAME, MediaImageSizing, MediaImageUpdate, MediaPlayer, MediaPlayerClosed,
     MediaPlayerOutput, MediaPlayerSource, MediaPlayerSpawner, MediaReopenSchedule,
-    MediaReopenUnsupported, MediaRetryStatus, media_reopen_schedule, set_media_first_reopen_delay,
+    MediaRetryStatus, media_reopen_schedule, set_media_first_reopen_delay,
 };
 pub use plugin::MediaPlayerPlugin;
 

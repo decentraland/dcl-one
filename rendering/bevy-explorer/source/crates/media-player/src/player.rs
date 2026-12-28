@@ -88,10 +88,6 @@ pub struct MediaReopenSchedule {
     pub max_reopens: u32,
 }
 
-/// This backend does not reopen failed sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MediaReopenUnsupported;
-
 /// The backend this build plays media with.
 pub const MEDIA_PLAYER_BACKEND_NAME: &str = if cfg!(target_arch = "wasm32") {
     "HTML media"
@@ -114,18 +110,14 @@ pub fn media_reopen_schedule() -> Option<MediaReopenSchedule> {
     }
 }
 
-/// Sets the wait before the first reopen of every source failing from now on.
-pub fn set_media_first_reopen_delay(delay: Duration) -> Result<(), MediaReopenUnsupported> {
+/// Sets the wait before the first reopen of every source failing from now on, and returns the new
+/// schedule; `None` where the backend does not reopen failed sources.
+pub fn set_media_first_reopen_delay(delay: Duration) -> Option<MediaReopenSchedule> {
     #[cfg(target_arch = "wasm32")]
-    {
-        crate::retry::set_first_reopen_delay(delay);
-        Ok(())
-    }
+    crate::retry::set_first_reopen_delay(delay);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = delay;
-        Err(MediaReopenUnsupported)
-    }
+    let _ = delay;
+    media_reopen_schedule()
 }
 
 /// How a source's size reaches its image.
@@ -261,11 +253,6 @@ impl MediaPlayer {
             Ok(()) | Err(mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
             Err(_) => Err(MediaPlayerClosed),
         }
-    }
-
-    /// The source's playback state.
-    pub fn state(&self) -> &watch::Receiver<VideoState> {
-        &self.state
     }
 
     /// The source's playback state, to mark changes seen.

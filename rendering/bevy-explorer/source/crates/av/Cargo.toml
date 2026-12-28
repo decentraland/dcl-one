@@ -30,7 +30,6 @@ platform = { workspace = true }
 
 bevy = { workspace = true }
 disqualified = { workspace = true }
-tokio = { workspace = true }
 anyhow = { workspace = true }
 reqwest = { workspace = true }
 urlencoding = { workspace = true }
@@ -65,6 +64,7 @@ wasm-bindgen-futures = { workspace = true }
 
 [dev-dependencies]
 test_logging = { workspace = true }
+tokio = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 js-sys = { workspace = true }
 

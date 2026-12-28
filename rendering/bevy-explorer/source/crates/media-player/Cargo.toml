@@ -24,7 +24,7 @@ reqwest = { workspace = true }
 
 kira = { workspace = true }
 bevy_kira_audio = { workspace = true }
-ffmpeg-next = { version = "6.0.0" }
+ffmpeg-next = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = { workspace = true }
