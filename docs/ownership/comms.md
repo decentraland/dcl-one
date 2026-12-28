@@ -1,6 +1,6 @@
 # `comms` ownership
 
-One of the [area contracts](../../AGENTS.md#ownership). A change to anything a paragraph names updates that paragraph, and the `DATABASE.md` section it names, in the same change.
+One of the [area contracts](../../AGENTS.md#ownership). A change that affects a paragraph updates it, and the `DATABASE.md` section it names, in the same change.
 
 - `comms` (layer 8): Pulse, the archipelago connector (`/ws`), the gatekeeper (admission, moderation, player reports, voice, streaming, LiveKit webhook, room events), the Cast presenter (`cast_presenter`, its LiveKit side in `cast-bot` processes) and presence; the media helpers run as child processes, Pulse runs separately and other Comms responsibilities run in `catalyst serve`.
 - Serve attaches comms measurements to its metrics endpoint after startup. Comms owns [connector diagnostics and webhook budget sampling on scrape](../adr/2026-12-17-comms-metrics-on-scrape.md). Recovery and compaction run independently of scrapes.
