@@ -308,8 +308,9 @@ async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
  * What an email account sends on Ethereum to accept `bid` for its `token`: the acceptance of exactly the offer its row shows,
  * with the permission its marketplace needs over the collection. Nothing is asked for an offer that isn't the row's, that its
  * bidder didn't sign, that is the account's own, or that the marketplace would refuse; a legacy one is taken by another contract.
+ * `sent`: whether this acceptance went out already. One that did is given back whatever its offer is now, to be followed.
  */
-export async function prepareAcceptance(bid: Bid, token: { contractAddress: string; tokenId: string; chainId: number }, account: string): Promise<{ accept: Extract<EthereumAction, { name: "acceptOffer" }>; allow: Extract<EthereumAction, { name: "allowSales" }> }> {
+export async function prepareAcceptance(bid: Bid, token: { contractAddress: string; tokenId: string; chainId: number }, account: string, sent?: (accept: Extract<EthereumAction, { name: "acceptOffer" }>) => boolean): Promise<{ accept: Extract<EthereumAction, { name: "acceptOffer" }>; allow: Extract<EthereumAction, { name: "allowSales" }> }> {
   const price = acceptablePrice(bid);
   if (price === null || !isBidTrade(bid) || sameAddress(bid.bidder, account) || !sameAddress(bid.contractAddress, token.contractAddress) || bid.tokenId !== token.tokenId || bid.chainId !== token.chainId) throw new OfferMismatchError();
   const trade = frozenCopy(
@@ -319,16 +320,19 @@ export async function prepareAcceptance(bid: Bid, token: { contractAddress: stri
   );
   const market = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
   if (!market || !sameAddress(market.address, bid.tradeContractAddress) || !isBidsTrade(trade, bid) || !endsAsShown(trade, bid)) throw new OfferMismatchError();
+  const [marketplace, owner, contract] = [market.address.toLowerCase(), account.toLowerCase(), token.contractAddress.toLowerCase()];
+  const prepared = () => ({
+    accept: { name: "acceptOffer" as const, args: { marketplace, token: { contract, tokenId: BigInt(token.tokenId) }, price, trade: onChainTrade(trade, owner) as unknown as OnChainTrade } },
+    allow: { name: "allowSales" as const, args: { owner, collection: contract, marketplace } },
+  });
+  const signed = isContractSignature(trade.signature);
+  if (signed && sent?.(prepared().accept)) return prepared();
   if (wholeSeconds(trade.checks.expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
   if (!plainOffer(trade)) throw new OfferConditionsError();
   if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
   // One the contract would refuse is found here, before the permission is paid for.
-  if (!isContractSignature(trade.signature) || !(await signedBySigner(trade))) throw new OfferMismatchError();
-  const [marketplace, owner, contract] = [market.address.toLowerCase(), account.toLowerCase(), token.contractAddress.toLowerCase()];
-  return {
-    accept: { name: "acceptOffer", args: { marketplace, token: { contract, tokenId: BigInt(token.tokenId) }, price, trade: onChainTrade(trade, owner) as unknown as OnChainTrade } },
-    allow: { name: "allowSales", args: { owner, collection: contract, marketplace } },
-  };
+  if (!signed || !(await signedBySigner(trade))) throw new OfferMismatchError();
+  return prepared();
 }
 
 /** The token is on sale, so its listing is removed before an offer for it is accepted. Nothing more was asked of the wallet. */
