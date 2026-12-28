@@ -21,7 +21,7 @@ pnpm run typecheck          # tsc, the app and the shared HUD UI (library/ui/app
 pnpm test                   # tier 1 — the unit tests present at this revision, the shared HUD UI's included
 # With the authorized visual suite and configuration present:
 pnpm run test:visual        # tier 1.5 — visual regression (headless, no engine)
-(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + eslint (must be 0 errors)
+(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + oxlint (must be 0 errors)
 ```
 
 The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
