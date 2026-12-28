@@ -177,7 +177,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   );
   // Once asked for, a permission on its way stays on screen whatever stops the next one.
   if (offer && !offer.ended && !block) asked.current = true;
-  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
+  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" item={named} blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
   return shell;
 }
 

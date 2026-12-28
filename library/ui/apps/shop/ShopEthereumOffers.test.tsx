@@ -173,6 +173,23 @@ describe('ShopEthereumSend, by what is sent', () => {
     expect(dialog).toHaveTextContent(left)
     expect(dialog).not.toHaveTextContent(/purchase/i)
   })
+
+  it.each([
+    ['allow', "The network turned the authorization down, so the marketplace can't move your items."],
+    ['allow-rentals', "The network turned the authorization down, so your LAND can't be listed for rent yet."]
+  ] as const)('should call it the authorization, as its step does, all along for %s', (step, turnedDown) => {
+    const page = (state: ShopEthereumSendState) => <ShopEthereumSend purpose={step} state={state} onClose={noop} />
+    const { rerender } = render(page({ kind: 'sending', steps: [{ step, state: 'waiting' }] }))
+    const says = (text: string) => {
+      expect(screen.getByRole('dialog')).toHaveTextContent(text)
+      expect(screen.getByRole('dialog')).not.toHaveTextContent(/permission/i)
+    }
+    says('keep this open until the authorization is sent.')
+    rerender(page({ kind: 'unconfirmed' }))
+    says("Ethereum hasn't confirmed the authorization yet.")
+    rerender(page({ kind: 'failed', reason: 'reverted', steps: [{ step, state: 'failed', fee: 1n }] }))
+    says(turnedDown)
+  })
 })
 
 describe('ShopEthereumSend for a transfer', () => {
