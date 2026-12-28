@@ -195,8 +195,12 @@ session on each side, and never make the code 3. Where the reference's cell has 
 new session, each `start_` line reads `"why": "too little live data"` and `live_runs`, those runs: no pass, no failure
 and no margin, the cell and its window kept as they are. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
-`--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases, which
-hides any shift on one case alone; the lag's line gives the `shift` taken off.
+A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch: it says nothing of what
+the ghost does while the player stands (M8 of `self-replica-table.py --perception` reads that), and the observer's
+frame rate decides nothing (`hitch_share`, `steady_s` and `b_fps` say how much motion was left out; `--min-fps`
+leaves slow observers out of the check as of the reference).
+`--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
+with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
 import argparse
 import bisect
@@ -1714,9 +1718,6 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
     runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
     `subset`, a case of the reference has no input, else 0. `dropped` and `runs` are `case_runs`'; a run that
     stopped early beside the reference's (FULL_RUN) is named and makes the code 3 too."""
-    if shift_ms == 'fit':
-        shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
-                              for case, c in cells.items() if case in reference])
     rows, failed, unjudged = [], False, not cells
     for case, left_out in sorted((dropped or {}).items()):
         for d in left_out:
@@ -1739,6 +1740,10 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
             rows.append({'case': case, 'metric': None, 'ok': None, 'why': why})
             unjudged = True
             played_otherwise.add(case)
+    if shift_ms == 'fit':  # over the cases that are compared and have runs enough to decide
+        shift_ms = lag_shift([(c, {k: math.nan if v is None else v for k, v in reference[case].items()})
+                              for case, c in cells.items() if case in reference and case not in played_otherwise
+                              and min(c['n'], reference[case]['n']) >= MIN_RUNS])
     for case in sorted(set(reference) - set(cells)):
         rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'no input of this case'})
         unjudged |= not subset
