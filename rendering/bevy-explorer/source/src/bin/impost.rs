@@ -278,7 +278,7 @@ fn hold_bake_position(
     player: Single<(Entity, &Transform), With<PrimaryUser>>,
 ) {
     let (entity, transform) = player.into_inner();
-    commands.entity(entity).insert(OutOfWorld {
+    commands.entity(entity).try_insert(OutOfWorld {
         landing: Landing::Stay(transform.translation),
     });
 }
