@@ -27,7 +27,7 @@ function venue(group: Row): string {
 }
 
 function statusText(group: Row, progress: GroupProgress | undefined, result: GroupResult | undefined, walletNeeded: boolean, othersInFlight: boolean, running: boolean, canSendAgain: boolean): { text: string; tone: "idle" | "busy" | "done" | "failed" | "wait" } {
-  if (walletNeeded && (!progress || progress.status === "idle")) return { text: "Needs a web3 wallet with MANA", tone: "wait" };
+  if (walletNeeded && (!progress || progress.status === "idle")) return { text: `Needs MANA on ${chainLabel(group.key.chainId)}`, tone: "wait" };
   if (!progress) return { text: "Ready to confirm", tone: "idle" };
   const wait = (progress.status === "submitted" || progress.status === "pending") && result?.status === "pending" ? result.wait : undefined;
   const lost = running ? null : unanswered(progress, canSendAgain);
