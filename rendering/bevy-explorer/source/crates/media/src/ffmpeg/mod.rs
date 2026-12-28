@@ -1,5 +1,7 @@
 mod audio_context;
 mod stream_processor;
+#[cfg(test)]
+mod test_output;
 mod util;
 mod video_context;
 

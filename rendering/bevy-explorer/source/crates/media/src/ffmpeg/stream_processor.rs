@@ -304,15 +304,9 @@ pub fn process_streams(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ffmpeg::test_output::{BLOCK, HeardOutput, SAMPLE_RATE};
     use common::structs::AudioDecoderError;
-    use kira::{
-        Frame,
-        manager::{
-            AudioManager, AudioManagerSettings,
-            backend::mock::{MockBackend, MockBackendSettings},
-        },
-        sound::streaming::{Decoder, StreamingSoundData},
-    };
+    use kira::{Frame, sound::streaming::Decoder};
     use std::{cell::Cell, rc::Rc};
 
     /// An input that never ends and has nothing to read.
@@ -468,13 +462,13 @@ mod tests {
         type Error = AudioDecoderError;
 
         fn sample_rate(&self) -> u32 {
-            48_000
+            SAMPLE_RATE
         }
         fn num_frames(&self) -> usize {
-            48_000 * 600
+            SAMPLE_RATE as usize * 600
         }
         fn decode(&mut self) -> Result<Vec<Frame>, Self::Error> {
-            Ok(vec![Frame::from_mono(1.0); 480])
+            Ok(vec![Frame::from_mono(1.0); BLOCK])
         }
         fn seek(&mut self, index: usize) -> Result<usize, Self::Error> {
             Ok(index)
@@ -485,47 +479,17 @@ mod tests {
     /// those sent while it plays.
     #[test]
     fn levels_reach_the_output() {
-        let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
-            backend_settings: MockBackendSettings {
-                sample_rate: 48_000,
-            },
-            ..Default::default()
-        })
-        .unwrap();
-        let (sender, handle) = tokio::sync::oneshot::channel();
-        let mut output = AudioOutput::new(handle);
-        output.set_volume(0.5);
-        output.set_panning(Some(1.0));
-        let sound = manager
-            .play(StreamingSoundData::from_decoder(Tone))
-            .unwrap();
-        assert!(sender.send(sound).is_ok());
-        output.poll();
-
-        // kira decodes on a thread of its own: play until the level is the expected one
-        let mut hear = |left: f32, right: f32| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                manager.backend_mut().on_start_processing();
-                let heard = (0..480).map(|_| manager.backend_mut().process()).last();
-                let heard = heard.unwrap();
-                if (heard.left - left).abs() < 1e-3 && (heard.right - right).abs() < 1e-3 {
-                    return;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "heard {heard:?}, expected {left} and {right}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        };
         let side = std::f32::consts::SQRT_2;
-        hear(0.0, 0.5 * side);
-        output.set_panning(Some(0.0));
-        hear(0.5 * side, 0.0);
-        output.set_volume(0.25);
-        output.set_panning(None);
-        hear(0.25, 0.25);
+        let mut heard = HeardOutput::new();
+        heard.output.set_volume(0.5);
+        heard.output.set_panning(Some(1.0));
+        heard.play(Tone);
+        heard.hear(Frame::new(0.0, 0.5 * side), "sent before the sound", || ());
+        heard.output.set_panning(Some(0.0));
+        heard.hear(Frame::new(0.5 * side, 0.0), "panned as it plays", || ());
+        heard.output.set_volume(0.25);
+        heard.output.set_panning(None);
+        heard.hear(Frame::from_mono(0.25), "volume, no panning", || ());
     }
 
     /// A player loaded without playing is sent a seek and then its level, and nothing after: the

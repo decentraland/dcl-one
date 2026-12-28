@@ -681,6 +681,7 @@ pub fn view(state: &MediaSourceState) -> MediaSourceView {
             last_error: state.last_failure.map(MediaFailureKind::label),
             // while it opens, the source itself may be what fails
             panning_refused: state.sound_route == SoundRoute::Refused
+                && state.panning.is_some()
                 && matches!(state.phase, MediaSourcePhase::Open { .. }),
         },
     }
@@ -1564,6 +1565,9 @@ mod tests {
         let status = view(&state).retry_status;
         assert!(status.panning_refused);
         assert_eq!(status.failures, 0);
+        // nothing is refused to a player that is not spatial any more
+        update(&mut state, UNPAN);
+        assert!(!view(&state).retry_status.panning_refused);
     }
 
     /// The load with CORS can fail for a passing reason, so a source that played without it is

@@ -383,23 +383,13 @@ impl FfmpegContext for AudioContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ffmpeg::stream_processor::AudioOutput;
+    use crate::ffmpeg::test_output::{BLOCK, HeardOutput, SAMPLE_RATE};
     use ffmpeg_next::{ChannelLayout, format::Sample, format::sample::Type as SampleType};
-    use kira::{
-        Frame,
-        manager::{
-            AudioManager, AudioManagerSettings,
-            backend::mock::{MockBackend, MockBackendSettings},
-        },
-    };
-    use std::time::Instant;
-
-    const RATE: u32 = 48_000;
-    const FRAME_SIZE: usize = 480;
+    use kira::Frame;
 
     /// A stereo frame, planar or interleaved, with one level on each channel.
     fn stereo_frame(layout: SampleType, left: f32, right: f32) -> frame::Audio {
-        let mut frame = frame::Audio::new(Sample::F32(layout), FRAME_SIZE, ChannelLayout::STEREO);
+        let mut frame = frame::Audio::new(Sample::F32(layout), BLOCK, ChannelLayout::STEREO);
         let mut write = |plane: usize, levels: &[f32]| {
             let bytes: Vec<u8> = levels
                 .iter()
@@ -426,29 +416,19 @@ mod tests {
         let side = std::f32::consts::SQRT_2;
         for layout in [SampleType::Planar, SampleType::Packed] {
             for (left, right) in [(0.8, 0.0), (0.0, 0.8), (0.6, 0.2)] {
-                let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
-                    backend_settings: MockBackendSettings { sample_rate: RATE },
-                    ..Default::default()
-                })
-                .unwrap();
-                let (sender, handle) = tokio::sync::oneshot::channel();
-                let mut output = AudioOutput::new(handle);
                 let (frames, data) = tokio::sync::mpsc::channel(4);
-                let sound = manager
-                    .play(StreamingSoundData::from_decoder(FfmpegKiraBridge {
-                        sample_rate: RATE,
-                        num_frames: 0,
-                        frame_time: 0.0,
-                        frame_size: FRAME_SIZE,
-                        format: Sample::F32(layout).into(),
-                        channels: 2,
-                        data,
-                        step: 0,
-                        mono: output.mono(),
-                    }))
-                    .unwrap();
-                assert!(sender.send(sound).is_ok());
-                output.poll();
+                let mut heard = HeardOutput::new();
+                heard.play(FfmpegKiraBridge {
+                    sample_rate: SAMPLE_RATE,
+                    num_frames: 0,
+                    frame_time: 0.0,
+                    frame_size: BLOCK,
+                    format: Sample::F32(layout).into(),
+                    channels: 2,
+                    data,
+                    step: 0,
+                    mono: heard.output.mono(),
+                });
 
                 let mono = (left + right) / 2.0;
                 for (panning, expected) in [
@@ -458,28 +438,12 @@ mod tests {
                     (Some(0.5), Frame::new(mono, mono)),
                     (None, Frame::new(left, right)),
                 ] {
-                    output.set_panning(panning);
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    loop {
+                    heard.output.set_panning(panning);
+                    let case = format!("{layout:?} ({left}, {right}) panned {panning:?}");
+                    heard.hear(expected, &case, || {
                         // full: kira has yet to decode the ones before
                         let _ = frames.try_send(stereo_frame(layout, left, right));
-                        manager.backend_mut().on_start_processing();
-                        let heard = (0..FRAME_SIZE)
-                            .map(|_| manager.backend_mut().process())
-                            .last()
-                            .unwrap();
-                        if (heard.left - expected.left).abs() < 1e-3
-                            && (heard.right - expected.right).abs() < 1e-3
-                        {
-                            break;
-                        }
-                        assert!(
-                            Instant::now() < deadline,
-                            "{layout:?} ({left}, {right}) panned {panning:?}: heard {heard:?}, \
-                             expected {expected:?}"
-                        );
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    });
                 }
             }
         }
