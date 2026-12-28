@@ -5,6 +5,7 @@ import { getWorldTransform } from '../../lib/logic/transform-input/apply';
 import type { Bounds, IRenderer } from '../../lib/renderer/types';
 import type { Motion, Move, OpenDocument } from '../../lib/sdk/blueprints';
 import type { SdkContextValue } from '../../lib/sdk/context';
+import { replaceBackground } from './cut-out';
 
 /** How long what goes away takes to fade, and the camera to fly, in ms. */
 const FADE = 260;
@@ -27,8 +28,15 @@ const FRAMES_FOR_PICTURE = 14;
 const BOUNDS_TIMEOUT = 300;
 
 const PICTURE_SIZE = 256;
+/** `--blueprint-picture`, the color of a card around a picture. */
+const PICTURE_BACKGROUND = [53, 66, 79] as const;
+/** How long the camera can take to be where a picture is taken from. */
+const PICTURE_TIMEOUT = 1500;
 /** Where a picture is taken from: in front, a bit to the side and above. */
 const PICTURE_SIDE = Vector3.normalize({ x: 0.65, y: 0.55, z: 1 });
+
+/** The room around what is in a picture, of which little is needed. */
+const PICTURE_MARGIN = 1.02;
 
 type Pose = { position: Vector3; target: Vector3 };
 
@@ -83,12 +91,23 @@ function dropVeil(renderer: IRenderer) {
 }
 
 /** Where to look at all of it from, on the side that `direction` points away from. */
-function frame({ min, max }: Bounds, direction: Vector3, fov: number): Pose {
+function frame({ min, max }: Bounds, direction: Vector3, fov: number, margin = 1.1): Pose {
   const target = Vector3.scale(Vector3.add(min, max), 0.5);
   const radius = Math.max(Vector3.distance(min, max) / 2, 0.5);
-  const distance = (radius / Math.sin(fov / 2)) * 1.1;
+  const distance = (radius / Math.sin(fov / 2)) * margin;
   return { position: Vector3.subtract(target, Vector3.scale(direction, distance)), target };
 }
+
+const isAt = ({ position, target }: Pose, pose: Pose) => {
+  const [is, should] = [
+    Vector3.subtract(target, position),
+    Vector3.subtract(pose.target, pose.position),
+  ];
+  return (
+    Vector3.distance(position, pose.position) < 0.01 &&
+    Vector3.dot(Vector3.normalize(is), Vector3.normalize(should)) > 0.9999
+  );
+};
 
 /** How the viewport goes from the scene to a blueprint and back. */
 export function createMotion(scene: SdkContextValue): Motion {
@@ -177,11 +196,14 @@ export function createMotion(scene: SdkContextValue): Motion {
     );
   };
   let grown: readonly Entity[] = [];
+  const settle = () => {
+    if (grown.length) stopGrowing(grown);
+    grown = [];
+  };
 
   return {
     async present(move, swap) {
-      if (grown.length) stopGrowing(grown);
-      grown = [];
+      settle();
       if (canFly()) poses.set(move.from, getPose());
       // It may go back before it left for the blueprint.
       clearTimeout(takeOff);
@@ -225,7 +247,13 @@ export function createMotion(scene: SdkContextValue): Motion {
         await show();
         const bounds = await getBounds(document);
         if (!bounds) return null;
-        fly(frame(bounds, Vector3.negate(side), fov), 0);
+        const pose = frame(bounds, Vector3.negate(side), fov, PICTURE_MARGIN);
+        const end = performance.now() + PICTURE_TIMEOUT;
+        fly(pose, 0);
+        while (!isAt(camera.getPose(), pose)) {
+          if (performance.now() > end) return null;
+          await waitFrames(1);
+        }
         await waitFrames(FRAMES_FOR_PICTURE);
         return await crop(renderer.getCanvas());
       } finally {
@@ -237,6 +265,13 @@ export function createMotion(scene: SdkContextValue): Motion {
       }
     },
 
+    showChanged(copies) {
+      settle();
+      if (isMotionReduced()) return;
+      grown = copies;
+      void grow(copies);
+    },
+
     forget: id => void poses.delete(id),
   };
 }
@@ -245,11 +280,23 @@ export function createMotion(scene: SdkContextValue): Motion {
 async function crop(canvas: HTMLCanvasElement | null): Promise<Uint8Array | null> {
   if (!canvas) return null;
   const size = Math.min(canvas.width, canvas.height);
-  const picture = document.createElement('canvas');
-  picture.width = picture.height = PICTURE_SIZE;
   const x = (canvas.width - size) / 2;
   const y = (canvas.height - size) / 2;
-  picture.getContext('2d')?.drawImage(canvas, x, y, size, size, 0, 0, PICTURE_SIZE, PICTURE_SIZE);
-  const blob = await new Promise<Blob | null>(done => picture.toBlob(done, 'image/jpeg', 0.85));
+  const large = createCanvas(PICTURE_SIZE * 2);
+  large.context?.drawImage(canvas, x, y, size, size, 0, 0, PICTURE_SIZE * 2, PICTURE_SIZE * 2);
+  const image = large.context?.getImageData(0, 0, PICTURE_SIZE * 2, PICTURE_SIZE * 2);
+  if (!image) return null;
+  replaceBackground(image, PICTURE_BACKGROUND);
+  large.context?.putImageData(image, 0, 0);
+  const { canvas: picture, context } = createCanvas(PICTURE_SIZE);
+  if (context) context.imageSmoothingQuality = 'high';
+  context?.drawImage(large.canvas, 0, 0, PICTURE_SIZE, PICTURE_SIZE);
+  const blob = await new Promise<Blob | null>(done => picture.toBlob(done, 'image/jpeg', 0.9));
   return blob && new Uint8Array(await blob.arrayBuffer());
+}
+
+function createCanvas(size: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  return { canvas, context: canvas.getContext('2d') };
 }
