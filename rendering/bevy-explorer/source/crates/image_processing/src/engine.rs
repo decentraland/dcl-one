@@ -564,20 +564,21 @@ fn pipe_events(
     }
 }
 
-/// A processed image can feed multiple materials. Keep its pixels available to
-/// the remaining consumers, but preserve the original image's extraction policy.
-/// Replacing an existing asset emits Modified, so load-time cleanup won't run again.
+/// Puts a copy of the processed image in the original's slot and keeps the original's `asset_usage`.
+/// A replaced image emits `Modified`, so `collectibles`' `clean_images` never makes it render-only,
+/// and its pixels would stay in the main world. The source stays: several materials can share it.
 fn replace_image(
     images: &mut Assets<Image>,
     source: AssetId<Image>,
     target: AssetId<Image>,
 ) -> bool {
-    let Some(mut replacement) = images.get(source).cloned() else {
+    let (Some(processed), Some(original)) = (images.get(source), images.get(target)) else {
         return false;
     };
-    if let Some(original) = images.get(target) {
-        replacement.asset_usage = original.asset_usage;
-    }
+    let replacement = Image {
+        asset_usage: original.asset_usage,
+        ..processed.clone()
+    };
     images.insert(target, replacement);
     true
 }
@@ -688,18 +689,21 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
 }
 
 #[cfg(test)]
-mod swap_tests {
+mod tests {
     use super::*;
     use bevy::asset::RenderAssetUsages;
-    use bevy::render::{render_asset::RenderAsset, texture::GpuImage};
+
+    fn image(pixels: [u8; 4]) -> Image {
+        Image {
+            data: Some(pixels.to_vec()),
+            ..default()
+        }
+    }
 
     #[test]
-    fn shared_replacement_releases_only_render_only_pixels() {
+    fn a_replaced_image_keeps_its_usage_and_takes_the_processed_pixels() {
         let mut images = Assets::<Image>::default();
-        let source = images.add(Image {
-            data: Some(vec![42; 4]),
-            ..default()
-        });
+        let source = images.add(image([42; 4]));
         for usage in [
             RenderAssetUsages::RENDER_WORLD,
             RenderAssetUsages::MAIN_WORLD,
@@ -707,30 +711,26 @@ mod swap_tests {
         ] {
             let target = images.add(Image {
                 asset_usage: usage,
-                ..default()
+                ..image([7; 4])
             });
             assert!(replace_image(&mut images, source.id(), target.id()));
-            let replaced = images.get_mut(&target).unwrap();
+            let replaced = images.get(&target).unwrap();
             assert_eq!(replaced.asset_usage, usage);
-            assert_eq!(replaced.data.as_deref(), Some([42; 4].as_slice()));
-            if usage == RenderAssetUsages::RENDER_WORLD {
-                let upload = GpuImage::take_gpu_copy(replaced, None).unwrap();
-                assert!(replaced.data.is_none());
-                assert_eq!(upload.data, images.get(&source).unwrap().data);
-            }
+            assert_eq!(replaced.data, image([42; 4]).data);
         }
-        assert!(images.get(&source).unwrap().data.is_some());
+        let source = images.get(&source).unwrap();
+        assert_eq!(source.asset_usage, RenderAssetUsages::default());
+        assert_eq!(source.data, image([42; 4]).data);
     }
 
     #[test]
-    fn missing_processed_image_leaves_original_intact() {
+    fn a_missing_source_or_target_changes_nothing() {
         let mut images = Assets::<Image>::default();
-        let original = images.add(Image::default());
-        assert!(!replace_image(
-            &mut images,
-            AssetId::default(),
-            original.id()
-        ));
-        assert!(images.contains(original.id()));
+        let present = images.add(image([7; 4]));
+        let missing = AssetId::default();
+        assert!(!replace_image(&mut images, missing, present.id()));
+        assert!(!replace_image(&mut images, present.id(), missing));
+        assert_eq!(images.get(&present).unwrap().data, image([7; 4]).data);
+        assert!(!images.contains(missing));
     }
 }
