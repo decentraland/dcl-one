@@ -274,9 +274,9 @@ pub fn passes_proximity_distance_check(
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
 pub struct PointerTarget(pub Option<PointerTargetInfo>);
 
-/// Press-lifetime capture. Inserted on `just_down` when the winning press entity
-/// listens for `PetDrag` or `PetDragLocked`, removed on `just_up` after emitting
-/// `PetDragEnd`. `lock = true` when `PetDragLocked` is present (it overrides
+/// Press-lifetime capture. Inserted on the action's first press when the winning press
+/// entity listens for `PetDrag` or `PetDragLocked`, removed on the action's last release,
+/// which emits `PetDragEnd`. `lock = true` when `PetDragLocked` is present (it overrides
 /// `PetDrag` on the same entity).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PressCapture {
@@ -1871,7 +1871,10 @@ fn send_action_events(
     mut presses: Local<ScenePresses>,
     (mut keyboard, walk): (EventReader<KeyboardInput>, Res<WalkToggle>),
 ) {
-    let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
+    // (event type, button, timestamp, option<consuming scene>). The timestamp is taken with the
+    // edge, not when the roots are written: a scene orders its root's and its entities' results
+    // by timestamp together.
+    let mut events_and_consumers = Vec::default();
 
     // An entity hears the walk key go down and up with the key, as any button, so a press capture
     // (a drag lock, and the cursor lock with it) ends with the key. The scene roots hear walking
@@ -1884,13 +1887,12 @@ fn send_action_events(
     for (action, state) in edges {
         let button = action.to_dcl();
         if state == ButtonState::Pressed {
-            let down = button;
             let consumed_by = match resolve_action_winner(
                 target.0.as_ref(),
                 &proximity,
                 &pointer_requests,
                 ActionCategory::Press,
-                down,
+                button,
             ) {
                 Some((info, mode)) => {
                     // `send_action_event` is a no-op if the winner has no PetDown
@@ -1905,7 +1907,7 @@ fn send_action_events(
                         &info,
                         mode,
                         PointerEventType::PetDown,
-                        down,
+                        button,
                         None,
                         &synthetic,
                         &mut log,
@@ -1920,14 +1922,14 @@ fn send_action_events(
                         &info,
                         mode,
                         PointerEventType::PetDrag,
-                        down,
+                        button,
                     )
                     .next()
                     .is_some()
                     {
                         debug!("added drag");
                         action_target.entities.insert(
-                            down,
+                            button,
                             PressCapture {
                                 info: info.clone(),
                                 mode,
@@ -1940,14 +1942,14 @@ fn send_action_events(
                         &info,
                         mode,
                         PointerEventType::PetDragLocked,
-                        down,
+                        button,
                     )
                     .next()
                     .is_some()
                     {
                         debug!("added drag lock");
                         action_target.entities.insert(
-                            down,
+                            button,
                             PressCapture {
                                 info: info.clone(),
                                 mode,
@@ -1959,20 +1961,25 @@ fn send_action_events(
                 }
                 None => None,
             };
-            if down != InputAction::IaWalk {
-                events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+            if button != InputAction::IaWalk {
+                events_and_consumers.push((
+                    PointerEventType::PetDown,
+                    button,
+                    timestamp.next_timestamp(),
+                    consumed_by,
+                ));
             }
             continue;
         }
 
-        // Resolve release separately so a PetUp-only entity cannot take the press.
-        let up = button;
+        // The Release category covers PetUp and PetDragEnd. It is resolved independently from the
+        // press so a PetUp-only entity doesn't outbid a PetDown-only candidate for the press.
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
             &pointer_requests,
             ActionCategory::Release,
-            up,
+            button,
         ) {
             Some((info, mode)) => send_action_event(
                 &pointer_requests,
@@ -1982,7 +1989,7 @@ fn send_action_events(
                 &info,
                 mode,
                 PointerEventType::PetUp,
-                up,
+                button,
                 None,
                 &synthetic,
                 &mut log,
@@ -1990,12 +1997,17 @@ fn send_action_events(
             ),
             None => None,
         };
-        if up != InputAction::IaWalk {
-            events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
+        if button != InputAction::IaWalk {
+            events_and_consumers.push((
+                PointerEventType::PetUp,
+                button,
+                timestamp.next_timestamp(),
+                consumed_by,
+            ));
         }
-        if let Some(cap) = action_target.entities.remove(&up) {
+        if let Some(cap) = action_target.entities.remove(&button) {
             // End the old capture before a same-frame re-press can claim the action.
-            if frame_delta != Vec2::ZERO && dragged.insert(up) {
+            if frame_delta != Vec2::ZERO && dragged.insert(button) {
                 send_action_event(
                     &pointer_requests,
                     &mut scenes,
@@ -2004,7 +2016,7 @@ fn send_action_events(
                     &cap.info,
                     cap.mode,
                     cap.drag_event(),
-                    up,
+                    button,
                     Some(frame_delta),
                     &synthetic,
                     &mut log,
@@ -2019,7 +2031,7 @@ fn send_action_events(
                 &cap.info,
                 cap.mode,
                 PointerEventType::PetDragEnd,
-                up,
+                button,
                 None,
                 &synthetic,
                 &mut log,
@@ -2058,10 +2070,20 @@ fn send_action_events(
     }
 
     if walk.started() {
-        events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
+        events_and_consumers.push((
+            PointerEventType::PetDown,
+            InputAction::IaWalk,
+            timestamp.next_timestamp(),
+            None,
+        ));
     }
     if walk.stopped() {
-        events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
+        events_and_consumers.push((
+            PointerEventType::PetUp,
+            InputAction::IaWalk,
+            timestamp.next_timestamp(),
+            None,
+        ));
     }
 
     // send events to scene roots
@@ -2080,7 +2102,7 @@ fn send_action_events(
     {
         let tick_number = context.tick_number;
 
-        for &(pet, button, maybe_consumer) in &events_and_consumers {
+        for &(pet, button, timestamp, maybe_consumer) in &events_and_consumers {
             if maybe_consumer == Some(entity) {
                 continue;
             }
@@ -2093,7 +2115,7 @@ fn send_action_events(
                     button: button as i32,
                     hit: None,
                     state: pet as i32,
-                    timestamp: timestamp.next_timestamp(),
+                    timestamp,
                     analog: None,
                     tick_number,
                 },
