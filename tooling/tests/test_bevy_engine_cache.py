@@ -129,6 +129,20 @@ class EngineCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'library/extra/file.txt.*library/extra/other.txt'):
             artifact.preview_inputs(self.root, dependencies=deps)
 
+    def test_preview_refuses_empty_and_partially_hashed_directory_watches(self):
+        lib = artifact.PREVIEW + 'src/lib.rs'
+        self.write(lib, 'preview')
+        self.write(artifact.PREVIEW + 'Cargo.lock', '[[package]]\nname = "dcl_avatar_preview"\n')
+        self.write(artifact.PREVIEW + 'README.md', 'excluded from web inputs')
+        self.write('schemas/file.sql', 'outside the web inputs')
+        subprocess.run(['git', 'add', artifact.PREVIEW, 'schemas'], cwd=self.root, check=True)
+        tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
+        for watch, missing in [('schemas/', 'schemas/'), (artifact.PREVIEW, 'README.md')]:
+            deps = {'pkg': sorted([lib, watch]), 'pkg-gl': [lib]}
+            for revision in (None, tree):
+                with self.subTest(watch=watch, revision=revision), self.assertRaisesRegex(ValueError, missing):
+                    artifact.preview_inputs(self.root, revision, deps)
+
     def test_preview_reads_each_backend_before_the_next_cargo_build(self):
         preview = self.root / artifact.PREVIEW
         module = preview / 'target/wasm32-unknown-unknown/release/dcl_avatar_preview.wasm'
@@ -151,9 +165,15 @@ class EngineCacheTests(unittest.TestCase):
         for part, backend in [('pkg', 'gpu'), ('pkg-gl', 'gl')]:
             self.assertEqual(files[part], [artifact.PREVIEW + path for path in
                                          ('src/', f'src/{backend} only.rs', 'src/lib.rs')])
-        module.with_suffix('.d').write_text(f'{module}: {self.root}/../other\n')
-        with self.assertRaises(ValueError):
-            artifact.preview_dep_info(module, self.root)
+        sibling = self.write(artifact.PREVIEW + 'data.txt', 'included')
+        module.with_suffix('.d').write_text(f'{module}: {common} {common.parent}/../data.txt {sibling}\n')
+        self.assertEqual(artifact.preview_dep_info(module, self.root),
+                         [artifact.PREVIEW + 'data.txt', artifact.PREVIEW + 'src/lib.rs'])
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as outside:
+            escaped = self.root / '..' / Path(outside).name
+            module.with_suffix('.d').write_text(f'{module}: {common} {escaped}\n')
+            with self.assertRaises(ValueError):
+                artifact.preview_dep_info(module, self.root)
 
     def test_preview_hint_cannot_authorize_a_stale_module(self):
         crate = artifact.SOURCE + 'crates/avatar/'

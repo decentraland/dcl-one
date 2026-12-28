@@ -126,10 +126,13 @@ def preview_dep_info(module, root=ROOT):
     if not separator or target.replace('\\ ', ' ') != str(module) or '\n' in inputs:
         raise ValueError('Unexpected avatar preview dep-info target')
     paths = set()
+    resolved_root = root.resolve()
     for item in shlex.split(inputs):
+        # Accept parent segments in dep-info only when the actual path and the
+        # normalized repository path agree.
         source = Path(item)
-        path = source.relative_to(root).as_posix()
-        if '..' in source.parts or not source.exists():
+        path = Path(os.path.normpath(item)).relative_to(root).as_posix()
+        if not source.exists() or source.resolve() != resolved_root / path:
             raise ValueError(f'Invalid avatar preview dependency: {path}')
         # Generated outputs vary with the target directory. Their build scripts and watched
         # source trees are dependencies in the same rule.
@@ -140,7 +143,7 @@ def preview_dep_info(module, root=ROOT):
     return sorted(paths)
 
 
-def preview_sources(hashes, manifests, dependencies):
+def preview_sources(hashes, manifests, dependencies, tracked):
     """Narrow only sources that Cargo tracks. Keep independent build and packaging inputs."""
     import tomllib
 
@@ -175,8 +178,14 @@ def preview_sources(hashes, manifests, dependencies):
         used.update(paths)
     watched = tuple(p for p in used if p.endswith('/'))
     missing = sorted(p for p in used if not p.endswith('/') and p not in hashes)
+    missing.extend(sorted(directory for directory in watched if not any(
+        path.startswith(directory) for path in hashes)))
     if missing:
         raise ValueError(f'Missing or untracked avatar preview dependencies: {missing!r}')
+    # A directory may also straddle the web input filter. Refuse partial coverage.
+    for path in tracked:
+        if path.startswith(watched) and path not in hashes:
+            raise ValueError(f'Untracked avatar preview dependency in watched directory: {path!r}')
     # The lockfile includes optional and target-specific packages. Only narrow the key
     # when both backends cover every known local package and its build script.
     if local != crates.keys() or any(not required.issubset(paths) for paths in dependencies.values()):
@@ -243,10 +252,13 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False, depe
     if revision:
         tree = subprocess.check_output(['git', 'ls-tree', '-rz', revision], cwd=root, text=True)
         entries = []
+        tracked = []
         for row in tree.split('\0'):
             if not row:
                 continue
             attributes, path = row.split('\t', 1)
+            if preview and dependencies is not None:
+                tracked.append(path)
             if selected(path):
                 mode, kind, oid = attributes.split()
                 if kind != 'blob' or mode not in ('100644', '100755'):
@@ -300,7 +312,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False, depe
     hashes.update(shared)
     # Without compiler lists, preserve the full fingerprint used by earlier Sites imports.
     if PREVIEW + 'Cargo.lock' in manifests:
-        return preview_sources(hashes, manifests, dependencies)
+        return preview_sources(hashes, manifests, dependencies, tracked)
     return hashes
 
 
