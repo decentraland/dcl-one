@@ -1031,7 +1031,7 @@ cells! {
     jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Latency(215.0), LagPeak(216.1), ClipOffset(66.7)];
     jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Latency(180.0), ClipOffset(66.7)];
     jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency(200.0)];
-    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(230.0), Extrapolating(36.8), TakeOffLag(30.0)];
+    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(230.0), Extrapolating(36.8), TakeOffLag(6.95)];
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Latency(170.0)];
 
     jump_running_clean: Scenario::jump_running(false), Net::N0 => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.78), WeightsP95(0.469), ClipOffset(233.3), DvEvents(0.511), DvStart(1.09), PerceivedDv(0.558), StopBack(0.413), GhostMove(1.0), RestDrift(2.34)];
