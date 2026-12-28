@@ -2116,6 +2116,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
   const communityPostsPage = useRef(0)
+  // The announcement sent last that has not gone through: the same text sent again keeps its key.
+  const unsentPost = useRef<{ id: string; content: string; idempotencyKey: string } | null>(null)
   const updateCommunityPosts = useCallback((next: (prev: CommunityPosts | null) => CommunityPosts | null) => {
     communityPostsRef.current = next(communityPostsRef.current)
     setCommunityPosts(communityPostsRef.current)
@@ -3026,6 +3028,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'communityPostCreated':
+          if (msg.ok && unsentPost.current?.id === msg.id) unsentPost.current = null
           updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, posting: false, posted: prev.posted + (msg.ok ? 1 : 0) }))
           if (!msg.ok) showToast(COMMUNITY_ERROR.createPost, { tone: 'error' })
           break
@@ -5451,7 +5454,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const current = communityPostsRef.current
     if (current == null || current.id !== id || current.posting) return
     updateCommunityPosts((prev) => (prev == null ? prev : { ...prev, posting: true }))
-    driverRef.current?.send({ kind: 'createCommunityPost', id, content })
+    if (unsentPost.current?.id !== id || unsentPost.current.content !== content) unsentPost.current = { id, content, idempotencyKey: crypto.randomUUID() }
+    driverRef.current?.send({ kind: 'createCommunityPost', ...unsentPost.current })
   }, [updateCommunityPosts])
   const deleteCommunityPost = useCallback((id: string, postId: string) => {
     const current = communityPostsRef.current

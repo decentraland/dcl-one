@@ -2055,6 +2055,8 @@ export interface CreateCommunityPostRequest {
   kind: 'createCommunityPost'
   id: string
   content: string
+  /** The same for each try of one announcement: this node's social API stores one post for it. */
+  idempotencyKey?: string
 }
 
 /** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */

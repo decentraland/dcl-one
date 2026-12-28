@@ -1116,8 +1116,9 @@ export function registerCommunities(ctx: Ctx): void {
     await sendPosts(msg.id, msg.page)
   })
   ctx.on('createCommunityPost', async (msg) => {
+    const headers = msg.idempotencyKey != null ? { 'Idempotency-Key': msg.idempotencyKey } : undefined
     const ok = await base('v1')
-      .then((b) => signed(`${b}/${encodeURIComponent(msg.id)}/posts`, 'POST', { content: msg.content }))
+      .then((b) => signed(`${b}/${encodeURIComponent(msg.id)}/posts`, 'POST', { content: msg.content }, headers))
       .then(
         () => true,
         (e: unknown) => {

@@ -1052,10 +1052,17 @@ describe('bridge community announcements', () => {
   it('posts the content, then reads the first page again', async () => {
     serve({ [`POST ${v1}/c1/posts`]: {}, [page(1)]: { posts: [row], total: 1 } })
     const h = fakeCtx()
-    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello' })
-    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' })
+    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello', idempotencyKey: 'key-1' })
+    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' }, { 'Idempotency-Key': 'key-1' })
     expect(h.sent.map((m) => m.kind)).toEqual(['communityPostCreated', 'communityPosts'])
     expect(h.sent[0]).toEqual({ kind: 'communityPostCreated', id: 'c1', ok: true })
+  })
+
+  it('sends no key header for a page that gives none', async () => {
+    serve({ [`POST ${v1}/c1/posts`]: {}, [page(1)]: { posts: [row], total: 1 } })
+    const h = fakeCtx()
+    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello' })
+    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' }, undefined)
   })
 
   it('a refused post reads nothing', async () => {

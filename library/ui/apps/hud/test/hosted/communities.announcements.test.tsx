@@ -108,13 +108,42 @@ describe('announcements session', () => {
     act(() => h.session().communities.loadPosts('c1'))
     act(() => h.session().communities.createPost('c1', 'Hello'))
     act(() => h.session().communities.createPost('c1', 'Hello'))
-    expect(h.driver.sentOf('createCommunityPost')).toEqual([{ kind: 'createCommunityPost', id: 'c1', content: 'Hello' }])
+    expect(h.driver.sentOf('createCommunityPost')).toEqual([{ kind: 'createCommunityPost', id: 'c1', content: 'Hello', idempotencyKey: expect.any(String) }])
     act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok: true }))
     expect(h.session().communities.posts).toMatchObject({ posting: false, posted: 1 })
     act(() => h.session().communities.createPost('c1', 'Again'))
     act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok: false }))
     expect(h.session().communities.posts).toMatchObject({ posting: false, posted: 1 })
     expect(await screen.findByText('There was an error creating the community announcement. Please try again.')).toBeInTheDocument()
+  })
+
+  it('sends an announcement again under the same key until it went through', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadPosts('c1'))
+    const send = (content: string, id = 'c1'): string | undefined => {
+      act(() => h.session().communities.createPost(id, content))
+      return h.driver.last('createCommunityPost')?.idempotencyKey
+    }
+    const answer = (ok: boolean, id = 'c1'): void => act(() => h.driver.emit({ kind: 'communityPostCreated', id, ok }))
+    const first = send('Hello')
+    answer(false)
+    expect(send('Hello')).toBe(first)
+    answer(false)
+    // the card closed and opened again: the same text is still the same announcement
+    act(() => h.session().communities.loadPosts('c1'))
+    expect(send('Hello')).toBe(first)
+    answer(true)
+    // it went through, so the same text again is another announcement
+    const second = send('Hello')
+    expect(second).not.toBe(first)
+    answer(false)
+    const edited = send('Hello all')
+    expect(edited).not.toBe(second)
+    answer(false)
+    act(() => h.session().communities.loadPosts('c2'))
+    expect(send('Hello all', 'c2')).not.toBe(edited)
+    expect(h.driver.sentOf('createCommunityPost')).toHaveLength(6)
   })
 
   it('likes one request at a time, and counts the like when it went through', async () => {
