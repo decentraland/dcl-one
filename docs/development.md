@@ -453,7 +453,13 @@ Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
 always run the Rust tests.
 
-When a PR explicitly skips Rust and needs full web tests, Sites splits its unit
+A pull request that explicitly skips Rust and needs full web tests can split
+the work if Changes waited at most 30 seconds for a runner. Before checkout,
+Changes reads its creation and start times for the current attempt. A missing
+timestamp or a failed read keeps the two full jobs. A short initial wait
+cannot rule out a later queue, particularly when many PRs arrive at once.
+
+On a qualifying run, Sites splits its unit
 tests into three shards and Play runs its unit tests separately from the browser
 tests. This uses five Linux jobs instead of two, repeating setup on three more
 runners. Both browser suites stay together. Each type check runs once. Other
