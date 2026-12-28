@@ -57,9 +57,11 @@ const MSG = {
 //   since it shows as it opens.
 // - An `@` or `\` would open a different host than the one before it.
 // - An address such as `127.0.0.1`, or `0x7f.1`, has no top-level domain.
+// The rest of the URL has no `<` or `>`: the panel draws it as a label, where a tag such as
+// `<size=200>` would cover the host. A URL carries them percent-encoded, as `%3C` and `%3E`.
 const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const LINK_URL = new RegExp(
-  `^https?://(?:${HOST_LABEL}\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?(?:[/?#]\\S*)?$`,
+  `^https?://(?:${HOST_LABEL}\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?(?:[/?#][^\\s<>]*)?$`,
   'i',
 );
 // The explorer reads tags like `<color=red>` or `<size=80>` in a label's text.

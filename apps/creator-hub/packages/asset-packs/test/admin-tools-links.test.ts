@@ -500,6 +500,7 @@ describe('when a link is checked', () => {
     'https://slido.com:8443/a',
     // A punycode name shows as it opens.
     'https://xn--sldo-m9d.com',
+    'https://slido.com/%3Cb%3E?q=%3C#%3E',
   ])('should accept %s', url => expect(isValidLinkUrl(url)).toBe(true));
 
   it.each([
@@ -519,6 +520,12 @@ describe('when a link is checked', () => {
     'http://localhost:3000',
     'https://-slido.com',
     'javascript:alert(1)',
+    // The panel's labels apply formatting tags.
+    'https://example.com/<size=200>HOLA',
+    'https://example.com?a=<b>',
+    'https://example.com#<b>',
+    'https://example.com/<',
+    'https://example.com/>',
     `https://a.co/${'a'.repeat(MAX_LINK_URL_LENGTH)}`,
   ])('should refuse %s', url => expect(isValidLinkUrl(url)).toBe(false));
 
@@ -740,6 +747,33 @@ describe('when the links are drawn', () => {
       ]),
     );
     expect(texts.filter(text => text === '<b>Keep</b>')).toHaveLength(2);
+  });
+
+  it('should never draw a formatting tag from a URL, whoever sends the link', async () => {
+    const p = draw(true);
+    await p.tick();
+    const url = 'https://example.com/<size=200>HOLA';
+    const link = { id: '1', name: 'Slido', url, hidden: false, at: 1 };
+    room.avatars.add('0xPlayer');
+    const receive = (type: string, payload: unknown, sender: string) =>
+      p.run(() => p.handlers.get(type)!(payload, sender));
+    receive(
+      'admin:links-sync',
+      { links: [link, { ...link, id: '2', url: 'https://a.co/ok' }] },
+      '0xPlayer',
+    );
+    receive('admin:link-set', { ...link, id: '3' }, '0xBo');
+    receive('admin:links-sync', { links: [{ ...link, id: '4' }] }, '0xBo');
+    expect(p.run(() => p.sync.post({ id: '5', name: 'Slido', url, hidden: false }))).toBe(false);
+    p.type(0, 'Slido');
+    p.type(1, url);
+    await p.tick();
+    // The visitor's other link is still listed.
+    expect(p.texts()).toEqual(
+      expect.arrayContaining(['a.co', '/ok', 'Enter a full link, like https://example.com']),
+    );
+    expect(p.texts().filter(text => text.includes('size=200'))).toEqual([]);
+    expect(p.links()).toEqual([]);
   });
 
   it('should draw each field as one input as tall as its box', async () => {
