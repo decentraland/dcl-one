@@ -415,6 +415,8 @@ async fn a_save_waiting_for_a_submission_joins_the_review_it_opened() {
     curated(&node, id, "pending").await;
     reject_as_curator(&node, id).await;
     settle_validations(&node.pool).await;
+    // The rejection's Slack notice also waits for a held collection.
+    node.state.notices.settled().await;
     let mut holder = node.pool.begin().await.unwrap();
     let holding = backend_pid(&mut holder).await;
     sqlx::query("SELECT 1 FROM builder.collections WHERE id = $1 FOR UPDATE")

@@ -248,6 +248,12 @@ pub trait SocialDirectory: Send + Sync {
         &self,
         community: crate::CommunityId,
     ) -> Result<Vec<Address>, sqlx::Error>;
+    /// The stored role of `wallet` in an active community, `none` for no member.
+    async fn community_role(
+        &self,
+        community: crate::CommunityId,
+        wallet: &Address,
+    ) -> Result<String, sqlx::Error>;
     async fn private_messages_privacy(&self, address: &Address) -> Result<String, sqlx::Error>;
     async fn set_private_messages_privacy(
         &self,
@@ -339,6 +345,8 @@ pub mod test_support {
     /// In-memory social seam; records notifications for assertions.
     #[derive(Default)]
     pub struct StubDirectory {
+        /// The roles that the reads of a wallet answer in turn; the last one stays.
+        pub community_roles: parking_lot::Mutex<std::collections::BTreeMap<Address, Vec<String>>>,
         pub privacy: parking_lot::Mutex<std::collections::BTreeMap<Address, String>>,
         pub streaming_notifications: parking_lot::Mutex<Vec<StreamingNotification>>,
         pub fail_streaming_recipient: parking_lot::Mutex<Option<Address>>,
@@ -375,6 +383,18 @@ pub mod test_support {
             _: crate::CommunityId,
         ) -> Result<Vec<Address>, sqlx::Error> {
             Ok(Vec::new())
+        }
+        async fn community_role(
+            &self,
+            _: crate::CommunityId,
+            wallet: &Address,
+        ) -> Result<String, sqlx::Error> {
+            let mut roles = self.community_roles.lock();
+            Ok(match roles.get_mut(wallet) {
+                Some(roles) if roles.len() > 1 => roles.remove(0),
+                Some(roles) => roles[0].clone(),
+                None => "none".into(),
+            })
         }
         async fn private_messages_privacy(&self, address: &Address) -> Result<String, sqlx::Error> {
             Ok(self

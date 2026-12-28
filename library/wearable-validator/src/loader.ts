@@ -364,7 +364,13 @@ function normalizeBuilderManifest(raw: Record<string, unknown>, kind: "wearable"
     data: { ...flatRenderFields(raw), ...record(data) }
   };
   if (kind === "emote") {
-    item.emoteData = { category: pick<string>("category"), loop: (pick<boolean>("loop") ?? (raw.play_mode === "loop")) || undefined };
+    const outcomes = pick<unknown>("outcomes");
+    item.emoteData = {
+      category: pick<string>("category"),
+      loop: (pick<boolean>("loop") ?? (raw.play_mode === "loop")) || undefined,
+      outcomes: Array.isArray(outcomes) ? outcomes : undefined,
+      startAnimation: pick<unknown>("startAnimation")
+    };
     item.loop = item.emoteData.loop;
   }
   return item;

@@ -67,6 +67,9 @@ pub const START_BLOCK: u64 = FACTORIES[0].1;
 pub struct Factories {
     pub(super) chain: i64,
     contracts: &'static [(&'static str, u64)],
+    /// The CollectionStore: what it may mint is on sale there, and its mints
+    /// are primary sales.
+    pub(super) store: &'static str,
     /// The network segment of its collection and item URNs.
     urn_protocol: &'static str,
     /// The base of its items' thumbnails.
@@ -77,6 +80,7 @@ pub struct Factories {
 pub const POLYGON: Factories = Factories {
     chain: 137,
     contracts: &FACTORIES,
+    store: super::sales_index::STORE_MATIC,
     urn_protocol: "matic",
     image_base: IMAGE_BASE,
 };
@@ -87,6 +91,7 @@ pub const POLYGON: Factories = Factories {
 pub const AMOY: Factories = Factories {
     chain: 80_002,
     contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+    store: super::sales_index::STORE_AMOY,
     urn_protocol: "amoy",
     image_base: "https://peer.decentraland.zone/lambdas/collections/contents",
 };
@@ -11742,7 +11747,8 @@ mod tests {
     /// An endpoint that answers every request, slowly and without batches,
     /// still gets the confirmation done, of positives and of negatives: the
     /// network calls stop short of the deadline so what they read is saved,
-    /// and a round that settled nothing is halved for the next attempt.
+    /// and a round that settled nothing is halved for the next attempt. Its
+    /// replies take their time on a paused clock ([`on_replies`]).
     #[tokio::test]
     async fn a_slow_healthy_endpoint_still_makes_progress() {
         let fixture = curation_fixture();
@@ -11788,13 +11794,16 @@ mod tests {
                 .store(128, std::sync::atomic::Ordering::SeqCst);
             let mut passes = Vec::new();
             for _ in 0..5 {
-                let done = repair_within(
-                    &pool,
-                    &rpc_url,
-                    &graph_url,
-                    1000,
-                    usize::MAX,
-                    std::time::Duration::from_millis(480),
+                let done = on_replies(
+                    &[&chain.due],
+                    repair_within(
+                        &pool,
+                        &rpc_url,
+                        &graph_url,
+                        1000,
+                        usize::MAX,
+                        std::time::Duration::from_millis(480),
+                    ),
                 )
                 .await;
                 passes.push(done.confirmed + done.negatives);

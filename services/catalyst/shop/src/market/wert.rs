@@ -30,6 +30,10 @@
 //! An exhausted wallet receives 429 with `Retry-After` before using a
 //! partner key. The continuously refilled budget is local to this process.
 //!
+//! A call that buys or offers on a token reported as stolen
+//! (`crate::reported`) is a 403, before the budget and the key. Data that
+//! is not hex, or a sale call that does not decode, is a 400 there too.
+//!
 //! With none of the four partner settings, the route answers the unavailable
 //! envelope naming them.
 
@@ -52,6 +56,7 @@ use super::wire::ApiError;
 use super::{SharedState, Source, check_upstream, listings, unavailable};
 use crate::credits::batch::collection_store;
 use crate::evm::contracts_addrs::{DclContracts, NameContracts};
+use crate::reported::Refusal;
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::limits::RateLimitDenial;
 use crate::types::{ChainId, EvmAddress};
@@ -401,6 +406,23 @@ pub async fn sign(State(state): State<SharedState>, headers: HeaderMap, body: By
             return ApiError::bad_request("Invalid contract").into_response();
         }
     };
+    if let Some((chain, _)) = network {
+        let data = request.message.sc_input_data.trim();
+        let tokens = hex::decode(data.strip_prefix("0x").unwrap_or(data))
+            .ok()
+            .and_then(|call| crate::reported::sold_tokens(chain.0, contract.address(), &call).ok());
+        let Some(tokens) = tokens else {
+            log_refusal(Some(network_name), Some(contract), target, "invalid_call");
+            return ApiError::bad_request("Invalid message").into_response();
+        };
+        if let Err(refusal) = crate::reported::refuse(&state.pool, tokens).await {
+            log_refusal(Some(network_name), Some(contract), target, "reported_token");
+            return match refusal {
+                Refusal::Reported => ApiError::http(403, refusal.to_string()).into_response(),
+                Refusal::Unchecked => unavailable(Source::LandAuthzIndex, &refusal.to_string()),
+            };
+        }
+    }
     if let Err(denial) = wert.signer_budget.reserve(&state.pool, &signer, 1).await {
         let delay = match denial {
             RateLimitDenial::RetryAfter(delay) => delay,
