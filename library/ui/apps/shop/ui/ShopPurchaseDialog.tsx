@@ -934,7 +934,7 @@ function MethodStep({
       {/* Why BUY is off with one option ticked that doesn't pay alone, where the two together do. */}
       {split && picked && method == null && (
         <p className={styles.message} role="status">
-          {PAYS_ALONE[picked]}
+          {picked === 'credits' ? PAYS_ALONE.credits : PAYS_ALONE.mana}
         </p>
       )}
       {count > 1 && <OrderSummary count={count} credits={method === 'mana' ? null : credits.price} mana={method === 'mana' ? mana.price : null} />}
