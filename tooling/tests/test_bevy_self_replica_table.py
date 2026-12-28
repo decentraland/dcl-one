@@ -919,6 +919,39 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertEqual(row(on_n3, e_play), f'| {e_play} | ≤ 10 (N0–N1) | 20.0 |')
         self.assertEqual((srt.level('clean'), srt.level('n2-nr'), srt.level('live')), (0, 2, None))
 
+    def test_a_matrix_marks_a_scenario_past_its_bar_under_a_median_within_it(self):
+        # two perfect scenarios and one past the bars: the median stays the perfect ones', the mark names the third
+        cells = [{'-': {'m1_smooth_p99': p99, 'm13_h_p95': e, 'm7_frame_ms': 1000 / 60}}
+                 for p99, e in ((0.0, 0.0), (0.0, 0.0), (6.56, 27.1))]
+        rows = srt.perception_rows(cells)['-']
+        self.assertEqual((rows['m1_smooth_p99'], rows['m13_h_p95']), (0.0, 0.0))
+
+        def row(text, label):
+            return next(line for line in text.splitlines() if line.startswith(f'| {label} |'))
+        dv, e_play = 'M1 Δv smooth P99, m/s', 'M13 E_play horizontal P95, cm'
+        on_n0 = srt.perception_table([('clean', rows, 0)])
+        self.assertEqual(row(on_n0, dv), f'| {dv} | ≤ 0.4 | 0.00 (1/3 ✗) |')
+        self.assertEqual(row(on_n0, e_play), f'| {e_play} | ≤ 10 (N0–N1) | 0.0 (1/3 ✗) |')
+        self.assertEqual(row(srt.perception_table([('n3', rows, 3)]), e_play), f'| {e_play} | ≤ 10 (N0–N1) | 0.0 |')
+        one = srt.perception_rows(cells[2:])['-']
+        self.assertEqual(row(srt.perception_table([('clean', one, 0)]), dv), f'| {dv} | ≤ 0.4 | 6.56 ✗ |')
+
+    def test_m8_a_ghost_step_over_2_m_no_teleport_explains(self):
+        def thrown(by):  # the ghost drawn `by` m aside for 0.3 s of every second of the run
+            return lambda tau, v: (v[0], v[1], v[2] + (by if 1.0 <= tau < 7.0 and tau % 1.0 < 0.3 else 0.0), *v[3:])
+        label = 'M8 ghost steps > 2 m no teleport explains'
+        for by, jumps in ((0.0, 0), (2.5, 6), (5.0, 6)):
+            with self.subTest(by=by):
+                got = self.perceive(at=run_along_x, until=8.0, ghost=thrown(by))['-']
+                self.assertEqual(got['m8_ghost_jumps'], 2 * jumps)
+                rows = srt.perception_table([('clean', got, 0)]).splitlines()
+                self.assertEqual(['✗' in r for r in rows if label in r], [bool(jumps)])
+
+        def teleported(t):  # the player itself steps 5 m aside at 4 s: the ghost that follows it is explained
+            x, y, z, yaw, grounded = run_along_x(t)
+            return x, y, z + (5.0 if t >= 4.0 else 0.0), yaw, grounded
+        self.assertEqual(self.perceive(at=teleported, until=8.0)['-']['m8_ghost_jumps'], 0)
+
     def test_perception_from_the_command_line(self):
         one, before = self.dir / 'custom__one.jsonl', self.dir / 'custom__before.jsonl'
         write_perfect(one, run_along_x, 8.0, ghost=wobble(5, 0.004, 1.1, 7.3), playback='two-piece')

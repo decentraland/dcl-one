@@ -129,7 +129,7 @@ header's `playback.edges`, then each `playback` line's (`-`, `edges not recorded
 With `--before` the two runs' columns stand side by side. A matrix gives a table per profile, each
 row joining its scenarios as the row says (median, smallest, largest or sum). A value past its bar
 is marked ✗ where the bar holds (some hold at N0-N1 or N0-N2 only; `clean` is N0, `n<k>-...` N<k>,
-any other profile every level).
+any other profile every level); a median within its bar shows how many scenarios are past it (`1/3 ✗`).
 Ghost frames split into the start (its first second, and the second after a gap of more than 0.3 s
 in its frames or a hard reset) and the steady frames (the frames kept, above, past the start).
 Steady frames split again into the events' windows (0.15 s each way of a take-off, a landing, a
@@ -159,7 +159,9 @@ as v_o, up to the playhead.
        g ratio within 0.92..1.30; and the rig's `peak_cm`.
   M8   over steady frames: backward, runs of >= 2 frames with v_o along the player's direction below
        -0.2 m/s while it moves; freeze, runs of >= 0.1 s with |v_o| < 0.1 m/s while |v_S| >= 1 m/s;
-       ghost_move and rest drift of the stops. Bar: 0 at N0-N2 (rest drift <= 0.5 cm, 1 px at 5 m).
+       ghost_move and rest drift of the stops; the ghost's steps over 2 m that neither a received teleport
+       nor the player's explains, which the other metrics leave out. Bar: 0 at N0-N2 (rest drift <= 0.5 cm,
+       1 px at 5 m).
   M9   heading: the share of steady frames with |v_o| and |v_p| above 1 m/s whose directions are more
        than 45° apart, bar 0 at N0-N1; the facing's turns not made, bar 0; turn_over (yaw
        overshoot) <= 5° and turn lag (yaw lag) <= 30 ms of the facing's turns; E⊥, the ghost's
@@ -546,7 +548,10 @@ def analyze(rec, ctx=None):
     m["e_p95"] = q(hnorm(go - src.at(tau))[use] * 100, 95)
     m |= reference(rec)
     if ctx is not None:
-        ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit)
+        # the ghost's steps over 2 m that neither a received teleport nor the player's own explains
+        unexplained = [(a, b) for a, b in ghost_jumps if not src_masked(np.interp([a, b], gt, tau)).any()]
+        ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit,
+                   ghost_jumps=unexplained)
     return m
 
 
@@ -1074,6 +1079,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     m["m8_freeze"] = sum(1 for a, b in runs(still) if gt[b - 1] - gt[a - 1] >= FREEZE_MIN - 1e-9)
     m["m8_ghost_move"] = sum(r["ghost_move"] for r in st if math.isfinite(r["ghost_move"]))
     m["m8_rest_drift_cm"] = _most(st, "rest_drift_cm")
+    m["m8_ghost_jumps"] = sum(1 for _, b in ctx.get("ghost_jumps", ()) if sel[np.searchsorted(gt, b)])
     # M9
     vp = F["vp"]
     both = have & (hnorm(vo) > HEADING_SPEED) & (hnorm(vp) > HEADING_SPEED)
@@ -1209,6 +1215,7 @@ PERCEPTION = (
     ("m8_freeze", "M8 freeze ≥ 100 ms", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_ghost_move", "M8 ghost_move", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_rest_drift_cm", "M8 rest_drift max, cm", 2, "max", "0 (≤ 0.5: 1 px at 5 m; N0–N2)", _le(0.5), 2),
+    ("m8_ghost_jumps", "M8 ghost steps > 2 m no teleport explains", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m9_heading_pct", "M9 heading > 45°, % of moving frames", 2, "med", "0 (N0–N1)", _le(0), 1),
     ("m9_turns", "M9 facing turns", 0, "sum", "", None, None),
     ("m9_unmade", "M9 facing turns the ghost does not make", 0, "sum", "0", _le(0), None),
@@ -1241,17 +1248,20 @@ PERCEPTION = (
 
 def perception_rows(cells):
     """A profile's perception metrics over its recordings, by mode ({mode: values}); `cells` holds each
-    recording's {mode: values}. Each row joins its values as PERCEPTION says."""
+    recording's {mode: values}. Each row joins its values as PERCEPTION says; a barred row joined by its median
+    keeps each recording's value in `scenarios`, so the table can mark those past the bar."""
     out = {}
     for mode in sorted({mo for c in cells for mo in c}):
         vals = [c[mode] for c in cells if mode in c]
         row = {}
-        for key, _, _, agg, _, _, _ in PERCEPTION:
+        for key, _, _, agg, _, test, _ in PERCEPTION:
             if key is None:
                 continue
             xs = [v[key] for v in vals if v.get(key) is not None and math.isfinite(v[key])]
             row[key] = (NAN if not xs else max(xs) if agg == "max" else min(xs) if agg == "min"
                         else sum(xs) if agg == "sum" else median(xs))
+            if agg == "med" and test is not None and len(xs) > 1:
+                row.setdefault("scenarios", {})[key] = xs
         row["m7_frame_ms"] = median([v["m7_frame_ms"] for v in vals])
         out[mode] = row
     return out
@@ -1259,7 +1269,8 @@ def perception_rows(cells):
 
 def perception_table(columns):
     """The perception metrics, a row each with its bar, a column per (label, values, network
-    level); a value past its bar, at a level the bar holds at, is marked ✗ (level None: unknown, every bar holds)."""
+    level); a value past its bar, at a level the bar holds at, is marked ✗ (level None: unknown, every bar holds). A
+    median of a matrix's scenarios within its bar shows how many of them are past it, as `(1/3 ✗)`."""
     out = ["| Metric | Bar | " + " | ".join(label for label, _, _ in columns) + " |",
            "|" + "---|" * (2 + len(columns))]
     for key, label, dec, _, bar, test, scope in PERCEPTION:
@@ -1275,7 +1286,9 @@ def perception_table(columns):
                 passes = (lambda x, f=frame: x <= f) if math.isfinite(frame) else None
             holds = scope is None or lvl is None or lvl <= scope
             past = passes and holds and v is not None and math.isfinite(v) and not passes(v)
-            cells.append(efmt(v, dec) + (" ✗" if past else ""))
+            each = vals.get("scenarios", {}).get(key, ())
+            worse = sum(1 for x in each if not passes(x)) if passes and holds and not past else 0
+            cells.append(efmt(v, dec) + (" ✗" if past else f" ({worse}/{len(each)} ✗)" if worse else ""))
         out.append(f"| {label} | {bar} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 
