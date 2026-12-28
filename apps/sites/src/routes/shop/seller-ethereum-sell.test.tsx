@@ -182,6 +182,8 @@ describe("when an email account sells its token on Ethereum", () => {
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    // The form before it shows the parcel, so the step doesn't name it.
+    expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("when you sell them. Nothing is sold yet: you only pay the network fee.");
     expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet.");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
     confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
