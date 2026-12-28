@@ -983,9 +983,10 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.translate_requests` (source address) | 120 a minute | each `POST /translate` with a valid body |
 | `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
 | `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
-| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded when the mail was not sent |
-| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the wallet's spend; a refusal refunds the wallet, and an unsent mail refunds both |
-| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, after both; a refusal refunds both, and an unsent mail all three |
+| `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded, with every spend below, when a later one is refused or the mail was not sent |
+| `social.email_confirmations_share` (SHA-256 of the lower-cased email, with the wallet; and with the client network, IPv6 by its /48, when it is known) | 4 a day each | the same mail, after the wallet's spend, so that a refusal takes nothing from the address |
+| `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the shares; every wallet that names the address spends here |
+| `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, last |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
 | `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
@@ -6755,7 +6756,11 @@ This is a configured logical payload budget, not measured PostgreSQL disk or
 memory consumption: tuple/index/WAL overhead and retained watermarks are
 additional. A full budget refuses new intake before its transaction commits;
 admitted obligations consume reserved space without competing for new capacity.
-Completed receipt cleanup releases the reservation. Long-running provider or
+A participant receipt that completes keeps the bytes it holds and returns the
+rest of its reservation in the same transaction; cleanup releases what each
+receipt kept. The budget's bytes are always the sum of `storage_bytes`, and its
+row is the last one a transaction locks, but for the lease fence that a fenced
+cleanup reads after it. Long-running provider or
 consumer failure can fill that budget and cause visible unavailability.
 
 On scrape, each replica samples the budget and backlog in one statement at
@@ -6772,7 +6777,8 @@ deadline; pending work never does. The cleanup batch and workload must sustain
 terminal event arrival at deployment scale. For example, a five-minute receipt
 window at 20 events/second holds about 6,000 ordinary terminal receipts before
 cleanup lag and pending work (an estimate, not measured production traffic).
-If all are participant receipts, they reserve approximately 123 MB for deferred
+Those keep only what they stored. Unfinished, or completed by a release that kept
+the whole reservation, 6,000 participant receipts reserve approximately 123 MB for deferred
 payloads alone, plus their exact initial payloads; the event-count ceiling is not the effective limit
 for every payload mix.
 Room/identity/ingress watermarks persist independently of that window: one row
@@ -15889,6 +15895,9 @@ Genesis key by place (the partial unique index), a world scene's key by room
 watcher of a world without a parcel, and a stream link of a world scene, count
 the world's `worlds.world_scenes` rows up to two; a watcher of a multi-scene
 world without a parcel reads the world's active scene-room keys up to two.
+A stream link of a world scene also asks for the world's admission, as a
+watcher token does, and shows no title of a World the node refuses or whose
+admission can't be read.
 A world scene's mint, reset and presenter routes read whether its world has a
 listed catalogue place (`explore.place`, `explore.place_world_local`, by
 `world_name`, not disabled other than by an opt-out, the reason read from
@@ -18894,8 +18903,8 @@ malformed packets have no authority query or scene-ID effect. No positive
 permission cache postpones demotion. Optional admin promotion captures its edit
 fence before deferred authority lookup, within a 250 ms inline budget; a failed
 capture skips that best-effort promotion rather than waiting through the
-five-second background lookup budget. The provider is never awaited under the
-SQL room lock.
+five-second background lookup budget, and the wallet's next join tries again.
+The provider is never awaited under the SQL room lock.
 
 The new relations are additive schema objects and are not imported from an
 external source. Coordinated writer drain precedes first adoption; see

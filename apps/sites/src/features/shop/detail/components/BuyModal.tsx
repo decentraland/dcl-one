@@ -50,7 +50,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
-import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
+import { creditsCeil, creditsFloor, manaWei, ZERO_CENTS, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -478,9 +478,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
+  const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance = manaOnly
     ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: manaNetwork as "polygon" | "ethereum" }
-    : { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
+    : { credits: spendable };
   return (
     <DialogShell
       title={title}
@@ -502,7 +503,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             priceCredits={priceCredits}
             rails={rails}
             priceManaWei={priceManaWei}
-            balanceCredits={co.balanceError ? null : (co.balance?.credits ?? 0)}
+            balanceCredits={spendable}
             manaBalanceWei={co.railManaBalance === null ? ZERO_MANA : manaWei(co.railManaBalance)}
             onPick={pick}
             initial={rail}
@@ -548,7 +549,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             testId="buy-modal"
             units={1}
             items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />}
-            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
+            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (spendable ?? 0)))}
             // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
             checking={!checked || changed}
             notice={

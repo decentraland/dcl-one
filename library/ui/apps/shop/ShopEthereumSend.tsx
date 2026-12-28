@@ -52,6 +52,8 @@ export type ShopEthereumCompleteSteps =
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
  * (`bidder-short`).
  * For any sale: its token was reported as stolen (`reported`).
+ * For a rent: the account rents this LAND already (`already-rented`); `sold` is somebody else renting it first; an
+ * Estate with more parcels than can be rented from here (`too-large`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -71,6 +73,8 @@ export type ShopEthereumRefusal =
   | 'offer-ended'
   | 'bidder-short'
   | 'reported'
+  | 'already-rented'
+  | 'too-large'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -105,9 +109,9 @@ export type ShopEthereumSendState =
 /**
  * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
  * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, an offer
- * accepted, or a LAND of the account's claimed back after a rental.
+ * accepted, a LAND of the account's claimed back after a rental, or a rental.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -247,15 +251,22 @@ const TITLE = {
     failed: "Your LAND wasn't claimed back",
     unconfirmed: 'Not confirmed yet',
     complete: 'LAND claimed back'
+  },
+  rent: {
+    sending: 'Rental in progress',
+    'fee-moved': 'The network fee went up',
+    failed: "The rental didn't go through",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Rental complete!'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the authorization', 'allow-rentals': 'the authorization', accept: 'your acceptance', 'take-back': 'the claim' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the authorization', 'allow-rentals': 'the authorization', accept: 'your acceptance', 'take-back': 'the claim', rent: 'your rental' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back', rent: 'Rented' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back', rent: 'Renting' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down', rent: 'Rental turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -316,8 +327,29 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
   'bidder-short': "The buyer can't pay this offer right now",
-  reported: 'This item was reported as stolen'
+  reported: 'This item was reported as stolen',
+  'already-rented': "You're already renting this LAND",
+  'too-large': 'This Estate has too many parcels to rent with this account'
 }
+
+/** A rent's refusals, whole sentences, in the rent page's words where it has them; then what was or wasn't sent (`RENT_UNSENT`). */
+const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
+  sold: 'Someone else rented it first.',
+  'listing-ended': "This listing isn't valid any more, so it can't be rented.",
+  'already-rented': "You're already renting this LAND.",
+  'estate-empty': 'This Estate has no parcels, so there is no land to rent.',
+  'estate-changed': "This Estate's parcels changed since you reviewed it.",
+  'too-large': 'This Estate has too many parcels to rent with this account.'
+}
+
+/** `charged`: the MANA authorization went through, and stays. */
+const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
+
+const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
+
+/** A rent refused in its own words after its MANA authorization went through: that message already says it stays. */
+const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
+  purpose === 'rent' && state.reason === 'rejected' && !!state.cause && !!FOR_RENT[state.cause] && approvedIn(state)
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
@@ -328,7 +360,8 @@ const TURNED_DOWN_LEAD = {
   allow: "The network turned the authorization down, so the marketplace can't move your items.",
   'allow-rentals': "The network turned the authorization down, so your LAND can't be listed for rent yet.",
   accept: "The network turned the sale down, so the item wasn't sold.",
-  'take-back': "The network turned the claim down, so your LAND is still in the Rentals contract."
+  'take-back': "The network turned the claim down, so your LAND is still in the Rentals contract.",
+  rent: "The network turned the rental down. Your MANA wasn't spent."
 } as const
 
 /**
@@ -347,6 +380,7 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
   const why = failedBecause(state, charged, purpose)
   if (state.reason !== 'rejected') return why
   if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
+  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
   // The page's Estate is the one that changed: a new try from it would meet the same parcels.
   return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
@@ -363,7 +397,7 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
     if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
     return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
   }
-  const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : 'the rest of the authorization'
+  const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : purpose === 'rent' ? 'the rental' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
 }
@@ -609,7 +643,7 @@ function Body({
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
     const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
-    const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
+    const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
       .join(' ')
@@ -674,7 +708,9 @@ function Body({
         {onTryAgain
           ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: ${purpose === 'transfer' ? 'only one of the two can go through' : "you can't be charged for both"}.`
           : onDismiss
-            ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
+            ? purpose === 'rent'
+              ? `Ethereum doesn't have your rental anymore, so it probably won't go through. ${onCheckAgain ? 'Check again, or stop showing this rental.' : 'You can stop showing this rental.'}`
+              : `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}
       </Status>
       {dismissFailed ? (
