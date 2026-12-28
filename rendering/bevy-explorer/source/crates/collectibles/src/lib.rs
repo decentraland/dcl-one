@@ -227,6 +227,15 @@ impl<T: CollectibleType> Collectibles<T> {
         self.insert_pointer(urn, PointerResult::Hash(hash));
     }
 
+    /// The hash `urn` was last pointed at with [`Self::insert_inline`] or
+    /// [`Self::register_inline`], while it still is.
+    pub fn inline_hash(&self, urn: &CollectibleUrn<T>) -> Option<&str> {
+        match self.pointers.get(urn).map(|p| &p.result) {
+            Some(PointerResult::Hash(hash)) => Some(hash),
+            _ => None,
+        }
+    }
+
     /// Registers an unpublished item with the ipfs layer under `hash` and points `urn` at it:
     /// `files` are read under `base_url`, and `definition`, named as the files are, is its entity
     /// document.

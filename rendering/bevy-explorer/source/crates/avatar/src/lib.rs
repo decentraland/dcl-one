@@ -260,6 +260,7 @@ impl Plugin for AvatarRenderPlugin {
                 retag_avatars_on_style_change,
                 rebuild_avatars_wearing_replaced
                     .before(update_render_avatar)
+                    .before(spawn_scenes)
                     .before(process_avatar),
             ),
         );

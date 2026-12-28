@@ -42,6 +42,7 @@ impl Plugin for SelfPreviewPlugin {
                     ("Builder collections", "builderCollections"),
                     ("Registered collections (id / state / items)", "collections"),
                     ("Grant seconds left (per collection)", "grantSecondsLeft"),
+                    ("Waiting recoveries (per collection)", "recovering"),
                     ("Builder clock offset (seconds)", "clockOffset"),
                     ("File host", "fileHost"),
                     ("Registered items (wearables / emotes)", "registeredItems"),

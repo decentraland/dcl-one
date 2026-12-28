@@ -161,6 +161,14 @@ let retryWaiting = false
 const THUMBNAIL_TRIES = 4
 const THUMBNAIL_RETRY_MS = 30_000
 const primed = new Set<string>()
+// the scene's fetch has no deadline of its own, and a listing that never answers would hold every
+// Backpack and emote query
+const LISTING_TIMEOUT_MS = 10_000
+// a collection the engine fails as unavailable is loaded again this long after, a few times: each
+// load costs grants and probes, and rebuilds whoever wears its drafts
+const RELOAD_WAIT_MS = 30_000
+const RELOAD_TRIES = 3
+const reloads = new Map<string, number>()
 
 // whether the session named builder collections, known before the first player signs in
 let asked = false
@@ -175,6 +183,7 @@ function reset(): void {
   loading = null
   landing = null
   lastOutcome = null
+  reloads.clear()
   thumbnails.clear()
   fetchingThumbnails.clear()
   thumbnailFailures.clear()
@@ -221,10 +230,26 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): boolean {
   drop(gone)
   loaded = loaded.filter((c) => c !== gone)
   failures = [...failures.filter((f) => f.collectionId !== id), failure]
-  // the builder may answer again: the next query loads it
-  if (reason === 'unavailable') loading = null
+  if (reason === 'unavailable') reloadLater(id)
   return true
 }
+
+/** The builder may answer again: after a wait, and once the load under way ends, the next query
+ *  loads `id` again, and the lists are sent again so that one comes. */
+function reloadLater(id: string): void {
+  const tries = reloads.get(id) ?? 0
+  if (tries >= RELOAD_TRIES) return
+  reloads.set(id, tries + 1)
+  const started = generation
+  void waitMs(RELOAD_WAIT_MS).then(async () => {
+    await loading
+    if (started !== generation || loaded.some((c) => c.id === id)) return
+    loading = null
+    draftsChanged()
+  })
+}
+
+const TIMED_OUT = Symbol('timed out')
 
 function prime(collection: Loaded): void {
   for (const m of collection.mapped) primed.add(m.draft.urn)
@@ -236,7 +261,9 @@ function prime(collection: Loaded): void {
 async function loadOne(builder: string, id: string, started: number): Promise<Loaded | SelfPreviewFailure | null> {
   let listed: BuilderItem[]
   try {
-    listed = await listItems(builder, id)
+    const answer = await Promise.race([listItems(builder, id), waitMs(LISTING_TIMEOUT_MS).then((): typeof TIMED_OUT => TIMED_OUT)])
+    if (answer === TIMED_OUT) return { collectionId: id, reason: 'unavailable' }
+    listed = answer
   } catch (e) {
     return { collectionId: id, reason: listingFailure(statusOf(e), e instanceof HttpError ? e.body : '') }
   }
@@ -295,7 +322,7 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
         load.next.push(result)
       }
     }
-    landing = null
+    if (landing === load) landing = null
     for (const old of loaded) if (!load.next.some((c) => c.id === old.id)) drop(old)
     loaded = load.next
     failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])

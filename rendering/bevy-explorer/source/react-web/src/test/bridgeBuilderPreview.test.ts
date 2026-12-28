@@ -39,14 +39,15 @@ type Api = {
 const api = vi.hoisted(() => ({ BevyApi: {} as Api }))
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 const streams = vi.hoisted(() => ({ open: null as null | (() => Promise<AsyncIterable<unknown>>), onItem: null as null | ((item: unknown) => Promise<void>) }))
-const clock = vi.hoisted(() => ({ waits: [] as Array<() => void> }))
+const clock = vi.hoisted(() => ({ waits: [] as Array<() => void>, deadlines: [] as Array<() => void> }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({
   relay: (_name: string, open: () => Promise<AsyncIterable<unknown>>, onItem: (item: unknown) => Promise<void>) => {
     streams.open = open
     streams.onItem = onItem
   },
-  // the thumbnail wait ends only when a test ends it
-  waitMs: async () => await new Promise<void>((resolve) => clock.waits.push(resolve))
+  // a wait ends only when a test ends it; a listing's deadline, and a retry, are far longer than the
+  // picture wait
+  waitMs: async (ms: number) => await new Promise<void>((resolve) => (ms >= 10_000 ? clock.deadlines : clock.waits).push(resolve))
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
@@ -171,6 +172,7 @@ beforeEach(() => {
   registered.length = 0
   answers.byCollection.clear()
   clock.waits.length = 0
+  clock.deadlines.length = 0
   host.builder = BUILDER
   account.player = '0xme'
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -426,6 +428,41 @@ describe('after registration', () => {
     expect(changes).toBe(1)
   })
 
+  it('loads a collection the engine failed as unavailable again only after a wait, a few times', async () => {
+    const { builder } = await load(NONE)
+    builder.registerBuilderPreview(() => {})
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    await builder.loadBuilderCollections(on(C1))
+    clock.deadlines.length = 0
+    const listings = () => http.signedBody.mock.calls.length
+    for (let tries = 1; tries <= 3; tries++) {
+      await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'unavailable' } satisfies SelfPreviewEvent)
+      await builder.builderDrafts(on(C1), 'wearable')
+      expect(listings()).toBe(tries)
+      expect(clock.deadlines).toHaveLength(1)
+      for (const end of clock.deadlines.splice(0)) end()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
+      expect(listings()).toBe(tries + 1)
+      // the listing's own deadline, which it beat
+      clock.deadlines.length = 0
+    }
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'unavailable' } satisfies SelfPreviewEvent)
+    expect(clock.deadlines).toEqual([])
+    expect(await builder.builderDrafts(on(C1), 'wearable')).toEqual([])
+    expect(listings()).toBe(4)
+  })
+
+  it('takes a listing that never answers as unavailable, so the Backpack goes on', async () => {
+    const { builder } = await load(NONE)
+    http.signedBody.mockImplementation(async () => await new Promise(() => {}))
+    const drafts = builder.builderDrafts(on(C1), 'wearable')
+    await vi.waitFor(() => expect(clock.deadlines).toHaveLength(1))
+    for (const end of clock.deadlines.splice(0)) end()
+    expect(await drafts).toEqual([])
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+  })
+
   it('keeps a draft emote with no rarity out of the base emotes', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })
@@ -479,8 +516,9 @@ describe('after registration', () => {
     await builder.builderDrafts(on(C1), 'wearable')
     expect(reads).toBe(1)
     for (let tries = 2; tries <= 3; tries++) {
-      await vi.waitFor(() => expect(clock.waits.length).toBeGreaterThan(0))
-      for (const end of clock.waits.splice(0)) end()
+      await vi.waitFor(() => expect(clock.deadlines.length).toBeGreaterThan(0))
+      // the retry wait is as long as a listing deadline
+      for (const end of clock.deadlines.splice(0)) end()
       await vi.waitFor(() => expect(reads).toBe(tries))
     }
     await vi.waitFor(() => expect(changes).toBe(1))
@@ -498,7 +536,7 @@ describe('after registration', () => {
     }
     await builder.builderDrafts(on(C1), 'wearable')
     for (let i = 0; i < 5; i++) {
-      for (const end of clock.waits.splice(0)) end()
+      for (const end of [...clock.waits.splice(0), ...clock.deadlines.splice(0)]) end()
       await new Promise((resolve) => setTimeout(resolve, 0))
       await builder.builderDrafts(on(C1), 'wearable')
     }
@@ -560,7 +598,8 @@ describe('after registration', () => {
     api.BevyApi.getPreviewThumbnail = async () => (failing ? null : PICTURE)
     await builder.builderDrafts(on(C1), 'wearable')
     failing = false
-    for (const end of clock.waits.splice(0)) end()
+    // the retry wait is as long as a listing deadline
+    for (const end of clock.deadlines.splice(0)) end()
     await vi.waitFor(() => expect(changes).toBe(1))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(changes).toBe(1)

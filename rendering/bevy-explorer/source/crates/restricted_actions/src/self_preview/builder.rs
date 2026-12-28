@@ -390,7 +390,16 @@ fn unregister_item<T: CollectibleType>(
     if let Some(hash) = hash {
         ipfs.remove_collection(hash);
     }
-    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
+    let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id))
+    else {
+        return;
+    };
+    // an item moved to another collection keeps the urn under that collection's registration
+    if hash.is_none_or(|hash| {
+        collectibles
+            .inline_hash(&urn)
+            .is_none_or(|current| current == hash)
+    }) {
         collectibles.remove_inline(urn);
     }
 }

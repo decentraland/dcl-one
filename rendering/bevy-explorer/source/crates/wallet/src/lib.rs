@@ -22,6 +22,14 @@ pub mod preview_grant;
 pub mod remote_signer;
 pub mod signed_login;
 
+/// The `Expiration: ` line of a signed payload (an ephemeral login, a scene grant) as RFC 3339.
+pub fn payload_expiration(payload: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let at = payload
+        .lines()
+        .find_map(|line| line.strip_prefix("Expiration: "))?;
+    chrono::DateTime::parse_from_rfc3339(at.trim()).ok()
+}
+
 pub struct WalletPlugin;
 
 impl Plugin for WalletPlugin {

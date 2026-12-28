@@ -383,8 +383,8 @@ whose layout and times it checks but not its signatures; `DCL_E2E_BUILDER_PORT`,
 closed with the file) and `selfPreviewBuilderCollections`: the drafts lead the wearables grid and
 the emotes list, the listing and the access check are signed, a collection answering 403 adds a
 line to the `Preview session` notice, an equipped draft renders after a file read refused as
-expired led to a new token, and a read refused as invalid fails the collection with the clock line
-and no new token; `/self_preview_state` holds no token. On the web those scenarios are todos, as
+expired led to a new token, and a read refused as invalid is signed once more and then fails the
+collection as unreachable; `/self_preview_state` holds no token. On the web those scenarios are todos, as
 above.
 `specs/scene-ban.test.ts` reads the scene room's admission and moderation lists at Genesis Plaza and
 their absence on an empty parcel, and, on the standalone against the same stub, a refused scene
