@@ -255,6 +255,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await screen.findByTestId("shop-rent-out-confirm");
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to list .+ for rent at [\d,.]+ MANA per day until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     // Said by the step's own line, and by the step before.
     expect([screen.queryByTestId("shop-rent-out-price"), screen.queryByTestId("shop-rent-out-older")]).toEqual([null, null]);
     expect(screen.getByTestId("shop-rent-out-warning")).toHaveTextContent("Anyone can rent it at this price.");

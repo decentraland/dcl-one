@@ -196,7 +196,10 @@ describe("the collectibles grid", () => {
     expect(within(byName("Unpriced Cape")[0]!).getByTestId("card-price-unavailable")).toHaveTextContent("Credits price unavailable");
     const resale = byName("Nacho Hat").find((c) => within(c).queryByTestId("card-resale"))!;
     expect(resale.textContent).not.toMatch(/Credit/);
-    expect(within(byName("Genesis Boots")[0]!).getByTestId("card-price")).toHaveTextContent("12 MANA");
+    // On Ethereum, where nothing sells it new, whatever its row says.
+    const boots = byName("Genesis Boots")[0]!;
+    expect(boots).toHaveTextContent("Not for Sale");
+    expect(within(boots).queryByTestId("card-price")).toBeNull();
     expect(screen.getByTestId("browse-count")).toHaveTextContent("5 Items");
   });
 

@@ -3,7 +3,7 @@
 // listing, which costs nothing to sign. The in-app wallet asks nobody, so the review here is the only one. A LAND the
 // contract still holds from an ended rental needs no permission. An open listing is removed first (EthereumRentalAction):
 // another price is another listing.
-import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -352,7 +352,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
               ))}
             </fieldset>
             <DialogNote>
-              Renters pay for all the days at once, in MANA on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
+              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
             </DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
@@ -373,7 +373,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           settingsHref={null}
           at="action"
           title="Sign your listing"
-          lead={<>Authorized. Sign to list {named} for rent at {formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} MANA per day until {formatDate(expiresAtMs)}.</>}
+          lead={<>Authorized. Sign to list {named} for rent at <ShopManaText network={network} amount={formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} /> per day until {formatDate(expiresAtMs)}.</>}
           unless="sign this listing"
         />
       ) : null}
