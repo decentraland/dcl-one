@@ -156,6 +156,10 @@ app
     log.info(`[App] Ready v${app.getVersion()}`);
 
     await applyEnvSetting();
+    const version = app.getVersion();
+    // Before anything that can open the window: the renderer asks for the anonymous id as it
+    // starts, which stores one, and a stored id is how a fresh install is told apart.
+    if (getAnalytics()) await trackLifecycleEvent(version);
     handleAppArguments(process.argv);
 
     initIpc({
@@ -180,10 +184,7 @@ app
     await restoreOrCreateMainWindow();
     log.info('[BrowserWindow] Ready');
     await addEditorsPathsToConfig();
-    const version = app.getVersion();
-    const analytics = await getAnalytics();
-    if (analytics) {
-      await trackLifecycleEvent(version);
+    if (getAnalytics()) {
       await track('Open Editor', { version });
     } else {
       log.info('[Analytics] API key not provided, analytics disabled');
