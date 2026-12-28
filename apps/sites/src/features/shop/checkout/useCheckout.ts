@@ -169,6 +169,8 @@ export type CheckoutView = {
   pricedFor: string | null;
   changesByLine: Record<string, LineChange[]>;
   balance: UsdBalance | undefined;
+  /** The Credits this cart may pay with: `balance`, and any still held for the last try of the same lines. Null until read. */
+  creditsBalance: UsdCents | null;
   balanceError: boolean;
   manaBalance: bigint | null;
   /** The MANA the cart's MANA rail may spend: a web3 wallet's own; a web2 account's only through the relay, as read. */
@@ -352,6 +354,12 @@ export function useCheckout(
     return out;
   }, [lines, revalidation.offers]);
 
+  // The balance read has what the node holds taken off. Credits it may hold for the last try of these very lines, whose
+  // answer was lost, still pay for a new one, which is answered with them (CartStore.creditsAsked).
+  const askedAgain = () => partitionCart(lines.map((line) => ({ line, offer: offers[line.id] ?? null })), session, { manaBalance: shownMana, report: () => {} }).groups;
+  const heldForRetry = balance?.held ? Math.min(balance.held.cents, services.cart.creditsAsked(askedAgain())) : 0;
+  const creditsBalance = balance ? ((balance.balanceCents + heldForRetry) as UsdCents) : null;
+
   // A web2 account's MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still checking
   // rather than refusing the line. The choice is the line's saved method, else the rule's default for its priced offer
   // (a bundle's or a resale's is MANA), else for what the line itself says. A read that fails leaves MANA out, and the line
@@ -373,13 +381,13 @@ export function useCheckout(
     for (const line of lines) {
       const offer = offers[line.id];
       out[line.id] = offer
-        ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, split, report: () => {} })
+        ? presentPayment(offer, session, { creditsBalance, manaBalance: shownMana, split, report: () => {} })
         : unpriced
           ? presentUnpriced(shownRule(lineRule(line, session), session, shownMana))
           : null;
     }
     return out;
-  }, [lines, offers, session, balance?.balanceCents, shownMana, unpriced, split]);
+  }, [lines, offers, session, creditsBalance, shownMana, unpriced, split]);
 
   // The cart's lines priced into settlement groups, as the buyer would pay them now.
   const priceCart = useCallback(
@@ -387,9 +395,9 @@ export function useCheckout(
       partitionCart(
         ls.map((line) => ({ line, offer: offers[line.id] ?? null })),
         session,
-        { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
+        { creditsBalance, manaBalance: shownMana, report: () => {} },
       ),
-    [offers, session, balance?.balanceCents, shownMana],
+    [offers, session, creditsBalance, shownMana],
   );
   const partition = useMemo(() => (lines.length === 0 ? null : priceCart(lines)), [lines, priceCart]);
 
@@ -632,7 +640,7 @@ export function useCheckout(
   const deps = useCallback(
     (review: ReviewToken, intent?: PurchaseIntent): CheckoutDeps | null => {
       const ctx = railContext(review, intent);
-      return ctx ? { ctx, store: services.cart, shopCheckout: opts.shopCheckout, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
+      return ctx ? { ctx, store: services.cart, keepCreditRequests: true, shopCheckout: opts.shopCheckout, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
     },
     [railContext, services.cart, services.manaEvidence, requestApproval, web2, opts.shopCheckout],
   );
@@ -1083,6 +1091,7 @@ export function useCheckout(
     reviewChanges,
     quoteOutage,
     balance,
+    creditsBalance,
     balanceError: balanceQuery.isError,
     pricedFor: revalidation.pricedFor,
     manaBalance,
