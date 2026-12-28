@@ -58,7 +58,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   takes `Issued` from that answer's `Date` header (the local clock when the header is hidden),
   10 seconds back, signs a 600-second grant with the session's ephemeral key and reads the files
   under `/v1/storage/preview/<grant>/contents/`. No grant leaves the engine: the bridge, the
-  page and scenes never see one, and draft thumbnails reach the HUD as data URLs of at most
+  page and scenes never see one (only the player's own developer tools, `/dump` and the opt-in
+  native network inspector, can show its paths), and draft thumbnails reach the HUD as data URLs of at most
   256 pixels, a small PNG or JPEG as it is and any other as PNG (`getPreviewThumbnail`). The bridge
   reads the pictures the engine could not read again together 30 seconds later, up to four reads,
   outlasting the engine's own recovery, and sends the lists again once when any arrives. Pictures

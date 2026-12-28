@@ -85,6 +85,8 @@ export type CatalogPageParams = {
   categories?: string[]
   /** False when only the total is read. A hint: dcl-one's catalyst ignores it and still sends entities. */
   includeEntities?: boolean
+  /** The same query answered again because the drafts changed: the owned list it read is kept. */
+  replay?: boolean
 }
 
 // The owned catalog's url for a page of the grid's query: filters and sort are applied by the catalyst.
@@ -167,8 +169,8 @@ export async function fetchWearablesPage(
 
 const OWNED_PAGE_SIZE = 200
 const OWNED_MAX_PAGES = 25
-// The last query's whole owned list: the merge pages it here, so turning a page reads nothing; its
-// first page reads it again, so an item the player got since shows.
+// The last query's whole owned list: the merge pages it here, so turning a page or a replay after the
+// drafts changed reads nothing; its first page reads it again, so an item the player got since shows.
 let ownedAll: { key: string; elements: Promise<CatalogElement[]> } | null = null
 identity.onChange(() => {
   ownedAll = null
@@ -176,7 +178,7 @@ identity.onChange(() => {
 
 function ownedList(baseUrl: string, address: string, p: CatalogPageParams): Promise<CatalogElement[]> {
   const key = `${address}|${ownedUrl('', address, p, 0, OWNED_PAGE_SIZE)}`
-  if (ownedAll?.key === key && p.page > 0) return ownedAll.elements
+  if (ownedAll?.key === key && (p.page > 0 || p.replay === true)) return ownedAll.elements
   const elements = readAllPages<CatalogElement>(
     async (pageNum) => (await getJson<Page<CatalogElement>>(ownedUrl(baseUrl, address, p, pageNum, OWNED_PAGE_SIZE))) ?? {},
     { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES }

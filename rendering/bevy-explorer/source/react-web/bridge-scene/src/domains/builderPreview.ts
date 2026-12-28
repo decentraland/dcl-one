@@ -367,13 +367,14 @@ async function loadOne(id: string, listing: Listing, started: number): Promise<L
   const listed = listing.items
   // an answer that is not a listing would read as every draft deleted
   if (listed == null) return { collectionId: id, reason: 'unavailable' }
-  const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
+  const mapped = listed.flatMap((raw) => mapItem(record(raw)) ?? [])
   if (started !== generation) return null
   let urns: Partial<Record<string, string>>
   let smart: Set<string>
   let dropped: string[]
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
+    if (started !== generation) return null
     if (result?.status === 'failed') {
       const failure = { collectionId: id, reason: result.reason }
       if (result.reason === 'unavailable') hold(failure, true)
@@ -383,6 +384,7 @@ async function loadOne(id: string, listing: Listing, started: number): Promise<L
     smart = new Set(result?.smart ?? [])
     dropped = result?.dropped ?? []
   } catch (e) {
+    if (started !== generation) return null
     console.error('[builderPreview] the engine refused a collection', String(e))
     const failure = { collectionId: id, reason: 'unavailable' as const }
     hold(failure, true)

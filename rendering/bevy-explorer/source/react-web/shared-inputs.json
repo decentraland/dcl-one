@@ -14182,11 +14182,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "b3050783fc06a223ef98c2c1f2a0e9cf0fa799582845d8d76b73afdd3a2fe413"
+      "sha256": "3db3b22819e5127cac3ffb9718479f201d31a4326a5ed5e0795a44fb9bef01ff"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
-      "sha256": "dcfe5576a1f90f0f1d1451ec88ebbce47a1194a39b90d63583db1a33b2fd5d5b"
+      "sha256": "f4d852174076a675b6b7a65e0bc8b51808e49eecbda8e3e1c43bad462b6997f0"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/chat.ts",
@@ -14350,7 +14350,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "b56165ad0ea14e71db8bd5c64217916d5adf934f1bdaa127a699bd4d13b4a025"
+      "sha256": "f011763d2d077dc73f680e8945c33aa7630d344db35f0a1a469e3553e103989c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14538,7 +14538,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "5e5cd7753cad7ee107bb571a83f0a3ab581b9ef15a50585f0658bed1b47b51ac"
+      "sha256": "044e79b781add13e4e3a0fc1f12496266bce6685629b7698301f12bb4f7a57b2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",

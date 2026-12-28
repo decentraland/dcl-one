@@ -104,9 +104,10 @@ The pages show in the language chosen in the site's footer (`SitesLocaleContext`
 - **Rename only while unpublished**: renaming regenerates the `initialize` calldata over every item.
 - **Preview in World** opens the collection's self-preview in the per-environment preview world with the Backpack
   open. With the `builder-preview-in-world-web` flag on it opens the web Explorer at `/play` in a new tab, which
-  reads the builder from its own base domain and saves nothing to the profile. The drafts load only where that
-  builder serves preview grants (`GET /v1/collections/{id}/preview-access` and its granted file route); elsewhere
-  the Backpack says the collection could not be loaded. With the flag off or unreadable, it opens the desktop
+  reads the builder from its own base domain and saves nothing to the profile. Where that builder serves preview
+  grants (`GET /v1/collections/{id}/preview-access` and its granted file route) the drafts' files are read under a
+  grant. Decentraland's own builder, which has neither, is read unsigned; on any other builder without them the
+  Backpack says the collection could not be loaded. With the flag off or unreadable, it opens the desktop
   explorer through a `decentraland://` link; if the tab keeps focus for about 750ms, the download page opens. The
   action waits for the flag's answer. Both are hidden at 900px and below. When /create refetches a collection's items
   after a write (save, reset, move, delete, bulk upload, a publish's item sync, a linked collection's flows; a reset
