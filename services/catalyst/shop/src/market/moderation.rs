@@ -5,11 +5,16 @@
 //! finished sales and history. Clearing a flag needs no rebuild, since the
 //! stored summaries hold every position and the check runs when one is read.
 //!
+//! A flag names one asset. An Estate is an asset of its own: it has its own
+//! flag, apart from those of its parcels.
+//!
 //! Every read of a position names its table through [`shown`] (or takes
 //! [`Asset::and_shown`] beside its own clauses), the rows of a subgraph ask
 //! [`on_flagged`], and every payment asks [`refuse`]. A test
 //! (`moderation_tests.rs`) reads the queries written in this crate's Rust
-//! files and fails when one names a position's table itself.
+//! files and fails when one names a position's table itself. The federation's
+//! lists leave a flagged item out; its feeds for peers carry the log whole,
+//! since their cursor and digest count every action.
 //!
 //! The check costs a read nothing while there is no flag: each process keeps
 //! the flagged contracts ([`FLAGS`]), follows them through the shared cache
@@ -280,34 +285,13 @@ impl<'a> Asset<'a> {
 
     /// The row's asset is flagged, or `None` when the read needs no check.
     pub fn hidden_sql(self) -> Option<String> {
-        let contract = self.contract;
-        let (named, ethereum_item) = match view() {
-            View::Own => return None,
-            View::Unknown => (flagged_contract_sql(contract), true),
-            View::Known(flagged, _) => {
-                let Flagged {
-                    contracts,
-                    ethereum_item,
-                } = &*flagged;
-                let named = match contracts.len() {
-                    0 => return None,
-                    1..=MAX_NAMED => {
-                        format!("{contract} = ANY('{{{}}}'::text[])", contracts.join(","))
-                    }
-                    _ => flagged_contract_sql(contract),
-                };
-                (named, *ethereum_item)
-            }
-        };
+        let (named, ethereum_item) = named_sql(self.contract)?;
         Some(format!("({named} AND {})", self.flagged_sql(ethereum_item)))
     }
 
     /// The row's asset is not flagged, or `None` as in [`Asset::hidden_sql`].
-    /// `IS DISTINCT FROM 1` keeps the planner's estimate of the rows left:
-    /// it takes a negated subquery for half of them.
     fn shown_sql(self) -> Option<String> {
-        self.hidden_sql()
-            .map(|hidden| format!("{hidden}::int IS DISTINCT FROM 1"))
+        self.hidden_sql().map(|hidden| not_sql(&hidden))
     }
 
     /// The row's asset is flagged. An uncorrelated `IN` is one hashed set a
@@ -357,6 +341,31 @@ fn flagged_contract_sql(contract: &str) -> String {
     format!("{contract} IN (SELECT f.contract_address FROM shop.moderated_assets f)")
 }
 
+/// `contract` has a flag, as the running read knows them, and whether an
+/// Ethereum item is flagged; `None` when the read needs no check.
+fn named_sql(contract: &str) -> Option<(String, bool)> {
+    let flagged = match view() {
+        View::Own => return None,
+        View::Unknown => return Some((flagged_contract_sql(contract), true)),
+        View::Known(flagged, _) => flagged,
+    };
+    let named = match flagged.contracts.len() {
+        0 => return None,
+        1..=MAX_NAMED => {
+            let contracts = flagged.contracts.join(",");
+            format!("{contract} = ANY('{{{contracts}}}'::text[])")
+        }
+        _ => flagged_contract_sql(contract),
+    };
+    Some((named, flagged.ethereum_item))
+}
+
+/// Not `hidden`. `IS DISTINCT FROM 1` keeps the planner's estimate of the
+/// rows left: it takes a negated subquery for half of them.
+fn not_sql(hidden: &str) -> String {
+    format!("{hidden}::int IS DISTINCT FROM 1")
+}
+
 /// The numeric `token` of `contract` is flagged, asked of the table whatever
 /// the view: for a notice.
 pub(crate) fn token_flagged_sql(network: &str, contract: &str, token: &str) -> String {
@@ -391,6 +400,8 @@ pub(crate) enum Position {
     LandListing,
     /// `shop.account_listing_token`.
     AccountToken,
+    /// `shop.fed_actions`, whose bids and orders name an item.
+    FedAction,
 }
 
 impl Position {
@@ -403,6 +414,7 @@ impl Position {
             Self::ItemOffer => "shop.item_offer",
             Self::LandListing => "shop.land_listing",
             Self::AccountToken => "shop.account_listing_token",
+            Self::FedAction => "shop.fed_actions",
         }
     }
 }
@@ -418,6 +430,7 @@ pub(crate) fn shown(position: Position) -> String {
             "p.status <> 'open' OR ",
         ),
         Position::Rental => return rentals(),
+        Position::FedAction => return fed_actions(),
         Position::ItemOffer => (
             Asset::token_or_item(
                 "p.network_key",
@@ -450,14 +463,55 @@ fn rentals() -> String {
 /// The clause of a read that names `signatures.rentals` as `r` itself: ` AND …`
 /// or nothing, as in [`Asset::and_shown`].
 pub(crate) fn and_rental_shown(r: &str) -> String {
+    rental_hidden_sql(r)
+        .map(|hidden| {
+            format!(
+                " AND (signatures.offer_status({r}.status, {r}.expiration) <> 'open' OR {})",
+                not_sql(&hidden)
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// [`Asset::hidden_sql`] of a `signatures.rentals` row `r`.
+pub(super) fn rental_hidden_sql(r: &str) -> Option<String> {
     let (network, contract, token) = (
         format!("lower({r}.network)"),
         format!("{r}.contract_address"),
         format!("{r}.token_id"),
     );
-    Asset::token(&network, &contract, &token).and_shown_unless(&format!(
-        "signatures.offer_status({r}.status, {r}.expiration) <> 'open'"
-    ))
+    Asset::token(&network, &contract, &token).hidden_sql()
+}
+
+fn fed_actions() -> String {
+    let table = Position::FedAction.table();
+    match named_sql(&fed_contract_sql("p.item_id")) {
+        Some((named, _)) => {
+            let hidden = format!("({named} AND {})", fed_item_flagged_sql("p.item_id"));
+            format!("(SELECT * FROM {table} p WHERE {})", not_sql(&hidden))
+        }
+        None => table.to_owned(),
+    }
+}
+
+/// The contract of `id`, an item as the federation names it: `<contract>-<item>`,
+/// the contract as its signer typed it.
+fn fed_contract_sql(id: &str) -> String {
+    format!("lower(split_part({id}, '-', 1))")
+}
+
+/// `id`, an item as the federation names it, is flagged. It names no network,
+/// and the item by its id, as typed (`03` is item 3), or by the name of an
+/// Ethereum one; there a number can also be a token's, a parcel's or an
+/// Estate's.
+fn fed_item_flagged_sql(id: &str) -> String {
+    let (contract, item) = (fed_contract_sql(id), format!("split_part({id}, '-', 2)"));
+    format!(
+        "(({contract}, CASE WHEN {item} ~ '^[0-9]+$' THEN {item}::numeric ELSE -1 END) IN (SELECT f.contract_address, f.asset_id \
+           FROM shop.moderated_assets f WHERE f.kind = 'item' OR f.network = 'ethereum') \
+         OR ({contract}, {item}) IN (SELECT f.contract_address, f.wearable_id FROM shop.moderated_assets f \
+           WHERE f.wearable_id IS NOT NULL))"
+    )
 }
 
 /// Whether a `shop.items` row `i` is offered by the store: the store may mint
@@ -472,6 +526,22 @@ pub(crate) fn store_mints_sql(i: &str) -> String {
         Some(sql) => format!("({i}.search_is_store_minter AND {sql})"),
         None => format!("{i}.search_is_store_minter"),
     }
+}
+
+/// Whether the store sells an item of a `shop.collections` row: it may mint
+/// them, and the ones in stock are not all flagged.
+pub(super) fn store_sells_sql() -> String {
+    let minter = "search_is_store_minter";
+    let Some((named, _)) = named_sql("i.contract_address") else {
+        return minter.to_owned();
+    };
+    let all_flagged = format!(
+        "(collections.network, collections.contract_address) IN (SELECT i.network, i.contract_address FROM shop.items i \
+           WHERE {named} AND i.search_is_store_minter AND i.available > 0 \
+           GROUP BY i.network, i.contract_address HAVING NOT bool_or({}))",
+        store_mints_sql("i")
+    );
+    format!("({minter} AND {})", not_sql(&format!("({all_flagged})")))
 }
 
 /// Assets to look up by key, one column each.
@@ -647,6 +717,18 @@ pub async fn refuse_on_pool(
     assets: impl IntoIterator<Item = AssetId>,
 ) -> Result<(), Refusal> {
     refused(Keys::of(assets).flagged(pool).await)
+}
+
+/// [`refuse_on_pool`] for `id`, an item as the federation names it.
+pub(super) async fn refuse_fed_item(pool: &PgPool, id: &str) -> Result<(), Refusal> {
+    let flagged = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT COALESCE({}, false)",
+        fed_item_flagged_sql("$1::text")
+    )))
+    .bind(id)
+    .fetch_all(pool)
+    .await;
+    refused(flagged)
 }
 
 fn refused(flagged: sqlx::Result<Vec<bool>>) -> Result<(), Refusal> {

@@ -27,7 +27,12 @@ mod price {
     pub const OTHER_ITEM: &str = "640000000000000000004";
     /// The other item's mint, in dollars: 6500 credits.
     pub const IN_DOLLARS: &str = "650000000000000000000";
-    pub const ALL: [&str; 14] = [
+    /// The federation log's bids, on item 3 and on the parcel, and its order,
+    /// on the Ethereum item.
+    pub const LOGGED_BID: &str = "660000000000000000001";
+    pub const LOGGED_LAND_BID: &str = "670000000000000000002";
+    pub const LOGGED_ORDER: &str = "680000000000000000003";
+    pub const ALL: [&str; 17] = [
         MINT,
         ITEM_TRADE,
         RESALE,
@@ -42,6 +47,9 @@ mod price {
         OTHER_COPY,
         OTHER_ITEM,
         IN_DOLLARS,
+        LOGGED_BID,
+        LOGGED_LAND_BID,
+        LOGGED_ORDER,
     ];
 }
 
@@ -146,9 +154,16 @@ impl Fx {
              {orders}
              INSERT INTO shop.nft_bid (network, contract_address, token_id, bidder, bid_id, seller, price, expires_at, status, created_block,
                  created_log_index, created_at, updated_block, updated_log_index, updated_at)
-             VALUES ('matic', '{COLLECTION}', {first}, '{bidder}', '0x' || repeat('b', 64), '{maker}', {legacy_bid}, 4102444800, 'open', 5, 9, 5, 5, 9, 5)",
+             VALUES ('matic', '{COLLECTION}', {first}, '{bidder}', '0x' || repeat('b', 64), '{maker}', {legacy_bid}, 4102444800, 'open', 5, 9, 5, 5, 9, 5);
+             INSERT INTO shop.fed_actions (signature_hash, kind, signer, item_id, price, expires_at, signed_at, message_payload)
+             VALUES ('logged-bid', 'bid', '{bidder}', '0x' || upper(substr('{COLLECTION}', 3)) || '-03', {logged_bid}, 4102444800, 1, '{{}}'),
+                    ('logged-land-bid', 'bid', '{bidder}', '{land}-77', {logged_land_bid}, 4102444800, 1, '{{}}'),
+                    ('logged-order', 'order', '{maker}', '{ANTIQUE}-crown', {logged_order}, 4102444800, 1, '{{}}')",
             mint = price::MINT,
             legacy_bid = price::LEGACY_BID,
+            logged_bid = price::LOGGED_BID,
+            logged_land_bid = price::LOGGED_LAND_BID,
+            logged_order = price::LOGGED_ORDER,
         )))
         .execute(pool)
         .await
@@ -297,6 +312,25 @@ impl Fx {
         Shown::of(status, &body)
     }
 
+    /// The signed activity of `signer`.
+    async fn activity(&self, signer: &PrivateKeySigner) -> (StatusCode, Value) {
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signed = r#"{"signer":"dcl:marketplace"}"#;
+        let headers =
+            sf::signed_headers_by(signer, "get", "/v1/activity", signed, true, &now).await;
+        let uri = format!("/v1/activity?address={:#x}", signer.address());
+        let request = call(
+            market_router(self.state.clone()),
+            "GET",
+            &uri,
+            headers,
+            None,
+        );
+        let (status, body) = self.seeing(request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        (status, body)
+    }
+
     /// The operator's call on `kind` `id` of `contract`.
     async fn flag(&self, method: &str, network: &str, contract: &str, kind: &str, id: &str) {
         let uri = format!("/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}");
@@ -360,6 +394,7 @@ fn flags() -> [(&'static str, [String; 4], &'static [&'static str]); 6] {
                 price::TRADE_BID,
                 price::LEGACY_BID,
                 price::OTHER_COPY,
+                price::LOGGED_BID,
             ],
         ),
         (
@@ -385,7 +420,12 @@ fn flags() -> [(&'static str, [String; 4], &'static [&'static str]); 6] {
                 "token",
                 "77",
             ),
-            &[price::PARCEL_ORDER, price::PARCEL_TRADE, price::RENT],
+            &[
+                price::PARCEL_ORDER,
+                price::PARCEL_TRADE,
+                price::RENT,
+                price::LOGGED_LAND_BID,
+            ],
         ),
         (
             "name",
@@ -400,7 +440,7 @@ fn flags() -> [(&'static str, [String; 4], &'static [&'static str]); 6] {
         (
             "crown",
             asset("ethereum", ANTIQUE, "item", "12"),
-            &[price::ANTIQUE_ORDER],
+            &[price::ANTIQUE_ORDER, price::LOGGED_ORDER],
         ),
     ]
 }
@@ -505,7 +545,10 @@ fn reads() -> Vec<(String, &'static [&'static str])> {
         ("/lambdas/users/{MAKER}/names", &["name"]),
         ("/lambdas/users/{MAKER}/lands", &["parcel"]),
         ("/v1/rentals-listings", &["parcel"]),
+        ("/v1/rentals-listings?lessor={MAKER}", &["parcel"]),
         ("/v1/rental-listings/prices", &["parcel"]),
+        ("/v1/federation/bids", &["item", "parcel"]),
+        ("/v1/federation/orders", &["crown"]),
     ];
     reads
         .iter()
@@ -707,6 +750,286 @@ async fn a_token_of_the_subgraph_stays_listed_without_its_order_while_flagged() 
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    fx.db.drop().await;
+}
+
+/// A collection the subgraph alone knows. Its item 3 is flagged in the tests.
+const PAGED: &str = "0x00000000000000000000000000000000000a11c3";
+
+/// Row `n` of the subgraph's list, the newest and cheapest first, a copy of
+/// `item`. One with `expired` ran out since the subgraph's filter began.
+fn listed(n: usize, item: u64, expired: bool) -> Value {
+    let expires_at = if expired {
+        chrono::Utc::now().timestamp_millis()
+    } else {
+        4_102_444_800_000
+    };
+    json!({
+        "id": format!("row-{n:04}"), "nftAddress": PAGED, "tokenId": copy(item, n as u64), "price": (1_000 + n).to_string(),
+        "status": "open", "expiresAt": expires_at.to_string(), "createdAt": (1_700_000_000 - n).to_string(),
+        "updatedAt": "1700000000", "marketplaceAddress": "0xm", "bidAddress": "0xb", "blockchainId": "1",
+        "owner": sf::address(), "seller": sf::address(), "bidder": format!("{:#x}", bidder().address()),
+    })
+}
+
+impl Fx {
+    /// A node that reads its orders and bids from the Polygon subgraph, with
+    /// nothing memoized.
+    async fn on_subgraph(&mut self, graph: &Arc<FakeGraph>) {
+        let mut settings = self.state.settings.clone();
+        settings.market.indexes.nft_enabled = false;
+        settings.matic_collections_subgraph_url = Some(serve_graph(graph.clone()).await);
+        self.state = Arc::new(super::super::MarketplaceState::new(
+            self.db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        self.state
+            .test_allow_loopback
+            .store(true, Ordering::Relaxed);
+        graph.requests.lock().unwrap().clear();
+    }
+}
+
+fn row_ids(rows: &Value) -> Vec<String> {
+    let id = |row: &Value| row["id"].as_str().unwrap().to_owned();
+    rows.as_array().unwrap().iter().map(id).collect()
+}
+
+/// The pages of a subgraph's orders and bids follow each other without a gap
+/// whatever they leave out, and one that leaves nothing out asks the subgraph
+/// for its rows and its count alone, an expired row on it included.
+#[tokio::test]
+async fn the_pages_of_a_subgraph_skip_no_row_over_a_flag() {
+    let Some(mut fx) = Fx::new().await else {
+        return;
+    };
+    let (graph, pool) = (FakeGraph::new(), fx.db.pool.clone());
+    let rows = |flagged: &[usize], count: usize| -> Vec<Value> {
+        let item = |n| if flagged.contains(&n) { 3 } else { 4 };
+        (0..count).map(|n| listed(n, item(n), n == 4)).collect()
+    };
+    let flagged = [1, 2, 13, 24];
+    let mut read = async |entity: &'static str, offset: usize| {
+        fx.on_subgraph(&graph).await;
+        let (page, at) = match entity {
+            "orders" => ("first=10&skip", "/data"),
+            _ => ("limit=10&offset", "/data/results"),
+        };
+        let uri = format!("/v1/{entity}?contractAddress={PAGED}&network=MATIC&{page}={offset}");
+        let (status, body) = fx.answer(&uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let total = ["/total", "/data/total"]
+            .iter()
+            .find_map(|at| body.pointer(at))
+            .map(|n| n.to_string().replace('"', ""));
+        let asked = graph.requests.lock().unwrap().len();
+        (row_ids(body.pointer(at).unwrap()), total.unwrap(), asked)
+    };
+    for entity in ["orders", "bids"] {
+        graph.set(entity, rows(&flagged, 25));
+        let (ids, _, asked) = read(entity, 0).await;
+        assert_eq!((ids.len(), asked), (9, 2), "{entity}: {ids:?}");
+
+        super::super::moderation::tests::flag(&pool, "matic", PAGED, "item", "3").await;
+        // Row 4 expired: the pages leave it out as they do with no flag.
+        let shown: Vec<_> = (0..25)
+            .filter(|n| *n != 4 && !flagged.contains(n))
+            .map(|n| format!("row-{n:04}"))
+            .collect();
+        let mut pages = Vec::new();
+        for offset in [0, 10, 20] {
+            let (ids, total, asked) = read(entity, offset).await;
+            assert!(asked <= 3, "{entity} {offset}: {asked} requests");
+            if offset == 20 {
+                assert_eq!(total, "21", "{entity}: the count of the last page");
+            }
+            pages.push(ids);
+        }
+        assert_eq!(pages.concat(), shown, "{entity}");
+
+        // Past a run of flagged rows longer than a page of the subgraph.
+        let run: Vec<_> = (0..3_000).collect();
+        graph.set(entity, rows(&run, 3_005));
+        let (ids, _, asked) = read(entity, 0).await;
+        let after: Vec<_> = (3_000..3_005).map(|n| format!("row-{n:04}")).collect();
+        assert_eq!(ids, after, "{entity}");
+        // The first page, four of 1000, and the count's four.
+        assert_eq!(asked, 9, "{entity}");
+        super::super::moderation::tests::clear(&pool, PAGED).await;
+    }
+    fx.db.drop().await;
+}
+
+/// The cheapest open orders of a contract leave a flagged one out before the
+/// window is cut, not after.
+#[tokio::test]
+async fn a_flagged_order_takes_no_place_among_the_cheapest() {
+    let Some(mut fx) = Fx::new().await else {
+        return;
+    };
+    let graph = FakeGraph::new();
+    let row = |n| listed(n, if n < 2 { 3 } else { 4 }, false);
+    graph.set("orders", (0..4).map(row).collect());
+    let uri = format!("/v1/orders/open-by-items?item={PAGED}-4&perContract=2");
+    super::super::moderation::tests::flag(&fx.db.pool, "matic", PAGED, "item", "3").await;
+    fx.on_subgraph(&graph).await;
+    let (status, body) = fx.answer(&uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(row_ids(&body["data"]), ["row-0002", "row-0003"]);
+    fx.db.drop().await;
+}
+
+/// A seller's activity reads on past a page with flagged bids in it.
+#[tokio::test]
+async fn the_bids_a_seller_received_do_not_end_at_a_flag() {
+    let Some(mut fx) = Fx::new().await else {
+        return;
+    };
+    let graph = FakeGraph::new();
+    let row = |n| listed(n, if n % 10 == 7 { 3 } else { 4 }, false);
+    graph.set("bids", (0..130).map(row).collect());
+    super::super::moderation::tests::flag(&fx.db.pool, "matic", PAGED, "item", "3").await;
+    fx.on_subgraph(&graph).await;
+    let (_, body) = fx.activity(&sf::wallet()).await;
+    let received: Vec<_> = row_ids(&body["data"])
+        .into_iter()
+        .filter_map(|id| Some(id.strip_prefix("bid_received:row-")?.to_owned()))
+        .collect();
+    let shown: Vec<_> = (0..130)
+        .filter(|n| n % 10 != 7)
+        .map(|n| format!("{n:04}"))
+        .collect();
+    assert_eq!(received, shown);
+    fx.db.drop().await;
+}
+
+/// A collection is on sale while the store sells an item of it: the field and
+/// the filter follow the flags, but not the one of a copy, nor where nothing
+/// was in stock.
+#[tokio::test]
+async fn a_collection_is_on_sale_while_an_item_of_it_is() {
+    let Some(fx) = Fx::new().await else { return };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.items SET search_is_store_minter = true WHERE contract_address = '{COLLECTION}';
+         UPDATE shop.collections SET search_is_store_minter = true WHERE contract_address = '{COLLECTION}'"
+    )))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let on_sale = async || {
+        let uri = format!("/v1/collections?contractAddress={COLLECTION}");
+        let (status, body) = fx.answer(&uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let field = body["data"][0]["isOnSale"].as_bool().unwrap();
+        let (_, filtered) = fx.answer(&format!("{uri}&isOnSale=true")).await;
+        let listed = filtered["data"].as_array().unwrap().len();
+        assert_eq!(filtered["total"], json!(listed), "{filtered}");
+        assert_eq!(listed == 1, field, "the filter and the field agree");
+        field
+    };
+    assert!(on_sale().await);
+    fx.flag("PUT", "matic", COLLECTION, "token", &copy(3, 1))
+        .await;
+    fx.flag("PUT", "matic", COLLECTION, "item", "3").await;
+    assert!(on_sale().await, "item 4 is left");
+    let stock = async |item: &str, available: i32| {
+        sqlx::query("UPDATE shop.items SET available = $3 WHERE contract_address = $1 AND item_id = $2::text::numeric")
+            .bind(COLLECTION)
+            .bind(item)
+            .bind(available)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+    };
+    stock("4", 0).await;
+    assert!(!on_sale().await, "the only item in stock is flagged");
+    stock("3", 0).await;
+    assert!(on_sale().await, "a sold-out collection reads as before");
+    stock("3", 1).await;
+    fx.flag("DELETE", "matic", COLLECTION, "item", "3").await;
+    assert!(on_sale().await);
+    fx.db.drop().await;
+}
+
+/// A bid of the federation log on a flagged item is not accepted, and nothing
+/// is logged; the feeds for peers keep the bid.
+#[tokio::test]
+async fn a_logged_bid_on_a_flagged_item_is_not_accepted() {
+    use crate::fed::test_support::sign;
+    let Some(fx) = Fx::new().await else { return };
+    let owner = sf::wallet();
+    let accept = async |bid: &str| {
+        let now = chrono::Utc::now();
+        let message = super::super::federation::BidAccept {
+            bid_signature_hash: bid.to_owned(),
+            signed_at: now.timestamp(),
+        };
+        let signed = sign(
+            &owner,
+            crate::fed::domains::market(),
+            message,
+            now.timestamp(),
+        );
+        let path = "/v1/federation/bid/accept";
+        let at = now.timestamp_millis().to_string();
+        let headers = sf::signed_headers_by(&owner, "post", path, "{}", true, &at).await;
+        let body = serde_json::to_value(&signed).unwrap();
+        call(
+            market_router(fx.state.clone()),
+            "POST",
+            path,
+            headers,
+            Some(body),
+        )
+        .await
+    };
+    let accepted = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.fed_actions WHERE kind = 'accept'")
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap()
+    };
+    fx.flag("PUT", "matic", COLLECTION, "item", "3").await;
+    let refused = json!({ "ok": false, "message": "This item is not available for purchase." });
+    assert_eq!(accept("logged-bid").await, (StatusCode::FORBIDDEN, refused));
+    assert_eq!(accepted().await, 0);
+    let (_, feed) = fx.answer("/federation/market/changes").await;
+    assert!(feed.to_string().contains(price::LOGGED_BID), "{feed}");
+
+    fx.flag("DELETE", "matic", COLLECTION, "item", "3").await;
+    let (status, body) = accept("logged-bid").await;
+    assert_eq!((status, accepted().await), (StatusCode::OK, 1), "{body}");
+    fx.db.drop().await;
+}
+
+/// A flag on a parcel and one on the Estate that holds it are two flags.
+#[tokio::test]
+async fn a_parcel_and_its_estate_are_flagged_apart() {
+    use super::super::moderation::{refuse_on_pool, tests::flag};
+    use crate::types::{AssetId, ChainId, EvmAddress};
+    let Some(fx) = Fx::new().await else { return };
+    let (land, estate) = (
+        crate::land_authz::LAND_REGISTRY_MAINNET.to_lowercase(),
+        crate::land_authz::ESTATE_REGISTRY_MAINNET.to_lowercase(),
+    );
+    sqlx::query(
+        "INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) VALUES (77, 5, 5, 0)",
+    )
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let refused = async |contract: &str, id: u64| {
+        let contract = EvmAddress::parse(contract).unwrap();
+        let asset = AssetId::token(ChainId(1), contract, alloy_primitives::U256::from(id));
+        refuse_on_pool(&fx.db.pool, [asset]).await.is_err()
+    };
+    let both = async || (refused(&land, 77).await, refused(&estate, 5).await);
+    flag(&fx.db.pool, "ethereum", &land, "token", "77").await;
+    assert_eq!(both().await, (true, false));
+    super::super::moderation::tests::clear(&fx.db.pool, &land).await;
+    flag(&fx.db.pool, "ethereum", &estate, "token", "5").await;
+    assert_eq!(both().await, (false, true));
     fx.db.drop().await;
 }
 
@@ -986,21 +1309,68 @@ async fn an_operator_flags_lists_and_clears_an_asset() {
     fx.db.drop().await;
 }
 
+/// Without the nft index nothing tells the copies of an Ethereum item, nor
+/// whether a token exists: such a flag is refused and nothing is written. The
+/// other assets are flagged as before, and a flag can always be cleared.
+#[tokio::test]
+async fn a_flag_that_needs_the_nft_index_waits_for_it() {
+    let Some(fx) = Fx::new().await else { return };
+    fx.flag("PUT", "ethereum", ANTIQUE, "item", "12").await;
+    sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum'")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    fx.flag("DELETE", "ethereum", ANTIQUE, "item", "12").await;
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    for (network, contract, kind, id, code) in [
+        (
+            "ethereum",
+            ANTIQUE,
+            "item",
+            "12",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "ethereum",
+            ANTIQUE,
+            "token",
+            "6",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        ("matic", COLLECTION, "token", "6", StatusCode::NOT_FOUND),
+        ("matic", COLLECTION, "item", "3", StatusCode::OK),
+        ("ethereum", ANTIQUE, "token", "5", StatusCode::OK),
+        ("ethereum", land, "token", "77", StatusCode::OK),
+    ] {
+        let uri = format!("/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}");
+        let router = market_router(fx.state.clone());
+        let (status, body) = call(router, "PUT", &uri, bearer("s3cr3t"), None).await;
+        assert_eq!(status, code, "{uri}: {body}");
+        if code == StatusCode::SERVICE_UNAVAILABLE {
+            assert_eq!(body["source"], "nft-index", "{body}");
+        }
+        let written: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.moderated_assets WHERE contract_address = lower($1) AND kind = $2",
+        )
+        .bind(contract)
+        .bind(kind)
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(written, i64::from(code == StatusCode::OK), "{uri}");
+    }
+    fx.db.drop().await;
+}
+
 /// A maker still finds their hidden positions in their own signed activity,
-/// from where they cancel them: a seller their listings, a bidder their bids.
-/// A bid the seller received is hidden from them as from everybody.
+/// from where they cancel them: a seller their listings, a bidder their bids,
+/// a lessor the rental listing the lists leave out. A bid the seller received
+/// is hidden from them as from everybody.
 #[tokio::test]
 async fn a_maker_keeps_their_hidden_positions_in_their_signed_activity() {
     let Some(fx) = Fx::new().await else { return };
     let activity = async |signer: &PrivateKeySigner| {
-        let now = chrono::Utc::now().timestamp_millis().to_string();
-        let signed = r#"{"signer":"dcl:marketplace"}"#;
-        let headers =
-            sf::signed_headers_by(signer, "get", "/v1/activity", signed, true, &now).await;
-        let uri = format!("/v1/activity?address={:#x}&limit=100", signer.address());
-        let request = call(market_router(fx.state.clone()), "GET", &uri, headers, None);
-        let (status, body) = fx.seeing(request).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = fx.activity(signer).await;
         Shown::of(status, &body).prices
     };
     let (seller, bidder) = (sf::wallet(), bidder());
@@ -1020,6 +1390,7 @@ async fn a_maker_keeps_their_hidden_positions_in_their_signed_activity() {
         "{sellers:?}"
     );
     assert!(has(&bidders, &bids), "{bidders:?}");
+    assert!(!has(&sellers, &[price::RENT]), "{sellers:?}");
 
     fx.flag("PUT", "matic", COLLECTION, "item", "3").await;
     let land = crate::land_authz::LAND_REGISTRY_MAINNET;
@@ -1027,6 +1398,7 @@ async fn a_maker_keeps_their_hidden_positions_in_their_signed_activity() {
     assert_eq!(activity(&bidder).await, bidders);
     let with = activity(&seller).await;
     assert!(has(&with, &listed), "{with:?}");
+    assert!(has(&with, &[price::RENT]), "{with:?}");
     assert!(!with.iter().any(|p| bids.contains(p)), "{with:?}");
     fx.db.drop().await;
 }

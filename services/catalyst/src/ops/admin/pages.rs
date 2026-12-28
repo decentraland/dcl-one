@@ -425,7 +425,7 @@ fn data_cards(n: &mut usize) -> String {
         n,
     ) + &card(
         "Marketplace assets",
-        "Take one token, or an item with every copy of it, off the market: its open positions are not shown and the node does not help to buy it. Ownership, finished sales and history stay (DATA_WRITES_ENABLED, audited).",
+        "Take one token, or an item with every copy of it, off the market: its open positions are not shown and the node does not help to buy it. Ownership, finished sales and history stay. An Estate is an asset of its own: flag it by its own token id, apart from its parcels (DATA_WRITES_ENABLED, audited).",
         &[Form {
             pre: true,
             confirm: "Take this asset off the market?",

@@ -8,10 +8,9 @@
 //! A listing without periods is not a listing (the old inner join on the
 //! aggregate).
 
-#[cfg(test)]
 use sqlx::PgPool;
 
-use super::moderation::{Position, shown};
+use super::moderation::{Position, rental_hidden_sql, shown};
 use crate::rentals::db::{STATUS_VALUES, row_to_listing};
 use crate::rentals::types::RentalListing;
 
@@ -136,14 +135,12 @@ const LISTING: &str = "SELECT r.id, r.contract_address, r.token_id::text AS toke
      (SELECT jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) \
         FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods";
 
-fn sources() -> String {
-    format!(
-        "FROM {} r \
-     JOIN signatures.rental_listings l ON l.id = r.id \
+const JOINS: &str = "JOIN signatures.rental_listings l ON l.id = r.id \
      JOIN signatures.rental_assets a ON a.contract_address = r.contract_address AND a.token_id = r.token_id \
-     WHERE EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id) ",
-        shown(Position::Rental)
-    )
+     WHERE EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id) ";
+
+fn sources() -> String {
+    format!("FROM {} r {JOINS}", shown(Position::Rental))
 }
 
 /// `rentalStatus`, or `open` without one; a value outside the enum matches
@@ -256,6 +253,29 @@ pub async fn newest_listings<'e>(
         .fetch_all(conn)
         .await?;
     Ok(rows.iter().rev().map(row_to_listing).collect())
+}
+
+/// The newest open listings of `lessor` on a flagged asset, which no list
+/// shows: for their own signed activity. It asks nothing while none is flagged.
+pub(super) async fn hidden_listings(
+    pool: &PgPool,
+    lessor: &str,
+    limit: i64,
+) -> Result<Vec<RentalListing>, sqlx::Error> {
+    let Some(hidden) = rental_hidden_sql("r") else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "{LISTING} FROM signatures.rentals r {JOINS} AND l.lessor = $1 \
+         AND signatures.offer_status(r.status,r.expiration) = 'open' AND {hidden} \
+         ORDER BY r.created_at DESC, r.id LIMIT $2"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(lessor)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(row_to_listing).collect())
 }
 
 #[cfg(test)]

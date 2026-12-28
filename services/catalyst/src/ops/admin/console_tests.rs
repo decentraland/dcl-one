@@ -609,6 +609,13 @@ async fn asset_flags_take_the_market_bearer_and_the_data_switch() {
     assert!(flags().await.is_empty(), "a refused call flags nothing");
 
     let (app, actor, cookie) = console(&pool, true, market(true, Some(TOKEN))).await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("An Estate is an asset of its own"),
+        "the card says that an Estate has its own flag"
+    );
     let (status, body) = post(&app, &cookie, set, asset.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(flags().await, ["reported"]);

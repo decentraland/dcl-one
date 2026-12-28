@@ -3,7 +3,8 @@
 //! `address`; one that is sent must name the signer, or the read is refused
 //! rather than answered for another wallet. The history holds the sales
 //! it bought and sold, the bids it placed and received, the orders it
-//! created and filled, the trades it signed or is a beneficiary of, and the
+//! created and filled, the trades it signed or is a beneficiary of, its open
+//! rental listings that a flag keeps off the lists (`rental_listed`), and the
 //! NFTs it sent and received outside a sale ([`super::activity_transfers`]).
 //! Each leg contributes up to 500 events. Both sales roles read the same
 //! published snapshot. Activity merges the available legs by time, keeps
@@ -12,8 +13,9 @@
 //! leg that cannot be read contributes nothing and the answer stays a 200
 //! with the legs that answered; the `x-activity-unavailable-sources` header
 //! ([`UNAVAILABLE_SOURCES_HEADER`]) names sources reported by incomplete
-//! transfer, sale, bid, order and trade reads. Bid and order failures without a
-//! source use the leg's name, as does a failed direct trade read.
+//! transfer, sale, bid, order, trade and rental reads. Bid and order failures
+//! without a source use the leg's name, as does a failed direct trade or
+//! rental read.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -34,6 +36,7 @@ use super::sales::Sale;
 use super::signed::{MARKETPLACE_AUTH_SIGNERS, require_auth_metadata};
 use super::trades::{Trade, TradeAsset, trades_of_address};
 use super::wire::{ApiError, get_number_parameter};
+use crate::rentals::types::RentalListing;
 use crate::shared::signed_fetch::{
     self, AUTH_CHAIN_HEADER_PREFIX, AUTH_TIMESTAMP_HEADER, PayloadPolicy, SignedFetchError,
 };
@@ -147,7 +150,8 @@ fn leg_rows<T>(leg: (Vec<T>, Option<String>), unavailable: &mut BTreeSet<String>
 
 /// The signer's own open listings and bids are read whatever flag their asset
 /// has (`moderation`), so they can take them down; the bids of others on their
-/// tokens are not.
+/// tokens are not. Their open rental listings are in the lists anybody reads,
+/// so only the ones a flag hides there are here.
 pub async fn user_activity(
     state: &super::MarketplaceState,
     address: &str,
@@ -160,7 +164,7 @@ pub async fn user_activity(
         .min(MAX_PAGE_SIZE);
     let offset = offset.filter(|v| *v > 0).unwrap_or(0);
     let lower = address.to_lowercase();
-    let (sales, bids_bidder, bids_seller, orders_owner, orders_buyer, trades, transfers) = tokio::join!(
+    let (sales, bids_bidder, bids_seller, orders_owner, orders_buyer, trades, transfers, rentals) = tokio::join!(
         super::sale_reads::activity_sales(state, &lower, INTERNAL_FETCH_CAP),
         moderation::own(pages("bids", |skip| {
             let f = BidFilters {
@@ -205,6 +209,7 @@ pub async fn user_activity(
             super::trades::mirrored_since(&state.settings, chrono::Utc::now().naive_utc()),
         ),
         transfers_of_address(state, &lower, INTERNAL_FETCH_CAP),
+        super::rentals::hidden_listings(&state.pool, &lower, INTERNAL_FETCH_CAP),
     );
     let mut unavailable: BTreeSet<String> = transfers
         .unavailable
@@ -226,6 +231,11 @@ pub async fn user_activity(
     let trades = trades.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "activity: the trades leg failed");
         unavailable.insert("trades".into());
+        Vec::new()
+    });
+    let rentals = rentals.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "activity: the rentals leg failed");
+        unavailable.insert("rentals".into());
         Vec::new()
     });
     let mut events: Vec<ActivityEvent> = Vec::new();
@@ -250,6 +260,7 @@ pub async fn user_activity(
             .map(|o| order_to_event(o, "order_filled")),
     );
     events.extend(trades.iter().map(trade_to_event));
+    events.extend(rentals.iter().map(rental_to_event));
     events.extend(
         transfers
             .sent
@@ -397,6 +408,22 @@ fn sale_to_event(s: &Sale, ty: &str) -> ActivityEvent {
             Some(s.buyer.clone())
         },
         details: json!({ "sale": s }),
+    }
+}
+
+fn rental_to_event(r: &RentalListing) -> ActivityEvent {
+    ActivityEvent {
+        id: format!("rental_listed:{}", r.id),
+        timestamp: r.created_at,
+        network: r.network.clone(),
+        event_type: "rental_listed".to_string(),
+        tx_hash: None,
+        contract_address: Some(r.contract_address.clone()),
+        token_id: Some(r.token_id.clone()),
+        item_id: None,
+        price: None,
+        counterparty: None,
+        details: json!({ "rental": r }),
     }
 }
 

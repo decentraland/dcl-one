@@ -1365,65 +1365,71 @@ pub fn order_from_graph(o: &Value, network: Network) -> Order {
     }
 }
 
-/// The legacy rows over the merged window and their capped total.
+/// The legacy rows over the merged window and their capped total. The total
+/// counts the flagged rows not read yet: it is exact on the last page.
 pub async fn legacy_leg(
     state: &MarketplaceState,
     f: &OrderFilters,
     window: i64,
     now_ms: i64,
 ) -> Result<(Vec<Keyed>, i64), Response> {
-    let networks = match f.network {
-        Some(n) => vec![n.graph()],
-        None => vec![graph::Network::Ethereum, graph::Network::Matic],
-    };
-    let where_ = legacy_where(f, now_ms);
-    // Only an `open` or unfiltered status carries the expiry filter.
-    let any_expiry = !matches!(f.status.as_deref(), Some("open") | None);
-    let (order_by, direction) = legacy_order_by(f.sort_by);
-    let mut rows = Vec::new();
+    let (rows, hidden) = legacy_rows(state, f, window, now_ms).await?;
     let mut total = 0;
-    for network in networks {
-        let Some(url) = network.url(&state.index) else {
-            continue;
-        };
-        let page = GraphPage {
-            entity: "orders",
-            filter_type: "Order_filter",
-            fields: ORDER_FIELDS,
-            where_: where_.clone(),
-            order_by,
-            direction,
-            first: 0,
-            skip: 0,
-        };
-        let got = readers::top_rows(state, network, url, Ttl::S30, &page, window)
-            .await
-            .map_err(|e| readers::upstream_failed("/v1/orders", &e))?;
+    for (network, url) in readers::require_networks(state, f.network.map(|n| n.graph()))? {
         total += readers::count_to(
             state,
             network,
             url,
             "orders",
             "Order_filter",
-            where_.clone(),
+            legacy_where(f, now_ms),
             readers::count_cap(0, window),
         )
         .await
         .map_err(|e| readers::upstream_failed("/v1/orders", &e))?;
-        rows.extend(
-            got.iter()
-                .map(|o| order_from_graph(o, Network::from(network)))
-                .filter(|order| any_expiry || readers::unexpired_at(order.expires_at, now_ms))
-                .map(|order| {
-                    let token = order.token_id.clone().unwrap_or_default();
-                    keyed(order, token)
-                }),
-        );
     }
-    total -= moderation::retain_shown(&state.pool, &mut rows, open_position)
-        .await
-        .map_err(read_error)?;
-    Ok((rows, total))
+    let held = super::casts::len_i64(rows.len());
+    Ok((rows, held.max(total - hidden)))
+}
+
+/// The legacy rows of [`legacy_leg`], and how many a flag left out.
+async fn legacy_rows(
+    state: &MarketplaceState,
+    f: &OrderFilters,
+    window: i64,
+    now_ms: i64,
+) -> Result<(Vec<Keyed>, i64), Response> {
+    // Only an `open` or unfiltered status carries the expiry filter.
+    let any_expiry = !matches!(f.status.as_deref(), Some("open") | None);
+    let (order_by, direction) = legacy_order_by(f.sort_by);
+    let page = GraphPage {
+        entity: "orders",
+        filter_type: "Order_filter",
+        fields: ORDER_FIELDS,
+        where_: legacy_where(f, now_ms),
+        order_by,
+        direction,
+        first: 0,
+        skip: 0,
+    };
+    let read = |network, row: &Value| {
+        let order = order_from_graph(row, Network::from(network));
+        (any_expiry || readers::unexpired_at(order.expires_at, now_ms)).then(|| {
+            let token = order.token_id.clone().unwrap_or_default();
+            keyed(order, token)
+        })
+    };
+    let sources = readers::require_networks(state, f.network.map(|n| n.graph()))?;
+    readers::shown_rows(
+        state,
+        "/v1/orders",
+        &sources,
+        &page,
+        window,
+        read,
+        open_position,
+    )
+    .await
 }
 
 /// The token an open order sells.
@@ -1440,6 +1446,16 @@ fn open_position(row: &Keyed) -> Option<(&'static str, String, String)> {
 /// Rows one batched open-orders request asks a subgraph for across its
 /// contracts, which keeps its answer inside the client's body cap.
 const OPEN_BATCH_ROWS: i64 = 5_000;
+
+/// The open orders of `contract`, cheapest first.
+fn open_of(contract: &str) -> OrderFilters {
+    OrderFilters {
+        contract_address: Some(contract.to_owned()),
+        status: Some("open".into()),
+        sort_by: Some(OrderSortBy::Cheapest),
+        ..Default::default()
+    }
+}
 
 /// Each contract's `first` cheapest open legacy orders on both collections
 /// subgraphs. A contract is one aliased `orders` field of a request, so a
@@ -1461,12 +1477,7 @@ async fn legacy_open_cheapest(
             let mut vars = json!({ "first": first });
             let (mut declared, mut fields) = (String::new(), String::new());
             for (i, contract) in batch.iter().enumerate() {
-                let f = OrderFilters {
-                    contract_address: Some(contract.clone()),
-                    status: Some("open".into()),
-                    ..Default::default()
-                };
-                vars[format!("w{i}")] = legacy_where(&f, now_ms);
+                vars[format!("w{i}")] = legacy_where(&open_of(contract), now_ms);
                 declared.push_str(&format!(", $w{i}: Order_filter"));
                 fields.push_str(&format!(
                     " c{i}: orders(first: $first, orderBy: price, orderDirection: asc, where: $w{i}) {{ {ORDER_FIELDS} }}"
@@ -1745,17 +1756,20 @@ pub async fn open_orders_by_items(
             .await
             .map_err(read_error)?;
         drop(tx);
-        let legacy = legacy_open_cheapest(
-            state,
-            &contracts,
+        let (first, now_ms) = (
             per_contract.min(graph::THE_GRAPH_PAGE_SIZE),
             now.timestamp_millis(),
-        )
-        .await?;
+        );
+        let legacy = legacy_open_cheapest(state, &contracts, first, now_ms).await?;
         for (contract, mut rows) in legacy {
-            moderation::retain_shown(&state.pool, &mut rows, open_position)
+            let hidden = moderation::retain_shown(&state.pool, &mut rows, open_position)
                 .await
                 .map_err(read_error)?;
+            // A flagged order takes no place in the window.
+            if hidden > 0 {
+                let f = open_of(&contract);
+                rows = legacy_rows(state, &f, first, now_ms).await?.0;
+            }
             per.entry(contract).or_default().extend(rows);
         }
         per

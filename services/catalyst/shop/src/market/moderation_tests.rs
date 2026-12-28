@@ -7,7 +7,7 @@ use std::path::Path;
 use super::*;
 
 /// Every position's table and the stored listing legs.
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 10] = [
     "shop.legacy_order",
     "shop.nft_order",
     "shop.nft_bid",
@@ -17,6 +17,7 @@ const TABLES: [&str; 9] = [
     "shop.account_listing_token",
     "shop.account_listing_offer",
     "shop.trade_listing_legs",
+    "shop.fed_actions",
 ];
 
 /// The reads that name a table without the check, by file: how many, and why
@@ -53,6 +54,12 @@ const WITHOUT_CHECK: &[(&str, &str, usize, &str)] = &[
         "the sellers the build compares",
     ),
     (
+        "market/admin.rs",
+        "shop.fed_actions",
+        2,
+        "an operator's own target, by its hash",
+    ),
+    (
         "market/catalog.rs",
         "shop.legacy_order",
         1,
@@ -69,6 +76,12 @@ const WITHOUT_CHECK: &[(&str, &str, usize, &str)] = &[
         "shop.nft_bid",
         1,
         "the fold deletes",
+    ),
+    (
+        "market/federation.rs",
+        "shop.fed_actions",
+        5,
+        "one action by its hash, and the feeds, which carry the log whole",
     ),
     (
         "market/item_offer.rs",
@@ -119,6 +132,12 @@ const WITHOUT_CHECK: &[(&str, &str, usize, &str)] = &[
         "the fold",
     ),
     ("market/nft_index.rs", "shop.nft_order", 1, "the fold"),
+    (
+        "market/rentals.rs",
+        "signatures.rentals",
+        1,
+        "the lessor's own, in their signed activity",
+    ),
     ("market/sales_index.rs", "shop.nft_bid", 7, "the fold"),
     (
         "market/trade_listing.rs",
@@ -251,6 +270,14 @@ async fn the_check_is_left_out_only_while_the_flags_are_known_to_be_none() {
         );
     }
     assert_eq!(own(async { order() }).await, "shop.legacy_order");
+    // The other forms of the check are left out by the same rule.
+    with_view(contracts(vec![], false), async {
+        assert_eq!(shown(Position::FedAction), "shop.fed_actions");
+        assert_eq!(store_sells_sql(), "search_is_store_minter");
+        assert_eq!(rental_hidden_sql("r"), None);
+        assert_eq!(and_rental_shown("r"), "");
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -3,7 +3,9 @@
 //! the local `shop.moderation_flags`, `moderated_assets`, `disputes`,
 //! `admin_audit` and `trade_cancellations`. A flag on an asset
 //! (`/v1/admin/moderation/assets/*`, `super::moderation`) hides every open
-//! position on it and stops the help to buy it.
+//! position on it and stops the help to buy it. An Estate is an asset of its
+//! own, a token of the Estate registry with its own flag: one on a parcel
+//! covers the parcel, one on the Estate covers the Estate.
 //! Bearer `MARKET_ADMIN_TOKEN` (or `_FILE`); unset,
 //! every admin route answers 403 "admin controls disabled". The targets are
 //! v2's own listings, `shop.trades.hashed_signature`, and the market
@@ -25,7 +27,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
-use super::{MarketplaceState, SharedState, moderation};
+use super::chain_walk::{self, ChainNet};
+use super::{MarketplaceState, SharedState, Source, moderation, unavailable};
 use crate::types::{EvmAddress, parse_decimal};
 
 pub const ADMIN_TOKEN_ENV: &str = "MARKET_ADMIN_TOKEN";
@@ -392,8 +395,28 @@ const FLAG_ASSET_SQL: &str = "WITH known AS ( \
        SET wearable_id = EXCLUDED.wearable_id, reason = EXCLUDED.reason, \
            flagged_by = EXCLUDED.flagged_by, flagged_at = EXCLUDED.flagged_at";
 
+/// Whether the nft index is published for `network`. It alone holds the
+/// tokens of a collection, and says which are copies of an Ethereum item.
+async fn nft_index_published(state: &MarketplaceState, network: &str) -> sqlx::Result<bool> {
+    let Some(net) = ChainNet::parse(network) else {
+        return Ok(false);
+    };
+    let chain_id = state.settings.market.indexes.chain_id(net);
+    let block = chain_walk::published_block(
+        &state.pool,
+        chain_walk::INDEXER_NFT,
+        net,
+        chain_id,
+        chrono::Utc::now(),
+    );
+    Ok(block.await?.is_some())
+}
+
 /// `PUT /v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`. A flag
-/// on an item covers every copy of it.
+/// on an item covers every copy of it, so one on an Ethereum item is refused
+/// (503) while the nft index is not published; so is one on a token that this
+/// node can't look up without it. A flag on a parcel does not cover the Estate
+/// that holds it, nor one on an Estate its parcels: each has its own.
 pub async fn set_asset_flag(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -409,6 +432,18 @@ pub async fn set_asset_flag(
         Err(r) => return r,
     };
     let reason = body.and_then(|Json(b)| b.reason).unwrap_or_default();
+    if kind == "item" && network == "ethereum" {
+        match nft_index_published(&state, &network).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return unavailable(
+                    Source::NftIndex,
+                    "The nft index is not published for ethereum, so the copies of this item can't be found. Nothing was flagged.",
+                );
+            }
+            Err(e) => return db_error("set_asset_flag nft index", e),
+        }
+    }
     let written = sqlx::query(FLAG_ASSET_SQL)
         .bind(&network)
         .bind(&contract)
@@ -420,7 +455,16 @@ pub async fn set_asset_flag(
         .await;
     match written {
         Ok(r) if r.rows_affected() == 0 => {
-            return err(StatusCode::NOT_FOUND, "this node holds no such asset");
+            return match nft_index_published(&state, &network).await {
+                Ok(false) if kind == "token" => unavailable(
+                    Source::NftIndex,
+                    &format!(
+                        "The nft index is not published for {network}, so this token can't be found. Nothing was flagged."
+                    ),
+                ),
+                Ok(_) => err(StatusCode::NOT_FOUND, "this node holds no such asset"),
+                Err(e) => db_error("set_asset_flag nft index", e),
+            };
         }
         Ok(_) => {}
         Err(e) => return db_error("set_asset_flag upsert", e),
