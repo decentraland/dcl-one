@@ -877,6 +877,57 @@ describe('a death from memory', () => {
       expect(engine.crashEvent.mock.lastCall).toHaveLength(2)
     })
 
+    // bevy's web_worker.js prints a worker's rejected promise on the page: a trap in the render loop, which
+    // is a task there, never reaches the worker's `error` event
+    const reject = (reason: string) => console.error(`[render worker] unhandled rejection: ${reason}`)
+
+    it.each([
+      ['the trap of a refused allocation', 'RuntimeError: unreachable\n    at webgpu_build.wasm.abort', 'engine'],
+      ["the browser's own error", 'RangeError: Array buffer allocation failed\n    at render', 'page']
+    ])('confirms %s in the render loop, as soon as in the engine', (_, reason, domain) => {
+      const host = vi.fn()
+      page.__onEngineCrash = host
+      framesFor(4000)
+      if (domain === 'engine') refuseEngine()
+      reject(reason)
+      expect(ticksUntil(() => host.mock.calls.length > 0)).toBeLessThan(4)
+      expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason), 'render worker', 'memory')
+      expect(reported()).toEqual([domain, 'confirmed', 0])
+    })
+
+    it("does not take a worker's other rejections for what stopped the engine", () => {
+      const host = stopsAfter(() => reject('TypeError: Failed to fetch'))
+      expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('The engine stopped responding'), 'watchdog')
+      expect(reported()).toEqual([])
+    })
+
+    it.each([
+      ['a panic', () => console.error('panicked at src/lib.rs:5:9:\nboom'), 'panic', 'boom'],
+      ['another trap', () => page.reportEngineError?.('Uncaught RuntimeError: memory access out of bounds', 'engine worker'), 'engine worker', 'out of bounds']
+    ])('has none of it when %s came first, whatever runs out after it', async (_, stop, source, text) => {
+      for (const after of [() => lose('out of memory'), () => page.reportEngineError?.('RangeError: Array buffer allocation failed', 'sandbox worker')]) {
+        await loadPage()
+        engine.crashEvent.mockClear()
+        page.__engineHeartbeat?.()
+        stop()
+        tick()
+        after()
+        expect(reported()).toEqual([])
+        expect(engine.crashEvent.mock.lastCall).toEqual([expect.stringContaining(text), source])
+        // nor when the player dismissed it and the engine stayed dead
+        page.__rearmCrashWatchdog?.()
+        ticksUntil(() => engine.crashEvent.mock.calls.length > 1)
+        expect(engine.crashEvent.mock.lastCall).toEqual([expect.stringContaining(text), source])
+      }
+    })
+
+    it('suspects an earlier refusal of any trap: memory it never got can be read all the same', () => {
+      refuseEngine()
+      framesFor(MINUTE)
+      page.reportEngineError?.('Uncaught RuntimeError: memory access out of bounds', 'engine worker')
+      expect(reported()).toEqual(['engine', 'suspected', MINUTE])
+    })
+
     it('has none of it for a crash memory does not explain', () => {
       framesFor(4000)
       trap()

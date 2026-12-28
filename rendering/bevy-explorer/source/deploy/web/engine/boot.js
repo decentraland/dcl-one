@@ -181,7 +181,7 @@ publish()
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
   let gpuRefusedAt = null
   // The line that told of a lost device, and when. It explains every crash after it, a refused
-  // buffer's included, unless the engine had already ended in a refused allocation's trap.
+  // buffer's included, but not one the engine had already died of.
   let lostDevice = null
 
   // Which memory ran out: `says` so to the player, `domain` to analytics; when it was refused; and
@@ -199,8 +199,8 @@ publish()
       confirmed: text != null
     }
   }
-  /** The engine's last refused allocation, if there was one; `trapped` for a trap it may have ended in. */
-  function engineRanOut(trapped) {
+  /** The engine's last refused allocation, if there was one; `aborted` for a trap it may have ended in. */
+  function engineRanOut(aborted) {
     let bytes = 0
     let ago = 0
     try {
@@ -210,13 +210,13 @@ publish()
     } catch (_) {}
     if (!bytes) return null
     const says = `The engine ran out of memory (an allocation of ${bytes} bytes failed).`
-    return { says, domain: 'engine', at: nowMs() - ago, confirmed: trapped && ago <= 1000 }
+    return { says, domain: 'engine', at: nowMs() - ago, confirmed: aborted && ago <= 1000 }
   }
 
-  // What may have stopped the frames, in order: each panic, and each error that memory explains
-  // (`ranOut` says which). The first that they did not outlive did, and whatever is recorded after it
-  // follows from it. That is known only once they stop, so all are kept until a heartbeat outlives
-  // them; a crash the player dismissed keeps its cause while the engine stays dead.
+  // What may have stopped the frames, in order: each panic, each trap, and each error that memory
+  // explains (`ranOut` says which). The first that they did not outlive did, and whatever is recorded
+  // after it follows from it. That is known only once they stop, so all are kept until a heartbeat
+  // outlives them; a crash the player dismissed keeps its cause while the engine stays dead.
   let causes = []
   const MAX_CAUSES = 64
   const atTheStop = (e) => e != null && e.at >= lastBeat - 1000
@@ -235,8 +235,9 @@ publish()
     // when the engine stopped, or its picture did
     let stoppedAt = lastBeat
     const cause = stopCause()
-    const engineDied = cause?.ranOut?.domain === 'engine' && cause.ranOut.confirmed && cause.at < lostDevice?.at
-    if (source === 'runtime' || (lostDevice && !engineDied)) {
+    // a buffer the browser refused may be the lost device's own doing, told before the loss is
+    const diedFirst = cause?.at < lostDevice?.at && cause.ranOut?.domain !== 'page'
+    if (source === 'runtime' || (lostDevice && !diedFirst)) {
       const { text, at } = lostDevice ?? { text: msg, at: nowMs() }
       stoppedAt = at
       if (MEMORY_ERROR.test(text) || GPU_REFUSAL.test(text)) ranOut = graphicsRanOut(text, at)
@@ -245,7 +246,7 @@ publish()
       if (cause) stoppedAt = cause.at
       // a panic that came first tells its own cause
       ranOut = cause ? cause.ranOut : engineRanOut(false)
-      if (cause?.ranOut) {
+      if (cause) {
         if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
         source = cause.source
       }
@@ -284,13 +285,17 @@ publish()
   }
   window.__rearmCrashWatchdog = rearm
 
+  // How a wasm trap reads: a `WebAssembly.RuntimeError`.
+  const TRAP = /^(uncaught )?runtimeerror: /i
+
   function recordError(err, source) {
     console.error('[engine error]', source || 'error', err)
     const text = errMessage(err)
     // a refused allocation's own trap says only `unreachable`, as a panic's does after the panic
-    const trapped = source !== 'panic' && /^(uncaught )?(runtimeerror: )?unreachable\b/i.test(text)
-    const ranOut = MEMORY_ERROR.test(text) ? pageRanOut(nowMs()) : trapped ? engineRanOut(true) : null
-    if (ranOut || source === 'panic') {
+    const aborted = source !== 'panic' && /^(uncaught )?(runtimeerror: )?unreachable\b/i.test(text)
+    const trapped = aborted || (source !== 'panic' && (TRAP.test(text) || err?.name === 'RuntimeError'))
+    const ranOut = MEMORY_ERROR.test(text) ? pageRanOut(nowMs()) : trapped ? engineRanOut(aborted) : null
+    if (ranOut || trapped || source === 'panic') {
       causes = causes.filter(atTheStop)
       // a full list keeps the first and the newest
       causes[Math.min(causes.length, MAX_CAUSES - 1)] = { text, ranOut, source: source || 'error', at: nowMs() }
@@ -336,6 +341,9 @@ publish()
   // device no-ops every call while the loop keeps beating, so nothing else would ever show the
   // modal. Keep the prefix in sync.
   const GPU_FATAL_PREFIX = '[gpu fatal]'
+  // A worker's rejected promise, as bevy's web_worker.js prints it here: the render loop is a task, so
+  // its trap is one, and never fires the worker's `error` event. Most others stop nothing.
+  const WORKER_REJECTION = /^\[([^\]]+ worker)\] unhandled rejection: ([^]*)/
   const origConsoleError = console.error.bind(console)
   console.error = function () {
     try {
@@ -348,6 +356,9 @@ publish()
         recordError(first, 'panic')
       } else if (typeof first === 'string' && first.startsWith(GPU_FATAL_PREFIX)) {
         crash(first, 'gpu', true, 'gpu')
+      } else if (typeof first === 'string') {
+        const [, worker, text] = WORKER_REJECTION.exec(first) ?? []
+        if (worker && (TRAP.test(text) || MEMORY_ERROR.test(text))) recordError(text, worker)
       }
     } catch (_) {}
     return origConsoleError.apply(console, arguments)

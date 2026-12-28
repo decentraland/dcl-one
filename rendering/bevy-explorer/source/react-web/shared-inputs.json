@@ -14046,7 +14046,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "04d673513ebf591ec3d93ff869216f5ad054055e2bd6807eb7aafe499224413e"
+      "sha256": "f01555c79e31a8e8eadb106ceb0257b0485406ab7c2cba672e67ed350a2329ae"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14462,7 +14462,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "4086b85f787a2faabeef9448926c620f66cbe93f8d5158255e8b9cb07c2e8eee"
+      "sha256": "879e827c0196ef82c55435f244cfe0e5eb561cc35907e3ab8bbbb2cab4995be6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",

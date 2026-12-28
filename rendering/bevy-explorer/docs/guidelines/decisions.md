@@ -2701,15 +2701,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   advice is the same either way, but the Explorer Error keeps the two apart: `confirmed` when the
   error that stopped the engine tells of the memory, else `suspected`, with the time since the
   refusal and whose memory it was (`crates/analytics/README.md`). The first
-  panic, or error that says memory ran out, that the frames did not outlive is what stopped them,
+  panic, trap, or error that says memory ran out, that the frames did not outlive is what stopped them,
   and what comes after it does not change the cause. So the engine's refusal names a stall or a
   trap, but not a panic that came first. A hidden tab draws no frames unless Run in Background is on,
   so there an early memory
   error can name a later, unrelated crash. The graphics card's refusal names a flood of GPU errors
   or a lost device, but not a stall. A lost device with no refusal before it stays an ordinary crash
   unless its own message says memory, since the browser does not reliably say why it was lost. It
-  also explains the errors around it, such as a refused buffer, but not a refused allocation's trap
-  that came before it: the engine had already died of that. A browser that refuses the engine
+  also explains the errors around it, such as a refused buffer, but not a panic or a trap that came
+  before it: the engine had already died of that. A browser that refuses the engine
   its memory at start-up is not covered: the engine has not started, and the page shows its start-up
   error.
   No notice comes earlier because nothing the page can read moves before such a death. The memory
