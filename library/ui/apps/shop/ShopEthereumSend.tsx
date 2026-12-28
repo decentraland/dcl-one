@@ -708,7 +708,9 @@ function Body({
         {onTryAgain
           ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: ${purpose === 'transfer' ? 'only one of the two can go through' : "you can't be charged for both"}.`
           : onDismiss
-            ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
+            ? purpose === 'rent'
+              ? `Ethereum doesn't have your rental anymore, so it probably won't go through. ${onCheckAgain ? 'Check again, or stop showing this rental.' : 'You can stop showing this rental.'}`
+              : `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}
       </Status>
       {dismissFailed ? (

@@ -13,6 +13,7 @@ import type { RentalListing } from "@shop/land/rentalTerms";
 import { DialogWarning, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../mana/useEthereumFunding";
+import type { KeptRent } from "../market/ethereum/persisted";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../market/ethereum/venue";
 import { AddressCard } from "../market/components/tokenDialog";
@@ -24,11 +25,11 @@ import { useResource } from "./useResource";
 const seenFailures = new WeakSet<object>();
 
 export type EthereumRentProps = {
-  /** The rent to review, or one this browser kept and only follows (`keptPurchase`). */
-  rent: { rental: RentalListing; index: number; estate: { parcels: readonly { x: number; y: number }[] } | null } | Extract<EthereumPurchase, { kind: "kept" }>;
+  /** The rent to review, or one this browser kept and only follows (`keptRent`). */
+  rent: { rental: RentalListing; index: number; estate: { parcels: readonly { x: number; y: number }[] } | null } | KeptRent;
   item: ShopEthereumItem;
-  /** The rent went through: the page shows the LAND rented, with its transaction. */
-  onRented(txUrl: string | null): void;
+  /** The rent went through: the page shows the LAND rented, with its transaction and the days it was rented for, if known. */
+  onRented(txUrl: string | null, days: number | null): void;
   onClose(): void;
   env?: EthereumPurchaseEnv;
 };
@@ -45,7 +46,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
     [asked?.rental.id, asked?.estate],
   );
   const purchase = useMemo<EthereumPurchase | null>(() => {
-    if (kept) return kept;
+    if (kept) return { kind: "kept", key: kept.key, item: kept.item };
     if (!asked || operator === null) return null;
     const period = asked.rental.periods[asked.index];
     if (!period) return null;
@@ -54,7 +55,8 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
     if (estate.status !== "ready" || !estate.data?.asShown) return null;
     return { ...base, fingerprint: estate.data.fingerprint, parcels: asked.estate.parcels.length };
   }, [kept, asked, operator, item, estate.status, estate.data]);
-  const view = useEthereumPurchase(purchase, env);
+  // What was sent stays on screen if the switch goes off while it goes (`staysOnceSent`): the rent's end still reaches the page.
+  const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   useLeaveHold(view.mustStayOpen);
   const [reviewing, setReviewing] = useState(false);
   const opened = useRef(false);
@@ -70,18 +72,27 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   const close = () => {
     if (!view.mustStayOpen) onClose();
   };
+  // A rent the network lost, with no new try to take its place (one only followed from its records): it can be put away,
+  // so the page stops opening on it.
+  const canPutAway = view.dismiss !== null && !view.tryAgain;
+  const [notPutAway, setNotPutAway] = useState(false);
+  const putAway = () => {
+    setNotPutAway(false);
+    void view.dismiss?.().then(onClose, () => setNotPutAway(true));
+  };
   const rented = view.done?.kind === "rented";
+  const days = asked ? (asked.rental.periods[asked.index]?.maxDays ?? null) : (kept?.days ?? null);
   const told = useRef(false);
   useLayoutEffect(() => {
     if (!rented || told.current) return;
     told.current = true;
-    onRented(view.txUrl);
-  }, [rented, onRented, view.txUrl]);
+    onRented(view.txUrl, days);
+  }, [rented, onRented, view.txUrl, days]);
 
   if (rented) return null;
   if (asked && operator === null && account) return <RentOperator account={account} subject={item.name} onContinue={setOperator} onClose={onClose} />;
-  if (asked?.estate && estate.status === "error") return <ShopEthereumNotice reason="estate-unread" onRetry={estate.reload} onClose={onClose} />;
-  if (asked?.estate && estate.status === "ready" && estate.data && !estate.data.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
+  if (asked?.estate && estate.status === "error") return <ShopEthereumNotice reason="estate-unread" forRent onRetry={estate.reload} onClose={onClose} />;
+  if (asked?.estate && estate.status === "ready" && estate.data && !estate.data.asShown) return <ShopEthereumNotice reason="estate-changed" forRent onClose={onClose} />;
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
   // A try whose fee moved before its approval went is behind the other send too, as one that never started is.
   const nothingWent = nothingSent || (view.send?.kind === "fee-moved" && view.send.steps.every((step) => step.state === "waiting"));
@@ -102,6 +113,8 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
         onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        onDismiss={canPutAway ? putAway : undefined}
+        dismissFailed={notPutAway}
         onClose={close}
       />
     );

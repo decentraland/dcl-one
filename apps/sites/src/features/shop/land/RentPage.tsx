@@ -11,7 +11,7 @@ import { Button, CheckboxLabel, InputWebCreatorTools, Radio, ShopManaText, Spinn
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
-import { evmAddress } from "@shop/model/address";
+import { evmAddress, sameAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
@@ -90,8 +90,8 @@ type Phase =
   | { kind: "select"; note?: string }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
-  /** `txUrl`: an email account's rent, whose transaction the Ethereum store names by its link. */
-  | { kind: "done"; rental: RentalListing | null; txHash: string | null; txUrl?: string | null }
+  /** `txUrl`: an email account's rent, whose transaction the Ethereum store names by its link; `days`: the days it took, if known. */
+  | { kind: "done"; rental: RentalListing | null; txHash: string | null; txUrl?: string | null; days?: number | null }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
   | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
   | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
@@ -236,7 +236,7 @@ export default function RentPage(props: RentPageProps) {
   const back = <BackLink to={tokenHref} />;
 
   if (phase.kind === "done") {
-    const end = (phase.rental && rentalEndDate(phase.rental)) ?? new Date(now + (rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
+    const end = (phase.rental && rentalEndDate(phase.rental)) ?? new Date(now + (phase.days ?? rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
     return (
       <div className="shop-landtoken shop-landtoken--rent">
         {back}
@@ -380,10 +380,16 @@ export default function RentPage(props: RentPageProps) {
                   <p className="shop-land-page__sub">Select a period to see the total.</p>
                 )}
                 {total !== null && payable === null ? <p role="status">This LAND can&apos;t be rented: its price is too large.</p> : null}
+                {phase.kind === "select" && phase.note ? <p role="status">{phase.note}</p> : null}
                 <div className="shop-land-actions">
                   <Button
                     size="md"
-                    onClick={() => rental && periodIndex !== null && setRenting({ rental, index: periodIndex, estate: d.kind === "estate" ? { parcels: d.parcels } : null })}
+                    onClick={() => {
+                      if (!rental || periodIndex === null) return;
+                      // The review shows this LAND and rents the one the listing names: they have to be the same, as a wallet's rent checks first.
+                      if (!listsThisLand(rental, chainId, contractAddress, tokenId)) return setPhase({ kind: "select", note: ANOTHER_LAND });
+                      setRenting({ rental, index: periodIndex, estate: d.kind === "estate" ? { parcels: d.parcels } : null });
+                    }}
                     disabled={!rental || periodIndex === null || payable === null || revalidation === "checking"}
                   >
                     Rent
@@ -563,9 +569,9 @@ export default function RentPage(props: RentPageProps) {
         <EthereumRent
           rent={renting}
           item={rentItem(result)}
-          onRented={(txUrl) => {
+          onRented={(txUrl, days) => {
             setRenting(null);
-            setPhase({ kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl });
+            setPhase({ kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl, days });
             asset.reload();
           }}
           onClose={() => setRenting(null)}
@@ -574,6 +580,17 @@ export default function RentPage(props: RentPageProps) {
       ) : null}
     </div>
   );
+}
+
+const ANOTHER_LAND = "This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.";
+
+/** Whether `rental` lists the LAND or Estate this page shows. */
+function listsThisLand(rental: RentalListing, chainId: number, contractAddress: string, tokenId: string): boolean {
+  try {
+    return rental.chainId === chainId && sameAddress(rental.contractAddress, contractAddress) && BigInt(rental.tokenId) === BigInt(tokenId);
+  } catch {
+    return false;
+  }
 }
 
 /** The LAND or Estate an email account rents on Ethereum, as its rent's screens name it. */

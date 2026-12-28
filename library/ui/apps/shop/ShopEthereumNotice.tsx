@@ -39,7 +39,7 @@ export type ShopEthereumNoticeProps = {
   forOffers?: boolean
   /** What couldn't start is a transfer of the token with this name: `history`, `waits` and `earlier-transfer` say so. */
   forTransfer?: string
-  /** What couldn't start is a rent: `history` and `waits` say so. */
+  /** What couldn't start is a rent: every reason a rent can reach says so. */
   forRent?: boolean
   /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
@@ -88,10 +88,19 @@ const forTransfer = (name: string): Partial<Record<ShopEthereumNoticeReason, { t
 
 const outdated = (reason: ShopEthereumNoticeReason) => reason === 'offer-changed' || reason === 'offer-closed'
 
-/** The two that stop a rent, in words that fit it. */
+/** What stops a rent, in words that fit it: those that would say "Can't buy this here" say "Can't rent this here". */
+const cantRent = (text: string) => ({ title: "Can't rent this here", text })
 const FOR_RENT: Partial<Record<ShopEthereumNoticeReason, { title: string; text: string }>> = {
   history: FOR_OFFERS.history,
-  waits: { title: 'Another transaction is on its way', text: 'You can rent this once it ends. Nothing was sent for this one.' }
+  waits: { title: 'Another transaction is on its way', text: 'You can rent this once it ends. Nothing was sent for this one.' },
+  'listing-unread': cantRent("This listing couldn't be read. It may have been rented or cancelled. Nothing was sent."),
+  'estate-unread': cantRent("We couldn't read this Estate's parcels to confirm what you are renting. Nothing was sent."),
+  'estate-changed': cantRent(
+    "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent."
+  ),
+  'not-in-mana': cantRent("This listing isn't priced in MANA, so it can't be rented here."),
+  unsupported: cantRent("This listing can't be rented with an email account."),
+  off: cantRent(TEXT.off)
 }
 
 const titleOf = (reason: ShopEthereumNoticeReason) =>

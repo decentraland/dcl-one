@@ -3,13 +3,14 @@ import "../test-setup";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const hook = vi.hoisted(() => ({ capable: true, card: "off" as "on" | "off", view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ capable: true, card: "off" as "on" | "off", view: {} as Record<string, unknown>, seen: [] as unknown[], options: [] as unknown[] }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, holdWallet: () => {}, ethereumWalletNow: () => null }));
 vi.mock("../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, options: unknown) => {
     hook.seen.push(purchase);
+    hook.options.push(options);
     return hook.view;
   },
 }));
@@ -20,6 +21,7 @@ import { memoryRecords } from "../market/ethereum/testing";
 import type { EthereumPurchase } from "../market/ethereum/venue";
 import { purchaseKey } from "../market/ethereum/venue";
 import { estateResult, NET, parcelResult, rentalListing, sampleTiles, TENANT } from "./fixtures";
+import { shortDateText } from "./format";
 import RentPage from "./RentPage";
 import { stubClient, type Answer } from "./testkit";
 import { ShopHarness } from "./testkit-react";
@@ -66,6 +68,7 @@ describe("an email account's rent on Ethereum", () => {
     hook.capable = true;
     hook.card = "off";
     hook.seen = [];
+    hook.options = [];
     did = acts();
     show();
     readEstateAsShown.mockReset();
@@ -103,8 +106,33 @@ describe("an email account's rent on Ethereum", () => {
     readEstateAsShown.mockResolvedValue({ fingerprint: `0x${"f0".repeat(32)}`, asShown: false });
     open(estateResult({ rental: rentalListing({ contractAddress: NET.estate, category: "estate", tokenId: "4213" }) }));
     await rent();
-    expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
+    const notice = await screen.findByRole("dialog", { name: "Can't rent this here" });
+    expect(notice).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent.");
     expect(hook.seen.filter(Boolean)).toEqual([]);
+  });
+
+  it("should say in a rent's words when the Estate's parcels couldn't be read", async () => {
+    readEstateAsShown.mockRejectedValue(new Error("no node"));
+    open(estateResult({ rental: rentalListing({ contractAddress: NET.estate, category: "estate", tokenId: "4213" }) }));
+    await rent();
+    const notice = await screen.findByRole("dialog", { name: "Can't rent this here" });
+    expect(notice).toHaveTextContent("We couldn't read this Estate's parcels to confirm what you are renting. Nothing was sent.");
+  });
+
+  it("should rent nothing when the listing is for another LAND than the page's, and say so", async () => {
+    open(parcelResult({ rental: rentalListing({ tokenId: "999" }) }));
+    fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
+    const pay = screen.getByRole("region", { name: "Pay with MANA" });
+    fireEvent.click(within(pay).getByRole("button", { name: "Rent" }));
+    expect(await within(pay).findByText("This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(hook.seen.filter(Boolean)).toEqual([]);
+  });
+
+  it("should keep what was sent on screen if paying by email goes off while it goes", async () => {
+    open();
+    await rent();
+    expect(hook.options.at(-1)).toEqual({ staysOnceSent: true });
   });
 
   it("should offer an email account no way to rent when it can't send on Ethereum: its route doesn't let it in", async () => {
@@ -202,6 +230,55 @@ describe("an email account's rent on Ethereum", () => {
     open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
     await waitFor(() => expect(lastPurchase()).toMatchObject({ kind: "kept", key: purchaseKey(sent, 1), item: { name: "Parcel 12,-4", kind: "LAND" } }));
     expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+  });
+
+  describe("a rent it opens on after a reload", () => {
+    const records = memoryRecords();
+    const rental = rentalListing();
+    const sent = { kind: "rent", rental, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+    const record = { purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() } as const;
+    beforeEach(() => records.write(TENANT, []));
+
+    it("should end on LAND rented, until the days its rent was sent for", async () => {
+      // 45 days: no period the listing offers now.
+      records.write(TENANT, [{ ...record, days: "45" }]);
+      show({ review: null, done: { kind: "rented", steps: [{ step: "rent", state: "confirmed" }] }, txUrl: "https://etherscan.io/tx/0xb" });
+      open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+      expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+      expect(screen.getByText(`You're renting this LAND until ${shortDateText(Date.now() + 45 * 86_400_000)}.`)).toBeInTheDocument();
+      // The store follows the records by their key: the days are the page's.
+      expect(lastPurchase()).toMatchObject({ kind: "kept", key: purchaseKey(sent, 1) });
+      expect(lastPurchase()).not.toHaveProperty("days");
+    });
+
+    it("should let a lost one be put away, so the page stops opening on it", async () => {
+      records.write(TENANT, [record]);
+      const dismiss = vi.fn(async () => {});
+      show({ review: null, send: { kind: "unconfirmed" }, dismiss, tryAgain: null, txUrl: "https://etherscan.io/tx/0xb" });
+      open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("Ethereum doesn't have your rental anymore, so it probably won't go through. Check again, or stop showing this rental.");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it("should say so when a lost one couldn't be put away, and stay open", async () => {
+      records.write(TENANT, [record]);
+      show({ review: null, send: { kind: "unconfirmed" }, dismiss: vi.fn(async () => Promise.reject(new Error("quota"))), tryAgain: null });
+      open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Dismiss" }));
+      expect(await screen.findByText("This browser couldn't save that. Try again, or allow site data for this page.")).toBeInTheDocument();
+    });
+
+    it("should offer a new try, not Dismiss, for a lost rent it can send again", async () => {
+      records.write(TENANT, [record]);
+      show({ review: null, send: { kind: "unconfirmed" }, dismiss: vi.fn(async () => {}), tryAgain: vi.fn() });
+      open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Dismiss" })).toBeNull();
+    });
   });
 
   describe("its operator", () => {

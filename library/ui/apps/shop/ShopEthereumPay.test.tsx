@@ -1005,6 +1005,15 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it("should offer to dismiss a rental Ethereum no longer knows in a rental's words", () => {
+    const { rerender } = render(<ShopEthereumSend purpose="rent" state={{ kind: 'unconfirmed' }} onDismiss={noop} onCheckAgain={noop} onClose={noop} />)
+    const said = screen.getByTestId('ethereum-send')
+    expect(said).toHaveTextContent("Ethereum doesn't have your rental anymore, so it probably won't go through. Check again, or stop showing this rental.")
+    expect(said).not.toHaveTextContent(/purchase|on sale/)
+    rerender(<ShopEthereumSend purpose="rent" state={{ kind: 'unconfirmed' }} onDismiss={noop} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent("Ethereum doesn't have your rental anymore, so it probably won't go through. You can stop showing this rental.")
+  })
+
   it.each([
     ['its listing changed', { changed: true }, 'This listing changed'],
     ['it was reported as stolen', { reported: true }, 'This item was reported as stolen']
