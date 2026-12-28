@@ -2050,11 +2050,13 @@ fn send_action_events(
         return;
     };
     let containing_scenes = containing_scenes.get_area(player, PARCEL_SIZE);
+    let mut reached = 0;
 
     for (entity, mut context, _) in scenes
         .iter_mut()
         .filter(|(scene, ..)| containing_scenes.contains(scene))
     {
+        reached += 1;
         let tick_number = context.tick_number;
 
         for &(pet, button, maybe_consumer) in &events_and_consumers {
@@ -2077,6 +2079,16 @@ fn send_action_events(
             );
         }
     }
+    input_manager::hunt::record_sent(
+        events_and_consumers.iter().map(|(pet, button, consumer)| {
+            (
+                *button,
+                *pet == PointerEventType::PetDown,
+                consumer.is_some(),
+            )
+        }),
+        reached,
+    );
 }
 
 #[derive(Default, Clone)]

@@ -29,6 +29,7 @@ use common::{
 };
 use system_bridge::SystemApi;
 
+pub mod hunt;
 mod tap_or_hold;
 mod walk;
 

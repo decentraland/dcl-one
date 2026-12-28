@@ -6,6 +6,7 @@ mod camera_collision;
 mod camera_look;
 mod camera_zoom;
 mod debug_panel;
+mod edge_hunt;
 pub mod point_at;
 
 use bevy::{app::Propagate, ecs::query::Has, prelude::*, render::view::RenderLayers};
@@ -39,6 +40,7 @@ impl Plugin for UserInputPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((AvatarMovementPlugin, PointAtPlugin));
         app.add_plugins(debug_panel::InputDebugPanelPlugin);
+        app.add_plugins(edge_hunt::EdgeHuntPlugin);
         app.add_systems(
             Update,
             update_camera

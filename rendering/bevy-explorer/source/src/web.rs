@@ -139,6 +139,24 @@ pub fn engine_perf_take() -> JsValue {
     tail.into()
 }
 
+/// Measurement only: the frames recorded since the last call, a JSON list (`input_manager::hunt`).
+#[wasm_bindgen]
+pub fn engine_hunt_take() -> String {
+    input_manager::hunt::take_lines()
+}
+
+/// Measurement only: the scene actions' inputs as JSON, empty while there is none.
+#[wasm_bindgen]
+pub fn engine_hunt_bindings() -> String {
+    input_manager::hunt::bindings()
+}
+
+/// Measurement only: one artificial long frame on the engine worker.
+#[wasm_bindgen]
+pub fn engine_hunt_hitch(ms: u32) {
+    input_manager::hunt::request_hitch(ms);
+}
+
 // The page/engine-worker/render-worker split: the page owns the canvas and winit's DOM side,
 // the engine worker runs the app world and winit's event loop, and the render worker owns the
 // OffscreenCanvas, the wgpu device and the render world. `bevy::web_worker` spawns them and
