@@ -727,6 +727,8 @@ fn listed_miss(miss: Miss, value: f64) -> String {
         format!("{miss:?}(f64::NAN)")
     } else if is_count(miss) {
         format!("{miss:?}({value:.1})")
+    } else if value == 0.0 {
+        format!("{miss:?}(0.0)")
     } else {
         // three significant figures, well inside the band, and a float literal
         let decimals = (2 - value.abs().log10().floor() as i32).max(1) as usize;
@@ -960,7 +962,7 @@ cells! {
     zigzag_n3: Scenario::zigzag(), Net::N3 => [Latency(190.0), Yaw(22.1), VelocityJumps(7.30), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0), DvEvents(7.30), DvStart(5.53), PerceivedDv(3.42), TurnLag(92.7), TempoHigh(1.10)];
     zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95(73.9), Yaw(41.7), VelocityJumps(6.99), WeightsP95(0.469), ClipOffset(284.7), DvEvents(6.99), PerceivedDv(3.98), TurnLag(277.5)];
 
-    jog_from_the_start_clean: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.981), DvStart(1.09), PerceivedDv(0.514)];
+    jog_from_the_start_clean: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.981), DvStart(1.09)];
     jog_from_the_start_n1: Scenario::jog_from_the_start(), Net::N1 => [Latency(160.0), VelocityJumps(1.60), ClipMismatch(6.01), WeightsP95(0.542), ClipOffset(291.7), DvSmooth(1.58), DvEvents(0.939), DvStart(1.99), DvStrictRate(6.92), DvSeenRate(5.54), SpeedModulation(26.8), SpeedModulationMax(26.8), PerceivedDv(0.610), PairsBroken(31.0)];
     jog_from_the_start_n2: Scenario::jog_from_the_start(), Net::N2 => [VelocityJumps(5.31), ClipMismatch(8.13), WeightsP95(0.903), ClipOffset(466.7), MissedChanges(1.0), DvSmooth(5.43), DvEvents(4.11), DvStart(5.60), DvStrictRate(5.38), DvSeenRate(6.62), SpeedModulation(111.9), SpeedModulationMax(111.9), PerceivedDv(2.55), PairsBroken(76.9), StopBack(1.13), Backward(1.0), GhostMove(1.0), RestDrift(2.05)];
     walk_from_the_start_clean: Scenario::walk_from_the_start(), Net::N0 => [Latency(160.0), WeightsP95(0.458), ClipOffset(183.3), MissedChanges(1.0), DvEvents(0.656), GhostMove(1.0), RestDrift(0.873)];
@@ -1063,7 +1065,7 @@ shared_cells! {
     jog_n4_shared: Scenario::jog_start_stop(false), Net::N4 => [Latency(205.0), PosP95(164.9), VelocityJumps(8.99), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(2.53), DvEvents(9.92), DvStrictRate(7.89), DvSeenRate(5.53), SpeedModulation(69.3), SpeedModulationMax(69.3), PerceivedDv(5.78), TempoHigh(1.06)];
     jog_uplink_jitter_shared: Scenario::jog_start_stop(false), UPLINK_JITTER => [VelocityJumps(5.09), WeightsP95(0.434), ClipOffset(283.3), DvSmooth(5.36), DvEvents(3.99), DvStrictRate(4.90), DvSeenRate(8.02), SpeedModulation(95.5), SpeedModulationMax(109.0), PerceivedDv(2.10)];
     jog_gap_2s_shared: Scenario::jog_start_stop(false), GAP_2S => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), Freeze(1.0), TempoHigh(1.07), PosAcross(1063.6)];
-    jog_from_the_start_clean_shared: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.968), DvStart(1.09), PerceivedDv(0.512)];
+    jog_from_the_start_clean_shared: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.968), DvStart(1.09)];
     reverse_clean_shared: Scenario::reverse(), Net::N0 => [Latency(185.0), LagPeak(207.3), ClipMismatch(6.32), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.05), DvStrictRate(2.54), PerceivedDv(0.811), TempoHigh(1.06)];
     turn_clean_shared: Scenario::turn(), Net::N0 => [Latency(185.0), LagPeak(207.3), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.05), DvStrictRate(2.22), PerceivedDv(0.811), GhostMove(1.0), TempoHigh(1.06)];
     turn_n1_shared: Scenario::turn(), Net::N1 => [Latency(160.0), VelocityJumps(1.59), ClipMismatch(3.03), WeightsP95(0.469), ClipOffset(291.7), DvSmooth(1.73), DvEvents(1.59), DvStrictRate(8.86), DvSeenRate(5.91), PerceivedDv(0.961), StopBack(0.751), GhostMove(1.0)];
@@ -1184,7 +1186,8 @@ impl Receiver for ExactCopy {
 
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
-/// beyond one frame, and no perceived error of speed or gravity of its own.
+/// beyond one frame, and no perceived error of speed or gravity of its own, nor at a steady frame
+/// rate a take-off lag.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1251,12 +1254,19 @@ fn an_exact_copy_scores_next_to_nothing() {
                 && ["m7_g_min", "m7_g_max"].iter().all(|key| {
                     let value = m.perception.get(key);
                     value.is_nan() || (value - 1.0).abs() <= 0.01
+                })
+                // a take-off shown on time at a steady frame rate: a hiccup's long frame across
+                // it moves the crossing read between its frames
+                && (frames.hiccup.is_some() || {
+                    let value = m.perception.get("m7_lag_frames");
+                    value.is_nan() || value <= 1.0
                 });
             assert!(
                 near_zero,
-                "{} at {} fps: {}",
+                "{} at {} fps, hiccup {:?}: {}",
                 scenario.name,
                 frames.fps,
+                frames.hiccup,
                 report(&m)
             );
         }
