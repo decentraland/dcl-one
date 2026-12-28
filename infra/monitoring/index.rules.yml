@@ -18,10 +18,11 @@ groups:
       # failures until the preceding missing metrics alert takes over.
       - record: catalyst_index:intermittent_scrape_success_ratio
         expr: |
-          (avg_over_time(up{job="catalyst-index"}[10m]) <= 0.7)
+          avg_over_time(up{job="catalyst-index"}[10m])
           and up{job="catalyst-index"}
           and (
-            ((count_over_time(up{job="catalyst-index"}[10m]) >= 8)
+            ((avg_over_time(up{job="catalyst-index"}[10m]) <= 0.7)
+             and (count_over_time(up{job="catalyst-index"}[10m]) >= 8)
              and (changes(up{job="catalyst-index"}[10m]) >= 4))
             or ((up{job="catalyst-index"} == 0)
                 and catalyst_index:intermittent_scrape_success_ratio offset 1m)

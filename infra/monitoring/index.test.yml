@@ -984,3 +984,21 @@ tests:
       - expr: 'sum by (alertname,instance) (ALERTS{alertname=~"CatalystIndexScrapeIntermittent|CatalystIndexMetricsMissing",alertstate="firing"})'
         eval_time: 11m
         exp_samples: [{labels: '{alertname="CatalystIndexMetricsMissing",instance="often"}', value: 1}]
+
+  - name: a success between evaluations can lower the failure ratio during handover
+    interval: 30s
+    input_series:
+      - series: 'up{job="catalyst-index",instance="index"}'
+        values: '1 0 0 1 0 1x12 0 0 0 1 0x7'
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index",instance="index"}'
+        values: '0 stale stale 90 stale 150+30x12 stale stale stale 630 stale'
+    promql_expr_test:
+      - expr: 'sum by (instance) (catalyst_index:intermittent_scrape_success_ratio)'
+        eval_time: 11m
+        exp_samples: [{labels: '{instance="index"}', value: 0.75}]
+      - expr: 'sum by (alertname) (count_over_time(ALERTS{alertname=~"CatalystIndexScrapeIntermittent|CatalystIndexMetricsMissing",alertstate="firing"}[4m]))'
+        eval_time: 13m
+        exp_samples: [{labels: '{alertname="CatalystIndexScrapeIntermittent"}', value: 4}]
+      - expr: 'sum by (alertname) (ALERTS{alertname=~"CatalystIndexScrapeIntermittent|CatalystIndexMetricsMissing",alertstate="firing"})'
+        eval_time: 14m
+        exp_samples: [{labels: '{alertname="CatalystIndexMetricsMissing"}', value: 1}]
