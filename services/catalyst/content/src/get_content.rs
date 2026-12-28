@@ -191,6 +191,30 @@ fn apply_headers(response: &mut Response, headers: &[(&'static str, String)]) {
     }
 }
 
+/// nginx keeps Cache-Control even if it cannot open the file. Only gateways
+/// advertising support can restore a private cache policy on success.
+pub(crate) fn handoff_response(
+    request: &HeaderMap,
+    base_headers: &[(&'static str, String)],
+    accel: &str,
+) -> Response {
+    let mut response = StatusCode::OK.into_response();
+    apply_headers(&mut response, base_headers);
+    let headers = response.headers_mut();
+    if request
+        .get("x-storage-cache-handoff")
+        .is_some_and(|v| v == "1")
+        && let Some(policy) = headers.remove("cache-control")
+    {
+        headers.insert("x-storage-cache-control", policy);
+    }
+    (
+        [("X-Accel-Redirect", accel), ("Content-Length", "0")],
+        response,
+    )
+        .into_response()
+}
+
 /// How a mount serves `/contents/{hash}`: the root content server's contract, or
 /// worlds-content-server's (`content-file-handler.ts`: legacy SHA-256 hex keys,
 /// always sniffed, a `Range` on HEAD ignored, a bare 404).
@@ -441,19 +465,7 @@ async fn serve(
         match hand_off(&state, &key, total).await {
             Handoff::Gone => return Err(missing(&hash_id)),
             Handoff::Refused => return Err(unpinned()),
-            Handoff::Pinned => {
-                base_headers.retain(|(n, _)| *n != "Content-Length");
-                let mut response = (StatusCode::OK, Body::empty()).into_response();
-                apply_headers(&mut response, &base_headers);
-                apply_headers(
-                    &mut response,
-                    &[
-                        ("X-Accel-Redirect", accel),
-                        ("Content-Length", "0".to_string()),
-                    ],
-                );
-                return Ok(response);
-            }
+            Handoff::Pinned => return Ok(handoff_response(&headers, &base_headers, &accel)),
             // The sniff kept no head: the body starts at the file's first byte.
             Handoff::Direct => head = Some(Bytes::new()),
         }
@@ -487,6 +499,7 @@ pub(crate) fn set_content_type(headers: &mut [(&'static str, String)], mime: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formatters::IMMUTABLE_CACHE_CONTROL;
     use crate::tests::support::{TEST_CID, TestNode};
 
     #[test]
@@ -658,11 +671,14 @@ mod tests {
 
     #[tokio::test]
     async fn denylisted_content_is_a_404() {
-        let node = TestNode::without_db("content-denied").await;
+        let node = TestNode::without_db_settings("content-denied", accel_settings()).await;
         node.store(TEST_CID, Bytes::from_static(b"x")).await;
         node.state.denylist.add(TEST_CID);
         let err = get(&node, Method::GET, None, None).await.unwrap_err();
-        assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert!(resp.headers().get("x-accel-redirect").is_none());
+        assert!(resp.headers().get("x-storage-cache-control").is_none());
     }
 
     /// A reader whose every read fails as a file another host removed does.
@@ -1204,12 +1220,30 @@ mod tests {
 
     #[tokio::test]
     async fn x_accel_base_hands_the_body_to_nginx() {
+        use tower::ServiceExt;
         let Some(node) = accel_node("content-accel").await else {
             return;
         };
         node.store(TEST_CID, Bytes::from_static(b"payload")).await;
-        let resp = get(&node, Method::GET, None, None).await.unwrap();
+        let request = axum::http::Request::get(format!("/content/contents/{TEST_CID}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = node.router().oneshot(request).await.unwrap();
+        assert!(resp.headers().contains_key("x-accel-redirect"));
+        assert_eq!(resp.headers()["cache-control"], IMMUTABLE_CACHE_CONTROL);
+        assert!(!resp.headers().contains_key("x-storage-cache-control"));
+
+        let request = axum::http::Request::get(format!("/content/contents/{TEST_CID}"))
+            .header("X-Storage-Cache-Handoff", "1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = node.router().oneshot(request).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get("cache-control").is_none());
+        assert_eq!(
+            resp.headers()["x-storage-cache-control"],
+            IMMUTABLE_CACHE_CONTROL
+        );
         assert_eq!(
             header(&resp, "x-accel-redirect").unwrap(),
             format!(
@@ -1248,6 +1282,8 @@ mod tests {
             let range = (method == Method::GET).then_some("bytes=0-1");
             let resp = get_hash(&node, &key, method, None, range).await.unwrap();
             assert!(header(&resp, "x-accel-redirect").is_none());
+            assert!(resp.headers().get("x-storage-cache-control").is_none());
+            assert_eq!(resp.headers()["cache-control"], IMMUTABLE_CACHE_CONTROL);
         }
         assert!(
             pin_expiry(&node, &key).await.is_none(),
@@ -1304,6 +1340,8 @@ mod tests {
         let resp = get(&node, Method::GET, None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(header(&resp, "x-accel-redirect").is_none());
+        assert!(resp.headers().get("x-storage-cache-control").is_none());
+        assert_eq!(resp.headers()["cache-control"], IMMUTABLE_CACHE_CONTROL);
         assert_eq!(body_of(resp).await, Bytes::from_static(b"payload"));
 
         // A sniffed GET read the file's head before the pin failed: the body starts over.

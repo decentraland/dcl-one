@@ -25,8 +25,8 @@ use sqlx::PgPool;
 use super::errors::ApiError;
 use super::store::Credits;
 use super::tests::{
-    MockPayments, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet,
-    seed_wallet, send, signed_headers,
+    OwnDatabase, app, assert_reconciles, available, call, scratch_wallet, seed_wallet, send,
+    signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
@@ -179,6 +179,179 @@ pub(super) async fn auth_status(pool: &PgPool, id: &str) -> String {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[test]
+fn manager_handover_requires_an_explicit_matching_block_and_manager() {
+    use super::settlement::{HANDOVER_MANAGER, SHARED_MANAGERS, shared_manager};
+    use crate::policy_entry::DCL_ONE_POLYGON_MANAGER;
+
+    let raw = RawSettings {
+        usage_chain_id: 137,
+        credits_manager_contract: Some(format!("{HANDOVER_MANAGER:#x}")),
+        usage_start_block: Some(1000),
+        manager_handover_block: Some(1000),
+        ..Default::default()
+    };
+    let settings = Settings::parse(raw.clone()).unwrap();
+    assert!(!settings.writes_enabled && !settings.credits_onchain_authorize_enabled);
+    assert_eq!(settings.usage.handover_block, Some(1000));
+    let trial = Settings::parse(RawSettings {
+        trial_mode: true,
+        ..raw.clone()
+    });
+    assert!(trial.is_err_and(|e| e.to_string().contains("outside trial mode")));
+    assert!(shared_manager(HANDOVER_MANAGER, settings.usage.handover_block).is_none());
+    assert!(shared_manager(HANDOVER_MANAGER, None).is_some());
+    assert!(shared_manager(DCL_ONE_POLYGON_MANAGER, None).is_none());
+    for manager in SHARED_MANAGERS {
+        assert!(shared_manager(manager, Some(1000)).is_some());
+    }
+    for bad in [
+        RawSettings {
+            usage_start_block: None,
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(1001),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(0),
+            manager_handover_block: Some(0),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(u64::MAX),
+            manager_handover_block: Some(u64::MAX),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_replay_from_block: Some(999),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_chain_id: 80002,
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: None,
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: Some(format!("{DCL_ONE_POLYGON_MANAGER:#x}")),
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: Some(format!("{:#x}", SHARED_MANAGERS[0])),
+            ..raw
+        },
+    ] {
+        assert!(Settings::parse(bad).is_err());
+    }
+}
+
+#[tokio::test]
+async fn manager_handover_binds_the_first_cursor_and_only_a_full_matching_fold_is_ready() {
+    use super::usage::{UsageIndex, begin_replay, cursor, ensure_cursor};
+    let Some(db) = OwnDatabase::create("handover").await else {
+        return;
+    };
+    let pool = &db.pool;
+    // Local cursor tests only. No chain call or signing key.
+    let manager = format!("{:#x}", super::settlement::HANDOVER_MANAGER);
+    let at = |first: u64| super::usage::Settings {
+        handover_block: Some(first as i64),
+        start_block: first,
+        ..usage_settings("http://127.0.0.1:9", 137, &manager, 1)
+    };
+    let first = at(1000);
+    let second = at(1001);
+    let other = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let wrong = super::usage::Settings {
+        contract: Some(other.clone()),
+        ..first.clone()
+    };
+    assert!(ensure_cursor(pool, &first, &other).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &manager).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &other).await.is_err());
+    assert!(cursor(pool, 137).await.unwrap().is_none());
+    let (a, b) = tokio::join!(
+        ensure_cursor(pool, &first, &manager),
+        ensure_cursor(pool, &second, &manager)
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let (win, lose) = if a.is_ok() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let index = |s| UsageIndex::new(Credits::new(pool.clone()), Outbound::for_tests(), s);
+    let winning = index(win.clone());
+    let losing = index(lose.clone());
+    let row = cursor(pool, 137).await.unwrap().unwrap();
+    assert_eq!(row.handover_block, win.handover_block);
+    assert_eq!(row.last_block, win.start_block as i64 - 1);
+    assert!(winning.ready_at(chrono::Utc::now()).await.is_none());
+    assert!(
+        !begin_replay(pool, &lose, &manager, lose.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !begin_replay(pool, &win, &manager, win.start_block - 1)
+            .await
+            .unwrap()
+    );
+    let old = super::usage::Settings {
+        handover_block: None,
+        ..win.clone()
+    };
+    assert!(ensure_cursor(pool, &old, &manager).await.is_err());
+    assert!(
+        !begin_replay(pool, &old, &manager, old.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !begin_replay(pool, &old, &other, old.start_block)
+            .await
+            .unwrap()
+    );
+    assert_eq!(cursor(pool, 137).await.unwrap().unwrap(), row);
+    let now = chrono::Utc::now();
+    // A pass can read past its last published fold. The published fold
+    // itself must have reached the first block under this issuer.
+    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1500, folded_block = handover_block - 1, folded_at = $1 WHERE chain_id = 137")
+        .bind(now.naive_utc()).execute(pool).await.unwrap();
+    assert!(winning.ready_at(now).await.is_none());
+    sqlx::query(
+        "UPDATE credits.usage_index_cursor SET folded_block = handover_block WHERE chain_id = 137",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(winning.ready_at(now).await.is_some());
+    assert!(losing.ready_at(now).await.is_none());
+    assert!(index(old.clone()).ready_at(now).await.is_none());
+    assert!(
+        begin_replay(pool, &win, &manager, win.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(winning.ready_at(now).await.is_none());
+    // Simulate a database upgraded with an older cursor, even for the same manager.
+    sqlx::query("UPDATE credits.usage_index_cursor SET handover_block = NULL WHERE chain_id = 137")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(ensure_cursor(pool, &win, &manager).await.is_err());
+    assert!(
+        !begin_replay(pool, &win, &manager, win.start_block)
+            .await
+            .unwrap()
+    );
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -499,7 +672,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -1007,10 +1179,131 @@ async fn live_usage_index_over_the_production_manager() {
     db.drop().await;
 }
 
+/// A credit is signed from the last published fold while a pass reads past it. The purchase
+/// that pass has read and not settled still holds its price, so the wallet is offered only what
+/// is left, and the same is left once the purchase has settled.
+#[tokio::test]
+async fn a_credit_is_signed_while_a_pass_is_reading_and_an_unsettled_purchase_stays_held() {
+    let Some(db) = OwnDatabase::create("usage_mid_pass").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let chain_id: i64 = 137;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let used = credit_used_log(
+        &contract,
+        1_500,
+        0,
+        &wallet.address,
+        &pledge,
+        10u128.pow(19),
+        10u128.pow(19),
+    );
+    let (index, chain) = stub_index(&pool, chain_id, &contract, vec![used]).await;
+    chain.lock().unwrap().finalized = 1_400;
+    assert!(index.run_pass(None, true).await.unwrap().published);
+
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        credits_onchain_authorize_enabled: true,
+        credits_signer_key: Some(
+            "0x4c0883a69102937d6231471b5dbb6204fe512961708279f2e3e8a5d4b8e3e3e3".into(),
+        ),
+        credits_manager_contract: Some(contract.clone()),
+        mana_price_max_staleness_secs: 3600,
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.usage = usage_settings("http://127.0.0.1:9/", chain_id, &contract, 50);
+    let collection = "0xeede64bfaf8055492aa500846ec7c6e6a9f533d5";
+    let market = super::tests::FakeMarket::default()
+        .with_item(collection, "1", "2000000000000000000", true)
+        .with_item(collection, "3", "6000000000000000000", true)
+        .with_item(collection, "5", "10000000000000000000", true)
+        .with_mana_usd("0.5");
+    let lane = app(Arc::new(
+        State::with_sources(
+            pool.clone(),
+            Outbound::for_tests(),
+            settings,
+            Arc::new(market),
+            None,
+        )
+        .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
+    ));
+    let authorize = |item: &'static str, cents: i64| {
+        let (lane, wallet) = (&lane, &wallet);
+        async move {
+            call(
+                lane,
+                wallet,
+                "post",
+                "/credits/credits/authorize",
+                &[],
+                Some(json!({ "usdPriceCents": cents, "contractAddress": collection, "itemId": item })),
+            )
+            .await
+        }
+    };
+
+    // The pass stops on its request budget past the use: read, not settled.
+    chain.lock().unwrap().finalized = 9_990;
+    chain.lock().unwrap().head = 10_000;
+    let budget = super::usage::Settings {
+        requests_per_pass: 1,
+        ..index.settings.clone()
+    };
+    let bounded = super::usage::UsageIndex::new(
+        Credits::new(pool.clone()).with_usage_index(chain_id),
+        Outbound::for_tests(),
+        budget,
+    );
+    let out = bounded.run_pass(None, true).await.unwrap();
+    assert!(out.paused && !out.published, "{out:?}");
+    let cursor = super::usage::cursor(&pool, chain_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        cursor.last_block >= 1_500 && cursor.folded_block == Some(1_400),
+        "{cursor:?}"
+    );
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+
+    // 100 credits less the 60 the unsettled use holds.
+    let (status, v) = authorize("5", 500).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{v}");
+    let (status, v) = authorize("1", 100).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    // The rest of the catch-up settles the use: 40 left, 10 of them held.
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.consumed == 1, "{out:?}");
+    assert!(balance_is(&pool, &wallet.address, "40").await);
+    let (status, v) = authorize("5", 500).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{v}");
+    let (status, v) = authorize("3", 300).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let held: String = sqlx::query_scalar(
+        "SELECT sum(usd_cents)::text FROM credits.authorizations WHERE address = $1 AND status = 'authorized'",
+    )
+    .bind(&wallet.address)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, "400", "never more than the balance");
+    db.drop().await;
+}
+
 /// The job's pass (`UsageIndex::gated_pass`) folds into the ledger, so it writes only while
 /// OPS_WRITES_ENABLED is on: with the switch off it indexes the log and neither folds nor
-/// publishes, and the authorize lane stays closed; the switch on folds the same usage and
-/// publishes.
+/// publishes, so the authorize lane does not open on it; the switch on folds the same usage
+/// and publishes.
 #[tokio::test]
 async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
     use crate::shared::writes::PassGate;
@@ -1402,7 +1695,6 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 Outbound::for_tests(),
                 settings,
                 Arc::new(super::tests::FakeMarket::default()),
-                Arc::new(MockPayments::default()),
                 None,
             ));
             let jobs = crate::jobs::Jobs::new();
@@ -2356,4 +2648,13 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
         0,
         "purged once the index read a day past its expiry"
     );
+}
+
+/// However long an RPC outage lasts, the authorize lane reopens within a minute of its end.
+#[test]
+fn a_failing_index_is_retried_within_a_minute() {
+    let cfg = super::usage::job_cfg(super::usage::Settings::default().interval);
+    for failures in 1..=20 {
+        assert!(cfg.wait_after_failure(failures) <= std::time::Duration::from_secs(60));
+    }
 }

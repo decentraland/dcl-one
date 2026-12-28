@@ -1,4 +1,4 @@
-use crate::CameraLook;
+use crate::{CameraLook, JoinRelativeExt};
 use async_tungstenite::{async_std::ConnectStream, WebSocketStream};
 use bevy::{
     core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
@@ -50,6 +50,11 @@ impl WebSocketSplitSink {
     pub async fn send(&mut self, item: tungstenite::Message) -> Result<(), anyhow::Error> {
         self.inner.send(item).await.map_err(|e| anyhow::anyhow!(e))
     }
+
+    /// Asks the server for a pong, which the read half then yields.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        self.send(tungstenite::Message::Ping(Vec::new())).await
+    }
 }
 
 pub struct WebSocketSplitStream {
@@ -69,7 +74,31 @@ pub async fn websocket<R>(request: R) -> Result<WebSocket, anyhow::Error>
 where
     R: IntoClientRequest + Unpin,
 {
-    let (stream, _response) = async_tungstenite::async_std::connect_async(request).await?;
+    websocket_holding(request, MAX_UNSENT).await
+}
+
+/// The most a socket keeps for a server that isn't reading, whose pings would otherwise pile up pongs without end. Far
+/// above any message sent: one that doesn't fit fails, as on a lost socket.
+const MAX_UNSENT: usize = 16 << 20;
+
+/// The headers of the answer, when `error` is a server that refused the socket.
+pub fn refusal_headers(error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    match error.downcast_ref()? {
+        tungstenite::Error::Http(response) => Some(response.headers()),
+        _ => None,
+    }
+}
+
+async fn websocket_holding<R>(request: R, unsent: usize) -> Result<WebSocket, anyhow::Error>
+where
+    R: IntoClientRequest + Unpin,
+{
+    let config = tungstenite::protocol::WebSocketConfig {
+        max_write_buffer_size: unsent,
+        ..Default::default()
+    };
+    let (stream, _response) =
+        async_tungstenite::async_std::connect_async_with_config(request, Some(config)).await?;
     Ok(WebSocket { inner: stream })
 }
 
@@ -283,17 +312,21 @@ fn local_composite_path(scene_target: &str) -> Option<std::path::PathBuf> {
 
 // Write bytes into a local scene project at `rel_path` (relative to the project root), creating
 // parent dirs. Used to persist imported assets into the edited scene so it renders on a normal
-// (non-live) load. Err for a remote (non-local) scene.
+// (non-live) load. Err for a remote (non-local) scene, and for a path that would leave the project
+// folder (`crate::check_scene_path`).
 pub async fn write_scene_file(
     _scene_hash: &str,
     rel_path: &str,
     bytes: &[u8],
     scene_target: &str,
 ) -> Result<(), String> {
+    crate::check_scene_path(rel_path).map_err(|why| format!("refused: {why}"))?;
     let Some(root) = local_scene_root(scene_target) else {
         return Err("not a local scene".to_string());
     };
-    let dest = root.join(rel_path);
+    let dest = root
+        .join_relative(rel_path)
+        .ok_or_else(|| "refused: the path leaves the scene folder".to_owned())?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
@@ -303,6 +336,44 @@ pub async fn write_scene_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that floods the client with pings and reads none of its pongs until the flood is
+    /// over: the client keeps only what the limit allows, and the socket goes on.
+    #[test]
+    fn a_server_that_pings_without_reading_costs_a_bounded_buffer() {
+        const LIMIT: usize = 256 << 10;
+        const PINGS: usize = 400_000;
+        const PAYLOAD: usize = 100;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("ws://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            for _ in 0..PINGS {
+                let ping = tungstenite::Message::Ping(vec![0; PAYLOAD]);
+                socket.write(ping).unwrap();
+            }
+            socket.send("flooded".into()).unwrap();
+            let mut pongs = 0;
+            while let Ok(frame) = socket.read() {
+                if frame.is_text() {
+                    return pongs;
+                }
+                pongs += usize::from(frame.is_pong());
+            }
+            panic!("the client left");
+        });
+        bevy::tasks::block_on(async {
+            let mut socket = websocket_holding(address, LIMIT).await.unwrap();
+            while !socket.next().await.unwrap().unwrap().is_text() {}
+            // The server reads now: with room again, the socket takes messages as before.
+            futures_util::SinkExt::flush(&mut socket.inner)
+                .await
+                .unwrap();
+            socket.send("still here".into()).await.unwrap();
+        });
+        let kept = server.join().unwrap() * PAYLOAD;
+        assert!(kept < PINGS * PAYLOAD / 2, "{kept} bytes of pongs");
+    }
 
     #[test]
     fn an_isolated_profile_contains_every_persistent_directory() {
@@ -345,6 +416,44 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    fn write_in_scene(root: &std::path::Path, rel_path: &str) -> Result<(), String> {
+        let target = serde_json::json!({ "root": root }).to_string();
+        futures_lite::future::block_on(write_scene_file("scene", rel_path, b"bytes", &target))
+    }
+
+    #[test]
+    fn a_scene_file_is_written_under_the_project_root() {
+        let dir = directory("scene_file");
+        let root = dir.join("project");
+        write_in_scene(&root, "assets/imported/asset/model.glb").unwrap();
+        assert_eq!(
+            std::fs::read(root.join("assets/imported/asset/model.glb")).unwrap(),
+            b"bytes"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_scene_file_outside_the_project_root_is_refused_and_not_written() {
+        let dir = directory("scene_file_escape");
+        let root = dir.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.join("escape.glb");
+        for rel_path in [
+            "../escape.glb".to_owned(),
+            "assets/../../escape.glb".to_owned(),
+            outside.display().to_string(),
+            "assets\\..\\..\\escape.glb".to_owned(),
+        ] {
+            let error = write_in_scene(&root, &rel_path).unwrap_err();
+            assert!(error.starts_with("refused: "), "{rel_path}: {error}");
+        }
+        assert!(!outside.exists());
+        assert_eq!(files(&dir), ["project"]);
+        assert!(files(&root).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -172,6 +172,18 @@ pub fn project_hot_scenes<'a>(
     tiles: &[(String, usize)],
     url: &str,
 ) -> Result<Vec<HotScene<'a>>, Error> {
+    let mut out = project_scenes(scenes, tiles, url)?;
+    out.sort_by_key(|b| std::cmp::Reverse(b.users_total_count));
+    out.truncate(100);
+    Ok(out)
+}
+/// Every scene on the given tiles, in document order, with no ranking and no cut: for a caller that
+/// ranks on a count of its own.
+pub fn project_scenes<'a>(
+    scenes: &'a [OrderedJson],
+    tiles: &[(String, usize)],
+    url: &str,
+) -> Result<Vec<HotScene<'a>>, Error> {
     let counts: HashMap<_, _> = tiles
         .iter()
         .map(|(tile, count)| (tile.as_str(), *count))
@@ -207,7 +219,5 @@ pub fn project_hot_scenes<'a>(
             description: metadata.get("display").and_then(|v| v.get("description")),
         });
     }
-    out.sort_by_key(|b| std::cmp::Reverse(b.users_total_count));
-    out.truncate(100);
     Ok(out)
 }

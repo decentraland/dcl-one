@@ -89,6 +89,9 @@ export type ShopListingFilters = {
   onSale?: boolean;
   discounted?: boolean;
   listingType?: "primary" | "secondary";
+  /** Resales priced in MANA too, which the feed leaves out unless asked. */
+  manaResales?: boolean;
+  network?: CatalogNetwork;
 } & EmoteAttributeFilters;
 
 /** The emote attributes both catalog routes filter on. */
@@ -180,6 +183,8 @@ function shopQuery(params: ShopListingFilters): QueryParams {
   if (params.onSale != null) q.onSale = String(params.onSale);
   if (params.discounted != null) q.discounted = String(params.discounted);
   if (params.listingType) q.listingType = params.listingType;
+  if (params.manaResales) q.includeLegacySecondary = "true";
+  if (params.network) q.network = params.network;
   return { ...q, ...emoteAttributeParams(params) };
 }
 
@@ -370,6 +375,7 @@ export type CatalogItemsFilters = {
   isOnSale?: boolean;
   minPriceCredits?: number;
   maxPriceCredits?: number;
+  network?: CatalogNetwork;
 } & EmoteAttributeFilters;
 
 /**
@@ -443,6 +449,7 @@ export async function fetchCatalogItems(
     isOnSale,
     minPriceCredits,
     maxPriceCredits,
+    network,
     ...emote
   }: CatalogItemsFilters = {},
   opts: Opts,
@@ -462,6 +469,7 @@ export async function fetchCatalogItems(
   if (isOnSale != null) q.isOnSale = String(isOnSale);
   if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
   if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
+  if (network) q.network = network;
   Object.assign(q, emoteAttributeParams(emote));
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
   const rows = (json.data ?? []).map(toCatalogItem);

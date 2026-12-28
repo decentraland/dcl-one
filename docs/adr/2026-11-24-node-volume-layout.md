@@ -232,7 +232,7 @@ refuses a path with `%`, `?`, `#`, a backslash or a control character.
 | `v<n>/<entityId>/<file>`: a wearable or emote bundle, or a scene source | File and its `ops.file_publications` row | A request's read-through; a manifest's completion | The node holds the entity; a source answers 2xx with an uncompressed body of the announced length; the entity is not on the denylist right before the placement, and a file placed as the denial arrives is retired again | A request while the entity is on the content denylist; the holding sweep |
 | `LOD/…/<sceneId>_…` | File and row | A request's read-through | The node holds the scene; same body checks | Same two |
 | `v<n>/assets/<file>`: a scene bundle, which entities can share | File and row | A manifest's completion only | A successful manifest of a held entity lists the file; the write holds the file's row `FOR SHARE` until the manifest, which records it in `assets`, commits | A denial that retires a manifest listing it, once no live manifest lists it |
-| `manifest/<entityId>_<platform>.json`, platform one of `mac`, `windows`, `webgl`, `linux`, `android`, `ios` | Row of `ops.asset_bundle_manifests`; never a file | A manifest's completion, run by the route or by the conversion job | The node holds the entity; the manifest reports success (`exitCode` 0 or 12, a version lane, a non-empty list of plain file names) and is at most 4 MiB; every listed file is on the mount; right before the write the node still holds the entity (read anew) and the entity is not on the denylist; the row's generation is the one read before the fetch | The same two paths leave a tombstone, deleted 7 days later |
+| `manifest/<entityId>_<platform>.json`, platform one of `mac`, `windows`, `webgl`, `linux`, `android`, `ios` | Row of `ops.asset_bundle_manifests`; never a file | A manifest's completion, run by the route or by the conversion job | The node holds the entity; the manifest reports success (`exitCode` 0 or 12, a version lane, a list of plain file names, empty when the entity had nothing to convert) and is at most 4 MiB; every listed file is on the mount; right before the write the node still holds the entity (read anew) and the entity is not on the denylist; the row's generation is the one read before the fetch | The same two paths leave a tombstone, deleted 7 days later |
 | Any other admitted key: `v<n>/<cid>_<platform>`, `LOD/lod-reuse/…`, a `LOD/…` key that names no content id, any other `manifest/…` key | None | Nobody: served from the sources and the pod's memory | | |
 
 | Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
@@ -325,10 +325,76 @@ the same three attempts as a changed generation. A route keeps at most 16 fetche
 512 MiB in all at once; a body fetched past either bound is served and not
 kept.
 
-Each pod removes regular files directly under `.staging/` that are older than
-24 hours, when it opens the store and every hour (`ab-cdn-staging-sweep`,
-`imposters-staging-sweep`). A live writer's staged file is never older than 15
-minutes.
+One `file-maintenance` dispatcher runs on each pod with eligible work. It
+uses the same scheduler as notification delivery, with independent operations,
+deadlines and reports. A slow mount delays only its own next pass.
+
+- **Shared cleanup.** The dispatcher also runs five fleet operations under
+  their original lease names. A rolling upgrade can hand off each one
+  independently between a dedicated loop and the dispatcher. The operator
+  console shows each operation and its latest result alongside the parent.
+  After three failures in a row an operation gives its lease to another pod,
+  whose mount may be healthy.
+  - `storage-staging-sweep` checks the last successful walk of each CID
+    tree on acquisition and schedules the earliest next walk. It fails while
+    a tree is unavailable, and retries after 5 seconds to 5 minutes.
+  - `content-partial-uploads-cleanup` reclaims expired uploads on nodes
+    taking writes, using the configured cleanup interval.
+  - `worlds-partial-upload-cleanup` reclaims expired Worlds uploads at
+    the configured interval and reports failures to the dispatcher.
+  - `community-content-gc` collects orphaned community bodies every 15
+    minutes with startup jitter and a 30-minute maximum error backoff.
+  - `ab-cdn-holding-sweep` retires obsolete published files after its
+    first hourly interval and startup jitter, then hourly.
+
+  On lease acquisition the two partial-upload operations independently add
+  up to 10% of their configured interval, capped at 15 seconds, before the
+  first pass. Storage staging still checks its durable deadline immediately.
+  These operations still run when there are no requests. They keep
+  their own deadlines so a long storage walk can overlap another sweep.
+  The dispatcher starts all eligible operations, including cache, bake
+  and tombstone cleanup, after community registration and before serving
+  traffic. Startup closes registration even on replicas without eligible
+  work. A late registration fails immediately.
+
+- **Local caches.** Every serving pod, including an API-only pod, maintains
+  its own asset bundle, satellite map and imposter caches where configured.
+  Every ten minutes it clears abandoned temporary files, flushes access times
+  and retries over-budget caches. A full walk reconciles usage on the first
+  check and after an hour without a successful scan. An over-budget landing
+  or bake harvest can trigger an earlier walk, throttled to one pressure
+  attempt per minute. One guard per cache serializes these scans. Entries
+  younger than an hour remain protected.
+- **Shared publications.** The fleet runs one staging sweep per publication
+  namespace (`ab-cdn-staging-sweep`, `imposters-staging-sweep`) and one
+  manifest cleanup (`ab-cdn-tombstones`). Each has a separate PostgreSQL
+  lease. The holder runs on acquisition and hourly after completion.
+  When job leases are disabled, each fleet-enabled server sweeps at
+  startup and hourly without a fence. Standalone tools still sweep on open.
+  Staging cleanup removes only regular files directly under `.staging/` older than 24 hours. A live writer's staged file is
+  never older than 15 minutes.
+- **Bake queue rows.** Any server using the shared row queue, including an
+  API replica without a renderer, can hold the `imposters-bake-sweep` lease.
+  This SQL-only pass touches all realms on acquisition and hourly after
+  completion. With leases disabled, every server with the row queue runs
+  it without a fence on startup and hourly after completion. The sweep
+  grants no permission to render or clean a mount.
+
+All servers sharing a publication namespace must use the same underlying
+store, database and `JOB_LEASE_NAMESPACE`, even when mount paths differ.
+Enable leases for multiple replicas. At least one fleet-enabled server
+must have the store configured. Two such servers allow takeover. A missing
+owner delays cleanup until an eligible server acquires the lease. During
+a mixed rollout older replicas still sweep independently. The age check,
+missing-file handling and locked tombstone batches keep overlap safe.
+
+The admin fleet report shows the dispatcher and each operation separately.
+Cache reports include the scan reason, transient entries removed, files
+evicted, skipped entries, bytes removed from the store and estimated usage
+against budget. A scan retries skipped subtrees on the next timer. A failed
+unlink after eviction leaves the file in the transient area for cleanup.
+Periodic metrics record duration, outcome and last success and failure
+times per operation. Holding and baking retain their existing leases.
 
 #### Manifests
 
@@ -395,7 +461,7 @@ timed out.
 A retirement turns a live row into a tombstone (no body, `retired_at` set,
 a new generation) and leaves a tombstone or a missing row alone. A key with no
 row gets no tombstone. Tombstones are deleted 7 days after their retirement by
-the hourly `ab-cdn-staging-sweep` job on each pod.
+the leased hourly manifest cleanup in `file-maintenance`.
 
 One pod runs at most 4 manifest completions at once. Past that bound, and
 whenever the row's generation cannot be read within 5 s, the manifest is
@@ -409,12 +475,13 @@ What serves a request for a manifest, in order:
 | The pod's memory copy is younger than 60 s | The memory copy; no source and no row is read |
 | The pod remembered the key as gone less than 60 s ago | The row's body when a live row verifies now (the note is dropped); otherwise 404. No source is read. |
 | Another request's turn for the key is running | That turn's answer; 503 after 30 s of waiting or when 256 requests already wait |
-| A source answers 2xx | The fetched body. For a held entity's successful manifest, the completion runs afterwards in the background. |
+| A source answers 2xx with a successful manifest | The fetched body. For a held entity, the completion runs afterwards in the background. |
+| The upstream answers 2xx with a failed or malformed manifest, and the conversion results have no successful one, fail or are not set | The row's body; else the upstream's body, kept in memory for 60 s unless the table read failed |
 | The upstream answers 404 or 403, and the conversion results fail, give no headers within 10 s or have no free slot within 10 s | The row's body; else the pod's memory copy at any age; else 404, and for 10 s this pod asks neither source for the key again (not the 60 s of a gone key) |
 | The upstream answers 404 or 403, and the conversion results do too or are not set | The row's body when the row is live, hashes to its `sha256` and still reads as a successful manifest; otherwise 404, remembered for 60 s unless the table read failed. The pod's memory copy is dropped. |
 | A source fails or times out | The row's body; else the pod's memory copy at any age; else 502 |
 | No upstream is configured, and the conversion results answer 404 or 403 or are not set | The row's body; else the pod's memory copy at any age; else 404 |
-| The database is down and a source answers 2xx | The fetched body; nothing is stored |
+| The database is down and a source answers 2xx | The fetched body, a successful manifest before a failed one; nothing is stored |
 | The database is down and a source fails | The pod's memory copy at any age; else 502 |
 | The database is down and the upstream answers 404 or 403 | 404 |
 
@@ -427,7 +494,9 @@ immutable`.
 
 - **Order.** The upstream (`ABGEN_UPSTREAM_AB_CDN`) is asked first. When it
   answers 404 or 403, or is unset, the conversion results (`ABGEN_RESULT_CDN`,
-  when set) are asked next. An upstream failure is returned without asking the
+  when set) are asked next. They are also asked when the upstream has only a
+  failed or malformed manifest, and a successful one there takes its place. An
+  upstream that fails to answer is returned as a failure without asking the
   results. The results reads take 8 slots of their own, never one of the
   upstream's 16, wait at most 10 s for one, and wait at most 10 s for their
   answer's headers (the body keeps the 120 s read timeout), so a results CDN
@@ -501,7 +570,7 @@ source answers 404 or 403 for is served from its row.
   reached: a pod serves a retired bundle from memory until it is evicted,
   and a later request streams it from the sources, since a bundle's key
   names no entity. Denial stops a shared bundle being stored, not served.
-- **The holding sweep.** The leased job `ab-cdn-holding-sweep` runs every hour
+- **The holding sweep.** The leased operation `ab-cdn-holding-sweep` runs every hour
   (first pass one interval after start, up to 5 minutes of jitter) on one
   replica.
   - *Guard.* It retires nothing unless the content sync is complete (state
@@ -624,7 +693,7 @@ per realm and tile, in state `queued`, `baking` or `resting`.
 | Outcome | Every later write of that bake carries `status = 'baking' AND claims = <the value drawn>`, so a write from an expired, reclaimed claim changes nothing, also on a row deleted and inserted again: a sequence value is never given twice. A write that fails is retried every 5 s until it is written, whatever the claim's expiry, and no other tile is claimed meanwhile. A baker that stops with the outcome unwritten tries once more. |
 | Cancel | A lost lease or a shutdown interrupts only the render: the renderer's process group is killed and the tile is given back at once, uncounted. A harvest that has started runs to its end and its own outcome is written before the baker stops. The bake's directory is removed on every way out. |
 | Failures and refusal | A bake that kept an archive rests the row for the cooldown with `failures = 0`. One that kept nothing because its archives could not be published or conflict with healthy published ones rests it with `failures` unchanged. Any other failed bake adds one to `failures` and rests the row for the cooldown, or for `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches `BVIMPOSTERS_BAKE_MAX_FAILURES`. An expired `baking` row is a dead baker and a counted failure, rested by the lease holder's reclaim. An outcome write that fails is retried every 5 s: through an outage for as long as it lasts, and after 5 refusals of the write itself once more without its error text, then left to the reclaim. A realm whose `/about` is not a 200 gives the tile back for 60 s, uncounted. |
-| Row sweep | Every replica with the bake realm runs `imposters-bake-sweep` hourly: it deletes `resting` rows with no failures whose time has passed, `resting` rows with failures 7 days past their time, `queued` rows with no failures an hour old, and `queued` rows with failures 7 days old, so a tile that keeps failing keeps its count while it waits (a realm's open rows stay held to twice its depth). It then sets a `baking` row an hour past its expiry back to `queued`, its failures kept: a running baker reclaims at the expiry itself, so such a row has no baker. A `baking` row is never deleted. |
+| Row sweep | The `imposters-bake-sweep` holder checks its generation before committing each bounded batch. With leases disabled, every row-enabled server runs the sweep without a fence, including API-only replicas. In both modes PostgreSQL skips rows another transaction still holds locked and rechecks state and expiry for rows another transaction changed and committed. It deletes `resting` rows with no failures whose time has passed, `resting` rows with failures 7 days past their time, `queued` rows with no failures an hour old, and `queued` rows with failures 7 days old, so a tile that keeps failing keeps its count while it waits (a realm's open rows stay held to twice its depth). It then sets a `baking` row an hour past its expiry back to `queued`, its failures kept: a running baker reclaims at the expiry itself, so such a row has no baker. A `baking` row is never deleted. |
 
 The failure count, the cooldown and the refusal are in the row, so they survive
 a restart and a change of lease holder. Every comparison uses the database
@@ -830,7 +899,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A stale cached miss neither refills over nor hides a file | `a_stale_missing_view_never_refills_over_a_committed_publication`, `a_retirement_under_a_stale_miss_removes_the_listed_file`, `a_retirement_reaches_the_ledger_when_this_pod_misses_the_file` |
 | Admission bounds and writer permits | `a_full_store_refuses_or_queues_publications`, `a_body_at_the_byte_bound_is_admitted_and_one_past_it_waits`, `a_retirement_waits_for_a_writer_permit` |
 | A caller that goes away does not end a publication or retirement | `a_dropped_caller_does_not_abandon_its_publication`, `a_dropped_caller_does_not_abandon_its_retirement` |
-| Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_as_a_named_periodic_job`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
+| Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_under_file_maintenance`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
 | A read changes nothing | `reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes` |
 | A file that could not be read is no miss: one more open on `ESTALE`, then 503, nothing remembered, no bake | `a_stale_read_is_tried_once_more_and_is_never_a_miss`, `a_read_that_fails_part_way_yields_no_bytes_and_no_digest`, `an_unreadable_published_file_is_no_miss_and_fails_its_publication`, `an_unreadable_published_file_with_no_source_answers_503_not_a_miss`, `an_unreadable_published_tile_answers_503_and_queues_no_bake` |
 | A fetched body never stands in for recorded bytes that could not be read | `a_conflicting_fetched_body_never_stands_in_for_an_unreadable_published_one`, `a_conflicting_upstream_archive_never_stands_in_for_an_unreadable_publication` |
@@ -846,7 +915,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A stored manifest body is verified against its digest on read | `a_stored_body_that_differs_from_its_digest_is_not_read` |
 | One turn per cold manifest and pod, which outlives its requests and answers every waiter, a failure and an oversized body included; waiter deadline and cap; the denylist asked again after the wait | `a_cold_manifest_is_fetched_once_though_its_first_request_leaves`, `a_failed_turn_answers_every_waiter_with_its_failure_after_one_fetch`, `a_body_too_large_to_keep_is_shared_with_the_waiters_of_its_turn`, `a_waiter_past_its_deadline_or_the_waiter_cap_answers_busy`, `a_waiter_whose_entity_is_denied_during_its_wait_answers_a_miss` |
 | A gone manifest is remembered, its row still read; no other key is remembered | `a_manifest_gone_everywhere_is_remembered_as_a_miss_for_its_lifetime`, `a_manifest_stored_after_its_miss_was_noted_is_served_from_its_row`, `only_manifest_keys_are_remembered_as_gone` |
-| What serves a manifest in each failure | `a_rewritten_key_asks_the_sources_again_past_its_lifetime`, `a_manifest_gone_from_every_source_is_served_from_its_row`, `a_database_outage_serves_from_the_sources_and_memory`, `a_stored_manifest_that_fails_its_check_is_never_served`, `a_held_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `rewritten_keys_revalidate_and_bundles_are_immutable` |
+| What serves a manifest in each failure | `a_failed_manifest_upstream_hides_no_good_one`, `a_rewritten_key_asks_the_sources_again_past_its_lifetime`, `a_manifest_gone_from_every_source_is_served_from_its_row`, `a_database_outage_serves_from_the_sources_and_memory`, `a_stored_manifest_that_fails_its_check_is_never_served`, `a_held_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `rewritten_keys_revalidate_and_bundles_are_immutable` |
 | Source order, identity encoding, announced length | `a_manifest_only_on_the_conversion_results_is_served_and_kept`, `without_an_upstream_the_results_serve_and_retire_nothing`, `a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothing`, `a_compressed_body_is_a_failed_read`, `a_body_of_another_length_than_announced_is_a_failed_read`, `bad_upstream_bodies_answer_502_and_keep_nothing` |
 | Request storing off writes nothing | `with_request_storing_off_a_request_writes_nothing`, `a_replica_with_request_storing_off_serves_and_writes_nothing` |
 | No answer of a source removes anything | `a_source_answering_gone_retires_nothing_and_the_stored_manifest_answers`, `a_published_lod_key_asks_no_source_and_a_gone_answer_retires_nothing`, `a_gone_manifest_of_an_entity_not_held_writes_nothing` |

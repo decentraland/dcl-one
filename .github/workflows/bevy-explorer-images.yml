@@ -82,7 +82,11 @@ jobs:
           PRODUCT: ${{ matrix.product }}
           ARCH: ${{ matrix.arch }}
         run: |
-          docker build --build-arg "VCS_REF=$REVISION" \
+          registry=docker.io/library
+          if [ -f tooling/docker-hub-pull.sh ]; then
+            registry=$(tooling/docker-hub-pull.sh "apps/bevy-explorer/Dockerfile.$PRODUCT")
+          fi
+          docker build --build-arg "REGISTRY=$registry" --build-arg "VCS_REF=$REVISION" \
             -f "apps/bevy-explorer/Dockerfile.$PRODUCT" -t "bevy-explorer-$PRODUCT:ci" apps/bevy-explorer
           python3 apps/bevy-explorer/image-smoke.py "$PRODUCT" --revision "$REVISION" --arch "$ARCH"
           mkdir -p apps/bevy-explorer/dist/image
@@ -121,6 +125,8 @@ jobs:
           ref: ${{ github.workflow_sha }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: env.DESTINATION != ''
+        with:
+          driver: docker
       # Explicit paths keep the publisher layout stable for one or two architectures.
       # A pattern matching only one artifact extracts directly into `path`.
       - name: Download the AMD64 image

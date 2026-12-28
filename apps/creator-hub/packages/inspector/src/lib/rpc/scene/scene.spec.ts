@@ -4,11 +4,13 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 import type { Store } from '../../../redux/store';
 import { fetchLatestCatalog, getAssetById } from '../../logic/catalog';
+import { hasOutdatedCopies } from '../../sdk/smart-item-updates';
 import { getAssetCatalog, getDataLayerInterface } from '../../../redux/data-layer';
 import { EditorComponentNames, type SceneSpawnPoint } from '../../sdk/components';
 import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata-version';
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { onSmartItemUpdateRequest } from '../../logic/smart-item-update-requests';
 import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
 import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
@@ -30,6 +32,7 @@ vi.mock('../../../redux/data-layer', () => ({
 vi.mock('../../../redux/store', () => ({
   store: { dispatch: vi.fn(), getState: () => ({ app: {} }) },
 }));
+vi.mock('../../sdk/smart-item-updates', () => ({ hasOutdatedCopies: vi.fn(async () => false) }));
 vi.mock('./index', () => ({ getSceneClient: vi.fn() }));
 vi.mock('../../logic/config', async orig => ({
   ...(await (orig as () => Promise<Record<string, unknown>>)()),
@@ -330,6 +333,15 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
 
       expect(received).toEqual([]);
     });
+  });
+
+  it('should ask for the smart item update without waiting for it', async () => {
+    const listener = vi.fn();
+    const off = onSmartItemUpdateRequest(listener);
+    await host.request('update_smart_items', {});
+    off();
+
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('should still handle other agnostic controls (e.g. toggle_ground_grid)', async () => {
@@ -688,6 +700,30 @@ describe('SceneServer RPC catalog + script + smart item', () => {
       false,
     );
     expect(result).toEqual({ entity: 600, name: 'My Door' });
+    vi.unstubAllGlobals();
+  });
+
+  it('place_smart_item: leaves the composite of older copies of the item in its folder', async () => {
+    vi.mocked(getAssetById).mockReturnValue({
+      id: 'door',
+      name: 'Wooden Door',
+      version: 2,
+      category: 'decorations',
+      tags: [],
+      contents: { 'model.glb': 'hash1', 'composite.json': 'hash2' },
+      composite: { version: 2, components: [{ name: 'core::GltfContainer', data: {} }] },
+    } as any);
+    vi.mocked(hasOutdatedCopies).mockResolvedValueOnce(true);
+    const importAsset = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getDataLayerInterface).mockReturnValue({ importAsset } as any);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) })),
+    );
+    await host.request('place_smart_item', { assetId: 'door' });
+
+    const [{ content }] = importAsset.mock.calls[0];
+    expect([...content.keys()]).toEqual(['model.glb', 'composite.v2.json']);
     vi.unstubAllGlobals();
   });
 

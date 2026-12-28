@@ -3,6 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildEphemeralMessage } from "./identity";
+import { NATIVE_SECRET_HEADER, nativeConfirmationCode, nativeReaderHash } from "./native-request";
 import { beginShellBrowserSignIn, RELAY_PATH } from "./native-shell";
 import { setIdentity } from "./session";
 
@@ -49,6 +50,38 @@ describe("when desktop sign-in polls the relay", () => {
     expect(approval.pathname).toBe("/auth/native");
     expect(fetchRelay.mock.calls[0]?.[0]).toBe(`${RELAY_PATH}?id=${approval.searchParams.get("id")}`);
     expect(setIdentity).toHaveBeenCalledOnce();
+  });
+
+  it("should read the relay with a secret the approval link carries only the hash of", async () => {
+    const request = beginShellBrowserSignIn();
+    await vi.dynamicImportSettled();
+    const approval = new URL(shell.__DCL_SHELL_LAST_AUTH_URL!);
+    fetchRelay.mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    request.cancel();
+    await request.identity;
+
+    const headers = fetchRelay.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    const secret = headers[NATIVE_SECRET_HEADER];
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(approval.searchParams.get("reader")).toBe(nativeReaderHash(secret));
+    expect(approval.href).not.toContain(secret);
+  });
+
+  it("should show the code the approval page derives from the link", async () => {
+    const request = beginShellBrowserSignIn();
+    await vi.dynamicImportSettled();
+    const approval = new URL(shell.__DCL_SHELL_LAST_AUTH_URL!);
+
+    await expect(request.code).resolves.toBe(nativeConfirmationCode({
+      id: approval.searchParams.get("id")!,
+      ephemeral: approval.searchParams.get("ephemeral")!,
+      expiration: approval.searchParams.get("expiration")!,
+      reader: approval.searchParams.get("reader")!,
+    }));
+    request.cancel();
+    await request.identity;
   });
 
   it("should let go of the body of every answer that is not the approval", async () => {

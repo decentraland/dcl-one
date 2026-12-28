@@ -19,6 +19,7 @@ use sqlx::Row;
 
 use super::admin::RequireAdmin;
 use crate::SharedState;
+use crate::shared::client_ip::{limit_source, source_key};
 use crate::shared::errors::{ApiData, ApiDataTotal, ApiError};
 use crate::shared::fleet_limit::FleetLimiter;
 
@@ -52,57 +53,15 @@ static REPORTS_OF_NETWORK: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLo
 });
 
 /// The network a report comes from, IPv6 by its /64, when the address names
-/// one client: a trusted proxy's `X-Real-IP` or a public peer. An untrusted
-/// private peer (most likely a gateway missing from
-/// `HTTP_TRUSTED_PROXY_CIDRS`) would put every reporter in one bucket, so it
-/// gives none and only the wallet limit applies.
+/// one client. Any other address would put every reporter behind it in one
+/// bucket, so it gives none and only the wallet limit applies.
 fn report_source(
     headers: &HeaderMap,
     peer: Option<std::net::SocketAddr>,
     trusted_proxies: &[ipnet::IpNet],
 ) -> Option<String> {
-    report_source_with(headers, peer, trusted_proxies, &UNTRUSTED_PROXY_WARNED)
-}
-
-static UNTRUSTED_PROXY_WARNED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-fn report_source_with(
-    headers: &HeaderMap,
-    peer: Option<std::net::SocketAddr>,
-    trusted_proxies: &[ipnet::IpNet],
-    warned: &std::sync::atomic::AtomicBool,
-) -> Option<String> {
-    use crate::shared::client_ip::{distinct_client_ip, is_internal, is_trusted_proxy};
-    if let Some(p) = peer.map(|p| p.ip().to_canonical())
-        && !is_trusted_proxy(p, trusted_proxies)
-        && is_internal(p)
-        && headers.contains_key("x-real-ip")
-    {
-        warn_untrusted_proxy_once(p, warned);
-    }
-    let ip = distinct_client_ip(headers, peer, trusted_proxies)?;
-    // A trusted proxy forwarding a private address names no one client.
-    if ip
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(crate::shared::client_ip::is_internal)
-    {
-        return None;
-    }
-    Some(crate::shared::client_ip::source_key(&ip))
-}
-
-/// Once per process, as content warns for deploys.
-fn warn_untrusted_proxy_once(peer: std::net::IpAddr, warned: &std::sync::atomic::AtomicBool) {
-    use std::sync::atomic::Ordering;
-    if !warned.load(Ordering::Relaxed) && !warned.swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            %peer,
-            "place reports: a private or loopback peer forwards X-Real-IP but is not in \
-             HTTP_TRUSTED_PROXY_CIDRS, so reports behind it get no per-network limit; \
-             list the backend proxy networks there"
-        );
-    }
+    let client = limit_source(headers, peer, trusted_proxies)?.client()?;
+    Some(source_key(&client.to_string()))
 }
 
 /// Counts one report against the reporter and its network (when known), or
@@ -624,14 +583,6 @@ mod tests {
             None,
             "a forwarded private address names no client"
         );
-        let warned = std::sync::atomic::AtomicBool::new(false);
-        report_source_with(&HeaderMap::new(), peer("10.0.0.5:1"), &[], &warned);
-        assert!(
-            !warned.load(std::sync::atomic::Ordering::Relaxed),
-            "no warning without X-Real-IP"
-        );
-        report_source_with(&headers, peer("10.0.0.5:1"), &[], &warned);
-        assert!(warned.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(
             report_source(&headers, peer("[2001:db8:1:2::9]:1"), &[]).as_deref(),
             Some("2001:db8:1:2::/64")

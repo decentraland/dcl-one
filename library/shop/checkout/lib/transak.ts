@@ -4,10 +4,16 @@
 // events); @transak/transak-sdk@4.0.0 (the iframe's `{ event_id, data }` messages). decentraland-dapps: Apache-2.0,
 // Copyright Decentraland Foundation.
 
-import { formatMana, parseManaInput } from "../../model/money";
+import { formatMana, parseManaInput, type ManaWei } from "../../model/money";
 
-/** Where the bought MANA lands: Transak's network names, which are also the wallet's. */
+/** Where what was bought lands: Transak's network names, which are also the wallet's. */
 export type TransakNetwork = "ethereum" | "polygon";
+
+/**
+ * What the node's widget sells: MANA on either network, or ETH on Ethereum, for the network fee an email account pays
+ * from its own address (`Sells` in services/catalyst/shop/src/market/transak.rs).
+ */
+export type TransakCurrency = "MANA" | "ETH";
 
 /** An order as the buyer sees it: still on its way, delivered, or ended without MANA. */
 export type TransakOutcome = "pending" | "completed" | "failed" | "cancelled" | "refunded";
@@ -153,7 +159,15 @@ function plainDecimal(amount: number): string {
  * isn't a positive finite amount of at least one wei (1e-18 MANA): less than that is no MANA, so it has no figure.
  */
 export function transakManaFigure(amount: number): string | null {
-  if (!Number.isFinite(amount) || amount <= 0) return null;
-  const wei = parseManaInput(plainDecimal(amount));
+  const wei = transakWei(amount);
   return wei === null ? null : formatMana(wei, { group: true, decimals: 2 });
+}
+
+/**
+ * An order's amount in wei (MANA and ETH both have 18 decimals), exactly as its shortest decimal text says it, cut at
+ * the 18th. Null for anything that isn't a positive finite amount of at least one wei.
+ */
+export function transakWei(amount: number): ManaWei | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return parseManaInput(plainDecimal(amount));
 }

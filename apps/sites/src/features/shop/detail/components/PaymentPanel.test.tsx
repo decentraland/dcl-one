@@ -2,6 +2,7 @@
 import "../../test-setup";
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { presentPayment, setSplitPaymentForTests } from "@shop/payment/present";
@@ -13,7 +14,6 @@ import { nameRegistration, nameResale, parcelResale, SIGNED_OUT, storeMint, wear
 import { ruleFor } from "@shop/payment/rule";
 import { withCreditsOutage } from "../fixtures";
 import type { OffersStatus } from "@shop/checkout/offer-source";
-import type { GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import PaymentPanel, { type ListingPrice, type WalletView } from "./PaymentPanel";
 
@@ -30,7 +30,6 @@ function show(
     cardPurchases?: "open" | "paused";
     manaBalance?: ManaWei | null;
     setupUrl?: string;
-    revalidation?: GuidanceRevalidation | null;
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
     resale?: { soldOut: boolean; onViewAll(): void } | null;
     onBuyNow?: () => void;
@@ -53,7 +52,6 @@ function show(
         cardPurchases={opts.cardPurchases}
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
-        revalidation={opts.revalidation}
         sale={opts.sale}
         resale={opts.resale}
         onBuyNow={opts.onBuyNow}
@@ -87,6 +85,21 @@ describe("an eligible primary wearable (a store mint)", () => {
     expect(screen.getByTestId("price-mana").textContent).toContain("2.3");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenCalledWith("credits", expect.anything());
+  });
+
+  it("web3: the arrows move between the ways to pay, each named with its price, and buy nothing", async () => {
+    const user = userEvent.setup();
+    const { onBuy } = show(storeMint(web3()), web3());
+    const credits = screen.getByRole("radio", { name: /^Credits 12/ });
+    const mana = screen.getByRole("radio", { name: /^MANA 2\.3/ });
+    act(() => credits.focus());
+    await user.keyboard("{ArrowDown}");
+    expect(mana).toHaveFocus();
+    expect(mana).toBeChecked();
+    await user.keyboard("{ArrowUp}");
+    expect(credits).toHaveFocus();
+    expect(credits).toBeChecked();
+    expect(onBuy).not.toHaveBeenCalled();
   });
 
   it("web3: choosing MANA buys with MANA and names its network", () => {
@@ -124,6 +137,13 @@ describe("an eligible primary wearable (a store mint)", () => {
     } finally {
       primeRemoteFlags(null);
     }
+  });
+
+  it("web3: too little MANA for an item sold by its creator says so, and turns Buy off", () => {
+    show(storeMint(web3()), web3(), { manaBalance: 1n as ManaWei });
+    fireEvent.click(screen.getByTestId("pay-mana"));
+    expect(screen.getByTestId("state-insufficientMana")).toBeInTheDocument();
+    expect(screen.getByTestId("cta-buy")).toBeDisabled();
   });
 
   it("web2: credits only, no MANA option", () => {
@@ -227,6 +247,13 @@ describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=off
 });
 
 describe("a resale offered on the item page (Figma pdp-buy-section, type=secondary)", () => {
+  it("keeps Buy on with too little MANA, with nothing said beside it: the dialog it opens says what the account holds", () => {
+    const { onBuy } = show(wearableResale(web3()), web3(), { manaBalance: 1n as ManaWei });
+    expect(screen.queryByTestId("state-insufficientMana")).toBeNull();
+    fireEvent.click(screen.getByTestId("cta-buy"));
+    expect(onBuy).toHaveBeenCalledWith("mana", expect.anything());
+  });
+
   it("should say Not for Sale and Sold out, label the MANA price as the resale's with its hint, and open the resellers", () => {
     const onViewAll = vi.fn();
     show(wearableResale(web3()), web3(), { resale: { soldOut: true, onViewAll }, onBuyNow: vi.fn() });
@@ -439,14 +466,14 @@ describe("before the server answers", () => {
     expect(signIn).toHaveBeenCalled();
   });
 
-  it("a failed quote for a resale keeps it MANA only with the guidance", () => {
+  it("a failed quote for a resale keeps it MANA only, with the retry", () => {
     const session = web2();
     const resale = nameResale(session);
     const eligibility = ruleFor(resale, session);
     show(null, session, { status: "failed", listing: { eligibility, credits: null, mana: manaFromWhole(2), chainId: 1 } });
     const panel = screen.getByTestId("payment-panel");
     expect(panel.textContent).toContain("could not be loaded");
-    expect(panel.textContent).toContain("This purchase is paid in MANA");
+    expect(within(panel).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(panel.textContent).not.toMatch(/Credit/);
   });
 });

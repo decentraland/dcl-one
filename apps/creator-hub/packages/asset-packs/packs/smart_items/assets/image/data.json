@@ -4,5 +4,6 @@
   "category": "media",
   "tags": ["image", "picture", "photo", "graphic", "art", "visual"],
   "description": "Display an image. It can be from a .png or .jpg file, or from a URL.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

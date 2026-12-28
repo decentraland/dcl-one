@@ -8,6 +8,19 @@ use crate::api::posters::{HOST_PREFIX, valid_file};
 
 const POSTER_BUCKET: &str = "events-assets-099ac00.decentraland.org";
 pub const DEFAULT_EVENT_IMAGE: &str = "/assets/event-default.webp";
+pub(crate) const EVENTS_MOUNT: &str = "/events";
+
+pub(crate) fn is_legacy_event_default(image: &str) -> bool {
+    matches!(
+        image,
+        "https://events.decentraland.org/images/event-default.jpg"
+            | "https://decentraland.org/events/images/event-default.jpg"
+    )
+}
+
+pub(crate) fn uses_bundled_event_default(image: &str) -> bool {
+    image == DEFAULT_EVENT_IMAGE || is_legacy_event_default(image)
+}
 
 pub(crate) fn poster_path(path: &str) -> Option<(&str, &str)> {
     let (kind, file) = path.strip_prefix('/')?.split_once('/')?;
@@ -28,29 +41,28 @@ pub(crate) fn event_image_url(
     if poster_path(image).is_some() {
         return mounted_poster_url(image, configured_public_base);
     }
-    to_node(
-        &absolute_default_image(image, events_asset_base),
-        rewrite_base,
-    )
-}
-
-/// The bundled default on the events asset mount; anything else as stored.
-fn absolute_default_image(image: &str, events_asset_base: &str) -> String {
-    if image == DEFAULT_EVENT_IMAGE {
-        format!("{}{image}", events_asset_base.trim_end_matches('/'))
-    } else {
-        image.to_owned()
+    if uses_bundled_event_default(image) {
+        let mount = configured_public_base
+            .map(|_| events_asset_base.trim_end_matches('/'))
+            .unwrap_or(EVENTS_MOUNT);
+        return format!("{mount}{DEFAULT_EVENT_IMAGE}");
     }
+    to_node(image, rewrite_base)
 }
 
 /// A notice's image as the read projection serves it, without its
-/// `asset_rewrite_base` mapping of upstream asset URLs to this node; empty
-/// when the read side drops it.
+/// `asset_rewrite_base` mapping of upstream asset URLs to this node. Poster
+/// keys use the mounted route under `PUBLIC_URL` when configured. Other
+/// accepted absolute images keep their URLs. The bundled image is omitted
+/// when there is no configured public base for notice recipients.
 pub fn notice_image_url(
     image: &str,
     configured_public_base: Option<&str>,
     events_asset_base: &str,
 ) -> String {
+    if configured_public_base.is_none() && uses_bundled_event_default(image.trim()) {
+        return String::new();
+    }
     crate::events::project_event_image(image, None, configured_public_base, events_asset_base)
         .unwrap_or_default()
 }
@@ -88,7 +100,7 @@ pub fn is_event_poster_url(image: &str, node: Option<&Url>) -> bool {
     else {
         return false;
     };
-    relative.strip_prefix("/events") == Some(DEFAULT_EVENT_IMAGE)
+    relative.strip_prefix(EVENTS_MOUNT) == Some(DEFAULT_EVENT_IMAGE)
         || mounted_path(relative).and_then(poster_path).is_some()
 }
 
@@ -109,6 +121,9 @@ pub(crate) fn event_poster_input<'a>(
     };
     if let Some(path) = mounted_path(image) {
         return valid_kind(path).then_some(PosterInput::Mounted(path));
+    }
+    if image.strip_prefix(EVENTS_MOUNT) == Some(DEFAULT_EVENT_IMAGE) {
+        return Some(PosterInput::Default);
     }
     if let Some(input) = legacy(image) {
         return Some(input);
@@ -461,6 +476,47 @@ mod tests {
             super::notice_image_url("/other/a.webp", public.as_deref(), &assets),
             ""
         );
+    }
+
+    #[test]
+    fn only_the_retired_world_defaults_project_to_the_bundle() {
+        let base = "https://node.example/prefix";
+        let assets = "https://node.example/prefix/events";
+        let expected = "https://node.example/prefix/events/assets/event-default.webp";
+        for image in [
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            assert_eq!(
+                super::event_image_url(image, None, None, assets),
+                "/events/assets/event-default.webp"
+            );
+            assert_eq!(
+                super::event_image_url(image, Some(base), Some(base), assets),
+                expected
+            );
+            assert_eq!(super::notice_image_url(image, Some(base), assets), expected);
+            assert_eq!(super::notice_image_url(image, None, assets), "");
+        }
+        assert_eq!(
+            super::notice_image_url(super::DEFAULT_EVENT_IMAGE, None, assets),
+            ""
+        );
+        for image in [
+            "https://events.decentraland.org.example.org/images/event-default.jpg",
+            "https://events.decentraland.org/images/event-default.jpg?v=custom",
+            "https://events.decentraland.org/images/event-default.jpg#custom",
+            "http://events.decentraland.org/images/event-default.jpg",
+            "https://EVENTS.DECENTRALAND.ORG/images/event-default.jpg",
+            "https://events.example.org/images/event-default.jpg",
+            "https://events.decentraland.org/custom/images/event-default.jpg",
+        ] {
+            assert_eq!(super::notice_image_url(image, None, assets), image);
+            assert_eq!(
+                super::event_image_url(image, Some(base), Some(base), assets),
+                image
+            );
+        }
     }
 
     #[test]

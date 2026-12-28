@@ -77,6 +77,8 @@ same-session assignment can be borrowed read-only after its current stamp valida
 Only a known exact owned predecessor or lapsed row can be replaced. Transport
 closure detaches its local delivery binding; it cannot release another owner.
 Absent positive selection, renewal stops and the existing 90-second lease lapses.
+A connector that stops cleanly lapses the exact rows it still owns
+([handoff](2026-12-11-connector-role-lease.md#realm-rows-at-a-handoff)).
 
 Dispatched claim, renewal and assignment publication retain immutable before/after
 facts across timeout and cancellation. Reconciliation reads under the same wallet
@@ -125,7 +127,10 @@ event and durable takeover lanes retain headroom. Cold hint-only work is limited
 known-owned and unfinished targets retain the remaining reserve, run first and rotate
 separately without overtaking earlier work in the same wallet. Healthy exact owned targets wait
 until their 30-second renewal is due, while unknown or unfinished targets retry after
-five seconds. Capacity notifications refill batches without a global five-second
+five seconds. A target is healthy once its assignment is committed or confirmed as
+current. A change whose hint is lost, on NATS or because its source could not be
+registered, is therefore found with the next member view or at that renewal, up to
+about 30 seconds later. Capacity notifications refill batches without a global five-second
 throughput limit. The full shutdown settlement scan remains independent of due filtering.
 These bounds do not establish cross-incarnation retirement or measured useful throughput.
 

@@ -121,17 +121,13 @@ export function TermsModal(props: TermsModalProps) {
     props.onAccept(terms.data.version);
   }, [props, terms.data]);
 
-  const heading =
-    variant === 'reaccept'
-      ? t('earn.reaccept.title')
-      : (terms.data?.title ?? t('earn.terms.region'));
+  const heading = variant === 'reaccept' ? t('earn.reaccept.title') : t('earn.terms.title');
   const subtitle =
     variant === 'reaccept'
       ? t('earn.reaccept.subtitle')
       : terms.data &&
         t('earn.terms.updated_line', {
           date: formatUpdatedAt(terms.data.published_at, locale),
-          version: terms.data.version,
         });
 
   return (

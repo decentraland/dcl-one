@@ -50,7 +50,10 @@ const pages = SHOWCASE_SECTIONS.map((section) => ({
 }))
 
 // Sections whose named component appears only after a press: the button the test presses first.
-const OPENED_BY: Record<string, string> = { AnchoredMenu: 'Open the photo options' }
+const OPENED_BY: Record<string, string> = {
+  AnchoredMenu: 'Open the photo options',
+  Dialogs: 'Alert'
+}
 
 // A failed claim usually means the Showcase reached the component around the design entry, which this test watches.
 const AROUND_THE_ENTRY =
@@ -64,6 +67,7 @@ function mountedBy(section: Pick<Section, 'name' | 'render'>): Set<string> {
   const opener = OPENED_BY[section.name]
   if (opener) fireEvent.click(screen.getByRole('button', { name: opener }))
   const mounted = new Set(instrumentation.mounted)
+  if (section.name === 'Dialogs') fireEvent.click(screen.getByRole('button', { name: 'OK' }))
   view.unmount()
   return mounted
 }

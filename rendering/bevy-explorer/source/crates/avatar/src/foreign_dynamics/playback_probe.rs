@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::{buffer::Point, curve::evaluate, delay::Tier};
+use crate::remote_timeline::{buffer::Point, curve::evaluate};
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
 /// playback systems ran.
@@ -23,8 +23,8 @@ pub(crate) struct PlaybackProbe {
     pub(crate) correction: Option<f32>,
     /// Points of the path kept.
     pub(crate) buffered: usize,
-    /// The avatar plays at the far tier's cadence.
-    pub(crate) far_tier: bool,
+    /// The avatar's measured delta interval, server seconds; `None` until it is measured.
+    pub(crate) interval: Option<f64>,
     /// The newest received state's server time, seconds.
     pub(crate) newest_server_secs: Option<f64>,
 }
@@ -51,7 +51,7 @@ impl RemoteTimeline {
             extrapolating: self.pose.map(|pose| pose.extrapolating),
             correction: self.pose.map(|pose| pose.offset.length()),
             buffered: self.buffer.points().len(),
-            far_tier: self.cadence.tier() == Tier::Far,
+            interval: self.cadence.interval(),
             newest_server_secs: self.newest.map(|newest| newest.sample.server_secs),
         }
     }

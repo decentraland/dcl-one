@@ -91,7 +91,7 @@ describe("when the pointer is on a Places card's vote toggles", () => {
   )
 
   it(
-    'should give a disabled selected toggle no hover fill while its vote is in flight',
+    'should keep both vote toggles pressable, the press shown and hovered, while its vote is in flight',
     async () => {
       await hover(DISLIKE)
       const point = await center(DISLIKE)
@@ -103,11 +103,11 @@ describe("when the pointer is on a Places card's vote toggles", () => {
           clickCount: 1
         })
       await settle()
-      // the dislike in flight shows as selected and holds both vote toggles
-      expect(await look(DISLIKE)).toMatchObject({ pressed: 'true', disabled: true })
-      expect(await look(LIKE)).toMatchObject({ pressed: 'false', disabled: true })
+      // the dislike in flight shows at once and holds neither vote toggle
+      expect(await look(DISLIKE)).toMatchObject({ pressed: 'true', disabled: false })
+      expect(await look(LIKE)).toMatchObject({ pressed: 'false', disabled: false })
       await moveTo(await center(DISLIKE))
-      expect(await look(DISLIKE)).toMatchObject({ disabled: true, fill: REST })
+      expect(await look(DISLIKE)).toMatchObject({ disabled: false, fill: HOVER })
     },
     TIMEOUT
   )
@@ -134,7 +134,7 @@ describe("when the pointer is on a Places card's vote toggles", () => {
   )
 
   it(
-    'should give a disabled toggle no focus and no fill while its vote is in flight',
+    'should let the keyboard reach the other vote toggle while a vote is in flight',
     async () => {
       await hover(DISLIKE)
       const point = await center(DISLIKE)
@@ -153,8 +153,8 @@ describe("when the pointer is on a Places card's vote toggles", () => {
         await evaluate<boolean>(
           `document.activeElement === document.querySelector(${JSON.stringify(LIKE)})`
         )
-      ).toBe(false)
-      expect(await look(LIKE)).toMatchObject({ disabled: true, fill: REST })
+      ).toBe(true)
+      expect(await look(LIKE)).toMatchObject({ disabled: false, fill: HOVER, outline: 'solid 2px' })
     },
     TIMEOUT
   )

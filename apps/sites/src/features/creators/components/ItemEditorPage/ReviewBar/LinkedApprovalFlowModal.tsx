@@ -5,7 +5,7 @@ import errorArt from '../../../assets/modal-error.png'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { Button } from '../../Button'
 import { ConfirmModal } from '../../ConfirmModal'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { Modal } from '../../Modal'
 import { PendingModal } from '../../PendingModal'
 import { StepIndicator } from '../../StepIndicator'
@@ -14,7 +14,6 @@ import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { useCatalystItemSizes } from '../../../hooks/useItemSize'
 import { useLinkedApprovalFlow } from '../../../hooks/useLinkedReview'
 import { isSocialLogin, type Session } from '@/data/lib/creators/auth'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Collection } from '@/data/lib/creators/collections'
 import type { Item } from '@/data/lib/creators/items'
 import { decodeLinkedUrn, type ThirdParty } from '@/data/lib/creators/thirdParty'
@@ -246,11 +245,10 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
 }
 
 function ItemName({ item }: { item: Item }) {
-  const thumbnail = item.contents[item.thumbnail]
   return (
     <div className={styles.nameCell}>
       <span className={publishModal.thumb}>
-        <ItemThumbnail src={thumbnail ? getContentsStorageUrl(thumbnail) : null} rarity={item.rarity} />
+        <ItemFileThumbnail item={item} hash={item.contents[item.thumbnail]} rarity={item.rarity} />
       </span>
       <span title={item.name}>{item.name}</span>
     </div>

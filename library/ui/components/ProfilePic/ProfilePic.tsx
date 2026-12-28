@@ -3,6 +3,7 @@ import type { CSSProperties, HTMLAttributes } from 'react'
 import { BLOCKIE_CELLS, blockiePath } from './blockie'
 import { ConnectionStatus, type ConnectionStatusValue } from './ConnectionStatus'
 import styles from './ProfilePic.module.css'
+import { textToneOn } from './nameColor'
 
 export type ProfilePicSize = 76 | 72 | 60 | 56 | 48 | 40 | 32 | 28 | 24 | 20
 
@@ -196,6 +197,7 @@ function DefaultProfilePic({
       data-compact-on-mobile={compactOnMobile || undefined}
       data-ring={ring ? undefined : 'none'}
       data-fallback={showsBlockie ? 'blockie' : fallback === 'gradient' ? 'gradient' : undefined}
+      data-initial-tone={nameColor && textToneOn(nameColor) === 'dark' ? 'dark' : undefined}
       style={nameColor ? ({ ...style, '--profile-pic-name-color': nameColor } as CSSProperties) : style}
     >
       <span className={styles.picture}>

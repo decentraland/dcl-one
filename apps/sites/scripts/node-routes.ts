@@ -20,6 +20,8 @@ export const NODE_PREFIXES: readonly string[] = [
   "/social-api",
   "/notifications/",
   "/v1/",
+  "^/v2/friends(?:[?]|$)",
+  "^/v2/users/[^/?]+/mutual-friends(?:[?]|$)",
   "/presence",
   "/world-storage",
   "/worlds-content-server",

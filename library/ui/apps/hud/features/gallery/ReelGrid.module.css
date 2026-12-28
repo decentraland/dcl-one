@@ -62,21 +62,25 @@
   display: flex;
 }
 
-/* Selection mode: the shared Photo inside the checkbox's label. The box sits where the options button
-   does, on the other side, on a dark plate so it reads on a bright photo; a picked tile keeps the
-   outline that hover gives. */
-.pickTile {
-  position: relative;
-  display: block;
-  flex: none;
-  cursor: pointer;
-}
-.pick {
+/* A month heading with its checkbox (Figma gallery-month): the box shows on hover and stays while picking. */
+.monthRow {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  box-sizing: content-box;
-  padding: 4px;
-  border-radius: var(--r-xs);
-  background: var(--black-60);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 24px;
+}
+.monthRow .month {
+  position: static;
+}
+/* The box is 24px inside the checkbox's 36px target. At rest only the title shows, where the photos start; the box
+   takes its place before the title on hover, keyboard focus and while picking. */
+.monthPick {
+  margin: -6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .monthRow:not(:hover, :focus-within, .monthPicking) .monthPick {
+    position: absolute;
+    opacity: 0;
+  }
 }

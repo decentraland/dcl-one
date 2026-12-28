@@ -2,6 +2,7 @@ import type { AnchorHTMLAttributes, ComponentType, MouseEvent, ReactNode } from 
 import { GeneralPrivate, GeneralPublic } from '../../foundations/icons/general'
 import { CardImage } from '../CardImage/CardImage'
 import { Skeleton } from '../Skeleton/Skeleton'
+import { Tag } from '../Tag/Tag'
 import styles from './CommunityCard.module.css'
 
 /** The router's link, passed in so the card opens its community under any router. */
@@ -20,6 +21,8 @@ const DEFAULT_LABELS: CommunityCardLabels = { public: 'Public', private: 'Privat
 export type CommunityCardProps = {
   /** Figma "Loading": a skeleton in place of the card, marked busy. */
   loading?: boolean
+  /** Use a 16:9 cover for both the loaded card and its skeleton. */
+  wideCover?: boolean
   /** The name assistive technology reads for the loading card. */
   loadingLabel?: string
   name?: string
@@ -67,6 +70,7 @@ function Anchor(props: CommunityCardLinkProps) {
  */
 export function CommunityCard({
   loading = false,
+  wideCover,
   loadingLabel = 'Loading',
   name = '',
   href,
@@ -94,6 +98,7 @@ export function CommunityCard({
     return (
       <div
         className={styles.container}
+        data-wide-cover={wideCover || undefined}
         role="progressbar"
         aria-label={loadingLabel}
         aria-busy="true"
@@ -121,7 +126,7 @@ export function CommunityCard({
     </span>
   )
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-wide-cover={wideCover || undefined}>
       <article
         className={styles.card}
         data-private-request={privacy === 'private' && !requestPending ? 'available' : undefined}
@@ -165,10 +170,16 @@ export function CommunityCard({
             {privacy || membersLabel ? (
               <p className={styles.meta}>
                 {privacy ? (
-                  <span className={styles.privacy}>
-                    <PrivacyIcon size={14} aria-hidden="true" />
+                  <Tag
+                    className={styles.privacy}
+                    variant="label"
+                    container="none"
+                    emphasis="secondary"
+                    size="xs"
+                    icon={<PrivacyIcon aria-hidden="true" />}
+                  >
                     {privacy === 'private' ? labels.private : labels.public}
-                  </span>
+                  </Tag>
                 ) : null}
                 {membersLabel ? <span className={styles.members}>{membersLabel}</span> : null}
               </p>

@@ -6,7 +6,7 @@ Date: 2026-12-11
 
 `FLEET_JOBS_ENABLED=true` marks one `catalyst serve` as the primary. It means two things: the process runs the fleet-wide jobs, and it holds the Archipelago connector sockets, the Cast presenter's sessions and the island subscriber. The jobs are leased in PostgreSQL and can move between processes. The connector role is process memory and cannot. With one flag for both, the jobs stop whenever the primary is down: sync, the mirrors, the chain indexers, settlement, notifications and the prunes wait for it to return.
 
-An API replica (`FLEET_JOBS_ENABLED=false`) can now set `FLEET_JOBS_STANDBY=true`. It contends for every fleet job lease and runs the jobs it holds, with the sync pool the `sync` lease needs. It is not a connector primary: it mounts no `/ws`, `/ws/v4`, socket-reading connector route or `/cast-presenter-service`, and runs no island subscriber. The setting defaults to false, so a replica that omits it stays a plain replica. `catalyst index` has no standby role: it runs its fleet jobs by `FLEET_JOBS_ENABLED` alone.
+An API replica (`FLEET_JOBS_ENABLED=false`) can now set `FLEET_JOBS_STANDBY=true`. It contends for the fleet jobs it is eligible to run and runs those whose leases it holds, with the sync pool the `sync` lease needs. It is not a connector primary: it mounts no `/ws`, `/ws/v4`, socket-reading connector route or `/cast-presenter-service`, and runs no island subscriber. The setting defaults to false, so a replica that omits it stays a plain replica. `catalyst index` has no standby role: it runs its fleet jobs by `FLEET_JOBS_ENABLED` alone.
 
 `serve` refuses to start with `FLEET_JOBS_STANDBY=true` when `FLEET_JOBS_ENABLED=true`, when `JOB_LEASES_ENABLED=false` (without leases every eligible job runs unconditionally, so each would run in both processes), without `NATS_URL`, or without LiveKit credentials and an HTTP(S) LiveKit API host. A standby without LiveKit could hold the Comms cleanup leases and do none of their LiveKit work: expired voice rows would be deleted with their rooms left open, and banned wallets would stay in rooms.
 
@@ -29,3 +29,47 @@ Both processes run the same build while both can hold leases. To replace the bui
 ## Not decided here
 
 The connector role still belongs to one configured process, and "stop the primary before its successor starts" still holds for it. A standby keeps the jobs running through a primary outage; players lose `/ws` until the primary returns.
+
+## Checking fleet capabilities
+
+Builder validation only contends on creator writers. A Worlds server needs at
+least one owner source to contend for owner reconciliation. A partial source
+can only reconcile its own names. For fleets serving both kinds of names,
+require both on each contender.
+
+Set the same comma-separated `FLEET_JOBS_REQUIRE` list on every primary and
+standby. Before registering the corresponding work, serve rejects a missing
+required local capability. Plain API replicas ignore the requirements.
+
+A single-process primary keeps its configured world ownership sources and
+Credits usage mode with or without a named posture. Requiring mail delivery,
+for example, leaves both choices intact. Explicit requirements always apply
+to the capabilities they name.
+
+With leases enabled, standbys and nodes with multiple API processes must
+declare any single world source and use `credits-usage-collect` for a
+read-only usage index. Use `world-names,world-ens,credits-usage-fold` when
+all three are needed. Update a declared usage mode when changing write
+permissions. Without leases, partial providers can run without a list.
+
+A process count of one cannot detect a separate standby or a replacement
+that overlaps the primary. Set the same explicit list on every contender
+before allowing overlap, even when each process reports a count of one.
+
+| Requirement | Local prerequisite |
+| --- | --- |
+| `world-names` | Authorizing NAME reader |
+| `world-ens` | ENS resolver |
+| `notification-mail` | Configured notification mailer and unsubscribe signing key |
+| `purchase-receipts` | Credits writer with HTML mail |
+| `credits-alerts` | Credits writer with alerts webhook |
+| `shop-activity` | Credits writer with live Shop settings |
+| `credits-revocation` | Credits writer with a constructed revoker |
+| `credits-usage-collect` | Read-only usage index with RPC and contract, mutually exclusive with folding |
+| `credits-usage-fold` | Credits writer with the usage index enabled, RPC and contract |
+
+These checks cover local configuration. Verify provider health, matching
+activation epochs, deployment settings and actual progress separately.
+Before relying on a requirement, drain old contenders and verify two eligible
+processes can each run the work. A missing provider can prevent the primary
+from starting, so validate settings before replacing a working process.

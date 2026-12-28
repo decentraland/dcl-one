@@ -12,8 +12,8 @@ export class Sign {
 
   /**
    * A sign that swaps between showing its Open and Closed sides. Flip it from other
-   * smart items, for example a button or a lever. Its state is shared with other
-   * players, so everyone sees the same side.
+   * smart items, for example a button or a lever. Each player flips their own copy:
+   * add the Multiplayer component to the item to show everyone the same side.
    *
    * @event open
    * @event close
@@ -42,8 +42,8 @@ export class Sign {
       if (name === 'Closed') this.closedEntity = child;
     }
 
-    // The state lives in a synced component so every player sees the same side.
-    // Each client reacts to the change inside update().
+    // The state lives in a component so that the creator can sync it with the
+    // Multiplayer component. The sign reacts to the change inside update().
     const { States } = getComponents(engine);
     if (!States.getOrNull(this.entity)) {
       States.create(this.entity, {

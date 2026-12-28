@@ -105,7 +105,7 @@ function serve(
   return calls;
 }
 
-function open() {
+function open(host = "localhost") {
   const path = `/auth/requests/${REQUEST_ID}`;
   vi.stubGlobal("location", {
     href: `http://localhost${path}`,
@@ -119,7 +119,7 @@ function open() {
   const loaded = {
     id: REQUEST_ID,
     valid: true,
-    host: "localhost",
+    host,
     loginMethod: "",
     isDeepLink: false,
     deepLinkIdValid: true,
@@ -155,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.__DCL_PUBLIC__;
   lapse.at = null;
   cleanup();
   vi.useRealTimers();
@@ -220,6 +221,23 @@ describe("a credits purchase from the Explorer", () => {
     expect(await screen.findByText("Confirm your purchase")).toBeTruthy();
     // Set by the countdown's effect, after the screen's first render.
     expect(await screen.findByText("Expires in 0:30")).toBeTruthy();
+  });
+
+  it("reviews a Polygon purchase on a host whose relay uses Amoy when the deployment selects Polygon", async () => {
+    window.__DCL_PUBLIC__ = { shopChainId: "137" };
+    signInWithEmail();
+    serve(creditsTypedData());
+    open("decentraland.zone");
+    expect(await screen.findByText("Confirm your purchase")).toBeTruthy();
+  });
+
+  it("rejects Polygon purchases on a host with a Polygon relay when the deployment selects Amoy", async () => {
+    window.__DCL_PUBLIC__ = { shopChainId: "80002" };
+    signInWithEmail();
+    const calls = serve(creditsTypedData());
+    open();
+    expect(await screen.findByText(/another network than the one this site uses for Decentraland/)).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/internal/thirdweb-sign"))).toBe(false);
   });
 
   it("is refused, never signed, when it is for another chain's Credits contract", async () => {

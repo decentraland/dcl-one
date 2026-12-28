@@ -65,26 +65,4 @@ fn main() {
         .status()
         .expect("protoc, to describe the scene API");
     assert!(status.success(), "protoc failed");
-
-    // The messages the SDK's components are, which is how the native core (`ecs.rs`) writes
-    // a component's value as bytes.
-    let components = proto.join("decentraland/sdk/components");
-    let mut files = std::fs::read_dir(&components)
-        .expect("the SDK's component protos")
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "proto")
-        })
-        .collect::<Vec<_>>();
-    files.sort();
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("sdk_components.bin");
-    let status = Command::new(env::var("PROTOC").unwrap_or_else(|_| "protoc".to_owned()))
-        .arg(format!("--proto_path={}", proto.display()))
-        .arg(format!("--descriptor_set_out={}", out.display()))
-        .arg("--include_imports")
-        .args(files)
-        .status()
-        .expect("protoc, to describe the SDK's components");
-    assert!(status.success(), "protoc failed");
 }

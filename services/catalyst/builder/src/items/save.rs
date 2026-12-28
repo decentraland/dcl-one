@@ -13,24 +13,30 @@
 //! ([`super::upload`] records who uploaded what). The `video` is a name too:
 //! `video_named_by` keeps the wallet whose save wrote it (the writer kept
 //! while the value is, else the writer of the item's own entry for that hash,
-//! else the saving signer). Content an item stops naming, in its contents or
-//! as its video, by a save or a delete, loses its upload records once no item
-//! names it, so the blob collector can take the bytes.
+//! else the saving signer). An upload moves a name whose wallet holds no
+//! record of the bytes to the uploader ([`super::upload`], [`super::video`]).
+//! Content an item stops naming, in its contents or as its video, by a save or
+//! a delete, loses its upload records once no item names it, so the blob
+//! collector can take the bytes.
 
+use std::collections::BTreeSet;
+
+use futures::TryStreamExt as _;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::SharedState;
-use crate::access::{self, ItemChange, ItemSave, SaveIntent, SavePlan, UrnField};
+use crate::access::{self, ItemChange, ItemSave, SaveIntent, SavePlan, UrnField, View};
 use crate::chain_state;
 use crate::content::JsJson;
 use crate::http::{ApiError, Subject};
 
 use super::ItemsComponent;
-use super::body::{FullItemOut, Reached};
+use super::body::{FullItemOut, Reached, document, stored_mappings};
 use super::hash::{self, Hashed};
 use super::listing;
-use super::schema::{ItemInput, ItemType};
+use super::schema::{ItemInput, ItemType, sanitize};
+use super::sent;
 use super::urn::ThirdPartyItemUrn;
 
 pub(crate) const MAX_TAGS: usize = 20;
@@ -320,6 +326,92 @@ pub(crate) async fn forget_unnamed(
     Ok(())
 }
 
+/// A stored linked item as its content hash reads it.
+#[derive(sqlx::FromRow)]
+struct StoredLinked {
+    id: Uuid,
+    urn: String,
+    name: String,
+    description: Option<String>,
+    data: String,
+    metrics: Option<String>,
+    mappings: Option<String>,
+    files: Vec<String>,
+    hashes: Vec<String>,
+}
+
+impl StoredLinked {
+    /// The hash a save of the item as stored gives it; `None` without the
+    /// metrics every save writes.
+    fn hash(&self) -> Result<Option<String>, ApiError> {
+        let Some(metrics) = &self.metrics else {
+            return Ok(None);
+        };
+        let mut data = document(&self.data)?;
+        let mappings = self.mappings.as_deref().map(stored_mappings).transpose()?;
+        let mut contents: Vec<(String, String)> = self
+            .files
+            .iter()
+            .cloned()
+            .zip(self.hashes.iter().cloned())
+            .collect();
+        sanitize(&mut contents, &mut data);
+        let hashed = Hashed {
+            name: &self.name,
+            description: self.description.as_deref(),
+            // Neither is in a linked item's hash.
+            rarity: None,
+            item_type: ItemType::Wearable,
+            data: &data,
+            metrics: &document(metrics)?,
+            contents: &contents,
+            mappings: mappings.as_ref(),
+        };
+        Ok(Some(hash::third_party(&hashed, &self.urn)))
+    }
+}
+
+/// Moves the linked items of `collection` from its `previous` URN to its
+/// `next` one, with the content hash each has there. Their documents are read
+/// one at a time. The caller holds the collection's row.
+pub(crate) async fn move_linked(
+    conn: &mut sqlx::PgConnection,
+    collection: Uuid,
+    previous: &str,
+    next: &str,
+) -> Result<(), ApiError> {
+    let (mut ids, mut urns, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut stored = sqlx::query_as::<_, StoredLinked>(
+        "SELECT i.id, $3 || substr(i.urn_suffix, length($2) + 1) AS urn, i.name, i.description, \
+           i.data::text AS data, i.metrics::text AS metrics, i.mappings::text AS mappings, f.files, f.hashes \
+         FROM builder.items i CROSS JOIN LATERAL ( \
+           SELECT COALESCE(array_agg(c.file ORDER BY c.position, c.file), '{}') AS files, \
+             COALESCE(array_agg(c.hash ORDER BY c.position, c.file), '{}') AS hashes \
+           FROM builder.item_contents c WHERE c.item_id = i.id) f \
+         WHERE i.collection_id = $1 AND lower(left(i.urn_suffix, length($2) + 1)) = lower($2 || ':')",
+    )
+    .bind(collection)
+    .bind(previous)
+    .bind(next)
+    .fetch(&mut *conn);
+    while let Some(item) = stored.try_next().await? {
+        hashes.push(item.hash()?);
+        ids.push(item.id);
+        urns.push(item.urn);
+    }
+    drop(stored);
+    sqlx::query(
+        "UPDATE builder.items i SET urn_suffix = t.urn, local_content_hash = COALESCE(t.hash, i.local_content_hash) \
+         FROM unnest($1::uuid[], $2::text[], $3::text[]) AS t(id, urn, hash) WHERE i.id = t.id",
+    )
+    .bind(&ids)
+    .bind(&urns)
+    .bind(&hashes)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 fn refused_input() -> ApiError {
     ApiError::bad_request("Invalid request body")
 }
@@ -348,6 +440,9 @@ impl ItemsComponent {
             return Err(refused_input());
         }
         input.sanitize();
+        if let Some(Some(mappings)) = &mut input.mappings {
+            hash::order_mappings(mappings);
+        }
         let id = save.id();
         let mut tx = self.pool.begin().await?;
         let view = chain_state::for_decision(&mut tx, &self.clock, self.network.chain_id).await?;
@@ -361,6 +456,20 @@ impl ItemsComponent {
             .await?;
         }
         let plan = access::confirm_item_save(&mut tx, &view, save, intent).await?;
+        // A save that leaves the mappings out keeps the stored ones.
+        let (kept, stored_hash): (Option<String>, Option<String>) = match &plan {
+            SavePlan::ThirdParty { .. } => sqlx::query_as(
+                "SELECT CASE WHEN $2 THEN mappings::text END, local_content_hash \
+                 FROM builder.items WHERE id = $1",
+            )
+            .bind(id)
+            .bind(input.mappings.is_none())
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_default(),
+            SavePlan::Standard { .. } => (None, None),
+        };
+        let kept = kept.as_deref().map(stored_mappings).transpose()?;
         let (owner, urn, keep_video, local_hash) = {
             let hashed = Hashed {
                 name: &name,
@@ -370,7 +479,10 @@ impl ItemsComponent {
                 data: &input.data,
                 metrics: &input.metrics,
                 contents: &input.contents,
-                mappings: input.mappings.as_ref().and_then(Option::as_ref),
+                mappings: input
+                    .mappings
+                    .as_ref()
+                    .map_or(kept.as_ref(), Option::as_ref),
             };
             match &plan {
                 SavePlan::Standard {
@@ -393,7 +505,11 @@ impl ItemsComponent {
                     save.signer().to_string(),
                     Some(urn.clone()),
                     false,
-                    Some(hash::third_party(&hashed, urn)),
+                    Some(hash::third_party_saved(
+                        &hashed,
+                        urn,
+                        stored_hash.as_deref(),
+                    )),
                 ),
             }
         };
@@ -422,8 +538,13 @@ impl ItemsComponent {
         let incoming = i64::try_from(incoming)
             .map_err(|_| ApiError::internal("an item's documents past i64 bytes"))?;
         self.within_documents(&mut tx, &owner, id, incoming).await?;
-        let (video_before, video_after): (Option<String>, Option<String>) = sqlx::query_as(
-            "WITH before AS (SELECT video FROM builder.items WHERE id = $1) \
+        let (video_before, video_after, data_before, text_changed): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        ) = sqlx::query_as(
+            "WITH before AS (SELECT * FROM builder.items WHERE id = $1) \
              INSERT INTO builder.items AS i (id, collection_id, eth_address, name, description, thumbnail, video, type, \
                rarity, price, beneficiary, data, metrics, utility, mappings, urn_suffix, local_content_hash, video_named_by) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text::json, $13::text::json, $14, \
@@ -450,7 +571,9 @@ impl ItemsComponent {
                urn_suffix = COALESCE(EXCLUDED.urn_suffix, i.urn_suffix), \
                local_content_hash = EXCLUDED.local_content_hash, \
                updated_at = timezone('UTC', now()) \
-             RETURNING (SELECT video FROM before), i.video",
+             RETURNING (SELECT video FROM before), i.video, (SELECT data::text FROM before), \
+               COALESCE((SELECT (b.name, COALESCE(b.description, ''), b.thumbnail, b.video, b.mappings) \
+                 IS DISTINCT FROM (i.name, COALESCE(i.description, ''), i.thumbnail, i.video, i.mappings) FROM before b), false)",
         )
         .bind(id)
         .bind(intent.collection)
@@ -513,6 +636,28 @@ impl ItemsComponent {
             .bind(save.signer())
             .execute(&mut *tx)
             .await?;
+        let entries = |files: &[&str], hashes: &[&str]| -> BTreeSet<(String, String)> {
+            files
+                .iter()
+                .zip(hashes)
+                .map(|(f, h)| (f.to_string(), h.to_string()))
+                .collect()
+        };
+        let data_changed = data_before
+            .map(|before| sent::data_changed(&before, &input.data))
+            .transpose()?
+            .unwrap_or(false);
+        let changed = text_changed
+            || data_changed
+            || entries(&before_files, &before_hashes) != entries(&files, &hashes);
+        let named_before: Vec<&str> = before_hashes
+            .iter()
+            .copied()
+            .chain(video_before.as_deref())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        sent::on_save(&mut tx, &view, id, changed.then_some(&named_before)).await?;
         let dropped: Vec<String> = previous
             .into_iter()
             .map(|(_, h, _)| h)
@@ -521,7 +666,7 @@ impl ItemsComponent {
             .collect();
         forget_unnamed(&mut tx, &dropped).await?;
         tx.commit().await?;
-        listing::item(self, id, Reached::ById, true).await
+        listing::item(self, id, Reached::ById, View::Team).await
     }
 }
 

@@ -60,7 +60,8 @@ secret.
 - A deployment runs the binary beside `serve`, with the same `MESSAGE_ROUTER_KEY` on both and
   `MESSAGE_ROUTER_IDENTITY_PREFIX` on `serve`. The APIs image carries it at
   `/bin/catalyst-message-router` (`infra/packages/message-router.nix`), run as a container of
-  its own with that entrypoint. The process exits non-zero when it cannot stay in the room, so
-  its supervisor must restart it on exit.
+  its own with that entrypoint. Temporary token service and signaling outages leave the
+  router live but unready while it retries with backoff. Alert on prolonged loss of readiness.
+  Its supervisor must still restart it on exit after a terminal failure.
 - Behaviour, configuration and metrics are in
   [comms ownership](../../services/catalyst/docs/comms/comms-crate.md#message-router).

@@ -1146,15 +1146,19 @@ async fn reseed(
             // as the PATCH writes it, so the counter row holds the recounted score the
             // place answers and the lists must order on.
             "liked_qualified" => {
-                places_interactions::set_like(
+                let voted_at = places_interactions::set_like(pool, place_id, viewer, Some(true))
+                    .await
+                    .expect("qualified like")
+                    .expect("a new vote");
+                places_interactions::set_like_power(
                     pool,
                     place_id,
                     viewer,
-                    Some(true),
+                    voted_at,
                     MIN_USER_ACTIVITY,
                 )
                 .await
-                .expect("qualified like");
+                .expect("its voting power");
             }
             "settings_row" => {
                 sqlx::query(
@@ -2091,13 +2095,14 @@ fn is_skipped(id: &str) -> bool {
 /// Entries whose expectation is dcl-one's accepted answer rather than the pinned
 /// upstream's (upstream 500s dcl-one never reproduces, the stored rating
 /// code `RP` upstream's PUT schema refuses, and `GET /api/status` with the
-/// node's mirror state and the local Events avatar placeholder). They are checked like every
-/// other entry but are never a known gap: a failure is a regression.
-const ACCEPTED_ENTRIES: [&str; 45] = [
+/// node's mirror state and the bundled Events artwork). They are checked like
+/// every other entry but are never a known gap: a failure is a regression.
+const ACCEPTED_ENTRIES: [&str; 46] = [
     "places.status.shape",
     "events.status.envelope",
     "events.profile_face.not_an_address",
     "events.profile_body.not_an_address",
+    "events.create.world_success",
     "events.sitemap.events_page_negative",
     "events.get_schedule.not_uuid",
     "events.create.missing_categories_500",

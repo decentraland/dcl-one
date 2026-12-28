@@ -119,6 +119,11 @@ describe('buildItem', () => {
     expect(item.data.blockVrmExport).toBe(true)
   })
 
+  it('makes a new wearable draw its vertex colours unless its manifest says otherwise', async () => {
+    expect((await buildItem(baseDraft)).item.data.useVertexColor).toBe(true)
+    expect((await buildItem({ ...baseDraft, useVertexColor: false })).item.data.useVertexColor).toBe(false)
+  })
+
   it('marks upper_body wearables as removing the default hands hiding', async () => {
     const { item } = await buildItem({ ...baseDraft, category: 'upper_body' })
     expect(item.data.removesDefaultHiding).toEqual(['hands'])

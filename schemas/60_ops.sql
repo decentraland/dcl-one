@@ -43,6 +43,15 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The methods the EVM relay forwards (`ops::rpc`). NULL: the build's own list.
+CREATE TABLE ops.rpc_methods (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    methods text[] CHECK (cardinality(methods) <= 256),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO ops.rpc_methods (singleton) VALUES (true);
+
 -- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
 -- The process that takes a lease raises `generation` on the session holding
 -- the lease's advisory lock; a transaction of a pass run under that lease
@@ -95,9 +104,8 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 -- projections of `ledger` (signed sum per bucket) written in the SAME
 -- transaction as the ledger row, under `SELECT ... FOR UPDATE` on this row
 -- (the wallet lock every spend, grant, refund, revoke and authorization
--- takes); the reconciler asserts the equality and records any drift as an
--- explicit adjustment ledger row rather than tolerating it. Earned credits
--- no longer expire (old migration 0017), so no expiry column.
+-- takes); the reconciler checks the equality and reports any drift. Earned
+-- credits no longer expire (old migration 0017), so no expiry column.
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
@@ -132,6 +140,18 @@ CREATE TABLE credits.wallet_flags (
     CONSTRAINT wallet_flags_address_check CHECK (address ~ '^0x[0-9a-f]{40}$')
 );
 
+-- One receipt per keyed HTTP decision, retained across unflag and operator
+-- unblock. The hashes cover the operation key and normalized decision. Only
+-- DELETE needs a result independent of the request (whether a row existed).
+CREATE TABLE credits.wallet_flag_receipts (
+    key_hash bytea PRIMARY KEY,
+    decision_hash bytea NOT NULL,
+    deleted boolean NOT NULL DEFAULT false,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT wallet_flag_receipts_hashes_check CHECK (
+        octet_length(key_hash) = 32 AND octet_length(decision_hash) = 32)
+);
+
 -- The append-only money fact: every movement of a wallet's balance, tagged
 -- with the bucket it moved. credit = grant, claim, purchase, refund; debit =
 -- spend, consume, expire (the sign is the kind's, `amount` is never
@@ -159,8 +179,7 @@ CREATE TABLE credits.ledger (
 -- The wallet's ledger page (/admin/credits/ledger?address= ORDER BY id DESC
 -- LIMIT/OFFSET) and the reconciler's per-wallet signed sums.
 CREATE INDEX ledger_address_id_idx ON credits.ledger (address, id DESC);
--- The refund window: SUM(spend) - SUM(refund) of one tx_ref for one wallet
--- (refund_in_tx clamps a refund to what that cause actually debited).
+-- The rows of one cause (tx_ref) for one wallet, which the TS import reads.
 CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref IS NOT NULL;
 
 -- Idempotent money writes: the three old tables (grant / spend / refund
@@ -168,8 +187,10 @@ CREATE INDEX ledger_tx_ref_idx ON credits.ledger (tx_ref, address) WHERE tx_ref 
 -- for a key records its result inside the write's transaction, a replay
 -- returns that result without moving money -- so they are one relation
 -- keyed by (scope, key). `amount` is what was REQUESTED (the replay guard
--- compares against it), `applied` what actually moved (a clamped refund),
--- `available` the balance the original answer carried.
+-- compares against it), `applied` what actually moved (a clamped refund or
+-- operator revoke), `available` the balance the original answer carried,
+-- `uncovered` the signed credits a revoke left beyond that balance (NULL on
+-- every other scope).
 CREATE TABLE credits.idempotency (
     scope text NOT NULL,
     idempotency_key text NOT NULL,
@@ -180,8 +201,9 @@ CREATE TABLE credits.idempotency (
     tx_ref text,
     actor text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    uncovered numeric,
     CONSTRAINT idempotency_pkey PRIMARY KEY (scope, idempotency_key),
-    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund'))
+    CONSTRAINT idempotency_scope_check CHECK (scope IN ('grant', 'spend', 'refund', 'revoke'))
 );
 
 -- Studios (credits-server's studios, its migration 1786700000000_studios;
@@ -450,8 +472,8 @@ CREATE TABLE credits.stripe_events (
 
 -- One row per pack purchase or Credits order: a PaymentIntent (`method` =
 -- 'card', the intent flow), a Checkout Session (`order_id` +
--- `stripe_checkout_session`, the explorer's order flow) or a MANA top-up
--- (`method` = 'mana', no Stripe columns). `credits` and `amount_cents` are
+-- `stripe_checkout_session`, the explorer's order flow) or a historical
+-- payment in MANA (`method` = 'mana'). `credits` and `amount_cents` are
 -- captured at creation and the webhook grants from THIS row, never from the
 -- event's metadata. `refunded_cents` is the cumulative fiat clawed back
 -- (charge.refunded carries a cumulative figure; each event refunds the
@@ -1253,9 +1275,10 @@ CREATE INDEX usages_salt_idx ON credits.usages (salt);
 -- `folded_block_time` its chain time (the bound of the authorization expiry
 -- sweep: a pledge is expired only once the index has read past its
 -- expiry) and `folded_at` the wall clock of that publish (readers trust
--- the index while it is at most 10 minutes old and folded_block =
--- last_block). `contract` refuses a node reconfigured to another manager
--- without a replay.
+-- the index while it is at most 10 minutes old, also while a later pass has
+-- read past `folded_block`: a purchase not settled yet keeps its pledge held).
+-- `contract` refuses a node reconfigured to another manager without a
+-- replay.
 CREATE TABLE credits.usage_index_cursor (
     chain_id bigint NOT NULL,
     contract text NOT NULL,
@@ -1264,6 +1287,7 @@ CREATE TABLE credits.usage_index_cursor (
     folded_block_time timestamp without time zone,
     folded_at timestamp without time zone,
     full_replay_started boolean NOT NULL DEFAULT false,
+    handover_block bigint,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT usage_index_cursor_pkey PRIMARY KEY (chain_id),
     CONSTRAINT usage_index_cursor_contract_check CHECK (contract ~ '^0x[0-9a-f]{40}$'),
@@ -1356,10 +1380,10 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
--- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
--- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
--- rows' count and oldest age: only the open rows are indexed, so the index is
--- the size of the backlog while sent rows accumulate.
+-- The initial check compares the earliest queued or sending deadline to
+-- the current time. The claim takes the first eligible row
+-- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
+-- use the same index, which stays proportional to the backlog as sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
     WHERE status IN ('queued', 'sending');
 -- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY

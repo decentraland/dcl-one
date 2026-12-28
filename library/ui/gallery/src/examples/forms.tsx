@@ -288,7 +288,7 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
     },
     {
       id: 'details',
-      title: 'Hint, description, counter and suffix',
+      title: 'Hint, description, counter, suffix and date',
       render: () => (
         <div className={layout.stack}>
           <div className={layout.field}>
@@ -302,6 +302,9 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
           </div>
           <div className={layout.field}>
             <Input label="Price" defaultValue="12" suffix="MANA" />
+          </div>
+          <div className={layout.field}>
+            <Input label="Expiration date" type="date" defaultValue="2027-01-24" />
           </div>
         </div>
       )
@@ -394,7 +397,7 @@ function StartingDayDemo() {
         previousMonth: 'Previous month',
         nextMonth: 'Next month',
         keyboardHint:
-          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
       }}
       onSelect={setValue}
     />
@@ -1040,13 +1043,14 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'states',
-        title: 'Off, on, disabled and hidden label',
+        title: 'Off, on, disabled, hidden label and a label in capitals',
         render: () => (
           <div className={layout.stack}>
             <Switch label="Notifications" />
             <Switch label="Background music" defaultChecked />
             <Switch label="Unavailable" disabled />
             <Switch label="Voice chat" labelHidden defaultChecked />
+            <Switch label="Voice streaming" labelStyle="caps" />
           </div>
         )
       },

@@ -1250,9 +1250,7 @@ where
     Ok(())
 }
 
-/// `posters::resolve` with upstream's refusal text (`validateImageUrl`);
-/// a node without a blob store cannot hold the poster: 503, as upstream
-/// answered without its bucket (`utils.ts:838-843`).
+/// `posters::resolve` with upstream's refusal text (`validateImageUrl`).
 pub(super) async fn resolve_poster<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     image: &str,

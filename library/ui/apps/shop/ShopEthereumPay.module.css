@@ -174,4 +174,10 @@
     color: var(--dcl-text-primary);
     text-decoration: underline;
   }
+
+  /* A link inside a sentence: its text, underlined. */
+  .inlineLink {
+    color: inherit;
+    text-decoration: underline;
+  }
 }

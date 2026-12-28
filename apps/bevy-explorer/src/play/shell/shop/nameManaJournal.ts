@@ -70,6 +70,11 @@ export function nameSnapshot(op: NameRecord, web = false): ShopNameOperation & {
   return { v: 1, buyer: op.buyer, operation: op.id, mode: 'live', name: op.name, items: [], state: nameState(op), ...held, createdAt: op.createdAt, ...(hash ? { txHash: hash } : {}) }
 }
 
+/** A finalized read found this NAME registered, to the buyer or anyone else: nothing is left to buy on the web. */
+export function registeredName(op: NameRecord) {
+  return op.ownership != null && op.ownership.owner !== null
+}
+
 export function holdsName(op: NameRecord, label: string) {
   return ['reviewing', 'pending'].includes(nameState(op)) && (!op.released || op.label === label.toLowerCase())
 }
@@ -174,7 +179,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
   /** Whether the buyer allowed the web for this exact unresolved attempt; a hash bound since needs a new consent. */
   function allowsWeb(op: NameRecord) {
     const h = op.handoffs.at(-1)
-    if (!op.released || nameState(op) !== 'pending' || !h) return false
+    if (!op.released || nameState(op) !== 'pending' || !h || registeredName(op)) return false
     try {
       const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown; ambiguous?: unknown } | null
       return allowed?.attempt === h.id && allowed.hash === h.hash && allowed.ambiguous === (h.ambiguous ?? null)
@@ -289,7 +294,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     async allowWeb(record: NameRecord, basis: ExitBasis, now: number, current: () => boolean) {
       return consented(record, basis, current, op => {
         const s = storage()
-        if (!op.released || nameState(op) !== 'pending' || !s) throw shopBusy()
+        if (!op.released || nameState(op) !== 'pending' || registeredName(op) || !s) throw shopBusy()
         const h = op.handoffs.at(-1)!
         const raw = JSON.stringify({ attempt: h.id, hash: h.hash, ambiguous: h.ambiguous ?? null, at: now })
         try {

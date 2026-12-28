@@ -152,14 +152,12 @@ base context with write permission, and checks out only the action. It resolves 
 (`resolve-comment-pr.sh`: the run's own, else the open pull request whose head is the run's
 commit) and whether the run's *Changes* job selected an explorer job (`explorer-run-selected.sh`:
 *Test Suite*, *Headless Smoke*, *Clippy* or the web build not skipped). A run that selected none,
-such as a backend-only change, leaves the pull request without a comment. When the run is
-requested, both sections go to pending; when its test jobs, or its build jobs, end while the run
-goes on (`explorer-section-ended.sh`, a wait with a limit in a job without write permission),
-that section is written from the jobs. The build section does not wait for the preview
-publication: its row says publishing until the completed run links the preview. The preview is
-served from `cdn.decentraland.org`, which has no sign-in page: there MetaMask and Coinbase sign in
-with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
-package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
+such as a backend-only change, leaves the pull request without a comment. For selected runs, both sections
+stay pending until CI finishes. The preview is served from `cdn.decentraland.org`, which has no
+sign-in page: there MetaMask and Coinbase sign in
+with the browser wallet on the Explorer's own page. The shell holds the delegated key in
+memory and replaces only the game frame after sign-in. Reloading the page requires a new
+wallet sign-in. The delegation expires after one day. The social methods and WalletConnect are refused
 with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
 completes, both sections are
 composed from its jobs and artifacts (`explorer-ci-sections.sh`). A completed run that ran no test
@@ -188,11 +186,13 @@ push replaces that pull request's running run. Image and headless publishers run
 main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
 matrix and artifacts before publishing. The launcher takes its version from the platform packages
 it pins (the four required ones, and Linux ARM64 when it was built and published), never the
-callback run ID. The Linux ARM64 headless lane, package and image,
-is optional until it has passed on main once: when it fails, the four other packages and the
-AMD64 headless image still publish, without ARM64. Seven places declare that and must change
-together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
-`consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
+callback run ID. The Linux ARM64 headless package and image are optional until the lane passes
+on main once. A missing ARM64 package or a failed ARM64 publish still lets the four required
+packages ship. If the build supplies an invalid ARM64 archive, validation stops the entire
+npm release before any platform package is published. The AMD64 headless image can still
+publish independently. When ARM64 becomes required, update all seven declarations together.
+These include `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in `consumer_source`
+(`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
 `OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
 `bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
 the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
@@ -217,9 +217,27 @@ Start the same candidate with `--orchestrated --scene-host-sandbox require`. Wai
 `scene-host-sandbox` report, a scene tick and successful certificate verification on scene HTTPS
 and secure WebSocket requests. Record the digest, node image and kernel, runtime security
 profile, self-test report and scene results in the [scene node rollout issue](https://github.com/decentraland/dcl-one/issues/2781).
-Once the preflight passes, add `--scene-host-sandbox require` to the managed scene pod's
-`engine_args` in [pods.rs](../../services/catalyst/multiplayer/src/pods.rs). Repeat the preflight
-when the image digest, kernel, node image or runtime profile changes.
+Once the preflight passes, set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on both replicas of
+the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). The setting defaults
+to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
+rollout to finish, then verify the arguments and readiness of a newly hosted scene. The pod
+annotation `multiplayer.decentraland.org/scene-host-sandbox=require` records the requested mode.
+Check the supervisor's `scene host sandbox report` log for the current FIFO session
+(`incarnation`). The supervisor logs the first valid report after `starting` in each session.
+A fast engine restart can reuse the pipes and produce no new report. The logged
+`engine_start` is provisional until the credentials endpoint confirms or corrects it.
+Expect `mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to
+`fullyEnforced` or `partiallyEnforced`. The supervisor's `/metrics` endpoint counts reports in
+`scene_supervisor_sandbox_reports_total`. This counter resets when the supervisor restarts.
+`landlock=other` means the supervisor received an unrecognized Landlock status. Check the
+engine version before proceeding. A missing report leaves the status unknown. Existing pods
+keep their original arguments even across container restarts.
+
+Repeat the preflight before changing the image digest, kernel, node image or runtime profile.
+Before rolling back to an engine without `--scene-host-sandbox`, set
+`MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=false` and wait for both controller replicas to roll
+out. Otherwise the older engine rejects the flag and new pods can crash-loop. Disabling the
+flag removes the confinement requirement for new pods. Let existing rooms drain.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the
@@ -327,9 +345,11 @@ docker run -i --read-only --cap-drop ALL --security-opt no-new-privileges \
 ```
 
 Keep the container runtime's seccomp profile active. If it blocks the `landlock_*`
-or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status `78`
-if the shared scene host cannot apply the required sandbox. Block cloud
-metadata endpoints and internal networks at the container's network boundary.
+or `seccomp` system calls, extend the profile to allow those calls. During scene host startup,
+the engine exits with code `78` for an explicit sandbox refusal and `1` for any other failure.
+Examples include a readiness timeout, a signal that kills the host, a host exit code other
+than `78`, or a socket or handshake error. Block cloud metadata endpoints and internal
+networks at the container's network boundary.
 See [Scene host sandbox](../../rendering/bevy-explorer/source/deploy/headless/launcher/README.md#scene-host-sandbox).
 
 For a Docker deployment, use these same container restrictions for the self-test in the
@@ -341,6 +361,25 @@ docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileg
   --tmpfs /data:rw,nosuid,nodev,noexec,size=1g,uid=1000,gid=1000 \
   --entrypoint /usr/local/bin/dcl_deno_ipc <image> --sandbox-self-test --require
 ```
+
+## Reusing the profile picture renderer
+
+`avatar_render --avatars <payload.json>` draws a payload and exits. For consecutive
+jobs on one content server use `avatar_render --serve`. Send one line per job on stdin
+and wait for the matching line on stdout before sending another.
+
+```json
+{"id":"job-1","path":"/tmp/run-1/avatars.json"}
+```
+
+The ID is 1 to 128 ASCII letters, digits, dots, underscores or hyphens, excluding
+`.` and `..`. Each line, including its newline,
+must fit in 8192 bytes. Use absolute paths for the payload and output files. Keep
+`baseUrl` the same for the session. A successful job writes `@avatar_render job-1 0`
+on its own line after all files have been written. Ignore log lines. A failure exits
+with the same code as a single run. Closing stdin between jobs exits successfully.
+The [worker](../../infra/containers/README.md) defaults to one job per process. With reuse enabled it stops the process
+when the backlog drains.
 
 ## Profile picture parity
 
@@ -391,6 +430,25 @@ production's. Exit codes: 0 when everything was measured and no tolerance given 
 `--max-edge-delta`, `--expect-encoding`); 1 when one is exceeded; 2 when something stopped a measurement: a
 usage error, a failed fetch or render, or a picture that is missing, malformed or the wrong size.
 `--ignore p1/face` measures a picture without gating it. Its tests run with the rest of `tooling/tests`.
+
+## Wearable validator pictures
+
+`item_render`, a bin of the same feature as `avatar_render`, draws a wearable or an emote that exists only as
+local files: worn by a bare base avatar or on its own with the camera fitted to it, at several yaws, held in a
+pose or sampled along an emote, to transparent PNGs. The wearable validator runs it with `--serve --out <dir>`,
+one JSON job per stdin line and one JSON result per job on stdout; the job and result formats and the exit
+codes are in the bin's module documentation (`rendering/bevy-explorer/source/src/bin/item_render.rs`). It takes
+the base avatars from `--realm` or `DCL_PEER_BASE`, one of which is required, and reads the item's files from
+disk only. Every frame advances its clock by 1/60 s, so the same job draws the same pictures on any machine.
+
+```sh
+cd rendering/bevy-explorer/source
+cargo build --no-default-features --features=avatar_render --bin item_render
+target/debug/item_render --job job.json --out /tmp/item-render --realm <catalyst root>
+```
+
+The wearable validator's image carries it under lavapipe (`.#image-wearable-validator`,
+`infra/containers/wearable-validator.nix`).
 
 ## Headless scene metrics
 

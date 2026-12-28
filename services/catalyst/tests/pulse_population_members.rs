@@ -1,9 +1,7 @@
 //! The population stream end to end, in process: a real Pulse server's member pass, the
 //! statistics state that carries it, and the reader every `serve` runs. No broker.
 use catalyst::comms::gatekeeper::bus::InProcessBus;
-use catalyst::comms::protocol::bus::statistics::{
-    Event, Frames, Member, Observation, ProducerReply, ProducerRequest, SNAPSHOTS_SUBJECT, Update,
-};
+use catalyst::comms::protocol::bus::statistics::{Frames, Member, SNAPSHOTS_SUBJECT, Update};
 use catalyst::comms::protocol::pulse::decentraland::common::Vector3;
 use catalyst::comms::pulse::cluster::ClusterPass;
 use catalyst::comms::pulse::cluster::ClusterSession;
@@ -21,8 +19,6 @@ use std::time::Duration;
 const PLAYER_ONE: &str = "0x00000000000000000000000000000000000000a1";
 const PLAYER_TWO: &str = "0x00000000000000000000000000000000000000a2";
 const SCENE_LISTENER: &str = "0x00000000000000000000000000000000000000b1";
-/// Connected to `/ws` and heartbeating, with no Pulse session.
-const WS_ONLY: &str = "0x00000000000000000000000000000000000000c1";
 
 /// The statistics side of the publisher: what a running Pulse feeds from its member pass.
 struct StatisticsFeed(Mutex<Statistics>);
@@ -81,11 +77,9 @@ fn deliver(
 }
 
 #[tokio::test]
-async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members() {
+async fn two_native_peers_and_one_listener_are_two_members() {
     let producer = uuid::Uuid::new_v4();
-    let feed = Arc::new(StatisticsFeed(Mutex::new(Statistics::with_incarnation(
-        producer,
-    ))));
+    let feed = Arc::new(StatisticsFeed(Mutex::new(Statistics::new())));
     let mut server = PulseServer::new();
     server.population = Some(feed.clone());
 
@@ -100,32 +94,6 @@ async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members
     )));
     server.peers.insert(3, listener);
     server.identity.set(3, SCENE_LISTENER.into());
-    // A `/ws`-only client: only a statistics heartbeat, through a registered connector.
-    {
-        let mut stats = feed.0.lock();
-        let ProducerReply::Grant(grant) = stats.control(ProducerRequest::Begin {
-            incarnation: producer,
-            producer: uuid::Uuid::nil(),
-        }) else {
-            panic!("grant")
-        };
-        stats.control(ProducerRequest::Confirm(grant.clone()));
-        assert!(stats.observe(
-            Observation {
-                version: 2,
-                incarnation: grant.incarnation,
-                generation: grant.generation,
-                producer: uuid::Uuid::nil(),
-                sequence: 1,
-                event: Event::Heartbeat {
-                    address: WS_ONLY.into(),
-                    position: [1.0, 0.0, 1.0],
-                },
-            },
-            1,
-        ));
-    }
-
     server.run_member_pass(1_000);
 
     let bus = InProcessBus::new();
@@ -151,14 +119,6 @@ async fn two_native_peers_one_listener_and_one_ws_only_heartbeat_are_two_members
     assert_eq!(two.realm.as_deref(), Some("main"));
     assert_eq!(two.parcel, Some((10, -3)));
     assert_eq!(two.position, [164.0, 0.0, -44.0]);
-    assert_eq!(
-        view.peers
-            .iter()
-            .map(|p| p.address.as_str())
-            .collect::<Vec<_>>(),
-        [WS_ONLY],
-        "the heartbeat still reaches `peers`, and nowhere else"
-    );
 
     // Player two leaves; player one walks inside its parcel: one remove, no upsert.
     server.board.clear_active(2);

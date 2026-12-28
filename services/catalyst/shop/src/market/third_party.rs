@@ -26,11 +26,12 @@
 //! than a revert) is a failure of that contract, never "nothing owned", and
 //! is remembered `FAILED_TTL`. The dedicated routes and the by-owner list
 //! answer it with the old lambdas' 502 `FetcherError`; the explorer leaves
-//! that contract's items out (`OnFailure`). The NFT worker answers as the
+//! that contract's items out (`OnFailure`). A provider whose items could not
+//! be read is a failure of the same kind. The NFT worker answers as the
 //! old fetcher read it: a non-2xx answer reports nothing for that network,
 //! a transport failure or an unreadable body is a failure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,6 +46,7 @@ use serde_json::{Value, json};
 use crate::content::queries::{
     active_entity_docs_by_pointers, active_entity_docs_by_prefix, retain_non_denylisted,
 };
+use crate::db::read_scope;
 use crate::shared::cache::TtlMap;
 use crate::shared::query_params::{
     JsPagination, parse_pagination_js, parse_query_string, qs_get_array, qs_get_string,
@@ -57,9 +59,10 @@ use super::{MarketplaceState, SharedState, bad_request};
 
 const COLLECTION_ENTITIES_TTL: Duration = Duration::from_secs(300);
 const OWNED_TTL: Duration = Duration::from_secs(60);
-/// A holdings read that failed is answered from memory this long, so a
-/// burst of requests does not ask the failing endpoint again.
-const FAILED_TTL: Duration = Duration::from_secs(5);
+/// A holdings or items read that failed is answered from memory this long, so
+/// a burst of requests does not repeat it. A test ends it itself
+/// ([`Caches::forget_failures`]).
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 const OWNED_MAX_ENTRIES: usize = 4096;
 
 sol! {
@@ -106,10 +109,14 @@ type OwnedKey = (String, String, u64);
 /// why they could not be read.
 type ContractRead = (String, Result<Vec<String>, String>);
 
-/// The third-party readers' memo: each provider's mapped entities (5 min),
-/// the owner's tokens per network (60 s, a failed read `FAILED_TTL`).
+/// Why a provider's items could not be read, and the cut that read met.
+type UnreadItems = (Arc<str>, Option<read_scope::SharedCut>);
+
+/// The third-party readers' memo: each provider's mapped entities (5 min) and
+/// the owner's tokens per network (60 s); a failed read of either `FAILED_TTL`.
 pub struct Caches {
     collection_entities: TtlMap<String, Arc<Vec<Value>>>,
+    unread_entities: TtlMap<String, UnreadItems>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
 }
@@ -118,9 +125,24 @@ impl Default for Caches {
     fn default() -> Self {
         Self {
             collection_entities: TtlMap::bounded(COLLECTION_ENTITIES_TTL, 256),
+            unread_entities: TtlMap::bounded(FAILED_TTL, 256),
             owned: TtlMap::bounded(OWNED_TTL, OWNED_MAX_ENTRIES),
             failed: TtlMap::bounded(FAILED_TTL, OWNED_MAX_ENTRIES),
         }
+    }
+}
+
+#[cfg(test)]
+impl Caches {
+    /// Ends every [`FAILED_TTL`] at once.
+    pub(super) fn forget_failures(&self) {
+        self.unread_entities.clear();
+        self.failed.clear();
+    }
+
+    /// Reads every provider's items again.
+    pub(super) fn forget_items(&self) {
+        self.collection_entities.clear();
     }
 }
 
@@ -932,12 +954,13 @@ impl TpwElement {
     }
 }
 
-/// What a holdings read does with a provider contract it could not read.
+/// What a holdings read does with a provider contract, or a provider's items,
+/// it could not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnFailure {
     /// Fail the whole read: the dedicated routes' 502 `FetcherError`.
     Fail,
-    /// Leave that contract's items out (logged): the explorer.
+    /// Leave those items out (logged): the explorer.
     Skip,
 }
 
@@ -969,6 +992,26 @@ impl FetchFailure {
     }
 }
 
+pub(super) enum CollectionIdError {
+    InvalidUrn,
+    WrongType,
+}
+
+/// The two Lambdas filters resolve only the first five parts. The suffix
+/// can name a collection or item and never changes the selected provider.
+pub(super) fn resolve_provider(id: &str) -> Result<String, CollectionIdError> {
+    let prefix = id
+        .match_indices(':')
+        .nth(4)
+        .map_or(id, |(end, _)| &id[..end]);
+    crate::content::validator::parse_urn(prefix)
+        .ok()
+        .flatten()
+        .ok_or(CollectionIdError::InvalidUrn)?
+        .into_third_party_name()
+        .ok_or(CollectionIdError::WrongType)
+}
+
 /// The provider name from a collection or asset URN on a supported registry network.
 pub(super) fn collection_provider(id: &str) -> Option<&str> {
     let mut parts = id.split(':');
@@ -997,9 +1040,9 @@ pub(super) fn collection_provider(id: &str) -> Option<&str> {
 /// only the provider identified by `only_provider`. A name no approved
 /// provider has is `ThirdPartyNotFound`, as the old lambdas threw; a registry
 /// index that cannot answer is the index's own failure, never an empty list.
-/// A contract that could not be read fails the fetch or is left out, per
-/// `on_failure`. An `owner` that is not an Ethereum address holds nothing
-/// (lamb2 takes any `:address`) and no holdings reader is asked.
+/// A contract or a provider's items that could not be read fail the fetch or
+/// are left out, per `on_failure`. An `owner` that is not an Ethereum address
+/// holds nothing (lamb2 takes any `:address`) and no holdings reader is asked.
 pub async fn fetch_all_third_party_wearables(
     state: &MarketplaceState,
     owner: &str,
@@ -1046,13 +1089,13 @@ pub async fn fetch_all_third_party_wearables(
                 .map(|p| p.id.as_str())
                 .collect();
             (
-                collection_entity_lists(state, hit.into_iter()).await,
+                collection_entity_lists(state, hit.into_iter(), on_failure).await?,
                 holdings,
             )
         }
         None => {
-            let lists =
-                collection_entity_lists(state, providers.iter().map(|p| p.id.as_str())).await;
+            let ids = providers.iter().map(|p| p.id.as_str());
+            let lists = collection_entity_lists(state, ids, on_failure).await?;
             let mut candidates = candidates_from_mappings(lists.iter().flat_map(|l| l.iter()));
             candidates.retain(|(network, contract), _| {
                 contracts_by_network
@@ -1170,24 +1213,54 @@ fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<Tp
         .collect()
 }
 
+/// The providers' items, each list kept for [`COLLECTION_ENTITIES_TTL`]. A
+/// failed read is never an empty list: it is remembered [`FAILED_TTL`], and
+/// fails the whole or leaves that provider out, per `on_failure`.
 async fn collection_entity_lists<'a>(
     state: &MarketplaceState,
     providers: impl Iterator<Item = &'a str>,
-) -> Vec<Arc<Vec<Value>>> {
-    futures::future::join_all(providers.map(|id| {
-        let id = id.to_string();
-        async move {
-            state
-                .third_party
-                .collection_entities
-                .get_or_fetch_shared(id.clone(), || async {
-                    Ok::<_, ()>(Arc::new(fetch_collection_entities(state, &id).await))
-                })
-                .await
-                .unwrap_or_default()
+    on_failure: OnFailure,
+) -> Result<Vec<Arc<Vec<Value>>>, FetchFailure> {
+    let caches = &state.third_party;
+    let reads = futures::future::join_all(providers.map(|id| async move {
+        let id = id.to_owned();
+        if let Some((error, cut)) = caches.unread_entities.get_fresh(&id) {
+            if let Some(cut) = &cut {
+                read_scope::count_shared_cut(cut);
+            }
+            return Err(error);
         }
+        let read = || async {
+            let read = async {
+                let read = fetch_collection_entities(state, &id).await;
+                read.inspect_err(|e| {
+                    read_scope::observe(e);
+                })
+            };
+            let (read, cut) = read_scope::cut_during(read).await;
+            read.map(Arc::new).map_err(|e| {
+                tracing::warn!(provider = %id, error = %e, "third-party items read failed");
+                let error: Arc<str> = format!("the items of {id}: {e}").into();
+                let unread = (error.clone(), cut);
+                caches.unread_entities.insert(id.clone(), unread);
+                error
+            })
+        };
+        caches
+            .collection_entities
+            .get_or_fetch_shared(id.clone(), read)
+            .await
     }))
-    .await
+    .await;
+    let mut lists = Vec::with_capacity(reads.len());
+    for read in reads {
+        match (read, on_failure) {
+            (Ok(list), _) => lists.push(list),
+            (Err(error), OnFailure::Fail) => return Err(FetchFailure::Fetch(error.to_string())),
+            (Err(_), OnFailure::Skip) => {}
+        }
+    }
+    Ok(lists)
 }
 
 fn has_mappings(entity: &Value) -> bool {
@@ -1200,15 +1273,15 @@ fn has_mappings(entity: &Value) -> bool {
 
 /// The provider's active entities that carry mappings, 1,000 per page in
 /// pointer order.
-async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str) -> Vec<Value> {
+async fn fetch_collection_entities(
+    state: &MarketplaceState,
+    collection_id: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
     const PAGE: i64 = 1000;
     const PAGE_CONCURRENCY: usize = 4;
     use futures::stream::StreamExt;
     // A page is short by its own length; its denylisted entities leave it after.
-    let Ok(mut first) = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await
-    else {
-        return Vec::new();
-    };
+    let mut first = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await?;
     let short = crate::market::casts::len_i64(first.entities.len()) < PAGE;
     retain_non_denylisted(&mut first.entities, &state.denylist);
     let mut out: Vec<Value> = first
@@ -1218,16 +1291,14 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
         .filter(has_mappings)
         .collect();
     if short || first.total <= PAGE {
-        return out;
+        return Ok(out);
     }
     let rest = (PAGE..first.total)
         .step_by(crate::market::casts::page(PAGE))
         .map(|offset| active_entity_docs_by_prefix(&state.pool, collection_id, offset, PAGE));
     let mut pages = futures::stream::iter(rest).buffered(PAGE_CONCURRENCY);
     while let Some(page) = pages.next().await {
-        let Ok(mut page) = page else {
-            break;
-        };
+        let mut page = page?;
         let short = crate::market::casts::len_i64(page.entities.len()) < PAGE;
         retain_non_denylisted(&mut page.entities, &state.denylist);
         out.extend(
@@ -1240,7 +1311,7 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 fn tpw_passes_filter(e: &TpwElement, categories: &[String], name: &Option<String>) -> bool {
@@ -1317,10 +1388,18 @@ pub async fn user_third_party_collection_wearables(
     Path((address, collection_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let Some(provider) = collection_provider(&collection_id) else {
-        return bad_request(&format!(
-            "Invalid collection id: {collection_id} not a valid URN"
-        ));
+    let provider = match resolve_provider(&collection_id) {
+        Ok(provider) => provider,
+        Err(CollectionIdError::InvalidUrn) => {
+            return bad_request(&format!(
+                "Invalid collection id: {collection_id} not a valid URN"
+            ));
+        }
+        Err(CollectionIdError::WrongType) => {
+            return bad_request(
+                "Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN",
+            );
+        }
     };
     let (params, pagination) = match pagination_object(request.uri().query().unwrap_or("")) {
         Ok(p) => p,
@@ -1329,7 +1408,7 @@ pub async fn user_third_party_collection_wearables(
     // The fetcher's order, unsorted, as lamb2 pages it
     // (decentraland/lamb2:src/controllers/handlers/third-party-wearables-handler.ts:102-105).
     let elements =
-        match fetch_all_third_party_wearables(&state, &address, Some(provider), OnFailure::Fail)
+        match fetch_all_third_party_wearables(&state, &address, Some(&provider), OnFailure::Fail)
             .await
         {
             Ok(elements) => elements,
@@ -1479,7 +1558,7 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
-/// The worn third-party URNs `owner` may keep, in the order the old lambdas
+/// The worn third-party URNs `owner` may keep, each once, in the order the old lambdas
 /// answered them (`tpw-ownership-checker.ts`): the linked items whose NFT is
 /// on L1, then those on L2. A linked item is
 /// kept when its entity's mappings include the NFT and the chain confirms it
@@ -1492,7 +1571,8 @@ pub async fn sanitize_third_party_urns(
     urns: &[String],
 ) -> Result<Vec<String>, String> {
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
-    for urn in urns {
+    let mut seen: HashSet<&String> = HashSet::new();
+    for urn in urns.iter().filter(|urn| seen.insert(*urn)) {
         if let Some(WornThirdParty::Linked(item)) = worn_third_party(urn) {
             linked.push((urn, item));
         }
@@ -2249,6 +2329,42 @@ mod tests {
             confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
             Ok(vec![true])
         );
+    }
+
+    /// A linked item worn more than once is asked and answered once, in the order first worn.
+    #[tokio::test]
+    async fn a_repeated_linked_item_is_checked_once() {
+        let (rpc, posts) = serve_chain().await;
+        let settings = with_rpcs(&format!("80002={rpc}"));
+        let Some(state) = crate::market::tests::support::state_with_db(settings).await else {
+            return;
+        };
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let asset = |item: &str| {
+            let tag = uuid::Uuid::new_v4().simple().to_string();
+            format!("urn:decentraland:amoy:collections-thirdparty:tp:c{tag}:{item}")
+        };
+        let contract = PLAIN_721.to_string().to_lowercase();
+        let (hat, shoes) = (asset("hat"), asset("shoes"));
+        for urn in [&hat, &shoes] {
+            crate::market::lambdas_tests::deploy(
+                &state.pool,
+                &format!("bafy{urn}"),
+                "wearable",
+                urn,
+                json!({ "id": urn, "mappings": { "amoy": { &contract: [{ "type": "any" }] } } }),
+                &[],
+            )
+            .await;
+        }
+        let worn = |asset: &str| format!("{asset}:amoy:{contract}:7");
+        let urns: Vec<String> = (0..60).flat_map(|_| [worn(&shoes), worn(&hat)]).collect();
+        let kept = sanitize_third_party_urns(&state, &OWNER.to_string(), &urns).await;
+        assert_eq!(kept, Ok(vec![worn(&shoes), worn(&hat)]));
+        // One batch of probes and one of owners.
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

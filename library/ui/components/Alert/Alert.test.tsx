@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { GeneralCheck, GeneralInfoButton, GeneralWarningError } from '../../foundations/icons/general'
 import { Alert } from './Alert'
 
 describe('Alert', () => {
@@ -18,6 +19,51 @@ describe('Alert', () => {
     it('should interrupt as an alert', () => {
       render(<Alert tone="error">Something went wrong.</Alert>)
       expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong.')
+    })
+  })
+
+  describe('when it is an error, an info or a success', () => {
+    it.each([
+      ['error', GeneralWarningError],
+      ['info', GeneralInfoButton],
+      ['success', GeneralCheck]
+    ] as const)('should show the icon of its tone, hidden from assistive technology: %s', (tone, Icon) => {
+      const { container } = render(<Alert tone={tone}>Your purchase</Alert>)
+      const shown = container.querySelector('[data-tone] > svg')
+      const own = render(<Icon />).container.querySelector('svg')
+      expect(shown).toHaveAttribute('aria-hidden', 'true')
+      expect(shown).toHaveAttribute('width', '20')
+      expect(own?.innerHTML).toBeTruthy()
+      expect(shown?.innerHTML).toBe(own?.innerHTML)
+    })
+  })
+
+  describe('when a large success has no icon of its own', () => {
+    it('should show the check in a circle, unlike the small one', () => {
+      const { container } = render(
+        <>
+          <Alert tone="success">Saved.</Alert>
+          <Alert tone="success" size="lg">
+            Your purchase was successful!
+          </Alert>
+        </>
+      )
+      const [small, large] = [...container.querySelectorAll('svg')]
+      expect(large?.innerHTML).not.toBe(small?.innerHTML)
+    })
+  })
+
+  describe('when it ends a purchase', () => {
+    it('should take the large size and the icon it is given, hidden from assistive technology', () => {
+      render(
+        <Alert tone="success" size="lg" icon={<img src="/check.svg" alt="" data-testid="check" />}>
+          Your purchase was successful!
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      expect(alert).toHaveAttribute('data-size', 'lg')
+      expect(alert.querySelector('svg')).toBeNull()
+      expect(screen.getByTestId('check').parentElement).toHaveAttribute('aria-hidden', 'true')
     })
   })
 
@@ -75,6 +121,12 @@ describe('Alert', () => {
       )
       expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
       expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('should be no live region as a note', () => {
+      render(<Alert role="note">Up to 10 MANA will leave your account.</Alert>)
+      expect(screen.getByRole('note')).toHaveTextContent('Up to 10 MANA will leave your account.')
+      expect(screen.queryByRole('status')).toBeNull()
     })
   })
 

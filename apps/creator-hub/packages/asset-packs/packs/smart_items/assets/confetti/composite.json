@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -97,16 +97,6 @@
         "513": {
           "json": {
             "value": "confetti"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "513": {
-          "json": {
-            "componentIds": ["core::Animator", "core::VisibilityComponent", "core::AudioSource"]
           }
         }
       }

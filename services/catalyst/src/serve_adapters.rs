@@ -1,7 +1,7 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the live participants Comms gives Explore, Shop's LAND listings
+//! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
-//! route and Shop's catalogue Social's first-wear notices read: those crates
+//! route, the World names it refuses for Explore's Places and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
 
 use std::sync::Arc;
@@ -10,85 +10,71 @@ use crate::explore::api::registry::{WorldLayout, WorldLayouts};
 use crate::shared::identity::Address;
 use crate::shared::notifications::SendFailure;
 use crate::{builder, comms, content, explore, shop, social, worlds};
-use comms::gatekeeper::events::{RoomEventReceiver, RoomEventReceivers};
-
-/// Route durable room input to its named admitted owner. Each owner applies its
-/// existing idempotency rules if a write commits before Comms checkpoints it.
-pub(super) struct CreditsRoomEvents {
-    pub(super) credits: shop::credits::SharedState,
-    pub(super) events_mirror: Option<String>,
-    pub(super) badges: Option<Arc<dyn comms::gatekeeper::events::RoomEventStore>>,
+/// Where the members stand, counted by Explore's places and events: the comms
+/// module's population view (Pulse's native sessions), turned into the places
+/// they are in. The grouping is rebuilt only when the members change (an island
+/// or discovery update swaps in a new state without touching them), and an
+/// unavailable view reads as nothing known.
+pub(super) struct CommsPopulation {
+    view: Arc<comms::population::View>,
+    grouped: parking_lot::Mutex<
+        Option<(
+            Arc<comms::population::Population>,
+            Arc<explore::places::live::Crowd>,
+        )>,
+    >,
 }
 
-#[async_trait::async_trait]
-impl comms::gatekeeper::events::RoomEventStore for CreditsRoomEvents {
-    fn receivers(&self) -> RoomEventReceivers {
-        RoomEventReceivers {
-            badges: self
-                .badges
-                .as_ref()
-                .is_some_and(|store| store.receivers().badges),
-            credits: self.credits.settings.writes_enabled,
+impl CommsPopulation {
+    pub(super) fn new(view: Arc<comms::population::View>) -> Self {
+        Self {
+            view,
+            grouped: parking_lot::Mutex::new(None),
         }
     }
 
-    async fn store_room_event(
-        &self,
-        event: &comms::protocol::bus::room_events::RoomEvent,
-        receiver: RoomEventReceiver,
-    ) -> anyhow::Result<()> {
-        use comms::protocol::bus::room_events::{RoomEventKind, RoomType};
-        anyhow::ensure!(
-            self.receivers().contains(receiver),
-            "Required room receiver is disabled"
-        );
-        if receiver == RoomEventReceiver::Badges {
-            let badges = self
-                .badges
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Badge receiver is disabled"))?;
-            return badges.store_room_event(event, receiver).await;
+    fn group(state: &comms::population::Population) -> explore::places::live::Crowd {
+        use comms::population::{Realm, classify};
+        let mut crowd = explore::places::live::Crowd::default();
+        for member in state.members() {
+            let Some(realm) = member
+                .realm
+                .as_deref()
+                .and_then(|realm| classify(realm, state.genesis_realm()))
+            else {
+                continue;
+            };
+            match realm {
+                Realm::Genesis => crowd.place(None, member.parcel, &member.wallet),
+                Realm::World(name) => crowd.place(Some(&name), member.parcel, &member.wallet),
+            }
         }
-        let world = match event.room_type() {
-            RoomType::World => true,
-            RoomType::Scene => false,
-            RoomType::Unknown => return Ok(()),
-        };
-        let joined = match event.kind() {
-            RoomEventKind::Joined => true,
-            RoomEventKind::Left => false,
-            RoomEventKind::Unspecified => return Ok(()),
-        };
-        shop::credits::goals::rooms::store(
-            &self.credits,
-            shop::credits::goals::rooms::RoomEvent {
-                event_id: &event.event_id,
-                identity: &event.identity,
-                room: &event.room,
-                participant_sid: &event.participant_sid,
-                joined,
-                world,
-                realm: &event.realm_name,
-                scene_id: (!event.scene_id.is_empty()).then_some(&event.scene_id),
-                event_time_ms: event.event_time_ms,
-            },
-            self.events_mirror.as_deref(),
-        )
-        .await?;
-        Ok(())
+        crowd
     }
 }
 
-/// The gatekeeper's live room members, counted by Explore's destinations feed.
-pub(super) struct CommsParticipants(pub(super) comms::gatekeeper::SharedState);
-
-impl explore::places::live::Participants for CommsParticipants {
-    fn participants<'a>(
-        &'a self,
-        world: bool,
-        key: &'a str,
-    ) -> futures::future::BoxFuture<'a, Option<Vec<String>>> {
-        Box::pin(self.0.live_participants(world, key))
+impl explore::places::live::Population for CommsPopulation {
+    fn headcount(&self) -> explore::places::live::Headcount {
+        let state = self.view.read();
+        // One evaluation of the state: the header and the counts agree.
+        let freshness = state.state();
+        if freshness == comms::population::State::Unavailable {
+            return explore::places::live::Headcount::unknown();
+        }
+        let mut grouped = self.grouped.lock();
+        let crowd = match grouped.as_ref() {
+            Some((from, crowd)) if from.same_members(&state) => crowd.clone(),
+            _ => {
+                let crowd = Arc::new(Self::group(&state));
+                *grouped = Some((state, crowd.clone()));
+                crowd
+            }
+        };
+        let read = match freshness {
+            comms::population::State::Fresh => explore::places::live::PopulationState::Fresh,
+            _ => explore::places::live::PopulationState::Stale,
+        };
+        explore::places::live::Headcount::known(crowd).with_state(read)
     }
 }
 
@@ -109,6 +95,30 @@ impl WorldLayouts for WorldsLayouts {
                 parcels: manifest.parcels,
                 spawn: manifest.spawn_coordinates,
             }))
+        })
+    }
+
+    fn scenes<'a>(
+        &'a self,
+        world: &'a str,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Vec<String>>> {
+        Box::pin(async move {
+            worlds::core::manifest::registry_scenes(&self.0, world)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))
+        })
+    }
+}
+
+/// The worlds core's rule for a World's name, for Explore's Places.
+pub(super) struct WorldsNames(pub(super) worlds::core::SharedState);
+
+impl explore::places::world_names::WorldNames for WorldsNames {
+    fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let banned = self.0.names.snapshot(&self.0.pool).await;
+            names.retain(|name| !banned.allows(name));
+            names
         })
     }
 }
@@ -133,6 +143,7 @@ fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::
     let land_map::LandMarket {
         orders,
         trades,
+        price_mark: _,
         rentals,
         data,
     } = m;
@@ -209,12 +220,16 @@ fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::
                     contract_address,
                     token_id,
                     name,
+                    estate_description,
+                    updated_block,
                     updated_at,
                 } = d;
                 build::LandData {
                     contract_address,
                     token_id,
                     name,
+                    estate_description,
+                    updated_block,
                     updated_at,
                 }
             })
@@ -296,6 +311,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             } = generation;
             Ok(build::LandMarketRead {
                 complete,
+                price_mark: Some(rows.price_mark.clone()),
                 rows: market_snapshot(rows),
                 generation: Some(build::MarketGeneration {
                     rewrites,
@@ -313,6 +329,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         land: &'a str,
         estate: &'a str,
         now: chrono::DateTime<chrono::Utc>,
+        snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<
         'a,
         Result<explore::api::map::build::Marks, explore::api::map::LandMarketError>,
@@ -320,11 +337,26 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let land_map::LandMarketMarks { ready, marks } =
-                land_map::land_market_marks(&self.0, conn, chain_id, land, estate, now)
-                    .await
-                    .map_err(land_market_error)?;
-            Ok(build::Marks { ready, marks })
+            let land_map::LandMarketMarks {
+                ready,
+                marks,
+                can_idle,
+            } = land_map::land_market_marks(
+                &self.0,
+                conn,
+                chain_id,
+                land,
+                estate,
+                now,
+                snapshot_price,
+            )
+            .await
+            .map_err(land_market_error)?;
+            Ok(build::Marks {
+                ready,
+                marks,
+                can_idle,
+            })
         })
     }
 
@@ -410,6 +442,15 @@ pub(super) struct ShopNameOwners(pub(super) Arc<shop::market::MarketplaceState>)
 impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     async fn name_owner(&self, name: &str) -> Result<Option<Address>, String> {
         self.0.name_owner(name).await
+    }
+}
+
+/// The operator's entries on Explore's wallet deny list, as Comms' admission reads them.
+pub(super) struct ExplorerDenyListEntries(pub(super) Arc<explore::api::denylist::Snapshot>);
+
+impl comms::interfaces::DenyListEntries for ExplorerDenyListEntries {
+    fn entry(&self, wallet: &str) -> Option<bool> {
+        self.0.local(wallet)
     }
 }
 
@@ -801,210 +842,6 @@ mod tests {
             .await
             .expect_err("a publication of no stored draft");
         assert!(matches!(refused, ApiError::NotFound(_)), "{refused:?}");
-    }
-}
-
-#[cfg(test)]
-mod credits_room_event_tests {
-    use super::*;
-    use axum::{
-        body::Body,
-        http::{Request, StatusCode},
-    };
-    use comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn a_failed_credits_write_retries_the_webhook_without_duplicating_badge_facts() {
-        use crate::db::scratch::{OwnedDatabase, Schema};
-        use comms::{
-            gatekeeper, rooms,
-            world_identity::{RealmId, WorldName},
-        };
-        for admitted in [
-            RoomEventReceivers::ALL,
-            RoomEventReceivers::BADGES,
-            RoomEventReceivers::CREDITS,
-            RoomEventReceivers::default(),
-        ] {
-            let Some(db) = OwnedDatabase::new("credits_room_events", Schema::Full, 4).await else {
-                return;
-            };
-            let pool = &db.pool;
-            let owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-            let world = WorldName::parse("party.dcl.eth").unwrap();
-            let room = rooms::worlds_service_world_room(&world);
-            sqlx::query("INSERT INTO credits.wallets(address,has_started_program) VALUES($1,true)")
-                .bind(owner)
-                .execute(pool)
-                .await
-                .unwrap();
-            sqlx::raw_sql(
-            "INSERT INTO credits.seasons(id,name,start_date,end_date,max_mana_wei)
-             VALUES (1,'Test',timezone('UTC',now())-interval '1 day',timezone('UTC',now())+interval '1 day',0);
-             INSERT INTO credits.season_goals(season_id,goal_id,title,thumbnail,total_steps,reward_wei,start_week,end_week)
-             VALUES (1,'log-in','Log in','login.png',1,0,1,3);
-             INSERT INTO social.badge_definitions(id,name,description,category,is_tier,criteria_steps,assets,published_at)
-             VALUES ('room-badge','Room badge','Presence','Explorer',false,1,
-                     '{\"2d\":{\"normal\":\"room-badge/2d/normal.png\"}}',timezone('UTC',now()));
-             INSERT INTO social.presence_badges(badge_id,location_kind,world_name,window_start,window_end,mode,required_seconds)
-             VALUES ('room-badge','world','party.dcl.eth',timezone('UTC',now())-interval '1 hour',
-                     timezone('UTC',now())+interval '1 hour','visit',0);
-             ALTER TABLE credits.goal_room_events ADD CONSTRAINT reject_goal_event CHECK (false);",
-        )
-        .execute(pool)
-        .await
-        .unwrap();
-
-            if admitted == RoomEventReceivers::BADGES {
-                sqlx::query("ALTER TABLE social.presence_events ADD CONSTRAINT reject_badge_event CHECK(false)").execute(pool).await.unwrap();
-            }
-
-            let outbound = crate::http::Outbound::for_tests();
-            let settings = gatekeeper::Settings::for_tests();
-            let body = serde_json::to_vec(&serde_json::json!({
-            "id": "EV_retry", "createdAt": chrono::Utc::now().timestamp(), "event": "participant_joined",
-            "room": {"name": room}, "participant": {"identity": owner, "sid": "PA_one", "metadata": "{}"}
-        })).unwrap();
-            let auth = gatekeeper::webhook::test_support::webhook_jwt(
-                &body,
-                &settings.livekit.api_key,
-                &settings.livekit.api_secret,
-            );
-            let make_app = |pool: sqlx::PgPool, enabled: RoomEventReceivers| {
-                let mut credit_settings = shop::credits::Settings::for_tests();
-                credit_settings.writes_enabled = enabled.credits;
-                let credits = Arc::new(shop::credits::State::new(
-                    pool.clone(),
-                    outbound.clone(),
-                    credit_settings,
-                    shop::credits::Sources {
-                        market: None,
-                        price: None,
-                        economy: None,
-                    },
-                    None,
-                ));
-                let mut node = gatekeeper::CommsState::new(
-                    pool.clone(),
-                    outbound.clone(),
-                    settings.clone(),
-                    None,
-                    None,
-                    Arc::new(StubPolicy::default()),
-                    Arc::new(StubScenes {
-                        room: Ok(rooms::ResolvedRoom {
-                            room: room.clone(),
-                            realm: RealmId::World(world.clone()),
-                            scene_id: None,
-                            deployment: None,
-                        }),
-                        scene: Ok(None),
-                    }),
-                    Arc::new(comms::presence::Presence::new()),
-                    Arc::new(StubDirectory::default()),
-                );
-                let badges = enabled.badges.then(|| {
-                    Arc::new(social::badges::presence::EventSink::new(
-                        pool.clone(),
-                        Default::default(),
-                    )) as Arc<dyn gatekeeper::events::RoomEventStore>
-                });
-                node.room_event_store = if enabled.credits {
-                    Some(Arc::new(CreditsRoomEvents {
-                        credits,
-                        events_mirror: None,
-                        badges,
-                    })
-                        as Arc<dyn gatekeeper::events::RoomEventStore>)
-                } else {
-                    badges
-                };
-                gatekeeper::router(Arc::new(node))
-            };
-            let app = make_app(pool.clone(), admitted);
-            let post = |app: &axum::Router| {
-                app.clone().oneshot(
-                    Request::post("/livekit-webhook")
-                        .header("authorization", &auth)
-                        .header("content-type", "application/webhook+json")
-                        .body(Body::from(body.clone()))
-                        .unwrap(),
-                )
-            };
-            assert_eq!(
-                post(&app).await.unwrap().status(),
-                if admitted == RoomEventReceivers::default() {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-            );
-            let facts = || {
-                sqlx::query_as::<_, (i64, i64)>(
-                    "SELECT (SELECT count(*) FROM social.presence_events),
-                        (SELECT count(*) FROM credits.goal_room_events)",
-                )
-                .fetch_one(pool)
-            };
-            assert_eq!(
-                facts().await.unwrap(),
-                (i64::from(admitted == RoomEventReceivers::ALL), 0)
-            );
-            sqlx::query("ALTER TABLE credits.goal_room_events DROP CONSTRAINT reject_goal_event")
-                .execute(pool)
-                .await
-                .unwrap();
-            if admitted == RoomEventReceivers::BADGES {
-                sqlx::query(
-                    "ALTER TABLE social.presence_events DROP CONSTRAINT reject_badge_event",
-                )
-                .execute(pool)
-                .await
-                .unwrap();
-            }
-            drop(app);
-            let replica_pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(1)
-                .connect_with(pool.connect_options().as_ref().clone())
-                .await
-                .unwrap();
-            let none = make_app(replica_pool.clone(), RoomEventReceivers::default());
-            assert_eq!(
-                post(&none).await.unwrap().status(),
-                if admitted == RoomEventReceivers::default() {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-            );
-            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
-            let badges = make_app(replica_pool.clone(), RoomEventReceivers::BADGES);
-            assert_eq!(
-                post(&badges).await.unwrap().status(),
-                if admitted.credits {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::OK
-                }
-            );
-            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
-            let credits_only = make_app(replica_pool.clone(), RoomEventReceivers::CREDITS);
-            assert_eq!(post(&credits_only).await.unwrap().status(), StatusCode::OK);
-            let restarted = make_app(replica_pool.clone(), RoomEventReceivers::ALL);
-            assert_eq!(post(&restarted).await.unwrap().status(), StatusCode::OK);
-            assert_eq!(post(&restarted).await.unwrap().status(), StatusCode::OK);
-            let bits = i16::from(admitted.badges) | (i16::from(admitted.credits) << 1);
-            let progress:(i16,i16,bool)=sqlx::query_as("SELECT required_receivers,accepted_receivers,completed FROM social.livekit_webhook_events WHERE event_id='EV_retry'").fetch_one(pool).await.unwrap();
-            assert_eq!(progress, (bits, bits, true));
-            drop((none, badges, credits_only, restarted));
-            replica_pool.close().await;
-            assert_eq!(
-                facts().await.unwrap(),
-                (i64::from(admitted.badges), i64::from(admitted.credits))
-            );
-            db.drop().await;
-        }
     }
 }
 
@@ -1651,5 +1488,216 @@ mod scene_reward_evidence_tests {
             None,
             "a denied scene pays nobody"
         );
+    }
+}
+
+#[cfg(test)]
+mod shop_land_market_tests {
+    use super::*;
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::http::Outbound;
+    use crate::land_authz::{LandAuthzState, Settings as LandSettings};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use shop::market::chain_walk::ChainNet;
+    use sqlx::PgPool;
+    use tower::ServiceExt;
+
+    /// An explorer API of `eth_network` over `pool`, its map grid read
+    /// through [`ShopLandMarket`] on Shop's served pair `chains`.
+    async fn node(
+        pool: &PgPool,
+        dir: &std::path::Path,
+        eth_network: &str,
+        chains: (i64, i64),
+    ) -> explore::api::Shared {
+        let storage = crate::storage::Storage::from_config(&dir.join("content"))
+            .await
+            .unwrap();
+        let state = content::ContentState::new(
+            pool.clone(),
+            content::Settings::for_tests(),
+            Arc::new(storage),
+        );
+        let mut settings = explore::api::Settings::for_tests(explore::api::Sources::defaults());
+        settings.mirrors_enabled = false;
+        settings.ab_cdn_enabled = false;
+        settings.ab_cdn_cache_dir = dir.join("ab-cdn");
+        let land = LandSettings::for_network(eth_network, None).unwrap();
+        settings.land_contract_address = land.land_registry.clone();
+        settings.estate_contract_address = land.estate_registry.clone();
+        let api = explore::api::State::new(
+            settings,
+            pool.clone(),
+            Outbound::for_tests(),
+            Arc::new(state),
+        )
+        .await
+        .unwrap();
+        api.attach_land_authz(Arc::new(LandAuthzState::new(
+            pool.clone(),
+            Outbound::for_tests(),
+            land,
+        )));
+        let mut market = shop::market::Settings::for_tests();
+        market.eth_network = eth_network.into();
+        market.data_writes_enabled = true;
+        market.market.indexes.chain_id_ethereum = chains.0;
+        market.market.indexes.chain_id_matic = chains.1;
+        shop::market::catalog::install_served_chains(&market.market.indexes);
+        api.attach_land_market(Arc::new(ShopLandMarket(Arc::new(
+            shop::market::MarketplaceState::new(pool.clone(), Outbound::for_tests(), market),
+        ))));
+        api
+    }
+
+    /// On a Sepolia node the grid is built from Sepolia's LAND index, legacy
+    /// orders and names, and the map routes serve it; while the nft index is
+    /// bound to mainnet the pass waits for it and they answer 503.
+    #[tokio::test]
+    async fn a_sepolia_node_builds_and_serves_its_map_grid() {
+        // The served chain pair is process-wide. Install the testnet pair in
+        // an isolated test process so concurrent mainnet tests keep theirs.
+        const CHILD: &str = "CATALYST_SEPOLIA_MAP_GRID_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(
+                        module_path!(),
+                        "::a_sepolia_node_builds_and_serves_its_map_grid"
+                    )
+                    .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let Some(db) = OwnedDatabase::new("sepolia_map_grid", Schema::Full, 6).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let dir = std::env::temp_dir().join(format!("catalyst-map-grid-{}", std::process::id()));
+        let (ethereum, matic) = (
+            ChainNet::Ethereum.testnet_chain_id(),
+            ChainNet::Matic.testnet_chain_id(),
+        );
+        let api = node(pool, &dir, "sepolia", (ethereum, matic)).await;
+        let app = explore::api::router(api.clone());
+        let get = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, body)
+            }
+        };
+        let jobs = crate::jobs::Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("probe", move |ctx| async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        });
+        let ctx = rx.await.unwrap();
+
+        // One parcel at 10,14 with a live legacy order and a name.
+        let land = LandSettings::for_network("sepolia", None).unwrap();
+        let owner = format!("0x{}", "a".repeat(40));
+        sqlx::query(
+            "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
+             VALUES ($1, $2, $3, 100, 100, timezone('UTC', now()), true)",
+        )
+        .bind(&land.network)
+        .bind(&land.land_registry)
+        .bind(&land.estate_registry)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
+             VALUES ($1, 10 * 340282366920938463463374607431768211456::numeric + 14, 10, 14, $2, 90, 0)",
+        )
+        .bind(&land.land_registry)
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             VALUES ('ethereum', $1, 10 * 340282366920938463463374607431768211456::numeric + 14, '0x01', $2, 'open', $2, 1500000000000000000000, 4102444800000, 1700000100, 1700000100, 50, 0)",
+        )
+        .bind(&land.land_registry)
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) \
+             VALUES ($1, 10 * 340282366920938463463374607431768211456::numeric + 14, 'Corner', 'By the plaza', 60, 3)",
+        )
+        .bind(&land.land_registry)
+        .execute(pool)
+        .await
+        .unwrap();
+        // The trade verdicts are Sepolia's, the nft cursor still mainnet's.
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id, sepolia_trade_v1) \
+             VALUES ('nft', 'ethereum', 1, 100, 100, 100, timezone('UTC', now()), true, 1, false), \
+                    ('trade_events', 'ethereum', 1, 100, 100, 100, timezone('UTC', now()), true, $1, true)",
+        )
+        .bind(ethereum)
+        .execute(pool)
+        .await
+        .unwrap();
+        let refused = explore::api::map::run_pass(&api, &ctx).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("nft-index not ready"),
+            "{refused:#}"
+        );
+        let map = "/api/v1/map.png?width=64&height=64&center=10,14&size=5";
+        let (status, _) = get(map).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = $1 WHERE indexer = 'nft'")
+            .bind(ethereum)
+            .execute(pool)
+            .await
+            .unwrap();
+        explore::api::map::run_pass(&api, &ctx).await.unwrap();
+        let (status, body) = get("/api/v2/tiles?x1=10&x2=10&y1=14&y2=14").await;
+        assert_eq!(status, StatusCode::OK);
+        let tiles: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tile = &tiles["data"]["10,14"];
+        assert_eq!(tile["owner"], owner.as_str(), "{tiles}");
+        assert_eq!(tile["name"], "Corner", "{tiles}");
+        assert_eq!(tile["price"], 1500.0, "{tiles}");
+        let nft_id = tile["nftId"].as_str().unwrap();
+        assert!(nft_id.contains(land.land_registry.as_str()), "{tiles}");
+        for path in [map, "/api/v1/minimap.png"] {
+            let (status, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body.starts_with(b"\x89PNG"), "{path}");
+        }
+        let (status, body) = get("/api/v2/parcels/10/14").await;
+        assert_eq!(status, StatusCode::OK);
+        let parcel: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parcel["name"], "Corner", "{parcel}");
+        assert_eq!(parcel["description"], "By the plaza", "{parcel}");
+        jobs.shutdown(std::time::Duration::from_secs(5)).await;
+        db.drop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
