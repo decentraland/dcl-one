@@ -66,16 +66,48 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} is quarantined'
+      # Full history outside a configured stop. Quarantine has its own alert.
+      - record: catalyst_index:expects_publication
+        expr: |
+          (catalyst_index_publication_expected{job="catalyst-index"} == 1)
+          unless (catalyst_index_quarantined{job="catalyst-index"} == 1)
+      # Age remains meaningful even if the opening head is unavailable
+      # or the cursor keeps advancing while the closing read fails.
       - alert: CatalystIndexPublicationStale
-        expr: catalyst_index_fold_age_seconds{job="catalyst-index"} >= 7200
+        expr: |
+          ((catalyst_index_fold_age_seconds{job="catalyst-index",source!="land_authz"} >= 1500)
+           or (catalyst_index_fold_age_seconds{job="catalyst-index",source="land_authz"} > 330))
+          and (catalyst_index_folded_block >= 0)
+          and catalyst_index:expects_publication
         labels: {team: operators, severity: warning}
         annotations:
-          summary: 'The published {{ $labels.source }} index on {{ $labels.network }} is at least two hours old'
+          summary: '{{ $labels.source }} on {{ $labels.network }} has a publication aged {{ $value | humanizeDuration }}'
+          description: '{{ if eq $labels.source "land_authz" }}Check scene reward roles after 330 seconds, public LAND reads after 10 minutes and general rights after 30 minutes.{{ else }}Readers requiring a fresh publication can reject reads after 30 minutes.{{ end }} Check the last successful fold and the closing RPC reads.'
+      - record: catalyst_index:published_block
+        expr: |
+          (catalyst_index_folded_block{job="catalyst-index"} >= 0)
+          and (catalyst_index_fold_age_seconds{job="catalyst-index"} >= 0)
+      # Carry publication history over short scrape gaps. An explicit stop
+      # or quarantine resets it immediately. Forget a vanished target after
+      # five minutes. Only a current observation can trigger a warning.
+      - record: catalyst_index:publication_seen
+        expr: |
+          ((last_over_time(catalyst_index_publication_expected{job="catalyst-index"}[5m]) == 1)
+           unless (last_over_time(catalyst_index_quarantined{job="catalyst-index"}[5m]) == 1))
+          and (catalyst_index:published_block or catalyst_index:publication_seen offset 1m)
+      - alert: CatalystIndexPublicationLost
+        expr: |
+          (catalyst_index:expects_publication and catalyst_index:publication_seen)
+          unless catalyst_index:published_block
+        for: 2m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: '{{ $labels.source }} on {{ $labels.network }} lost its publication for at least two minutes'
       - alert: CatalystIndexUnpublished
         expr: |
-          ((catalyst_index_publication_expected{job="catalyst-index"} == 1)
+          (catalyst_index:expects_publication
            and (catalyst_index:last_valid_lag_blocks <= catalyst_index_lag_limit_blocks))
-          unless ((catalyst_index_folded_block >= 0) and (catalyst_index_fold_age_seconds >= 0))
+          unless catalyst_index:publication_seen
         for: 30m
         labels: {team: operators, severity: warning}
         annotations:
@@ -88,7 +120,7 @@ groups:
         for: 15m
         labels: {team: operators, severity: warning}
         annotations:
-          summary: 'Sales receipt retries on {{ $labels.network }} keep exceeding the transaction budget'
+          summary: 'Sales receipt retries on {{ $labels.network }} keep exceeding the evidence preparation budget'
       - alert: CatalystIndexMirrorLagging
         expr: catalyst_index_mirror_age_seconds{job="catalyst-index"} > catalyst_index_mirror_age_limit_seconds
         for: 5m

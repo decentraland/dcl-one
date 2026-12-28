@@ -233,6 +233,11 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     // A repeatable-read writer whose snapshot predates the build start fails
     // to serialize on its first captured write.
     let mut stale = connect(pool).await;
+    // It stays open however long the build takes.
+    stale
+        .execute("SET idle_in_transaction_session_timeout = 0")
+        .await
+        .unwrap();
     stale
         .execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await
@@ -256,6 +261,22 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     ));
     activate(pool, epoch).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    // A partial restore can leave a clean surviving network.
+    exec(
+        &mut *conn,
+        "BEGIN; DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "DELETE FROM shop.account_listing_network").await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "ROLLBACK").await;
     // Constants that are not this binary's turn the reader off.
     exec(
         &mut *conn,
@@ -654,9 +675,10 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
 
 /// The fast reader takes the default Account page (an owner, on sale, 24
 /// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
-/// social emotes not excluded, on a mainnet catalogue. Any other filter,
-/// page or catalogue goes to the exact reader. Every page of those filters,
-/// in or past the window, keeps the account order.
+/// of every category or of the wearables or the emotes, social emotes not
+/// excluded, on a mainnet catalogue. Any other filter, page or catalogue
+/// goes to the exact reader. Every page of those filters, in or past the
+/// window, keeps the account order.
 #[test]
 fn only_the_account_pages_take_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
@@ -707,6 +729,8 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=100&skip=900",
         "isOnSale=true&first=500&skip=900",
         "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+        "isOnSale=true&first=24&skip=0&category=wearable",
+        "isOnSale=true&first=24&skip=976&category=emote&sortBy=newest",
     ] {
         assert!(gate(query, None), "{query}");
         assert!(gate(query, Some(LAND_MAINNET)), "{query}");
@@ -716,7 +740,9 @@ fn only_the_account_pages_take_the_rows() {
         "isOnSale=true&first=0&skip=0",
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=100&skip=901",
+        "isOnSale=true&first=100&skip=901&category=wearable",
         "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0&category=emote",
         "first=24&skip=0",
     ] {
         assert!(!gate(query, None), "{query}");
@@ -726,6 +752,8 @@ fn only_the_account_pages_take_the_rows() {
     for query in [
         "isOnSale=true&first=2&skip=999",
         "isOnSale=true&first=24&skip=5000",
+        "isOnSale=true&first=24&skip=5000&category=wearable",
+        "isOnSale=true&first=24&skip=1000&category=emote",
         "isOnSale=true&first=0&skip=0",
         &format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         &format!("owner={SELLER}&isOnSale=true"),
@@ -746,8 +774,12 @@ fn only_the_account_pages_take_the_rows() {
         "sortBy=cheapest",
         "sortBy=name",
         "sortBy=recently_sold",
-        "category=wearable",
+        "category=wearable&sortBy=cheapest",
+        "category=wearable&network=MATIC",
+        "category=emote&emotePlayMode=loop",
         "category=parcel",
+        "category=estate",
+        "category=ens",
         "network=MATIC",
         "network=ETHEREUM",
         "contractAddress=0x00000000000000000000000000000000000000c1",
@@ -789,6 +821,11 @@ fn only_the_account_pages_take_the_rows() {
             !ordered(&format!("isOnSale=true&first=24&skip=1000&{extra}")),
             "{extra}"
         );
+    }
+    // An owner's page names no category.
+    for category in ["wearable", "emote"] {
+        assert!(!gate(&format!("{base}&category={category}"), None));
+        assert!(!ordered(&format!("{base}&category={category}")));
     }
 }
 
@@ -1756,7 +1793,10 @@ async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_d
     let pool = &db.pool;
     seed(pool).await;
     // No capture yet. The scheduled prune must leave the watermark alone.
-    assert_eq!(scheduled_prune(pool).await.unwrap(), PRUNE_INTERVAL);
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
     build(pool).await.unwrap();
     exec(pool, "
         INSERT INTO shop.account_listing_missing VALUES ('matic:0x0000000000000000000000000000000000000001:9');
@@ -1787,12 +1827,18 @@ async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_d
         sqlx::query_scalar::<_, i64>("SELECT last_value FROM shop.expiry_attempts").fetch_one(pool)
     };
     assert_eq!(attempts().await.unwrap(), 8);
-    assert_eq!(scheduled_prune(pool).await.unwrap(), PRUNE_INTERVAL);
-    assert_eq!(scheduled_missing(pool).await.unwrap(), MISSING_INTERVAL);
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(MISSING_INTERVAL)
+    );
     assert_eq!(attempts().await.unwrap(), 12);
     let mut calls = 0;
     assert!(
-        listing_batch_delay(
+        listing_batch_schedule(
             || {
                 calls += 1;
                 std::future::ready(Err(sqlx::Error::PoolClosed))
@@ -1837,7 +1883,7 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     let before = Utc::now().naive_utc();
     assert_eq!(
         scheduled_prune(pool).await.unwrap(),
-        std::time::Duration::from_millis(10)
+        crate::jobs::RetentionBatch::More
     );
     assert_eq!(prune(pool, before).await.unwrap(), 44);
     assert_eq!(rows(pool).await.0.len(), 0);
@@ -1850,7 +1896,7 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     .await;
     assert_eq!(
         scheduled_missing(pool).await.unwrap(),
-        std::time::Duration::from_millis(10)
+        crate::jobs::RetentionBatch::More
     );
     // The scheduled prune leaves missing entries to the separate handler.
     assert_eq!(prune_batch(pool, before).await.unwrap(), (0, false));
@@ -2095,6 +2141,7 @@ async fn listed_run(
     pool: &PgPool,
     wide: bool,
     joined: bool,
+    category: Option<NftCategory>,
     settings: &str,
     scalars: &str,
 ) -> (serde_json::Value, i64) {
@@ -2104,7 +2151,7 @@ async fn listed_run(
         "{settings}
          PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
         types.join(", "),
-        listed_page_sql(wide, TOTAL_CAP, joined)
+        listed_page_sql(wide, TOTAL_CAP, joined, category)
     )))
     .execute(&mut *tx)
     .await
@@ -2144,6 +2191,7 @@ async fn listed_run(
 async fn listed_plans(
     pool: &PgPool,
     joined: bool,
+    category: Option<NftCategory>,
     signers: usize,
 ) -> Vec<(String, serde_json::Value, i64)> {
     let synthetic: Vec<(String, i16)> = (1..=signers).map(|g| (format!("ff{g:038x}"), 1)).collect();
@@ -2155,7 +2203,8 @@ async fn listed_plans(
                 let settings = format!(
                     "SET LOCAL plan_cache_mode = {mode}; SET LOCAL random_page_cost = {page_cost};"
                 );
-                let (plan, total) = listed_run(pool, wide, joined, &settings, &scalars).await;
+                let (plan, total) =
+                    listed_run(pool, wide, joined, category, &settings, &scalars).await;
                 plans.push((
                     format!("wide={wide} {mode} random_page_cost={page_cost}"),
                     plan,
@@ -2187,10 +2236,22 @@ fn token_reads(plan: &serde_json::Value) -> String {
 /// Each function scan under the CTE `listed` of `plan`, by alias, with the
 /// node type of the join nearest above it, sorted.
 fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
-    fn walk(node: &serde_json::Value, under: bool, join: &str, out: &mut Vec<(String, String)>) {
+    joins_above(plan, "Function Scan")
+}
+
+/// Each node of type `below` under the CTE `listed` of `plan`, by alias,
+/// with the node type of the join nearest above it, sorted.
+fn joins_above(plan: &serde_json::Value, below: &str) -> Vec<(String, String)> {
+    fn walk(
+        node: &serde_json::Value,
+        below: &str,
+        under: bool,
+        join: &str,
+        out: &mut Vec<(String, String)>,
+    ) {
         let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
         let kind = node["Node Type"].as_str().unwrap_or_default();
-        if under && kind == "Function Scan" {
+        if under && kind == below {
             let alias = node["Alias"].as_str().unwrap_or_default().to_owned();
             out.push((alias, join.to_owned()));
         }
@@ -2199,11 +2260,11 @@ fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
             _ => join,
         };
         for child in node["Plans"].as_array().into_iter().flatten() {
-            walk(child, under, join, out);
+            walk(child, below, under, join, out);
         }
     }
     let mut scans = Vec::new();
-    walk(plan, false, "none", &mut scans);
+    walk(plan, below, false, "none", &mut scans);
     scans.sort();
     scans
 }
@@ -2258,7 +2319,7 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     };
     let pool = &db.pool;
     seed_listed_plan_rows(pool).await;
-    let reads: Vec<_> = listed_plans(pool, false, 0)
+    let reads: Vec<_> = listed_plans(pool, false, None, 0)
         .await
         .into_iter()
         .map(|(label, plan, total)| (label, token_reads(&plan), total))
@@ -2268,6 +2329,55 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
         .filter(|(_, nodes, total)| nodes != "Seq Scan" || *total != 30_000)
         .collect();
     assert!(wrong.is_empty(), "{reads:#?}");
+    db.drop().await;
+}
+
+/// The page of a category reads the table by the same one sequential scan
+/// and meets the emotes' keys (the plan's one `Append`) in one hash or
+/// merge join, never by a nested loop, in both shapes, the narrow and wide
+/// statements, and both plan cache modes. A third of the 300 contracts sell
+/// an emote.
+#[tokio::test]
+async fn every_sellers_category_page_hashes_the_emotes() {
+    let Some(db) = OwnDb::create("account_listed_category_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    exec(
+        pool,
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         SELECT 'matic', c.address, i, 137, CASE WHEN g % 3 = 0 THEN 'emote_v1' ELSE 'wearable_v2' END,
+             'urn:decentraland:matic:collections-v2:' || c.address || ':' || i, c.address, 'rare', 1, 1, 0, 0, 'n', 'hat',
+             1, 1, 1, now()
+         FROM generate_series(0, 299) g
+         CROSS JOIN LATERAL (SELECT '0x' || lpad(to_hex(g), 40, '0') AS address) c, generate_series(0, 9) i",
+    )
+    .await;
+    exec(pool, "VACUUM ANALYZE shop.items").await;
+    let mut plans = Vec::new();
+    for (category, rows) in [
+        (NftCategory::Emote, 10_000),
+        (NftCategory::Wearable, 20_000),
+    ] {
+        for (joined, signers) in [(false, 0), (true, LISTED_SIGNER_LOOKUP + 1)] {
+            for (label, plan, total) in listed_plans(pool, joined, Some(category), signers).await {
+                let label = format!("{category:?} joined={joined} {label}");
+                let emotes = joins_above(&plan, "Append");
+                plans.push((label, token_reads(&plan), emotes, total == rows));
+            }
+        }
+    }
+    assert_eq!(plans.len(), 32);
+    let wrong: Vec<_> = plans
+        .iter()
+        .filter(|(_, reads, emotes, counted)| {
+            let hashed = |(_, join): &(String, String)| join == "Hash Join" || join == "Merge Join";
+            reads != "Seq Scan" || emotes.len() != 1 || !emotes.iter().all(hashed) || !counted
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{plans:#?}");
     db.drop().await;
 }
 
@@ -2289,7 +2399,7 @@ async fn every_sellers_joined_page_hashes_each_networks_signers() {
     seed_listed_plan_rows(pool).await;
     let mut plans = Vec::new();
     for signers in [LISTED_SIGNER_LOOKUP + 1, LISTED_SIGNER_CAP] {
-        for (label, plan, total) in listed_plans(pool, true, signers).await {
+        for (label, plan, total) in listed_plans(pool, true, None, signers).await {
             let reads = token_reads(&plan);
             plans.push((signers, label, reads, function_scan_joins(&plan), total));
         }
@@ -2364,17 +2474,17 @@ async fn every_sellers_joined_page_decides_as_the_lookup_at_the_cap() {
             .collect()
     };
     let scalars = listed_scalars(&eth, &matic, false);
-    let (_, lookup) = listed_run(pool, false, false, custom, &scalars).await;
+    let (_, lookup) = listed_run(pool, false, false, None, custom, &scalars).await;
     assert_eq!(lookup, 30_000 - dropped(&|s| s % 3 == 0));
-    let (plan, total) = listed_run(pool, false, true, &merged, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &merged, &scalars).await;
     assert_eq!(joins(&plan), ["Merge Join", "Merge Join"]);
     assert_eq!(total, lookup, "merged");
-    let (plan, total) = listed_run(pool, false, true, &hashed, &scalars).await;
+    let (plan, total) = listed_run(pool, false, true, None, &hashed, &scalars).await;
     assert_eq!(joins(&plan), ["Hash Join", "Hash Join"]);
     assert_eq!(total, lookup, "hashed");
     let swapped = listed_scalars(&matic, &eth, false);
     for settings in [&merged, &hashed] {
-        let (_, total) = listed_run(pool, false, true, settings, &swapped).await;
+        let (_, total) = listed_run(pool, false, true, None, settings, &swapped).await;
         assert_eq!(
             total,
             30_000 - dropped(&|s| s % 5 == 0),
@@ -3343,4 +3453,253 @@ async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap(
         authz_event_guard_step!(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn recompute_snapshot_requires_complete_active_state() {
+    let Some(db) = OwnDb::create("account_snapshot").await else {
+        return;
+    };
+    let pool = &db.pool;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='matic'",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=false",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=true",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
+    recompute(pool).await.unwrap();
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='ethereum'",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    exec(pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_missing_network_prevents_activation() {
+    let Some(db) = OwnDb::create("account_activation").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET serving=false, held=false;
+                DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    let serving: bool =
+        sqlx::query_scalar("SELECT serving FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!serving);
+    db.drop().await;
+}
+
+/// Whether the build lock is free, asked on `conn` and given back at once.
+async fn build_lock_free(conn: &mut PgConnection) -> bool {
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    if free {
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    free
+}
+
+#[tokio::test]
+async fn a_build_and_a_reshape_free_the_build_lock_before_they_return() {
+    const ROUNDS: usize = 5;
+    let Some(db) = OwnDb::create("account_lock_release").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    let mut other = connect(pool).await;
+    // A dropped connection's lock goes only once the server sees it close, a
+    // moment later, so one round alone could miss a lock left held: each
+    // round asks at once.
+    for round in 0..ROUNDS {
+        let epoch = build(pool).await.unwrap();
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the build returned holding its lock"
+        );
+        activate(pool, epoch).await.unwrap();
+        unshape(pool).await;
+        assert!(
+            reshape(pool, epoch).await.unwrap().is_some(),
+            "round {round}: the reshape ran"
+        );
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the reshape returned holding its lock"
+        );
+    }
+    db.drop().await;
+}
+
+/// A run whose work fails frees the lock before it returns too. The lock's
+/// connection passes through a proxy held silent from the work's failure for
+/// a moment, so a dropped connection's close couldn't reach the server
+/// before the lock is asked for: only an explicit unlock frees it in time.
+#[tokio::test]
+async fn a_failed_run_frees_the_build_lock_too() {
+    let Some(db) = OwnDb::create("account_lock_release_failed").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let mut other = connect(&db.pool).await;
+    for round in 0..3 {
+        // The proxy resumes 300 ms after the work has stalled it, however long
+        // the lock's connection took to open.
+        let (stalled, on_stall) = tokio::sync::oneshot::channel::<()>();
+        let proxy = &proxy;
+        let (failed, ()) = tokio::join!(
+            async {
+                let ran = with_build_lock(&through, move || async move {
+                    proxy.stall();
+                    let _ = stalled.send(());
+                    Err::<(), _>(anyhow::anyhow!("refused"))
+                })
+                .await;
+                (ran, build_lock_free(&mut other).await)
+            },
+            async {
+                let _ = on_stall.await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                proxy.resume();
+            },
+        );
+        let (ran, free) = failed;
+        assert_eq!(
+            ran.unwrap_err().to_string(),
+            "refused",
+            "round {round}: the work's error is returned"
+        );
+        assert!(
+            free,
+            "round {round}: a failed run returned holding the lock"
+        );
+    }
+    db.drop().await;
+}
+
+/// The lock's connection goes half-open while the work runs (its socket stays
+/// open and nothing answers): freeing the lock gives up after
+/// `BUILD_LOCK_RELEASE_TIMEOUT` and the run returns what its work did. The
+/// server keeps the lock while that session lives, and frees it once the
+/// connection closes.
+#[tokio::test]
+async fn a_run_whose_lock_connection_stalls_returns_once_freeing_it_times_out() {
+    let Some(db) = OwnDb::create("account_lock_release_stall").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let ran = tokio::time::timeout(
+        BUILD_LOCK_RELEASE_TIMEOUT * 3,
+        with_build_lock(&through, || async {
+            proxy.stall();
+            Ok::<_, anyhow::Error>(7)
+        }),
+    )
+    .await
+    .expect("the run returns though its lock connection stalled")
+    .unwrap();
+    assert_eq!(ran, Some(7));
+    let waited = started.elapsed();
+    assert!(
+        waited >= BUILD_LOCK_RELEASE_TIMEOUT,
+        "returned after {waited:?}"
+    );
+    let mut other = connect(&db.pool).await;
+    assert!(
+        !build_lock_free(&mut other).await,
+        "the stalled session still holds the lock"
+    );
+    proxy.release();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !build_lock_free(&mut other).await {
+        assert!(
+            Instant::now() < deadline,
+            "the lock is freed once its connection closes"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    db.drop().await;
 }

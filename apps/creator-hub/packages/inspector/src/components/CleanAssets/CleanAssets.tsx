@@ -1,5 +1,4 @@
 import React, { useState, useCallback, useMemo } from 'react';
-import { IoClose } from 'react-icons/io5';
 import { FiAlertTriangle, FiCheckCircle } from 'react-icons/fi';
 import Spinner from '@atoms/Spinner';
 import { cx } from '../../lib/utils/cx';
@@ -10,7 +9,7 @@ import { DEFAULT_UNDO_MAX_SIZE } from '../../lib/data-layer/host/utils/undo-redo
 import { setRemovedFiles } from '../../redux/clean-assets';
 import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
-import { Modal } from '../Modal';
+import { ConfirmModal, Modal, ModalTitleBar } from '../Modal';
 import { Button } from '../Button';
 import CleanupIcon from '../Icons/Cleanup';
 import { Alert, CheckboxField } from '../ui';
@@ -172,19 +171,12 @@ const CleanAssets: React.FC<Props> = ({
     <Modal
       isOpen={isOpen}
       onRequestClose={onClose}
-      className="CleanAssetsModal"
+      className="CleanAssetsModal Modal--glow"
     >
-      <header className="CleanAssetsHeader">
-        <h2>Remove Unused Assets</h2>
-        <button
-          type="button"
-          className="CloseButton"
-          aria-label="Close"
-          onClick={onClose}
-        >
-          <IoClose size={22} />
-        </button>
-      </header>
+      <ModalTitleBar
+        title="Remove Unused Assets"
+        onClose={onClose}
+      />
 
       <div className="CleanAssets">
         <div className="LeftPanel">
@@ -304,7 +296,7 @@ const CleanAssets: React.FC<Props> = ({
             </>
           )}
 
-          <div className="footer">
+          <div className="footer ModalActions">
             <Button
               variant="secondary"
               size="lg"
@@ -338,36 +330,18 @@ const CleanAssets: React.FC<Props> = ({
           </div>
         </div>
       </div>
-      {showConfirmation && (
-        <Modal
-          isOpen={showConfirmation}
-          onRequestClose={() => setShowConfirmation(false)}
-          className="CleanAssetsConfirm"
-          overlayClassName="CleanAssetsConfirmOverlay"
-        >
-          <h2 className="title">Remove selected?</h2>
-          <p className="warning">
-            Some selected files might be in use. Removing them from the scene could cause the scene
-            to stop working.
-          </p>
-          <div className="actions">
-            <Button
-              variant="secondary"
-              size="lg"
-              onClick={() => setShowConfirmation(false)}
-            >
-              Back
-            </Button>
-            <Button
-              variant="primary"
-              size="lg"
-              onClick={handleRemoveSelected}
-            >
-              Remove
-            </Button>
-          </div>
-        </Modal>
-      )}
+      <ConfirmModal
+        isOpen={showConfirmation}
+        title="Remove selected?"
+        confirmLabel="Remove"
+        cancelLabel="Back"
+        onConfirm={handleRemoveSelected}
+        onCancel={() => setShowConfirmation(false)}
+        overlayClassName="CleanAssetsConfirmOverlay"
+      >
+        Some selected files might be in use. Removing them from the scene could cause the scene to
+        stop working.
+      </ConfirmModal>
     </Modal>
   );
 };

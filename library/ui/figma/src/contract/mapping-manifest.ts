@@ -1,7 +1,8 @@
 // The mapping manifest: the identity and property definitions of every Figma component a hand-written
 // mapping names, tracked in the library (figma-mapping-manifest.json). check-mappings reads it instead of a
-// page capture, so the check runs offline wherever the tree is checked out. It holds node ids and plain names
-// only: never the file key, a Figma URL, a component key or image data.
+// page capture, so the check runs offline wherever the tree is checked out, and a resolve without a capture
+// identifies a set by its name with it. It holds node ids and plain names only: never the file key, a Figma
+// URL, a component key or image data.
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
@@ -127,20 +128,26 @@ function parseMappingManifest(text: string, label = MANIFEST_FILE): FigmaSet[] {
   return parsed.data.sets
 }
 
-/** Reads the manifest. A missing file is an error: check-mappings never passes without identities. */
-async function loadMappingManifest(file: string): Promise<FigmaSet[]> {
+/** Reads the manifest, or nothing when the library tracks none. A file that cannot be read or parsed throws. */
+async function findMappingManifest(file: string): Promise<FigmaSet[] | undefined> {
   let text: string
   try {
     text = await readFile(file, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      throw new Error(
-        `${file} is missing: run "pnpm figma manifest refresh" with FIGMA_TOKEN and FIGMA_FILE_KEY set`,
-        { cause: error }
-      )
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
   return parseMappingManifest(text, path.basename(file))
+}
+
+/** Reads the manifest. A missing file is an error: check-mappings never passes without identities. */
+async function loadMappingManifest(file: string): Promise<FigmaSet[]> {
+  const sets = await findMappingManifest(file)
+  if (!sets)
+    throw new Error(
+      `${file} is missing: run "pnpm figma manifest refresh" with FIGMA_TOKEN and FIGMA_FILE_KEY set`
+    )
+  return sets
 }
 
 const sortedRecord = <T>(record: Record<string, T>): Record<string, T> =>
@@ -202,6 +209,7 @@ function orphanedSets(sets: FigmaSet[], mappedNodeIds: Iterable<string>): FigmaS
 
 export {
   MANIFEST_FILE,
+  findMappingManifest,
   loadMappingManifest,
   manifestPath,
   orphanedSets,

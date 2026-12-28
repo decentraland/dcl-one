@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { focusManager, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
+  baseChunkPrefix,
+  baseChunkUrl,
   DETAIL_BASE_LEVEL,
   levelFor,
   ORIGIN_X,
@@ -15,7 +17,6 @@ import {
   tileParcels,
   tileRange,
   tileRect,
-  tileUrl,
   type ParcelRect,
   type SatelliteManifest,
   type TileId,
@@ -50,9 +51,12 @@ export function tileImage(manifest: SatelliteManifest, base: string, tile: TileI
   return path === null ? null : placed(`${base}/${path}`, tile);
 }
 
-/** The base chunks a rect overlaps: the 8×8 grid's own photo, one 512 px image per level-3 square. */
-function baseChunks(rect: ParcelRect): MapImage[] {
-  return tilesOf(rect, DETAIL_BASE_LEVEL).map((tile) => placed(tileUrl(tile.i, tile.j), tile));
+/**
+ * The base chunks a rect overlaps: the 8×8 grid's own photo, one 512 px image per level-3 square, from `prefix`
+ * (`baseChunkPrefix`) or, with none, from the community's chunks.
+ */
+function baseChunks(rect: ParcelRect, prefix: string | null): MapImage[] {
+  return tilesOf(rect, DETAIL_BASE_LEVEL).map((tile) => placed(baseChunkUrl(tile.i, tile.j, prefix), tile));
 }
 
 /** Every tile of `level` the rect overlaps; none when it lies outside the grid. */
@@ -77,7 +81,8 @@ export function satelliteImages(manifest: SatelliteManifest, base: string, view:
   const coarse = planDetail(rect, 0);
   const detail = planDetail(rect, devicePxPerParcel);
   const tiles = [...coarse.tiles, ...(detail.level > DETAIL_BASE_LEVEL ? detail.tiles : [])];
-  const images = baseChunks(rect);
+  // the node's own set when its manifest names one: the Shop reads the same tile source as the manifest
+  const images = baseChunks(rect, baseChunkPrefix(manifest, base));
   for (const tile of tiles) {
     const image = tileImage(manifest, base, tile);
     if (image) images.push(image);

@@ -25,8 +25,10 @@ pub mod rows;
 pub mod scene_identity;
 pub mod social;
 pub mod v1;
-pub mod visits;
+#[cfg(test)]
+mod visits;
 pub mod voting_power;
+pub mod world_names;
 pub mod world_scenes;
 
 use std::collections::HashMap;
@@ -47,8 +49,8 @@ pub use rows::{
     ActiveRows, CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow,
 };
 use rows::{
-    INTERACTIONS_JOIN, WORLD_THUMBNAIL_JOIN, place_columns, place_image_url, row_to_place,
-    viewer_columns,
+    INTERACTIONS_JOIN, VISITS_JOIN, WORLD_THUMBNAIL_JOIN, place_columns, place_image_url,
+    row_to_place, viewer_columns,
 };
 
 type CategoryCounts = Vec<(String, i64)>;
@@ -110,6 +112,7 @@ pub struct PlacesComponent {
     worlds_mirror_configured: bool,
     category_cache: TtlCache<CategoryCounts>,
     parcel_alias_cache: TtlCache<ParcelAliases>,
+    refused: Arc<world_names::RefusedWorlds>,
     land_authz: OnceLock<Arc<crate::land_authz::LandAuthzState>>,
 }
 
@@ -124,6 +127,7 @@ impl PlacesComponent {
             worlds_mirror_configured: false,
             category_cache: Default::default(),
             parcel_alias_cache: Default::default(),
+            refused: world_names::RefusedWorlds::new(),
             land_authz: OnceLock::new(),
         }
     }
@@ -323,6 +327,7 @@ impl PlacesComponent {
         f: &PlaceListFilters,
     ) -> Result<Option<(PlaceListFilters, Vec<String>)>, ApiError> {
         let mut normalized = f.clone();
+        normalized.refused_worlds = self.refused_worlds().await?;
         if f.ids.is_empty() {
             return Ok(Some((normalized, Vec::new())));
         }
@@ -404,7 +409,7 @@ impl PlacesComponent {
         viewer: Option<&str>,
     ) -> Result<Option<PlaceRow>, ApiError> {
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} WHERE id = $1",
+            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN} WHERE id = $1",
             place_columns(),
             viewer.map(|_| viewer_columns(2)).unwrap_or_default()
         );
@@ -491,10 +496,15 @@ impl PlacesComponent {
                 base_position: r.get::<String, _>("base_position"),
             })
             .collect();
+        let refused = self.refused_worlds().await?;
         let visible: HashMap<String, PlaceRow> = self
             .world_scene_places_by_ids_scoped(&scene_ids, None, false)
             .await?
             .into_iter()
+            .filter(|row| {
+                let world = row.world_name.as_deref().unwrap_or_default();
+                !refused.contains(&world.to_lowercase())
+            })
             .map(|row| (row.id.clone(), row))
             .collect();
         // A missing mirror copy is not a disabled scene. Only suppress live
@@ -586,12 +596,18 @@ impl PlacesComponent {
 
     pub async fn categories_for_place(&self, place_id: &str) -> Result<Vec<String>, ApiError> {
         if let Some(scene) = self.find_world_scene_place(place_id, None).await? {
+            let scene = self.unless_refused(scene).await?;
             return Ok(scene.map(|p| p.categories).unwrap_or_default());
         }
-        let row = sqlx::query("SELECT categories FROM explore.place_indexed WHERE id = $1")
-            .bind(place_id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let refused = self.refused_worlds().await?;
+        let row = sqlx::query(
+            "SELECT categories FROM explore.place_indexed \
+              WHERE id = $1 AND (world IS FALSE OR lower(world_name) <> ALL($2))",
+        )
+        .bind(place_id)
+        .bind(refused.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row
             .map(|r| {
                 r.try_get::<Vec<String>, _>("categories")
@@ -612,7 +628,7 @@ impl PlacesComponent {
         viewer: Option<&str>,
     ) -> Result<Option<PlaceRow>, ApiError> {
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} \
+            "SELECT {}, world_thumbnail_hash{} FROM explore.place_indexed {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN} \
              WHERE world IS TRUE AND (id = $1 OR lower(world_name) = lower($1)) \
              ORDER BY (id = $1) DESC, {} DESC LIMIT 1",
             place_columns(),
@@ -733,9 +749,11 @@ impl PlacesComponent {
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await?;
+        let refused = self.refused_worlds().await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| r.try_get::<Option<String>, _>("world_name").ok().flatten())
+            .filter(|name| !refused.contains(&name.to_lowercase()))
             .collect())
     }
 }
@@ -878,7 +896,7 @@ fn list_sql_from(
             SELECT {cols}, world_thumbnail_hash{rank_col}{viewer_cols}{total}
             FROM explore.place_indexed{indexed_join}
             JOIN page USING (id)
-            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN}
+            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN}
             ORDER BY {order_clause}
             "#,
             cols = place_columns(),
@@ -904,7 +922,7 @@ fn list_sql_from(
             r#"
             {cte_lead} page AS (
                 SELECT id{window}
-                FROM {relation}{recount_join}
+                FROM {relation}{recount_join}{visit_order_join}
                 WHERE {where_clause}
                 ORDER BY {order_clause}
                 LIMIT ${limit} OFFSET ${offset}
@@ -912,10 +930,16 @@ fn list_sql_from(
             SELECT {projection}{cols}, world_thumbnail_hash{rank_col}{viewer_cols}{total}
             FROM {relation}{recount_join}
             JOIN page USING (id)
-            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN}
+            {WORLD_THUMBNAIL_JOIN} {INTERACTIONS_JOIN} {VISITS_JOIN}
             ORDER BY {order_clause}
             "#,
             cols = place_columns(),
+            // Ranking must see the same totals as the returned rows before LIMIT.
+            visit_order_join = if matches!(f.order_by, PlaceOrderBy::UserVisits) {
+                format!(" {VISITS_JOIN}")
+            } else {
+                String::new()
+            },
             // A scene source is aliased `place_indexed` too.
             recount_join = like_score_recount_join(f.order_by, "place_indexed"),
         )
@@ -1300,7 +1324,7 @@ mod list_sql_tests {
         let (sql, binds, _) = list_sql(&f, true);
         let viewer_idx = binds.len() + 2;
         assert!(
-            sql.contains(&format!("lower(uf.\"user\") = ${viewer_idx}")),
+            sql.contains(&format!("uf.\"user\" = ${viewer_idx}")),
             "{sql}"
         );
         assert!(

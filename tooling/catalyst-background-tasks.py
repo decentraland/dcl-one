@@ -16,6 +16,7 @@ CALL = re.compile(
     r"|(?P<blocking>\bspawn_blocking)\s*\("
     r"|(?P<interval>\btime::interval(?:_at)?)\s*\("
     r"|(?P<sleep>\b(?:time|thread)::sleep(?:_until)?)\s*\("
+    r"|(?P<join>\.join_next(?:_with_id)?)\s*\("
     r"|(?P<receive>\.(?:try_)?recv(?:_many)?|\.changed|\.notified)\s*\("
 )
 FUNCTION = re.compile(r"\bfn\s+(\w+)\b")

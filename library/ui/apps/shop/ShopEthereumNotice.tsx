@@ -22,16 +22,20 @@ export type ShopEthereumNoticeReason =
   | 'unsupported'
   /** Paying on Ethereum was switched off, or the account's session ended. */
   | 'off'
-  /** Another purchase of the account is on its way: this one waits until it ends. */
+  /** Another purchase of the account, or for its offers any transaction, is on its way: this one waits until it ends. */
   | 'waits'
   /** The offer to cancel couldn't be read. */
   | 'offer-unread'
+  /** The offer to cancel isn't the one the page shows. */
+  | 'offer-changed'
+  /** The offer to cancel was withdrawn, taken or expired. */
+  | 'offer-closed'
 
 export type ShopEthereumNoticeProps = {
   reason: ShopEthereumNoticeReason
   /** What couldn't start is about the account's offers, not a purchase: `history` and `waits` say so. */
   forOffers?: boolean
-  /** Read it again. Without it the notice only closes. */
+  /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
   /** `waits` only: the other purchase's transaction, on the block explorer. */
   txUrl?: string | null
@@ -49,7 +53,9 @@ const TEXT: Record<ShopEthereumNoticeReason, string> = {
   'not-in-mana': "This listing isn't priced in MANA, so it can't be bought here.",
   unsupported: "This listing can't be bought with an email account.",
   off: "Paying on Ethereum with an email account isn't available right now. Nothing was sent.",
-  'offer-unread': "This offer couldn't be read. Nothing was sent.",
+  'offer-unread': "This offer couldn't be read. Try again in a moment.",
+  'offer-changed': "We couldn't confirm that this is the offer you signed. Refresh to check it again.",
+  'offer-closed': "This offer isn't open any more, so there's nothing left to cancel.",
   waits: 'Ethereum is still confirming it. You can buy this one once it ends. Nothing was sent for this one.'
 }
 
@@ -60,13 +66,15 @@ const FOR_OFFERS: Partial<Record<ShopEthereumNoticeReason, { title: string; text
     text: "This browser can't keep track of what you send, so nothing can be sent from it. Allow site data for this page, free up storage, or use another browser."
   },
   waits: {
-    title: 'Another purchase or offer is on its way',
+    title: 'Another transaction is on its way',
     text: 'You can send this one once it ends. Nothing was sent for this one.'
   }
 }
 
+const outdated = (reason: ShopEthereumNoticeReason) => reason === 'offer-changed' || reason === 'offer-closed'
+
 const titleOf = (reason: ShopEthereumNoticeReason) =>
-  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' ? 'Cancel your offer' : "Can't buy this here"
+  reason === 'waits' ? 'Another purchase is on its way' : reason === 'offer-unread' || outdated(reason) ? 'Cancel your offer' : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
 export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
@@ -84,7 +92,7 @@ export function ShopEthereumNotice({ reason, forOffers = false, onRetry, txUrl, 
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
-              {reason === 'waits' ? 'Check again' : 'Try again'}
+              {reason === 'waits' ? 'Check again' : outdated(reason) ? 'Refresh' : 'Try again'}
             </Button>
           ) : null}
           {/* "Done", not "Close": the title bar's close already has that name. */}

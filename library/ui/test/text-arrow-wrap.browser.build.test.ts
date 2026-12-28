@@ -5,7 +5,7 @@ import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/text-arrow-wrap.tsx')
 
-it('wraps long labels and keeps either chevron and the focus outline visible in a narrow flex row', async () => {
+it('should wrap long labels, fit both chevron positions and leave at least 4px of outline offset', async () => {
   const { session, evaluate } = browser
   await session.navigate(browser.origin)
   await session.send('Page.bringToFront')

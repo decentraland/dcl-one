@@ -97,7 +97,7 @@ async fn an_allowed_file_still_requires_an_available_stream_slot() {
         presenter: None,
         allowed: HashSet::from(["abc_123-".to_owned()]),
         streams: Arc::new(Semaphore::new(0)),
-        clients: Mutex::default(),
+        clients: ClientSlots::new(PER_SOURCE),
     };
     let response = video(
         State(Arc::new(access)),
@@ -215,7 +215,7 @@ fn a_source_cannot_take_every_stream_slot() {
         presenter: None,
         allowed: HashSet::new(),
         streams: Arc::new(Semaphore::new(MAX_STREAMS)),
-        clients: Mutex::default(),
+        clients: ClientSlots::new(PER_SOURCE),
     };
     let mut headers = HeaderMap::new();
     headers.insert("x-real-ip", HeaderValue::from_static("2001:db8::1"));
@@ -289,7 +289,7 @@ async fn unsupported_ranges_are_rejected_before_reserving_an_upstream_slot() {
         presenter: None,
         allowed: HashSet::from(["video".to_owned()]),
         streams: Arc::new(Semaphore::new(0)),
-        clients: Mutex::default(),
+        clients: ClientSlots::new(PER_SOURCE),
     });
     for values in [
         &["bytes=10-1"][..],

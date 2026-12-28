@@ -533,7 +533,7 @@ async fn room_service(
             // The actual HTTP boundary observes an already committed exact attempt,
             // linked to a real captured intent, before it performs its remote effect.
             let dispatch: uuid::Uuid = sqlx::query_scalar(
-                "SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet JOIN social.livekit_removal_intents i ON i.root_key=d.intent_root_key AND i.target_key=d.intent_target_key AND i.generation=d.intent_generation WHERE d.wallet=$1 AND d.room_name=$2 AND d.participant_identity=$1 AND d.cutoff=$3 AND d.state='dispatched' AND d.purpose='island_enforcement' AND d.enforcement_cause='connection' AND d.pulse_source IS NULL AND d.pulse_takeover_id IS NULL AND d.settled_at IS NULL AND f.generation>=d.fence_generation AND i.cause_kind='connection' AND i.actor=$1 AND i.room_sid='RM_I7'"
+                "SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet JOIN social.livekit_removal_intents i ON i.root_key=d.intent_root_key AND i.target_key=d.intent_target_key AND i.generation=d.intent_generation WHERE d.wallet=$1 AND d.room_name=$2 AND d.participant_identity=$1 AND d.cutoff=$3 AND d.state='dispatched' AND d.purpose='island_enforcement' AND d.enforcement_cause=i.cause_kind AND d.pulse_source IS NULL AND d.pulse_takeover_id IS NULL AND d.settled_at IS NULL AND f.generation>=d.fence_generation AND i.cause_kind IN ('connection','block') AND i.actor=$1 AND i.room_sid='RM_I7'"
             ).bind(&mock.wallet).bind(&mock.room).bind(cutoff).fetch_one(&mock.pool).await
                 .expect("durable wallet hazard and typed captured intent committed before RPC");
             {
@@ -595,7 +595,7 @@ fn primary(gatekeeper: &SharedState) -> Jobs {
 async fn wait_for_passes(jobs: &Jobs, passes: u64) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let report = jobs.report();
+            let report = jobs.media_reports();
             let worker = report
                 .iter()
                 .find(|job| job.name == "comms-livekit-ban-removal")
@@ -684,7 +684,7 @@ async fn remove_participant_calls_livekit_room_service() {
     state.spawn_jobs(&replica);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let report = replica.report();
+            let report = replica.media_reports();
             let worker = report
                 .iter()
                 .find(|job| job.name == "comms-livekit-ban-removal")

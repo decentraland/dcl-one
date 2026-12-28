@@ -149,7 +149,29 @@ async function assertSingleSharp(dir: string): Promise<void> {
   }
 }
 
-export async function installTools(onProgress: (message: string) => void): Promise<void> {
+type InstallProgress = (message: string) => void;
+
+// The Optimize dialog and an import can both ask for the tools, and two installs into one folder
+// would delete each other's files. So one runs at a time: a caller that asks while it runs waits
+// for it, and hears its progress from then on.
+let installing: { done: Promise<void>; listeners: Set<InstallProgress> } | null = null;
+
+export function installTools(onProgress: InstallProgress): Promise<void> {
+  if (!installing) {
+    const listeners = new Set<InstallProgress>();
+    const current = {
+      listeners,
+      done: install(message => listeners.forEach(listener => listener(message))).finally(() => {
+        if (installing === current) installing = null;
+      }),
+    };
+    installing = current;
+  }
+  installing.listeners.add(onProgress);
+  return installing.done;
+}
+
+async function install(onProgress: InstallProgress): Promise<void> {
   const dir = getToolsDir();
   await fs.mkdir(dir, { recursive: true });
   await fs.rm(path.join(dir, INSTALLED_MARKER), { force: true });

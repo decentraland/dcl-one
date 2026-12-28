@@ -71,6 +71,16 @@ describe('a refused outfit save or delete', () => {
       else expect(warning).toBeVisible()
     })
 
+    it('should explain a refused single delete until the player acquires a NAME', () => {
+      const metadata = { outfits: [{ slot: 6, outfit }, { slot: 8, outfit }], namesForExtraSlots: [] }
+      act(() => h.driver.emit({ kind: 'outfits', metadata, needsRowConfirmation: true }))
+      expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.confirmRow)
+
+      act(() => h.driver.emit({ kind: 'ownedNames', names: ['mine'] }))
+      expect(h.session().backpack.warnAboutClearingExtraOutfits).toBe(false)
+      expect(h.session().backpack.outfitError).toBeNull()
+    })
+
     describe('and a save to a free slot is refused', () => {
       beforeEach(() => {
         expectConsoleOutput('error', [['[outfits] save of slot 1 failed:', 'Error: outfit slot 6 needs an owned name']])

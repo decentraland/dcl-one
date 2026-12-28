@@ -1,7 +1,7 @@
 //! Content write, peer sync and history pruning metrics exposed by serve, under dcl-one's own
 //! names. The families that keep a legacy content server series are in [`crate::series`].
 use crate::{history_prune::*, sync::retry_failed::UNDECIDED_RECORDS};
-use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, Unit};
+use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
 pub(crate) const SPOOL_FAILURES: CounterFamily<1> = CounterFamily::new(
     "upload_spool_failures_total",
@@ -37,6 +37,33 @@ pub(crate) const HANDOFF_FALLBACKS: CounterFamily<1> = CounterFamily::new(
     "Blob requests that were not handed to the gateway or not served for want of a pin, by reason.",
     None,
     &["reason"],
+);
+
+pub(crate) const SYNC_BATCH_PENDING: GaugeFamily<0> = GaugeFamily::new(
+    "content_sync_batches_pending",
+    "Nonempty sync buffers waiting for handoff to a database flush.",
+    None,
+    &[],
+);
+pub(crate) const SYNC_BATCH_AGE: HistogramFamily<0> = HistogramFamily::new(
+    "content_sync_batch_age_seconds",
+    "Time from the first buffered entity to batch handoff.",
+    Some(Unit::Seconds),
+    &[],
+    &[0.01, 0.05, 0.1, 0.2, 0.25, 0.5, 1., 5., 30.],
+);
+pub(crate) const SYNC_FLUSH_DURATION: HistogramFamily<0> = HistogramFamily::new(
+    "content_sync_flush_duration_seconds",
+    "Duration of each database flush attempt after acquiring a flush permit.",
+    Some(Unit::Seconds),
+    &[],
+    &[0.01, 0.05, 0.1, 0.25, 0.5, 1., 5., 30., 60., 300.],
+);
+pub(crate) const SYNC_BATCH_HANDOFFS: CounterFamily<1> = CounterFamily::new(
+    "content_sync_batch_handoffs_total",
+    "Nonempty peer sync batches handed to a database flush, by trigger.",
+    None,
+    &["trigger"],
 );
 
 pub(crate) const SYNC_HEARTBEAT: GaugeFamily<0> = GaugeFamily::new(
@@ -85,6 +112,10 @@ pub const FAMILIES: &[Descriptor] = &[
     SPOOL_FAILURES.descriptor,
     POINTER_CHANGES_HORIZON_LAG.descriptor,
     SYNC_HEARTBEAT.descriptor,
+    SYNC_BATCH_HANDOFFS.descriptor,
+    SYNC_BATCH_PENDING.descriptor,
+    SYNC_BATCH_AGE.descriptor,
+    SYNC_FLUSH_DURATION.descriptor,
     OVERSIZED_POINTER_CHANGES.descriptor,
     MANIFEST_REJECTIONS.descriptor,
     EVICTION_LOCK_TIMEOUTS.descriptor,

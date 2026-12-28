@@ -122,6 +122,35 @@ CREATE TABLE explore.place (
     CONSTRAINT place_origin_known CHECK (origin IN ('upstream', 'local'))
 );
 
+-- Whether a place has what the destinations feed asks of it: a picture, a
+-- title and a creator of its own (places/content_quality.rs renders it). Not
+-- a SQL body: that computed the title for each check that reads it.
+CREATE FUNCTION explore.feed_content_ok_3f8df6081529(title text, raw jsonb, world boolean) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE COST 300 AS $$
+DECLARE
+    image text := raw->>'image';
+    contact text := TRIM(COALESCE(raw->>'contact_name', ''));
+    shown text;
+BEGIN
+    IF TRIM(COALESCE(image, '')) = '' OR image LIKE ANY (ARRAY['%/map.png%', '%bafkreidj26s7aenyxfthfdibnqonzqm5ptc4iamml744gmcyuokewkr76y%', '%bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku%', '%QmdfTbBqBPQ7VNxZEYEj14VmRuZBkqFbiwReogJgS1zR1n%']) THEN
+        RETURN false;
+    END IF;
+    IF TRIM(COALESCE(raw->>'owner', '')) = ''
+       AND (world IS NOT TRUE OR TRIM(COALESCE(raw->>'creator_address', '')) = '')
+       AND (contact = '' OR LOWER(contact) = 'sdk') THEN
+        RETURN false;
+    END IF;
+    -- A title without markup needs no more than its whitespace collapsed.
+    IF strpos(title, '<') = 0 AND strpos(title, '\') = 0 THEN
+        shown := REGEXP_REPLACE(title, '\s+', ' ', 'g');
+    ELSE
+        shown := REGEXP_REPLACE((CASE WHEN strpos(title, '<') = 0 AND strpos(title, '\') = 0 THEN title ELSE (SELECT CASE WHEN p = title OR p ~ '[[:alnum:]]' THEN p WHEN title ~ '[[:alnum:]]' AND REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g') ~* '<(?!/?(?:a|action|align|allcaps|alpha|b|br|class|color|cr|cspace|font|font-weight|gradient|i|indent|line-height|line-indent|link|lowercase|margin|margin-left|margin-right|mark|material|mspace|nbsp|nobr|noparse|page|pos|rotate|s|scale|shy|size|smallcaps|space|sprite|strikethrough|style|sub|sup|table|td|th|tr|u|uppercase|voffset|width|zwj|zwsp)[ =/>])/?[a-z][^<>]*>' THEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '[<>]', ' ', 'g'), '\\', '', 'g') ELSE '' END FROM (SELECT CASE WHEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g') ~ '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>' THEN REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '[<>\\]', '', 'g') ELSE REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g'), '\\u003[cC]|\\U0000003[cC]', '<', 'g'), '\\u003[eE]|\\U0000003[eE]', '>', 'g'), '</?[a-zA-Z\\][^<>]*>|<#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})>', '', 'g') END AS p) plain) END), '\s+', ' ', 'g');
+    END IF;
+    RETURN TRIM(COALESCE(shown, '')) <> ''
+       AND shown !~ '(^|[^A-Za-z0-9])[Tt][Ee][Ss][Tt]([^A-Za-z0-9]|$)|(^|[A-Za-z0-9])Test([A-Z]|[^A-Za-z0-9]|$)'
+       AND LOWER(TRIM(REGEXP_REPLACE(shown, '\s*[0-9]+\s*$', ''))) <> ALL (ARRAY['untitled', 'interactive-text', 'interactive text', 'scene', 'new scene', 'sdk7 scene template', 'empty scene', 'empty']);
+END $$;
+
 CREATE INDEX place_world_name_col_idx ON explore.place (lower(world_name));
 CREATE INDEX place_fetched_at_idx ON explore.place (fetched_at);
 -- The rows derived from this node's scenes (places/derive.rs): the derive's
@@ -140,10 +169,8 @@ CREATE INDEX place_local_upstream_idx ON explore.place (id)
     WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
--- No index on base_position: the destinations feed probes road_positions by
--- it (rp.position = base_position, served by road_positions_pkey), the ranking
--- CASE base_position WHEN is not sargable and PARCEL_ALIAS_SQL reads the leg;
--- the old place_base_position_idx served no statement (metrics/schema-review.md).
+-- Resolve current ownership for the requested place's pointers.
+CREATE INDEX place_visit_base_idx ON explore.place(base_position) WHERE world IS FALSE AND disabled IS FALSE;
 
 -- The default order of /api/places, /api/worlds, the map and the destinations
 -- (PlaceOrderBy::LikeScore) sorts on the recount-merged score (query.rs
@@ -159,6 +186,23 @@ CREATE INDEX place_like_score_world_only_idx ON explore.place
 CREATE INDEX place_like_score_world_updated_idx ON explore.place
     (like_score_num DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id)
     WHERE disabled IS FALSE AND world IS TRUE;
+-- The destinations feed (`GET /api/destinations` naming no place): the rows it
+-- lists, so a page reads no document to decide on one. The condition is the
+-- feed's own (query.rs build_where_from), which PostgreSQL must find repeated
+-- in the statement. The key is the SDK 7 filter's answer, for the feed the
+-- Explorer opens with. It holds no text: a row whose id, name and base were
+-- too long for an index entry together could not be written. Built
+-- concurrently, as place_sdk7_idx (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_feed_idx ON explore.place
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')))
+    WHERE disabled IS FALSE
+      AND (world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)
+      AND (highlighted IS TRUE OR explore.feed_content_ok_3f8df6081529(title, raw, world));
+-- The SDK 7 filter of the other lists. Not partial: its statistics tell the
+-- planner how many places are SDK 7 (see place_source_fetched_idx), for the
+-- feed too.
+CREATE INDEX place_sdk7_idx ON explore.place
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')));
 -- `textsearch @@ to_tsquery(...)` of a searched list (query.rs build_where_from).
 CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
@@ -239,6 +283,12 @@ CREATE INDEX place_world_local_like_score_idx ON explore.place_world_local
     (like_score_num DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id)
     WHERE disabled IS FALSE;
 CREATE INDEX place_world_local_textsearch_gin ON explore.place_world_local USING gin (textsearch);
+-- place_feed_idx for the local leg.
+CREATE INDEX place_world_local_feed_idx ON explore.place_world_local
+    (((raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%')))
+    WHERE disabled IS FALSE
+      AND (world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)
+      AND (highlighted IS TRUE OR explore.feed_content_ok_3f8df6081529(title, raw, world));
 
 -- Public owner-filtered world lists probe both catalogue legs through place_indexed.
 CREATE INDEX place_world_owner_idx ON explore.place
@@ -296,7 +346,8 @@ CREATE VIEW explore.place_indexed AS
 -- never undoes an operator. No FK to explore.place: the sweep may delete a
 -- place upstream dropped, and the decision stays for its return. The PK
 -- serves the mirror's per-row probe and the writer's upsert. `disabled_at`
--- is the instant of the disable decision (NULL once re-enabled): with
+-- is the instant `disabled` was decided, a disable or an enable (NULL for an
+-- enable from before its time was kept). Of a disable, with
 -- `reason` it is what the projection writes into `raw.disabled_at` /
 -- `raw.disabled_reason`, as the old service's `updateDisabled` did
 -- (places `Place/model.ts:727-742`), and what the mirrors re-apply.
@@ -417,17 +468,8 @@ CREATE TABLE explore.place_interaction_counts (
     CONSTRAINT place_interaction_counts_nonnegative CHECK (favorites >= 0 AND likes >= 0 AND dislikes >= 0)
 );
 
--- The distinct wallets this node's presence archive saw in each Genesis place
--- over the last 30 days (presence.scene_occupancy, mapped to the enabled
--- non-world place whose base position is the occupancy pointer, else to one
--- whose positions hold it). Derived: the leased `place-visits` job
--- (src/explore/places/visits.rs) recomputes the whole table hourly in one
--- statement, so a place no longer seen, deleted or disabled drops out on the
--- next pass. A row exists only for a place with at least one visitor. The read
--- column `user_visits` (src/explore/places/rows.rs place_columns) answers the
--- mirrored `user_visits`, else this count (one PK probe per row without a
--- mirrored figure), else 0. No FK to explore.place: the mirror's sweep deletes
--- places without touching this table.
+-- Kept for legacy readers and writers during rollout. New readers use
+-- explore.place_visit_totals with an exact fallback after expiry.
 CREATE TABLE explore.place_visits (
     place_id    text PRIMARY KEY,
     visits_30d  integer NOT NULL,
@@ -1269,21 +1311,15 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row below is a keyed index into the ONE blob store
--- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>, hash-addressed and
--- immutable once landed): it names the upstream object the bytes came from,
--- when they landed (fetched_at) and when the upstream last confirmed them
--- (checked_at). No blob is ever unlinked by these writers (the store is
--- shared); a store-wide sweep must count blob_cid here as a reference.
+-- Each row below references immutable bytes in the shared blob store
+-- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>). A store-wide sweep
+-- must count every blob_cid here as a reference. Source validators and
+-- check times describe the last writer of each object.
 
--- The satellite region renders (src/explore/api/satellite.rs): one row per
--- region centre (the 17x17-parcel top-down PNG at <cx>/<cy>.png) and variant
--- ('full', or 'thumb': <cy>.t.png, sampled at zoom <= 4). Mirrored from
--- SATELLITE_MIRROR_UPSTREAM_URL/manifest.json by the `satellite` pass
--- (explore_api.mirror_passes): a row whose checked_at is at or after the
--- in-flight pass's started_at was done by that pass (the resume cursor); a
--- complete pass deletes the regions its manifest no longer lists. The PK
--- serves the per-region upsert/restamp and the whole-table index load.
+-- The satellite renderer loads the index of local PNGs at startup and when
+-- the projection revision changes. Each 17x17-parcel region is keyed by its
+-- centre and variant ('full' or 'thumb', preferred at zoom <= 4). The source
+-- validators and timestamps describe the stored copy. No job refreshes it.
 CREATE TABLE explore.satellite_region (
     cx             integer NOT NULL,
     cy             integer NOT NULL,
@@ -1302,15 +1338,10 @@ CREATE TABLE explore.satellite_region (
     CONSTRAINT satellite_region_sized CHECK (byte_size > 0 AND width > 0 AND height > 0)
 );
 
--- The genesis WorldManifest.json served at /world-manifest.json
--- (explore/src/api/world_manifest.rs). One row and one writer: with
--- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
--- (etag and last_modified are that upstream's validators), without it the
--- `explorer-world-manifest` job computes it from content.active_pointers and
--- explore.road_positions (no validators). A body that is not an object of
--- occupied/roads/empty arrays with at least one occupied parcel never
--- replaces it (the old timer's jq gate), and a node with no occupied parcel
--- holds no row.
+-- GET /world-manifest.json serves the publication of explorer-world-manifest.
+-- The job derives occupied, roads and empty from content.active_pointers and
+-- explore.road_positions. Each new publication clears etag and last_modified,
+-- retained for compatibility with existing rows. No row means unavailable.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,

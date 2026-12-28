@@ -366,6 +366,17 @@ async fn probe(pool: &PgPool, query: QueryBuilder<Postgres>) -> sqlx::Result<PgR
     }
 }
 
+// A queued notification can postdate a completed probe. Consume both in
+// one callback, requiring an authoritative read even if the marker matches.
+// Notifications arriving during that read remain pending for the next pass.
+fn coalesce_probe<T>(marker: Option<T>, signal: &tokio::sync::Notify) -> Option<T> {
+    if signal.notified().now_or_never().is_some() {
+        None
+    } else {
+        marker
+    }
+}
+
 impl Jobs {
     /// Register a static scalar SQL expression and the topic sent after commit.
     /// None asks the reader to check its own source after a signal or failed probe.
@@ -438,7 +449,7 @@ impl Jobs {
                     _ = cancel.cancelled() => break,
                     result = latest.changed() => {
                         if result.is_err() { break; }
-                        latest.borrow_and_update().clone()
+                        coalesce_probe(latest.borrow_and_update().clone(), &signal)
                     }
                     _ = async {
                         tokio::time::sleep_until(next_signal).await;
@@ -467,6 +478,7 @@ impl Jobs {
     }
 
     pub(super) fn reader_report(&self, name: &'static str) -> ReaderLifetime {
+        self.record_report_name(name);
         let report = Arc::new(Mutex::new(JobReport {
             name: name.to_owned(),
             state: JobState::Running,
@@ -501,6 +513,18 @@ mod tests {
     use super::*;
     use sqlx::postgres::PgPoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_queued_signal_supersedes_only_the_coincident_probe() {
+        let signal = tokio::sync::Notify::new();
+        assert_eq!(coalesce_probe(Some(3), &signal), Some(3));
+        signal.notify_one();
+        assert_eq!(coalesce_probe(Some(3), &signal), None);
+        assert_eq!(coalesce_probe(Some(4), &signal), Some(4));
+        signal.notify_one();
+        assert_eq!(coalesce_probe::<i64>(None, &signal), None);
+        assert!(signal.notified().now_or_never().is_none());
+    }
 
     #[tokio::test]
     async fn expired_refresh_deadlines_reach_the_backoff_handler() {

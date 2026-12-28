@@ -7,5 +7,8 @@ export const RenderMemberProfile = createContext<((profile: ProfileVM, hasProfil
 
 export const ProfileDialogNavigation = createContext<{
   selectTab: (id: ProfileTab) => void;
+  /** A phone shows the member's menu or one section; the dialog keeps which, as the page's URL does. */
+  mobileView: "menu" | "section";
+  showMenu: () => void;
   showMutual: (address: string, count: number) => void;
 } | null>(null);

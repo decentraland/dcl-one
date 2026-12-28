@@ -103,6 +103,11 @@ describe('the session while the scene works on a saved outfit', () => {
     })
   })
 
+  it('should tell the scene when the player confirmed clearing the row', () => {
+    act(() => h.session().backpack.deleteOutfit(6, true))
+    expect(h.driver.sentOf('deleteOutfit')).toEqual([{ kind: 'deleteOutfit', slot: 6, clearExtraSlots: true }])
+  })
+
   describe('when the player asks to equip a saved outfit', () => {
     beforeEach(() => {
       act(() => h.session().backpack.equipOutfit(1))
@@ -192,7 +197,7 @@ describe('the session while the scene works on a saved outfit', () => {
 })
 
 describe('the Saved Outfits slots', () => {
-  let deleteOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
+  let deleteOutfit: ReturnType<typeof vi.fn<BackpackState['deleteOutfit']>>
   let saveOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
   let equipOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
 
@@ -218,7 +223,7 @@ describe('the Saved Outfits slots', () => {
   }
 
   beforeEach(() => {
-    deleteOutfit = vi.fn<(slot: number) => void>()
+    deleteOutfit = vi.fn<BackpackState['deleteOutfit']>()
     saveOutfit = vi.fn<(slot: number) => void>()
     equipOutfit = vi.fn<(slot: number) => void>()
   })
@@ -293,12 +298,43 @@ describe('the Saved Outfits slots', () => {
       })
 
       it('should delete that outfit', () => {
-        expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0)
+        expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0, false)
       })
 
       it('should close the question', () => {
         expect(screen.queryByText(QUESTION)).toBeNull()
       })
+    })
+  })
+
+  describe('when clearing the second row needs confirmation', () => {
+    beforeEach(async () => {
+      await showOutfits({
+        outfitSlots: 10,
+        outfits: [{ slot: 0, outfit }, { slot: 5, outfit }, { slot: 6, outfit }],
+        warnAboutClearingExtraOutfits: true
+      })
+    })
+
+    it('should ask about every outfit in the row and send that choice on confirmation', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 7' }))
+      expect(screen.getByText('Delete all outfits in the second row?')).toBeVisible()
+      expect(deleteOutfit).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+      expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(6, true)
+    })
+
+    it('should leave the row intact on cancellation', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 7' }))
+      await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+      expect(deleteOutfit).not.toHaveBeenCalled()
+    })
+
+    it('should still ask about one outfit in the first row', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 1' }))
+      expect(screen.getByText(QUESTION)).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+      expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0, false)
     })
   })
 

@@ -6,10 +6,10 @@ import { createShopContracts } from "../../checkout/chain/contracts";
 import { CHAIN } from "../../model/chain";
 import type { ManaWei, UsdCents } from "../../model/money";
 import { ReviewEndedError } from "../../model/review";
-import { latestOffChainMarketplace, manaToken } from "./contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken } from "./contracts";
 import { confirmIntent, intentProvider, IntentRefusedError, registerBoundSigner, type RequestProvider } from "./intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "./intentReports";
-import type { BidIntent, PurchaseIntent, PurchaseUnit, TransferIntent } from "./signingIntent";
+import type { BidIntent, OperatorGrantIntent, PurchaseIntent, PurchaseUnit, TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
@@ -117,8 +117,10 @@ describe("an in-app wallet bound to a confirmed operation", () => {
   it("signs exactly what was confirmed, through its bound entry, never its plain request", async () => {
     const { inner, signBound } = inAppWallet();
     const confirmed = confirmIntent(bid);
-    await expect(sign(intentProvider(inner, confirmed, () => true), bidTyped())).resolves.toBe("0xbound");
-    expect(signBound).toHaveBeenCalledWith(ACCOUNT, JSON.parse(bidTyped()), confirmed);
+    const live = () => true;
+    await expect(sign(intentProvider(inner, confirmed, live), bidTyped())).resolves.toBe("0xbound");
+    // With the confirmation itself, for a signer that waits before asking its wallet to read it again right before.
+    expect(signBound).toHaveBeenCalledWith(ACCOUNT, JSON.parse(bidTyped()), confirmed, live);
     expect(inner.request).not.toHaveBeenCalled();
   });
 
@@ -127,7 +129,7 @@ describe("an in-app wallet bound to a confirmed operation", () => {
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE + 1n))).rejects.toBeInstanceOf(IntentRefusedError);
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE, ATTACKER))).rejects.toMatchObject({ code: 4100 });
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(), FRIEND)).rejects.toBeInstanceOf(IntentRefusedError);
-    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: FRIEND };
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
     await expect(sign(intentProvider(inner, confirmIntent(transfer), () => true), bidTyped())).rejects.toBeInstanceOf(IntentRefusedError);
     await expect(sign(intentProvider(inner, bid as never, () => true), bidTyped())).rejects.toBeInstanceOf(IntentRefusedError);
     // A copy of a confirmed intent is not confirmed.
@@ -381,6 +383,74 @@ describe("a purchase bound to its units", () => {
       // The call that fit nothing marked nothing: the other group's is still its own.
       await expect(sign(bound, minted(OTHER))).resolves.toBe("0xwallet");
       expect(reports).toHaveLength(2);
+    } finally {
+      setIntentMismatchReporter(null);
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("a marketplace's permission over a collection", () => {
+  const GRANTS = parseAbi(["function setApprovalForAll(address operator, bool approved)"]);
+  const grant: OperatorGrantIntent = { kind: "operatorGrant", account: ACCOUNT, chainId: CHAIN.POLYGON, registry: COLLECTION, operator: MARKET.address };
+  const granted = (operator: string = MARKET.address, approved = true) =>
+    JSON.stringify({
+      types: {
+        EIP712Domain: [
+          { name: "name", type: "string" },
+          { name: "version", type: "string" },
+          { name: "verifyingContract", type: "address" },
+          { name: "salt", type: "bytes32" },
+        ],
+        MetaTransaction: [
+          { name: "nonce", type: "uint256" },
+          { name: "from", type: "address" },
+          { name: "functionSignature", type: "bytes" },
+        ],
+      },
+      domain: { name: "Decentraland Collection", version: "2", verifyingContract: COLLECTION, salt: SALT },
+      primaryType: "MetaTransaction",
+      message: { nonce: "1", from: ACCOUNT, functionSignature: encodeFunctionData({ abi: GRANTS, functionName: "setApprovalForAll", args: [operator as Hex, approved] }) },
+    });
+
+  it("is signed through the in-app wallet's bound entry only as confirmed, once", async () => {
+    const { inner, signBound } = inAppWallet();
+    const confirmed = confirmIntent(grant);
+    await expect(sign(intentProvider(inner, confirmed, () => true), granted())).resolves.toBe("0xbound");
+    await expect(sign(intentProvider(inner, confirmed, () => true), granted())).rejects.toBeInstanceOf(IntentRefusedError);
+    await expect(sign(intentProvider(inner, confirmIntent(grant), () => true), granted(ATTACKER))).rejects.toBeInstanceOf(IntentRefusedError);
+    await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), granted())).rejects.toBeInstanceOf(IntentRefusedError);
+    await expect(sign(intentProvider(inner, confirmIntent(grant), () => false), granted())).rejects.toBeInstanceOf(ReviewEndedError);
+    expect(signBound).toHaveBeenCalledTimes(1);
+    expect(inner.request).not.toHaveBeenCalled();
+  });
+
+  it("leaves an exact revocation to the wallet's plain request", async () => {
+    const { inner, signBound } = inAppWallet();
+    await expect(sign(intentProvider(inner, confirmIntent(bid), () => false), granted(ATTACKER, false))).resolves.toBe("0xwallet");
+    expect(signBound).not.toHaveBeenCalled();
+  });
+
+  it("is still asked of a browser wallet, a mismatch reported", async () => {
+    const inner = wallet();
+    const reports: IntentMismatchReport[] = [];
+    setIntentMismatchReporter((report) => void reports.push(report));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(sign(intentProvider(inner, confirmIntent(grant), () => true), granted())).resolves.toBe("0xwallet");
+      expect(reports).toEqual([]);
+      await expect(sign(intentProvider(inner, confirmIntent(grant), () => true), granted(ATTACKER))).resolves.toBe("0xwallet");
+      expect(reports).toEqual([{ intent: "operatorGrant", kind: "grant", reason: "call" }]);
+      // An offer signed on an older marketplace is accepted there: that one's permission, confirmed, is no mismatch.
+      const older = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address !== MARKET.address)!;
+      await expect(sign(intentProvider(inner, confirmIntent({ ...grant, operator: older.address }), () => true), granted(older.address))).resolves.toBe("0xwallet");
+      expect(reports).toHaveLength(1);
+      // The newest one confirmed while the call grants the older one is.
+      await expect(sign(intentProvider(inner, confirmIntent(grant), () => true), granted(older.address))).resolves.toBe("0xwallet");
+      expect(reports).toEqual([
+        { intent: "operatorGrant", kind: "grant", reason: "call" },
+        { intent: "operatorGrant", kind: "grant", reason: "call" },
+      ]);
     } finally {
       setIntentMismatchReporter(null);
       warn.mockRestore();

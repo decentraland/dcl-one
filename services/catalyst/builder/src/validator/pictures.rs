@@ -74,11 +74,7 @@ impl Picture {
 /// lock held; done again for bytes already there it writes nothing.
 pub async fn store(state: &State, picture: &Picture) -> Result<(), ApiError> {
     let blobs = &state.items.blobs;
-    if blobs
-        .exist(&picture.hash)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?
-    {
+    if blobs.published(&picture.hash).await? {
         return Ok(());
     }
     blobs
@@ -134,12 +130,13 @@ pub async fn record(
     .bind(&picture.hash)
     .fetch_one(&mut **tx)
     .await?;
-    if known {
-        return Ok(());
-    }
     let size = i64::try_from(picture.bytes.len()).expect("bounded by MAX_BYTES");
     let count = |n: i64| usize::try_from(n).unwrap_or(usize::MAX);
-    if count(on_item) >= PER_ITEM || count(on_claim) >= PER_CLAIM || bytes + size > CLAIM_BYTES {
+    if !known
+        && (count(on_item) >= PER_ITEM
+            || count(on_claim) >= PER_CLAIM
+            || bytes + size > CLAIM_BYTES)
+    {
         return Err(
             ApiError::bad_request("The claim holds as many pictures as it may").with_data(
                 serde_json::json!({ "perItem": PER_ITEM, "perClaim": PER_CLAIM, "claimBytes": CLAIM_BYTES }),
@@ -147,14 +144,11 @@ pub async fn record(
         );
     }
     lock_store_shared(tx).await?;
-    if !state
-        .items
-        .blobs
-        .exist(&picture.hash)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?
-    {
+    if !state.items.blobs.present_on_views(&picture.hash).await? {
         return Err(store_collected());
+    }
+    if known {
+        return Ok(());
     }
     sqlx::query(
         "INSERT INTO builder.validation_pictures \

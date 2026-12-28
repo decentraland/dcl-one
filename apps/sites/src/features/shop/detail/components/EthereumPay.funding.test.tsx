@@ -46,14 +46,14 @@ const props: Props = {
 function mount() {
   const client = new QueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");
-  const tree = () => (
+  const tree = (over: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} />
+      <EthereumPay {...props} {...over} />
     </QueryClientProvider>
   );
   const view = render(tree());
   refresh.mockClear();
-  return { invalidate, update: () => view.rerender(tree()) };
+  return { invalidate, update: (over: Partial<Props> = {}) => view.rerender(tree(over)) };
 }
 const kept = (over: Partial<PendingManaOrder> = {}): PendingManaOrder => ({ orderId: "e-1", network: "ethereum", startedAt: Date.now() - 1_000, hint: null, ...over });
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -85,6 +85,29 @@ describe("EthereumPay, short of MANA or ETH", () => {
     press("View status");
     expect(screen.getByRole("dialog", { name: `Your ${currency} is on its way!` })).toBeInTheDocument();
     expect(node.widgets()).toBe(1);
+  });
+
+  it("should open no new order once the token is reported, with the introduction open or Transak on its way", async () => {
+    const { update } = mount();
+    press("Buy ETH");
+    act(() => update({ reported: true }));
+    expect(screen.queryByRole("dialog", { name: "Buy ETH" })).toBeNull();
+    expect(screen.getByTestId("ethereum-checks")).toBeInTheDocument();
+    expect(node.widgets()).toBe(0);
+    act(() => update());
+    press("Buy ETH");
+    press("Continue to Transak");
+    act(() => update({ reported: true }));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+    expect(screen.queryByTitle("Transak checkout")).toBeNull();
+  });
+
+  it("should keep following an order opened before the token was reported", async () => {
+    writePendingManaOrder(ACCOUNT, kept(), "ETH");
+    const { update } = mount();
+    press("View status");
+    act(() => update({ reported: true }));
+    expect(screen.getByRole("dialog", { name: "Your ETH is on its way!" })).toBeInTheDocument();
   });
 
   it("should tell the end of an order it finds here, then read the funds again", async () => {

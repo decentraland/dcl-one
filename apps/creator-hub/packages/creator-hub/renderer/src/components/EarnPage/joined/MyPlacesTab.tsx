@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import type { CreatorFundPlace } from '/shared/types/creator-fund';
+import type { CreatorFundPlace, CycleMetrics } from '/shared/types/creator-fund';
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
-import type { LocationMetrics } from '/@/lib/metricsApi';
+import type { DayRange, LocationMetrics } from '/@/lib/metricsApi';
 import { actions, selectors } from '/@/modules/store/creatorFund';
-import { formatCycleLabel } from '/@/modules/store/creatorFund/utils';
+import { cycleDayRange, formatCycleLabel } from '/@/modules/store/creatorFund/utils';
 import { t } from '/@/modules/store/translation/utils';
 
 import { MapPinIcon, NewPlayersIcon, PlaytimeIcon, RetentionIcon } from '../icons';
 
 import {
   formatCount,
+  formatDate,
   formatRatio,
   formatTime,
   metricValue,
   placeLocation,
   placeTitle,
-  totalPlaytimeSeconds30d,
 } from './format';
 import { MyPlacesEmpty } from './MyPlacesEmpty';
 import {
@@ -50,21 +50,76 @@ const chipsInProgram = (place: CreatorFundPlace) => chipOf(place).status === 'in
 const inProgramFirst = (places: CreatorFundPlace[]) =>
   [...places].sort((a, b) => Number(chipsInProgram(b)) - Number(chipsInProgram(a)));
 
-type PlaceMetricsReading =
-  | { status: 'loading' }
-  | { status: 'ready'; metrics: LocationMetrics | undefined };
+/** A place's three stats over the shown cycle; `null` is "No data". */
+type PlaceStatValues = {
+  newPlayers: number | null;
+  d3Retention: number | null;
+  playtimeSeconds: number | null;
+};
 
-function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale: string }) {
-  const readStat = (
-    read: (metrics: LocationMetrics | undefined) => number | null,
+type PlaceMetricsReading = { status: 'loading' } | { status: 'ready'; values: PlaceStatValues };
+
+/** The running cycle's totals, summed live by the analytics API over the cycle's days. */
+const rangeValues = (location: LocationMetrics | undefined): PlaceStatValues => ({
+  newPlayers: metricValue(location, 'new_decentraland_players_range'),
+  d3Retention: metricValue(location, 'd3_retention_rate_range'),
+  playtimeSeconds: metricValue(location, 'active_playtime_seconds_range'),
+});
+
+/**
+ * The totals the Creator Fund service stored for a place, only when they were summed over `days`,
+ * the shown cycle's own. Totals over any other days are not this cycle's, so they read as none.
+ */
+const storedFor = (place: CreatorFundPlace, days: DayRange | null): CycleMetrics | null => {
+  const stored = place.cycle_metrics;
+  return stored && days && stored.from === days.from && stored.to === days.to ? stored : null;
+};
+
+/** A closed cycle's totals, as the Creator Fund service stored them. */
+const storedValues = (metrics: CycleMetrics | null): PlaceStatValues => ({
+  newPlayers: metrics?.new_decentraland_players ?? null,
+  d3Retention: metrics?.d3_retention_rate ?? null,
+  playtimeSeconds: metrics?.active_playtime_seconds ?? null,
+});
+
+/**
+ * When a closed cycle's stored totals were last summed, while any can still change; `null` once
+ * every one is final, or when none is stored. The latest is picked by instant, not by text, so it
+ * holds whatever precision or offset each timestamp is written with.
+ */
+const latestUnsettled = (places: CreatorFundPlace[], days: DayRange | null) =>
+  places
+    .map(place => storedFor(place, days))
+    .filter((metrics): metrics is CycleMetrics => !!metrics && !metrics.final)
+    .map(metrics => metrics.exported_at)
+    .filter(exportedAt => !Number.isNaN(Date.parse(exportedAt)))
+    .reduce<string | null>(
+      (latest, exportedAt) =>
+        latest === null || Date.parse(exportedAt) > Date.parse(latest) ? exportedAt : latest,
+      null,
+    );
+
+/**
+ * Each stat is the shown cycle's total: so far for the running cycle, the whole cycle for a closed
+ * one. Absent until the export carries it.
+ */
+function PlaceStats({
+  reading,
+  closed,
+  locale,
+}: {
+  reading: PlaceMetricsReading;
+  closed: boolean;
+  locale: string;
+}) {
+  const stat = (
+    value: (values: PlaceStatValues) => number | null,
     format: (value: number) => string,
   ): MetricReading => {
     if (reading.status === 'loading') return reading;
-    const value = read(reading.metrics);
-    return { status: 'ready', value: value === null ? null : format(value) };
+    const read = value(reading.values);
+    return { status: 'ready', value: read === null ? null : format(read) };
   };
-  const stat = (name: string, format: (value: number) => string) =>
-    readStat(metrics => metricValue(metrics, name), format);
   return (
     <div className={styles.stats}>
       <dl className={styles.statsList}>
@@ -73,9 +128,14 @@ function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale:
           label={t('earn.joined.my_places.metrics.new_players')}
           info={{
             name: t('earn.joined.my_places.metrics.new_players_info_label'),
-            tooltip: t('earn.joined.my_places.metrics.new_players_info'),
+            tooltip: closed
+              ? t('earn.joined.my_places.metrics.new_players_info_closed')
+              : t('earn.joined.my_places.metrics.new_players_info'),
           }}
-          reading={stat('new_decentraland_players_30d', value => formatCount(value, locale))}
+          reading={stat(
+            values => values.newPlayers,
+            value => formatCount(value, locale),
+          )}
         />
         <MetricStat
           icon={<RetentionIcon />}
@@ -84,22 +144,30 @@ function PlaceStats({ reading, locale }: { reading: PlaceMetricsReading; locale:
             name: t('earn.joined.my_places.metrics.d3_retention_info_label'),
             tooltip: t('analytics.metrics.day_3_retention.tooltip'),
           }}
-          reading={stat('d3_retention_rate_30d', value => formatRatio(value, locale))}
+          reading={stat(
+            values => values.d3Retention,
+            value => formatRatio(value, locale),
+          )}
         />
         <MetricStat
           icon={<PlaytimeIcon />}
           label={t('earn.joined.my_places.metrics.playtime')}
           info={{
             name: t('earn.joined.my_places.metrics.playtime_info_label'),
-            tooltip: t('earn.joined.my_places.metrics.playtime_info'),
+            tooltip: closed
+              ? t('earn.joined.my_places.metrics.playtime_info_closed')
+              : t('earn.joined.my_places.metrics.playtime_info'),
           }}
-          reading={readStat(totalPlaytimeSeconds30d, seconds => {
-            const minutes = Math.round(seconds / SECONDS_PER_MINUTE);
-            return t('earn.joined.my_places.metrics.minutes', {
-              minutes,
-              value: formatCount(minutes, locale),
-            });
-          })}
+          reading={stat(
+            values => values.playtimeSeconds,
+            seconds => {
+              const minutes = Math.round(seconds / SECONDS_PER_MINUTE);
+              return t('earn.joined.my_places.metrics.minutes', {
+                minutes,
+                value: formatCount(minutes, locale),
+              });
+            },
+          )}
         />
       </dl>
     </div>
@@ -216,21 +284,45 @@ export function MyPlacesTab() {
       ? places.data
       : null;
 
-  const running = shown?.cycle?.status === 'running';
+  const runningCycle = shown?.cycle?.status === 'running' ? shown.cycle : null;
+  const running = !!runningCycle;
+  const closed = shown?.cycle?.status === 'closed';
+  const shownCycle = shown?.cycle ?? null;
+  const shownDays = useMemo(() => shownCycle && cycleDayRange(shownCycle), [shownCycle]);
+  const cycleDays = running ? shownDays : null;
+  const storedUpdate = closed && shown ? latestUnsettled(shown.places, shownDays) : null;
 
   useEffect(() => {
-    if (!running || !shown?.places.length) return;
-    void dispatch(actions.fetchPlaceMetrics(shown.places)).then(
+    if (!cycleDays || !shown?.places.length) return;
+    void dispatch(actions.fetchPlaceMetrics({ places: shown.places, range: cycleDays })).then(
       () => mounted.current && setMetricsLoaded(true),
     );
-  }, [running, shown, dispatch]);
+  }, [cycleDays, shown, dispatch]);
 
   const cachedMetrics = placeMetrics.data;
   const metricsCoverShown =
-    !!shown && !!cachedMetrics && shown.places.every(place => place.id in cachedMetrics.byPlaceId);
+    !!shown &&
+    !!cachedMetrics &&
+    cachedMetrics.range.from === cycleDays?.from &&
+    cachedMetrics.range.to === cycleDays.to &&
+    shown.places.every(place => place.id in cachedMetrics.byPlaceId);
   const metricsFailed = metricsLoaded && placeMetrics.status === 'failed';
   const metricsPending = !metricsLoaded || (!metricsFailed && !metricsCoverShown);
   const metrics = running && !metricsPending && !metricsFailed ? placeMetrics.data : null;
+
+  const readingFor = (place: CreatorFundPlace): PlaceMetricsReading => {
+    if (closed) return { status: 'ready', values: storedValues(storedFor(place, shownDays)) };
+    if (metricsPending) return { status: 'loading' };
+    return { status: 'ready', values: rangeValues(metrics?.byPlaceId[place.id]) };
+  };
+
+  /** The running cycle's export time, or the day a closed cycle's unsettled totals were summed. */
+  let lastUpdate: string | null = null;
+  if (running && !!shown?.places.length && metrics) {
+    lastUpdate = formatTime(metrics.exported_at, locale);
+  } else if (storedUpdate) {
+    lastUpdate = formatDate(storedUpdate, locale);
+  }
 
   const sceneCounts = useWorldSceneCounts(shown?.places ?? []);
 
@@ -290,13 +382,10 @@ export function MyPlacesTab() {
             place={place}
             scenesInWorld={sceneCounts[place.world_name ?? '']}
           >
-            {running && hasStats(place) && (
+            {(running || closed) && hasStats(place) && (
               <PlaceStats
-                reading={
-                  metricsPending
-                    ? { status: 'loading' }
-                    : { status: 'ready', metrics: metrics?.byPlaceId[place.id] }
-                }
+                reading={readingFor(place)}
+                closed={closed}
                 locale={locale}
               />
             )}
@@ -321,11 +410,9 @@ export function MyPlacesTab() {
             {t('earn.joined.my_places.sentence')}
           </p>
           <div className={parts.filterGroup}>
-            {running && !!shown?.places.length && metrics && (
+            {lastUpdate && (
               <span className={parts.filterNote}>
-                {t('earn.joined.my_places.last_update', {
-                  time: formatTime(metrics.exported_at, locale),
-                })}
+                {t('earn.joined.my_places.last_update', { time: lastUpdate })}
               </span>
             )}
             {cycles.status === 'succeeded' && (

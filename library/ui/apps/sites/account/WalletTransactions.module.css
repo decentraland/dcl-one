@@ -1,16 +1,28 @@
+/* A wallet's transfers (Figma accordion-item over transaction-header and transaction-row): a header
+ * row with its chevron first, then one dark card per transfer. From 1024px the cards share the
+ * columns of the header above them, once the panel is wide enough to hold them; narrower, each card
+ * stacks. */
 .root {
-  border-top: 1px solid var(--dcl-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-32);
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
 }
 
+/* On a phone, Figma's bold/menu-item: 44px, the label then its chevron at the end, no rule under it. */
 .toggle {
   composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
   justify-content: space-between;
   gap: var(--dcl-space-8);
+  box-sizing: border-box;
   width: 100%;
   min-height: 44px;
-  padding: 0;
+  padding: 0 var(--dcl-space-12);
   border: 0;
   border-radius: var(--dcl-radius-sm);
   background: transparent;
@@ -27,16 +39,17 @@
 
 .toggle:focus-visible {
   outline: 2px solid currentColor;
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .chevron {
+  flex: none;
   color: var(--dcl-text-secondary);
   transition: transform 150ms ease;
 }
 
 .toggle[aria-expanded='true'] .chevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -48,119 +61,34 @@
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-12);
-  padding-top: var(--dcl-space-8);
+  gap: var(--dcl-space-8);
 }
 
 .panel[hidden] {
   display: none;
 }
 
-.listTitle {
-  composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';
-  margin: 0;
-  color: var(--dcl-text-secondary);
-  text-transform: uppercase;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.row {
-  display: grid;
-  grid-template-areas:
-    'kind amount'
-    'time confirmed'
-    'hash hash';
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-  align-items: center;
-  min-width: 0;
-  gap: var(--dcl-space-4) var(--dcl-space-12);
-  padding: var(--dcl-space-8) 0;
-  border-bottom: 1px solid var(--dcl-border-subtle);
-}
-
-.row:last-child {
-  border-bottom: 0;
-}
-
-.kind,
-.amount {
+/* The cards' text: body/sm-strong, as Figma's transaction-row. */
+.table {
   composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
 }
 
 .kind {
-  grid-area: kind;
-  min-width: 0;
-}
-
-.party {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-4);
   min-width: 0;
-}
-
-.partyAddress {
-  composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
-  color: var(--dcl-text-secondary);
-  overflow-wrap: anywhere;
-}
-
-a.partyAddress:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
-.directionIcon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-bg-hover);
-}
-
-.amount {
-  grid-area: amount;
-  justify-self: end;
-  max-width: 100%;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.srOnly {
-  composes: visuallyHidden from '../shared/a11y.module.css';
-}
-
-.manaAccent {
-  color: var(--dcl-action-primary);
-}
-
-.time,
-.hash {
-  composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
-  min-width: 0;
-  color: var(--dcl-text-secondary);
 }
 
 .time {
-  grid-area: time;
+  min-width: 0;
+  color: var(--dcl-text-secondary);
 }
 
 .hash {
-  grid-area: hash;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 a.hash {
@@ -173,14 +101,38 @@ a.hash:focus-visible {
   outline-offset: 2px;
 }
 
-.confirmed {
-  composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';
-  grid-area: confirmed;
-  justify-self: end;
-  padding: var(--dcl-space-4) var(--dcl-space-8);
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-bg-hover);
-  color: var(--dcl-feedback-success);
+.status {
+  justify-self: start;
+}
+
+/* The transfer's other address, on the explorer: the kind's own word is its link. */
+.counterparty {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .counterparty:hover {
+    text-decoration: underline;
+  }
+}
+
+.counterparty:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.amount {
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.manaAccent {
+  color: var(--dcl-action-primary);
+}
+
+.srOnly {
+  composes: visuallyHidden from '../shared/a11y.module.css';
 }
 
 .note,
@@ -212,13 +164,33 @@ a.hash:focus-visible {
 
 .skeleton {
   display: block;
-  height: 20px;
+  height: 45px;
+  border-radius: var(--dcl-radius-md);
 }
 
+/* From 1024px, Figma's accordion-item: the chevron first, body/md-strong, over a rule. */
 @media (min-width: 1024px) {
-  .row {
-    grid-template-areas: 'kind time hash confirmed amount';
-    grid-template-columns: 9rem minmax(7rem, 11rem) minmax(0, 1fr) auto auto;
-    column-gap: var(--dcl-space-16);
+  .toggle {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    min-height: 50px;
+    padding: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
+    border-bottom: 1px solid var(--dcl-transparencies-white-10);
+    border-radius: 0;
+    font-size: var(--dcl-font-size-body-md-strong);
+  }
+}
+
+/* In columns (640px of the table and more): the date in the primary text, the hash on one line. */
+@container (min-width: 640px) {
+  .time {
+    color: var(--dcl-text-primary);
+  }
+
+  .hash {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

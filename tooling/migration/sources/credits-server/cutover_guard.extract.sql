@@ -1,6 +1,7 @@
 -- Fail closed: EXPIRED is not proof of released liability. Upstream also
 -- checks the active squid deployment's head and indexed consumption, which
--- this snapshot cannot establish. Age alone never releases a hold here.
+-- this snapshot cannot establish. Only the live expiry check can narrow
+-- these rows, after matching all intents in this same source statement.
 SELECT 'intent:' || i.id::text AS ref, i.status AS state
 FROM usd_purchase_intents i
 WHERE i.status IN ('PENDING', 'EXPIRED')

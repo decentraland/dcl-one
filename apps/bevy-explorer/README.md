@@ -155,8 +155,9 @@ commit) and whether the run's *Changes* job selected an explorer job (`explorer-
 such as a backend-only change, leaves the pull request without a comment. For selected runs, both sections
 stay pending until CI finishes. The preview is served from `cdn.decentraland.org`, which has no
 sign-in page: there MetaMask and Coinbase sign in
-with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
-package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
+with the browser wallet on the Explorer's own page. The shell holds the delegated key in
+memory and replaces only the game frame after sign-in. Reloading the page requires a new
+wallet sign-in. The delegation expires after one day. The social methods and WalletConnect are refused
 with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
 completes, both sections are
 composed from its jobs and artifacts (`explorer-ci-sections.sh`). A completed run that ran no test
@@ -185,11 +186,13 @@ push replaces that pull request's running run. Image and headless publishers run
 main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
 matrix and artifacts before publishing. The launcher takes its version from the platform packages
 it pins (the four required ones, and Linux ARM64 when it was built and published), never the
-callback run ID. The Linux ARM64 headless lane, package and image,
-is optional until it has passed on main once: when it fails, the four other packages and the
-AMD64 headless image still publish, without ARM64. Seven places declare that and must change
-together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
-`consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
+callback run ID. The Linux ARM64 headless package and image are optional until the lane passes
+on main once. A missing ARM64 package or a failed ARM64 publish still lets the four required
+packages ship. If the build supplies an invalid ARM64 archive, validation stops the entire
+npm release before any platform package is published. The AMD64 headless image can still
+publish independently. When ARM64 becomes required, update all seven declarations together.
+These include `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in `consumer_source`
+(`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
 `OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
 `bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
 the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
@@ -358,6 +361,25 @@ docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileg
   --tmpfs /data:rw,nosuid,nodev,noexec,size=1g,uid=1000,gid=1000 \
   --entrypoint /usr/local/bin/dcl_deno_ipc <image> --sandbox-self-test --require
 ```
+
+## Reusing the profile picture renderer
+
+`avatar_render --avatars <payload.json>` draws a payload and exits. For consecutive
+jobs on one content server use `avatar_render --serve`. Send one line per job on stdin
+and wait for the matching line on stdout before sending another.
+
+```json
+{"id":"job-1","path":"/tmp/run-1/avatars.json"}
+```
+
+The ID is 1 to 128 ASCII letters, digits, dots, underscores or hyphens, excluding
+`.` and `..`. Each line, including its newline,
+must fit in 8192 bytes. Use absolute paths for the payload and output files. Keep
+`baseUrl` the same for the session. A successful job writes `@avatar_render job-1 0`
+on its own line after all files have been written. Ignore log lines. A failure exits
+with the same code as a single run. Closing stdin between jobs exits successfully.
+The [worker](../../infra/containers/README.md) defaults to one job per process. With reuse enabled it stops the process
+when the backlog drains.
 
 ## Profile picture parity
 

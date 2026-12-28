@@ -13,7 +13,7 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("../../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: import("react").ReactNode }) => <>{children}</> }));
 vi.mock("@/data/lib/catalyst/cast", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/cast")>()),
-  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: facts.roomId, isolated: facts.isolated, identity: "Ada", placeName: "Test Plaza" }),
+  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: facts.roomId, isolated: facts.isolated, identity: "watch:room:1", placeName: "Test Plaza" }),
 }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
@@ -262,6 +262,41 @@ describe("the Cast watcher page", () => {
     await air(video("camera"));
     await waitFor(() => expect(screen.getByText("LIVE")).toBeTruthy());
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each(["success", "failure", "timeout"])("handles duplicate loss during same-identity codec replacement (%s)", async (outcome) => {
+    facts.identity = { signer: "0x" + "ab".repeat(20) };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
+    await screen.findByText("LIVE");
+    hold();
+    Object.assign(facts, { codec: "video/H264", decodes: true });
+    await air();
+    const connect = facts.join.getMockImplementation()!;
+    facts.join.mockImplementationOnce(async (_credentials, opts) => {
+      facts.lossReason = "duplicate";
+      facts.lost = true;
+      facts.listeners.forEach((l) => l());
+      facts.lost = false;
+      if (outcome === "failure") throw new Error("replacement failed");
+      if (outcome === "timeout") return new Promise(() => {});
+      facts.codec = null;
+      return connect(_credentials, opts);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(facts.join).toHaveBeenCalledTimes(2);
+    if (outcome === "success") {
+      expect(screen.getByText("LIVE")).toBeTruthy();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    } else {
+      if (outcome === "timeout") await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(screen.getByText("Reconnecting… (1 of 3)")).toBeTruthy();
+      facts.codec = null;
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(facts.join).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("LIVE")).toBeTruthy();
+    }
   });
 
   it("aborts an in-flight codec retry when the server removes the watcher", async () => {

@@ -441,11 +441,14 @@ pub async fn retain(pool: &PgPool, now: NaiveDateTime, limit: i64) -> Result<u64
     Ok(most.max(unclaimed))
 }
 
-pub(super) async fn retention_pass(pool: &PgPool, limit: i64) -> sqlx::Result<(u64, Duration)> {
+pub(super) async fn retention_pass(
+    pool: &PgPool,
+    limit: i64,
+) -> sqlx::Result<(u64, crate::jobs::RetentionBatch)> {
     let most = retain(pool, now(), limit).await?;
-    let delay =
-        crate::jobs::expiry_batch_delay(most == limit.unsigned_abs(), Duration::from_secs(3600));
-    Ok((most, delay))
+    let batch =
+        crate::jobs::RetentionBatch::new(most == limit.unsigned_abs(), Duration::from_secs(3600));
+    Ok((most, batch))
 }
 
 /// Queues one page of the active profiles after `after_pointer` as backfill
@@ -1202,11 +1205,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             retention_pass(&pool, 3).await.unwrap(),
-            (3, Duration::from_millis(10))
+            (3, crate::jobs::RetentionBatch::More)
         );
         assert_eq!(
             retention_pass(&pool, 3).await.unwrap(),
-            (2, Duration::from_secs(3600))
+            (
+                2,
+                crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
+            )
         );
     }
 

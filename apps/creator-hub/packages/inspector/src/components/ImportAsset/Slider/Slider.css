@@ -1,70 +1,170 @@
+/* The body of the import dialog, as the design lays it out: the asset's preview between two round
+   arrows, its place in the list, its name and size, and the shared pair of actions (Modal.css). */
+
 .Slider {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   user-select: none;
+}
+
+/* The title bar and the body, laid out as if they were the dialog's own children. */
+
+.SliderView {
+  display: contents;
+}
+
+.SliderView[hidden] {
+  display: none;
 }
 
 .Slider .content {
   display: flex;
+  flex-direction: column;
   align-items: center;
+  gap: var(--s-4);
 }
 
-.Slider .left,
-.Slider .right {
-  border: 1px solid var(--base-10);
-  border-radius: 50%;
+.Slider .preview-row {
   display: flex;
-  padding: 3px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-5);
+}
+
+/* nav-arrow, desktop, filled */
+
+.Slider .nav-arrow {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--white-10);
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
   cursor: pointer;
 }
 
-.Slider .left.disabled,
-.Slider .right.disabled {
-  cursor: not-allowed;
-  opacity: 0.2;
+.Slider .nav-arrow:hover:not(:disabled) {
+  background: var(--palette-whiteTransparent-soft);
 }
 
+.Slider .nav-arrow:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.Slider .nav-arrow:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* Thumbnail */
+
 .Slider .asset {
-  display: flex;
-  flex-direction: column;
   display: none;
 }
 
 .Slider .asset.active {
-  display: flex;
+  display: block;
 }
 
-.Slider .asset > div {
+.Slider .asset .assetPreview {
+  position: relative;
+  width: 160px;
+  height: 160px;
+  overflow: hidden;
+  border-radius: var(--shape-borderRadiusLarge);
+  background: var(--white-10);
+  color: var(--palette-neutral-softWhite);
+}
+
+.Slider .asset .assetPreview > svg {
+  width: 48px;
+  height: 48px;
+}
+
+.Slider .asset .assetPreview .loading {
+  position: relative;
+  width: 160px;
+  height: 160px;
+  margin: 0;
+  background: none;
+}
+
+.Slider .counter {
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Name (input-semi-transparent) and, as its hint, the size */
+
+.Slider .name-field {
   display: flex;
   flex-direction: column;
-  margin: 10px;
-  width: 150px;
+  gap: var(--s-3);
+  width: 100%;
 }
 
-.Slider .asset .loading {
-  position: relative;
+.Slider .name-field label {
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
-.Slider .asset .AssetPreview {
-  display: none;
+.Slider .name-field .Input {
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 var(--s-4);
+  border: 1px solid var(--palette-whiteTransparent-blurry);
+  border-radius: var(--shape-borderRadiusLarge);
+  outline: none;
+  background: var(--white-10);
+  color: var(--palette-neutral-softWhite);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  user-select: text;
 }
 
-.Slider .asset .Input {
-  margin-top: 10px;
+.Slider .name-field .Input:focus-visible {
+  border-color: var(--palette-neutral-softWhite);
 }
 
-.Slider .asset .name-error {
-  font-size: 12px;
+.Slider .name-field .name-error {
   color: var(--error);
-}
-
-.Slider .asset .size {
-  text-align: center;
   font-size: 12px;
-  color: var(--base-10);
+  line-height: 1.5;
 }
 
-.Slider button {
-  margin-top: 5px;
+.Slider .name-field .hint {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.Slider .name-field .hint svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+/* What the import will do to the model's textures, above the actions */
+
+.Slider .texture-notice {
+  margin: 0;
+}
+
+.Slider .texture-notice span {
+  font-size: 14px;
 }

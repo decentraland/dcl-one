@@ -288,7 +288,7 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
     },
     {
       id: 'details',
-      title: 'Hint, description, counter and suffix',
+      title: 'Hint, description, counter, suffix and date',
       render: () => (
         <div className={layout.stack}>
           <div className={layout.field}>
@@ -302,6 +302,9 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
           </div>
           <div className={layout.field}>
             <Input label="Price" defaultValue="12" suffix="MANA" />
+          </div>
+          <div className={layout.field}>
+            <Input label="Expiration date" type="date" defaultValue="2027-01-24" />
           </div>
         </div>
       )

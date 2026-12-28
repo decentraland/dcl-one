@@ -98,6 +98,19 @@ pub(in crate::gatekeeper) struct ParticipantEvent {
         deserialize_with = "deserialize_watcher"
     )]
     pub(in crate::gatekeeper) watcher: Option<crate::Address>,
+    /// Whether the role that a community voice participant joined with moderates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) moderates: Option<bool>,
+}
+
+/// The role in the metadata of the token that a community voice participant joined with.
+fn joined_as_moderator(room: &str, participant: Option<&Value>) -> Option<bool> {
+    crate::rooms::community_room_parts(room)?;
+    let metadata = participant?.get("metadata")?.as_str()?;
+    let metadata: Value = serde_json::from_str(metadata).ok()?;
+    Some(super::voice::claimed_role_grants_speaker_rights(
+        metadata.get("role")?.as_str()?,
+    ))
 }
 
 fn serialize_watcher<S: serde::Serializer>(
@@ -188,6 +201,9 @@ impl ValidatedEvent {
                         })
                         .flatten()
                         .and_then(|wallet| crate::Address::parse(wallet.as_str()?).ok()),
+                    moderates: (name == "participant_joined")
+                        .then(|| joined_as_moderator(&room, event.get("participant")))
+                        .flatten(),
                     sid,
                     current_key: identity_key(&room, &identity),
                     room,
@@ -249,6 +265,15 @@ impl ValidatedEvent {
             | EventKind::ParticipantLeft(participant, _) => Some(participant),
             _ => None,
         }
+    }
+
+    fn cast_audience(&self) -> bool {
+        self.room
+            .as_deref()
+            .is_some_and(|room| room.starts_with("cast-view:"))
+            || self.participant().is_some_and(|p| {
+                p.identity.starts_with("watch:") && crate::rooms::parse_room(&p.room).is_some()
+            })
     }
 
     pub(in crate::gatekeeper) fn joined(&self) -> bool {
@@ -319,7 +344,12 @@ pub async fn livekit_webhook(
     {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
-    if matches!(event.kind, EventKind::Ignored) {
+    // A hidden internal reader is never a player, presenter or attendance event.
+    if event
+        .participant()
+        .is_some_and(|p| p.identity.starts_with("cast-reader:"))
+        || matches!(event.kind, EventKind::Ignored)
+    {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
     tokio::time::timeout(
@@ -388,17 +418,38 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         )
         .await?;
     }
-    if receipt.superseded {
+    // The audience carries broadcast media only. Run the join guard without
+    // initializing scene metadata or treating the relay as a scene presenter.
+    if receipt.superseded || event.cast_audience() {
         if let EventKind::ParticipantJoined(p) = &event.kind
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
         {
-            super::streaming::cast::refuse_on_join(state, &p.room, &p.identity, p.watcher.as_ref())
-                .await?;
+            // The token of an earlier session says nothing about the role shown now.
+            let joined = ParticipantEvent {
+                moderates: None,
+                ..p.clone()
+            };
+            super::streaming::cast::refuse_on_join(state, &joined).await?;
             durable::finish_effect(&state.pool, &event.id, "cast_guard", attempt).await?;
         }
         return Ok(());
     }
+    // A failed metadata write does not hold back the join guard; each is retried.
+    let metadata = write_room_metadata(state, receipt).await;
+    let applied = apply_event(state, receipt, metadata.is_ok()).await;
+    if let (Err(_), Err(error)) = (&metadata, &applied) {
+        // The answer names the metadata error only.
+        tracing::warn!(event_id = event.id, %error, "webhook effects failed after the room metadata did");
+    }
+    metadata.and(applied)
+}
+
+async fn write_room_metadata(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+) -> Result<(), ApiError> {
+    let event = &receipt.event;
     if (matches!(event.kind, EventKind::RoomStarted) || event.joined())
         && let Some(room) = &event.room
     {
@@ -464,6 +515,15 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             durable::finish_effect(&state.pool, &event.id, "metadata", attempt).await?;
         }
     }
+    Ok(())
+}
+
+async fn apply_event(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+    metadata_written: bool,
+) -> Result<(), ApiError> {
+    let event = &receipt.event;
     match &event.kind {
         EventKind::ParticipantJoined(p) => {
             if let Some(attempt) =
@@ -471,14 +531,13 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             {
                 super::streaming::cast::on_publisher_joined(
                     state,
-                    &p.room,
-                    &p.identity,
-                    p.watcher.as_ref(),
+                    p,
                     receipt
                         .session
                         .as_ref()
                         .ok_or_else(|| ApiError::internal("missing webhook session"))?,
                     attempt,
+                    metadata_written,
                 )
                 .await?;
                 durable::finish_effect(&state.pool, &event.id, "cast_join", attempt).await?;
@@ -518,7 +577,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
 
 async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     use crate::protocol::bus::room_events::RoomEvent;
-    if receipt.event.participant().is_none() {
+    if receipt.event.participant().is_none() || receipt.event.cast_audience() {
         return Ok(());
     }
     let saved =
@@ -567,53 +626,52 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
         {
             sink.observe_room_event(&event);
         }
-    }
-    if canonical {
-        share_room_event(state, &event).await;
+        // Only the attempt that completed the handoff publishes. Recovery
+        // retries unrelated effects without resending a hint lost after
+        // this checkpoint. Periodic reads recover current occupancy.
+        if canonical {
+            share_room_event(state, &event).await;
+        }
     }
     Ok(())
 }
 
-pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let pool = state.pool.clone();
+pub(super) fn register_compaction(pool: sqlx::PgPool, jobs: &crate::jobs::Jobs) {
     let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
     let compact = move |ctx: crate::jobs::JobContext| {
         let pool = pool.clone();
         async move { durable::compact_pass(&pool, ctx.fence()).await }
     };
     if jobs.leases().is_some() {
-        jobs.spawn_periodic_leased_with_delay(
-            super::WEBHOOK_COMPACTION_JOB,
-            cadence.clone(),
-            compact,
-        );
+        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence, compact);
     } else {
-        // Unleased reader-only deployments still need to reclaim their admission budget.
-        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+        // Reclaim admission capacity independently of room work. Only the
+        // lease holder retries early after four full batches.
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence, move |ctx| {
             let pass = compact(ctx);
             async move { pass.await.map(drop) }
         });
     }
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "comms-webhook-recovery",
-        cadence,
-        move |_ctx| {
-            let state = state.clone();
-            async move {
-                let mut failures = 0;
-                for _ in 0..8 {
-                    let Some(receipt) = durable::claim_due(&state.pool).await? else { break };
-                    if let Err(error) = process_receipt(&state, &receipt).await {
-                        failures += 1;
-                        tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
-                    }
-                }
-                anyhow::ensure!(failures == 0, "{failures} webhook deliveries remain pending");
-                Ok(())
-            }
-        },
+}
+
+pub(super) const RECOVERY: &str = "comms-webhook-recovery";
+
+pub(super) async fn recover(state: SharedState) -> anyhow::Result<()> {
+    let mut failures = 0;
+    for _ in 0..8 {
+        let Some(receipt) = durable::claim_due(&state.pool).await? else {
+            break;
+        };
+        if let Err(error) = process_receipt(&state, &receipt).await {
+            failures += 1;
+            tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
+        }
+    }
+    anyhow::ensure!(
+        failures == 0,
+        "{failures} webhook deliveries remain pending"
     );
+    Ok(())
 }
 
 /// The participant event the store and the sink consume, with one resolved
@@ -673,9 +731,8 @@ async fn room_event(
     )))
 }
 
-/// Applies the event to this replica's World presence, then publishes it for every
-/// other replica (and `multiplayer-hosting`). Never fails the webhook: each replica's
-/// periodic LiveKit read corrects a lost one.
+/// Invalidates cached occupancy locally and signals other replicas and the
+/// multiplayer controller. A missed hint is recovered by occupancy reads.
 async fn share_room_event(
     state: &CommsState,
     event: &crate::protocol::bus::room_events::RoomEvent,
@@ -723,6 +780,16 @@ async fn store_room_event(
             .as_ref()
             .filter(|store| store.receivers().contains(receiver))
         else {
+            if receiver == super::events::RoomEventReceiver::Credits {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::CreditsRetired,
+                )
+                .await?;
+                continue;
+            }
             failure = Some(ApiError::http(
                 503,
                 "Required room event receiver is disabled",
@@ -730,7 +797,15 @@ async fn store_room_event(
             continue;
         };
         match store.store_room_event(event, receiver).await {
-            Ok(()) => durable::accept_receiver(&state.pool, receipt, attempt, receiver).await?,
+            Ok(()) => {
+                durable::checkpoint_receiver(
+                    &state.pool,
+                    receipt,
+                    attempt,
+                    durable::ReceiverOutcome::Stored(receiver),
+                )
+                .await?
+            }
             Err(error) => {
                 tracing::warn!(%error,?receiver,event_id=event.event_id,"room event not stored");
                 failure = Some(ApiError::http(503, "Room event not stored"));
@@ -965,6 +1040,24 @@ mod tests {
         );
         assert_eq!(reason, DisconnectReason::ClientInitiated);
         assert_eq!(participant.room, "");
+    }
+
+    #[test]
+    fn only_a_voice_join_keeps_whether_its_token_moderates() {
+        let room = format!("voice-chat-community-{}", uuid::Uuid::new_v4());
+        for (kind, room, expected) in [
+            ("participant_joined", room.as_str(), Some(true)),
+            ("participant_left", room.as_str(), None),
+            ("participant_joined", "world-test.dcl.eth", None),
+        ] {
+            let event = ValidatedEvent::parse(&serde_json::json!({
+                "id": "id", "event": kind, "createdAt": 100, "room": {"name": room},
+                "participant": {"sid": "sid", "identity": "wallet", "metadata": r#"{"role":"owner"}"#},
+            }))
+            .unwrap();
+            let moderates = event.participant().unwrap().moderates;
+            assert_eq!(moderates, expected, "{kind} {room}");
+        }
     }
 
     #[test]

@@ -1,0 +1,14 @@
+/* The address a wallet receives MANA at, with its copy button. */
+.receiveAddress {
+  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcl-space-8);
+  margin: 0;
+  padding: var(--dcl-space-12) var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-white-10);
+  overflow-wrap: anywhere;
+}

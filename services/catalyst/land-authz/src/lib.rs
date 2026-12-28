@@ -66,6 +66,7 @@ pub(crate) use dcl_http as http;
 pub mod events;
 pub mod indexer;
 pub mod lands_access;
+mod publication;
 pub mod resolve;
 pub mod routes;
 
@@ -151,16 +152,6 @@ pub struct ParcelSubject {
     pub update_operator: Option<String>,
     pub deploy_update_operator: Option<String>,
     pub belongs_to_estate: bool,
-}
-
-/// A parcel an address may update, directly or through its estate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdatableParcel {
-    pub token_id: String,
-    pub x: i32,
-    pub y: i32,
-    pub owner: String,
-    pub via_estate: bool,
 }
 
 /// The four operator legs the deploy validator checks for one parcel.

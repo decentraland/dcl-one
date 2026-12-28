@@ -80,7 +80,7 @@ fn internal(e: impl std::fmt::Display) -> Response {
 
 /// The edit and audit share a bounded transaction. A transport error or timeout
 /// during COMMIT cannot establish whether PostgreSQL committed the transaction.
-pub(super) struct ControlError {
+pub(crate) struct ControlError {
     pub error: sqlx::Error,
     pub outcome_unknown: bool,
 }
@@ -98,7 +98,7 @@ pub(super) async fn edit_control<T>(
 
 /// What an edit leaves in its audit row: the detail, and the result when it
 /// is not `ok`.
-pub(super) struct Recorded {
+pub(crate) struct Recorded {
     detail: Value,
     result: &'static str,
 }
@@ -130,14 +130,29 @@ pub(super) async fn edit_audited<T, R: Into<Recorded>>(
         &'a mut sqlx::PgConnection,
     ) -> futures::future::BoxFuture<'a, sqlx::Result<(T, R)>>,
 ) -> Result<T, ControlError> {
+    edit_audited_as(&state.pool, session.address(), domain, action, target, edit).await
+}
+
+/// [`edit_audited`] for a caller with no console session: `actor` is the
+/// credential it used.
+pub(crate) async fn edit_audited_as<T, R: Into<Recorded>>(
+    pool: &sqlx::PgPool,
+    actor: &str,
+    domain: &'static str,
+    action: &'static str,
+    target: Option<&str>,
+    edit: impl for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures::future::BoxFuture<'a, sqlx::Result<(T, R)>>,
+) -> Result<T, ControlError> {
     let mut committing = false;
     let result = tokio::time::timeout(operator_control::TIMEOUT, async {
-        let mut tx = state.pool.begin().await?;
+        let mut tx = pool.begin().await?;
         sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
             .execute(&mut *tx).await?;
         let (value, recorded) = edit(&mut tx).await?;
         let Recorded { detail, result } = recorded.into();
-        let entry = audit::Entry::new(session.address(), domain, action)
+        let entry = audit::Entry::new(actor, domain, action)
             .target(target)
             .detail(detail)
             .result(result);
@@ -152,12 +167,22 @@ pub(super) async fn edit_audited<T, R: Into<Recorded>>(
     })
 }
 
+impl ControlError {
+    pub(crate) fn outcome(&self) -> &'static str {
+        if self.outcome_unknown {
+            "unknown"
+        } else {
+            "not-committed"
+        }
+    }
+}
+
 pub(super) fn control_error(name: &str, error: ControlError, status_path: &str) -> Response {
     AdminEnvelope::error(
         StatusCode::SERVICE_UNAVAILABLE,
         json!({
             "error": name, "message": error.error.to_string(),
-            "outcome": if error.outcome_unknown { "unknown" } else { "not-committed" },
+            "outcome": error.outcome(),
             "statusPath": status_path,
             "reconciliation": "Read durable status before retrying; a queued response is not worker completion"
         }),
@@ -227,7 +252,8 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
             state.content.deployments_cache.clear();
             crate::jobs::hint(&state.content.pool, "content-cache-epoch");
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
-                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 11 }))
+                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh",
+                "propagationTargetSecs": operator_control::PROPAGATION_TARGET_SECS }))
         }
         Err(error) => control_error("cache-control-unavailable", error, "/admin/api/jobs"),
     }
@@ -416,7 +442,7 @@ pub async fn mirrors(_session: AdminSession, State(state): State<SharedState>) -
     let outcome: Result<Response, sqlx::Error> = async {
         Ok(AdminEnvelope::success(json!({
             "explore": rows_json(pool, "SELECT to_jsonb(t) FROM explore.mirror_state t ORDER BY mirror").await?,
-            "explorerApi": rows_json(pool, "SELECT to_jsonb(t) FROM explore_api.mirror_passes t ORDER BY mirror").await?,
+            "explorerApi": crate::explore::api::mirror::admin_rows(pool).await?,
             "worlds": rows_json(pool, "SELECT to_jsonb(t) FROM worlds.mirror_passes t ORDER BY mirror").await?,
             "marketplace": rows_json(pool, "SELECT to_jsonb(t) FROM shop.mirror_state t ORDER BY mirror, network").await?,
             "landAuthz": rows_json(pool, "SELECT to_jsonb(t) FROM land_authz.index_cursor t ORDER BY network").await?,

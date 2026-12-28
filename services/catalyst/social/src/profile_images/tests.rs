@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use super::cache::{ImageCache, ImageKind, ImageSource, sweep_to_budget};
+use super::cache::{ImageCache, ImageKind, ImageSource, ReplacedSweep, sweep_to_budget};
 use super::jobs;
 use super::render::{AvatarRenderer, RenderBackend, RenderSettings};
 use super::worker::tests::{self as drawing, Stub};
@@ -648,6 +648,242 @@ async fn a_copy_of_the_origins_picture_ages_out_and_a_drawn_one_does_not() {
     assert!(!aging.holds(&entity, ImageKind::Body).await);
 }
 
+/// Over the budget, a current profile's old picture outlives the newer ones of
+/// replaced profiles.
+#[tokio::test]
+async fn the_sweep_drops_replaced_profiles_first() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_replaced", Schema::Full, 2).await else {
+        return;
+    };
+    let entities: Vec<String> = (0..10).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        // The three oldest pictures are the current profiles' ones.
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)",
+        )
+        .bind(entity)
+        .bind((i >= 3).then_some(1))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $1, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $2))",
+        )
+        .bind(entity)
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let left = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(sweep_to_budget(&db.pool, 5000).await.unwrap(), 6);
+    let kept = [&entities[..3], &entities[9..]].concat();
+    assert_eq!(
+        left().await,
+        kept,
+        "the current ones and the newest replaced one"
+    );
+    // The last replaced one goes, then the oldest current one.
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 2);
+    assert_eq!(left().await, entities[1..3].to_vec());
+    db.drop().await;
+}
+
+/// Profiles with the same avatar share one blob: it counts once, and counts as
+/// current while one of them is.
+#[tokio::test]
+async fn a_picture_profiles_share_counts_once_against_the_budget() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_shared", Schema::Full, 2).await else {
+        return;
+    };
+    // The first is current and shares its picture with the two after it.
+    let entities: Vec<String> = (0..5).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        sqlx::query(
+            "WITH deployed AS (INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)) \
+             INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $3, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $4))",
+        )
+        .bind(entity)
+        .bind((i > 0).then_some(1))
+        .bind(&entities[if i < 3 { 0 } else { i }])
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    // Five rows, three pictures.
+    assert_eq!(sweep_to_budget(&db.pool, 3000).await.unwrap(), 0);
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 1);
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, [&entities[..3], &entities[4..]].concat());
+    db.drop().await;
+}
+
+/// A replaced profile's rows go 30 days after both the picture and its
+/// successor, under any budget and with any picture; a current profile's stay.
+#[tokio::test]
+async fn replaced_profiles_lose_their_pictures_after_a_month() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_retired", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let days = |n: i64| now - chrono::Duration::days(n);
+    let deploy = async |entity: &str, stored: i64, replaced_by: Option<i32>| -> i32 {
+        sqlx::query_scalar(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', $2, '[]', $3) RETURNING id",
+        )
+        .bind(entity)
+        .bind(days(stored))
+        .bind(replaced_by)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let draw = async |entity: &str, age: i64| {
+        for kind in ["face", "body"] {
+            sqlx::query(
+                "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+                 VALUES ($1, $2, 'one shared picture', 1000, 'render', $3)",
+            )
+            .bind(entity)
+            .bind(kind)
+            .bind(days(age))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    };
+    let ids: Vec<String> = (0..6).map(|_| fake_cid()).collect();
+    let [current, successor, retired, just_replaced, redrawn, unheld] = &ids[..] else {
+        unreachable!()
+    };
+    deploy(current, 90, None).await;
+    let old = deploy(successor, 40, None).await;
+    let new = deploy(&fake_cid(), 2, None).await;
+    deploy(retired, 90, Some(old)).await;
+    deploy(just_replaced, 90, Some(new)).await;
+    deploy(redrawn, 90, Some(old)).await;
+    for (entity, age) in [
+        (current, 90),
+        (successor, 40),
+        (retired, 90),
+        (just_replaced, 90),
+        (redrawn, 2),
+        (unheld, 40),
+    ] {
+        draw(entity, age).await;
+    }
+
+    // Pages of three rows, which can end between a profile's two.
+    let mut sweep = ReplacedSweep::default();
+    let (mut dropped, mut steps) = (0, 0);
+    loop {
+        let (rows, more) = sweep.step(&db.pool, now, 3).await.unwrap();
+        dropped += rows;
+        steps += 1;
+        assert!(steps < 10, "the walk ends");
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(dropped, 4);
+    let left: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    let kept = [current, successor, just_replaced, redrawn];
+    assert_eq!(left, kept.into_iter().cloned().collect());
+
+    // It rests a day; a process that starts again walks at once.
+    draw(retired, 90).await;
+    assert_eq!(sweep.step(&db.pool, now, 100).await.unwrap(), (0, false));
+    let mut restarted = ReplacedSweep::default();
+    assert_eq!(
+        restarted.step(&db.pool, now, 100).await.unwrap(),
+        (2, false)
+    );
+    db.drop().await;
+}
+
+/// The history prune takes the row that dates the replacement, and then the picture's own age decides.
+#[tokio::test]
+async fn a_pruned_profile_keeps_only_a_recent_picture() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_pruned", Schema::Full, 2).await else {
+        return;
+    };
+    let now = jobs::now();
+    let [old, recent] = [fake_cid(), fake_cid()];
+    for (entity, drawn) in [(&old, 31), (&recent, 29)] {
+        sqlx::query(
+            "WITH replacement AS ( \
+                 INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                     entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+                 VALUES ('0x1', 'v3', 'profile', $1 || '-new', now(), '{}', $2, '[]') RETURNING id) \
+             INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             SELECT '0x1', 'v3', 'profile', $1, now(), '{}', $3, '[]', id FROM replacement",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(1))
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', 'a picture', 1000, 'render', $2)",
+        )
+        .bind(entity)
+        .bind(now - chrono::Duration::days(drawn))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let walk = async || {
+        ReplacedSweep::default()
+            .step(&db.pool, now, 100)
+            .await
+            .unwrap()
+    };
+    assert_eq!(walk().await, (0, false), "replaced a day ago");
+    sqlx::query("DELETE FROM content.deployments WHERE entity_id = ANY($1)")
+        .bind([&old, &recent].map(String::as_str).as_slice())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(walk().await, (1, false));
+    let left: Vec<String> = sqlx::query_scalar("SELECT entity_id FROM social.profile_images")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [recent]);
+    db.drop().await;
+}
+
 /// Over the budget, the sweep keeps the newest rows that fit 90% of it and
 /// drops the rest; under it, it drops nothing.
 #[tokio::test]
@@ -723,6 +959,7 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
     assert_eq!(r.work_root, None);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.batch, 8);
+    assert_eq!(r.jobs_per_process, 1);
     let err = RenderSettings::parse(&RawSettings {
         renderer: "unknown".into(),
         ..Default::default()
@@ -852,6 +1089,14 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         godot_project: std::env::var("PROFILE_IMAGES_GODOT_PROJECT").unwrap_or_default(),
         godot_display: std::env::var("PROFILE_IMAGES_GODOT_DISPLAY").unwrap_or_default(),
         dclenv: std::env::var("PROFILE_IMAGES_DCLENV").unwrap_or_default(),
+        render_batch: std::env::var("PROFILE_IMAGES_RENDER_BATCH")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        render_jobs_per_process: std::env::var("PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
         content_public_url: content_url,
         ..Default::default()
     };

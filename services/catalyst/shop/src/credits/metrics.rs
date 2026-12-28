@@ -28,7 +28,6 @@
 //! | --- | --- |
 //! | `credits_squid_head_known` | replaced by `credits_usage_index_ready`: the node reads CreditUsed logs with its own index, and the gauge is 1 while that index is published and fresh (the authorize lane is open) |
 //! | `credits_squid_head_lag_seconds` | replaced by `credits_usage_index_lag_seconds`, set while the index is ready |
-//! | `credits_granted_total`, `credits_amount_granted`, `credits_goals_completed_total` (`goal_id`, `season_id`), `credits_users_enrolled_total`, `credits_remaining_mana`, `credits_max_mana`, `credits_remaining_mana_claimed`, `credits_threshold_reached` (`season_id`, `season_name`), `captcha_failed_attempts_total`, `captcha_user_flagged_total` | not emitted yet (decentraland/dcl-one#2447): goal grants commit inside several sources' transactions, each to be counted after its own commit |
 //! | `credits_sale_proceeds_credited_total`, `credits_sale_proceeds_credited_cents_total`, `credits_sale_proceeds_fills_ignored_total`, `credits_sale_proceeds_pass_errors_total`, `credits_sale_proceeds_squid_schema_unsupported_total` | not applicable: the node has no treasury proceeds consumer |
 //! | `http_requests_total`, `http_request_duration_seconds`, `http_request_size_bytes` | replaced by the shared `dcl_http_*` families, `component="shop"`, routes under `/credits` |
 //! | `wkc_logger_logs_total` | not applicable: a process-wide count of `tracing` events would mix in every other area's logs |
@@ -136,7 +135,7 @@ const USAGES_UNPAID: GaugeFamily<0> = GaugeFamily::new(
 );
 const REVOCATIONS: CounterFamily<1> = CounterFamily::new(
     "credits_revocations_total",
-    "revokeCredits outcomes for consumed credits, by status.",
+    "revokeCredits outcomes for consumed credits, by status; expired counts credits that expired before a send.",
     None,
     &["status"],
 );
@@ -294,21 +293,29 @@ pub fn settlement(kind: &str, recovered: bool) {
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);
 }
 
-/// One revocation pass's outcomes.
-pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
-    for (status, n) in [("sent", sent), ("confirmed", confirmed), ("failed", failed)] {
+/// Revocations whose credit expired before they were sent.
+pub fn revocations_expired(rows: usize) {
+    if rows > 0 {
+        REVOCATIONS.handle(["expired"]).increment(rows as u64);
+    }
+}
+
+/// One revocation pass's outcomes, past the [`revocations_expired`] it counted itself.
+pub fn revocations(outcome: &super::settlement::RevocationOutcome) {
+    for (status, n) in [
+        ("sent", outcome.sent),
+        ("confirmed", outcome.confirmed),
+        ("failed", outcome.failed),
+    ] {
         if n > 0 {
             REVOCATIONS.handle([status]).increment(n as u64);
         }
     }
 }
 
-/// The gauges one leased job sets, cleared when the lease they were set
-/// under ends. The job owns one, built when it is spawned; [`Self::arm`] at
-/// each pass, with the pass's cancellation token (the lease session's,
-/// cancelled when the lease is lost, the run fails or the process stops),
-/// spawns one task per session that sets the gauges back to 0 once the
-/// session ends.
+/// A job arms one clear per lease or unleased process. Use the token
+/// spanning all passes. The dispatcher cancels a pass token when that pass
+/// finishes, while the gauges must remain visible until the lease ends.
 pub struct LeaseGauges {
     session: Mutex<Option<CancellationToken>>,
     clear: fn(),
@@ -327,7 +334,7 @@ impl LeaseGauges {
         Self::new(|| usage_index(false, Some(0.0)))
     }
 
-    /// The `credits-settlement` job's: the [`Snapshot`] gauges.
+    /// The settlement report owns the snapshot gauges for its lease.
     pub const fn settlement() -> Self {
         Self::new(|| Snapshot::default().record())
     }
@@ -357,7 +364,7 @@ pub fn usage_index(ready: bool, lag_seconds: Option<f64>) {
     }
 }
 
-/// The settlement gauges, from one read per settlement pass.
+/// The settlement gauges, from one read per settlement report pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub pledges_live: i64,
@@ -373,14 +380,14 @@ pub struct Snapshot {
 /// fold selects them (`settlement::CANDIDATES_SQL`). The live statuses are
 /// `authorize::LIVE_STATUSES` (a test holds them equal).
 pub(crate) const SNAPSHOT_SQL: &str = "SELECT \
-     (SELECT count(*) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledges_live, \
-     (SELECT COALESCE(sum(usd_cents), 0) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledged, \
+     count(*)::bigint AS pledges_live, COALESCE(sum(usd_cents), 0)::bigint AS pledged, \
      (SELECT count(*) FROM credits.usages u \
           JOIN credits.usage_index_cursor c ON c.chain_id = u.chain_id AND c.contract = u.contract \
           JOIN credits.authorizations a ON a.id = u.salt \
           LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
           WHERE c.folded_block IS NOT NULL AND u.block_number <= c.folded_block AND s.chain_id IS NULL)::bigint AS unpaid, \
-     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending";
+     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending \
+     FROM credits.authorizations WHERE status IN ('authorized', 'retired')";
 
 impl Snapshot {
     pub async fn read(credits: &Credits) -> Result<Self, ApiError> {

@@ -1,12 +1,14 @@
-//! External wallet deny list shared by comms admission surfaces.
+//! Wallet deny list shared by comms admission surfaces: the fetched list with the node
+//! operator's own entries over it.
 
 use crate::auth::normalize_eth_address;
 use crate::http::Outbound;
+use crate::interfaces::DenyListEntries;
 use anyhow::Context;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -28,7 +30,10 @@ pub struct DenyList {
     url: Option<String>,
     http: Outbound,
     ttl: Duration,
-    cache: TtlCell<HashSet<String>>,
+    // A read clones the handle under the TTL lock. Wallet lookups share the
+    // immutable set and a refresh replaces it atomically for future readers.
+    cache: TtlCell<Arc<HashSet<String>>>,
+    operator: OnceLock<Arc<dyn DenyListEntries>>,
 }
 
 impl DenyList {
@@ -43,7 +48,13 @@ impl DenyList {
             http,
             ttl,
             cache: TtlCell::new("archipelago-deny-list"),
+            operator: OnceLock::new(),
         })
+    }
+
+    /// Puts the operator's entries over the fetched list; only the first call counts.
+    pub fn attach_operator_entries(&self, entries: Arc<dyn DenyListEntries>) {
+        let _ = self.operator.set(entries);
     }
 
     pub fn is_armed(&self) -> bool {
@@ -58,22 +69,25 @@ impl DenyList {
     /// Boxed so its awaiters don't re-prove the future `Send`.
     pub fn is_denied<'a>(&'a self, address: &'a str) -> futures::future::BoxFuture<'a, bool> {
         Box::pin(async move {
-            if self.url.is_none() {
+            let Some(normalized) = normalize_eth_address(address) else {
+                return self.is_armed();
+            };
+            if let Some(denied) = self.operator.get().and_then(|list| list.entry(&normalized)) {
+                return denied;
+            }
+            if !self.is_armed() {
                 return false;
             }
-            let Some(normalized) = normalize_eth_address(address) else {
-                return true;
-            };
-            let wallets = self.current().await;
-            wallets.contains(&normalized)
+            self.current()
+                .await
+                .is_some_and(|wallets| wallets.contains(&normalized))
         })
     }
 
-    async fn current(&self) -> HashSet<String> {
+    async fn current(&self) -> Option<Arc<HashSet<String>>> {
         self.cache
-            .get_or_refresh_backoff(self.ttl, || self.fetch())
+            .get_or_refresh_backoff(self.ttl, || async { self.fetch().await.map(Arc::new) })
             .await
-            .unwrap_or_default()
     }
 
     async fn fetch(&self) -> anyhow::Result<HashSet<String>> {
@@ -217,6 +231,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn operator_entries_win_over_the_fetched_list_and_need_no_url() {
+        struct Entries;
+        impl DenyListEntries for Entries {
+            fn entry(&self, wallet: &str) -> Option<bool> {
+                match wallet {
+                    "0x00000000000000000000000000000000000000aa" => Some(true),
+                    "0x00000000000000000000000000000000000000bb" => Some(false),
+                    _ => None,
+                }
+            }
+        }
+        let wallet = |end: &str| format!("0x00000000000000000000000000000000000000{end}");
+        let app = axum::Router::new().route(
+            "/deny",
+            axum::routing::get({
+                let users = serde_json::json!({"users":[
+                    {"wallet":wallet("BB")},{"wallet":wallet("cc")}
+                ]});
+                async move || axum::Json(users)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/deny", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let armed = DenyList::new(Some(url), http());
+        assert!(armed.is_denied(&wallet("bb")).await);
+        armed.attach_operator_entries(Arc::new(Entries));
+        assert!(armed.is_denied(&wallet("AA")).await);
+        assert!(!armed.is_denied(&wallet("bb")).await);
+        assert!(armed.is_denied(&wallet("cc")).await);
+        assert!(!armed.is_denied(&wallet("dd")).await);
+
+        let unset = DenyList::new(None, http());
+        unset.attach_operator_entries(Arc::new(Entries));
+        assert!(unset.is_denied(&wallet("aa")).await);
+        assert!(!unset.is_denied(&wallet("cc")).await);
+        assert!(!unset.is_denied("not-an-address").await);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn armed_deny_list_rejects_malformed_address_without_fetching() {
         let deny = DenyList::with_ttl(
             Some("http://127.0.0.1:9/denylist".to_string()),
@@ -224,6 +280,32 @@ mod tests {
             Duration::from_secs(300),
         );
         assert!(deny.is_denied("not-an-address").await);
+    }
+
+    #[tokio::test]
+    async fn wallet_lookups_share_the_same_cached_set_even_after_a_failed_refresh() {
+        let deny = DenyList::new(Some("https://lists.example/deny".into()), http());
+        let wallet = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        let cached = Arc::new(HashSet::from([wallet.to_owned()]));
+        deny.cache
+            .get_or_refresh_backoff(deny.ttl, || async { Ok::<_, &str>(cached.clone()) })
+            .await
+            .unwrap();
+
+        assert!(Arc::ptr_eq(&cached, &deny.current().await.unwrap()));
+        assert!(deny.is_denied(wallet).await);
+        assert!(
+            !deny
+                .is_denied("0x1111111111111111111111111111111111111111")
+                .await
+        );
+        let stale = deny
+            .cache
+            .get_or_refresh_backoff(Duration::ZERO, || async { Err("unavailable") })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&cached, &stale));
+        assert!(deny.is_denied(wallet).await);
     }
 
     #[tokio::test]
