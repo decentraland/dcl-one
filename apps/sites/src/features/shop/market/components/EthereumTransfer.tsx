@@ -180,6 +180,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
       </DialogShell>
     );
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forTransfer={name} onRetry={() => void view.refresh()} onClose={onClose} />;
+  // A card purchase of ETH or MANA keeps its screen, and its result, over the wait notice below: closing it reads the transfer again.
+  if (funding.dialog) return funding.dialog;
   // A try whose fee moved before anything of it went is behind the other send too (read again as an order of ETH ends):
   // the notice says so, with that send's link and Check again, in place of a fee it couldn't send.
   if (view.waitsForAnother && nothingWent)
@@ -192,7 +194,6 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         onClose={onClose}
       />
     );
-  if (funding.dialog) return funding.dialog;
   // Why the Estate can't go yet, once: its parcels' read and its fingerprint's can both fail.
   const estateWhy = !isEstate || fingerprint
     ? null

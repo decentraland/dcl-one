@@ -657,6 +657,21 @@ describe("an email account's transfer on Ethereum", () => {
       expect(did.refresh).toHaveBeenCalledOnce();
     });
 
+    it("should keep a card purchase of ETH open for the new fee over that notice, with its result", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
+      const dialog = open({ category: "parcel" });
+      fireEvent.click(within(await toReview()).getByRole("button", { name: "Transfer" }));
+      show({ review: null, send: feeMoved });
+      dialog.rerender();
+      fireEvent.click(await screen.findByRole("button", { name: "Buy ETH" }));
+      expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      // Another tab's send is read while the order is open: the order's screen stays until it is closed.
+      show({ review: null, send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
+      dialog.rerender();
+      expect(screen.getByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    });
+
     it("should keep the new fee's screen, never saying that nothing was sent, once a NAME's record went before its fee rose behind another send", async () => {
       show({
         review: null,
