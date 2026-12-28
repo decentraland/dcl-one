@@ -21,9 +21,8 @@ import { CREDIT_PACKS, offerablePacks, packBonus, fetchCreditPacks, creditsForUs
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { ORDER_NOT_FOUND, pollCreditGrantReal } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { parseSseChunk } from "./program";
-import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { stashNameResume } from "../names/resume";
-import { bindBuyNowTopUp, bindTopUpReturn, clearTopUpHandoffs, dropBuyNowTopUp, keepHandoffsOf, stashBuyNowTopUp, stashTopUpReturn, takeBuyNowReturn, takeTopUpReturn } from "./returns";
+import { bindBuyNowTopUp, bindTopUpReturn, clearTopUpHandoffs, dropBuyNowTopUp, keepHandoffsOf, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "./returns";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -335,11 +334,10 @@ describe("hand-offs and the stream", () => {
       bindTopUpReturn("order-c");
       expect(takeTopUpReturn(T0, "order-c")).toEqual({ path: "/shop/cart", at: T0, orderId: "order-c" });
       // Continued later, the basket may have changed: it comes back, waiting for the buyer's press, and nothing auto-pays it.
-      stashTopUpReturn("/shop/cart", T0);
-      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      stashCartTopUp({ cart: "a x1", account: BUYER }, T0);
       bindTopUpReturn("order-c");
       keepHandoffsOf("order-c");
-      expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull();
+      expect(takePressedCart(BUYER, T0)).toBeNull();
       expect(takeTopUpReturn(T0, "order-c")).toEqual({ path: "/shop/cart", at: T0, orderId: "order-c", confirmAgain: true });
       stashTopUpReturn("/shop/cart", T0);
       bindTopUpReturn("order-c");
@@ -350,10 +348,26 @@ describe("hand-offs and the stream", () => {
       expect(takeTopUpReturn(T0, "order-x")).toBeNull();
     });
 
+    it("hands the pressed cart over once, to the account that pressed and within two hours", () => {
+      const left = () => stashCartTopUp({ cart: "a x1", account: BUYER.toUpperCase() }, T0);
+      left();
+      expect(takePressedCart(BUYER, T0)).toBe("a x1");
+      expect(takePressedCart(BUYER, T0)).toBeNull();
+      left();
+      expect(takePressedCart("0x0000000000000000000000000000000000000009", T0)).toBeNull();
+      left();
+      expect(takePressedCart(BUYER, T0 + 2 * 60 * 60 * 1000 + 1)).toBeNull();
+      // A top-up left with nothing to compare drops the cart of an earlier one, and comes back to wait for a press.
+      left();
+      stashCartTopUp(null, T0);
+      expect(takePressedCart(BUYER, T0)).toBeNull();
+      expect(takeTopUpReturn(T0)).toMatchObject({ path: "/shop/cart", confirmAgain: true });
+    });
+
     it("drops a cart top-up the buyer walked away from: the basket is never paid after Buy now's", () => {
-      sessionStorage.setItem(RESUME_CART_KEY, "1");
+      stashCartTopUp({ cart: "a x1", account: BUYER }, T0);
       leave();
-      expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull();
+      expect(takePressedCart(BUYER, T0)).toBeNull();
     });
   });
 

@@ -5,6 +5,8 @@ export type { BuyNowReturn, TopUpReturn } from "@shop/credits/returns";
 
 export const {
   stashTopUpReturn,
+  stashCartTopUp,
+  takePressedCart,
   takeTopUpReturn,
   keepHandoffsOf,
   clearTopUpHandoffs,

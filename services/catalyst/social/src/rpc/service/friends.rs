@@ -224,6 +224,20 @@ pub(crate) async fn friendship_status(
         }))
 }
 
+/// The profiles of a list; when they can't be read, its addresses alone.
+async fn listed_profiles(ctx: &Context, friends: &[String]) -> Vec<FriendProfile> {
+    match ctx.profiles().friend_profiles(friends).await {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            tracing::error!(%error, "friend profiles unavailable; answering addresses alone");
+            friends
+                .iter()
+                .map(|address| friend_profile(address, None))
+                .collect()
+        }
+    }
+}
+
 impl SocialServiceImpl {
     pub(crate) async fn get_friends(
         &self,
@@ -236,23 +250,8 @@ impl SocialServiceImpl {
         // A client keeps this list for its whole connection: a failed read is
         // an error, never an empty list.
         let (friends, total) = db.get_friends(&me, limit, offset).await?;
-        let profiles = match context
-            .server_context
-            .profiles()
-            .friend_profiles(&friends)
-            .await
-        {
-            Ok(profiles) => profiles,
-            Err(error) => {
-                tracing::error!(%error, "friend profiles unavailable; answering addresses alone");
-                friends
-                    .iter()
-                    .map(|address| friend_profile(address, None))
-                    .collect()
-            }
-        };
         Ok(PaginatedFriendsProfilesResponse {
-            friends: profiles,
+            friends: listed_profiles(&context.server_context, &friends).await,
             pagination_data: Some(PaginatedResponse {
                 total: crate::casts::clamp_i32(total),
                 page: page_of(limit, offset),
@@ -272,27 +271,9 @@ impl SocialServiceImpl {
         };
         let db = context.server_context.db();
         let (limit, offset) = page_friends(&request.pagination);
-        let (friends, total) = match db.get_mutual_friends(&me, &other, limit, offset).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(error = %e, "get_mutual_friends failed");
-                return Ok(empty_friends_profiles());
-            }
-        };
-        let profiles = match context
-            .server_context
-            .profiles()
-            .friend_profiles(&friends)
-            .await
-        {
-            Ok(profiles) => profiles,
-            Err(error) => {
-                tracing::error!(%error, "friend profiles unavailable");
-                return Ok(empty_friends_profiles());
-            }
-        };
+        let (friends, total) = db.get_mutual_friends(&me, &other, limit, offset).await?;
         Ok(PaginatedFriendsProfilesResponse {
-            friends: profiles,
+            friends: listed_profiles(&context.server_context, &friends).await,
             pagination_data: Some(PaginatedResponse {
                 total: crate::casts::clamp_i32(total),
                 page: page_of(limit, offset),

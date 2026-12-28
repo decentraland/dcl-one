@@ -201,9 +201,19 @@ a.shop-cartline__name:hover {
   margin-left: calc(-1 * var(--dcl-space-12));
 }
 
-.shop-cartline__guidance {
-  display: grid;
-  gap: 8px;
+.shop-cartline__off-market {
+  flex: 1;
+  min-width: 0;
+}
+
+.shop-cartline__off-market a {
+  color: inherit;
+}
+
+.shop-cartline__change .shop-cartline__retry {
+  display: flex;
+  width: fit-content;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 
 @media (min-width: 1081px) and (max-width: 1180px) {

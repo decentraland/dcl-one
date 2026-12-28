@@ -30,6 +30,8 @@ pub(super) fn membership_lock(community: CommunityId) -> sqlx::postgres::PgAdvis
     sqlx::postgres::PgAdvisoryLock::new(format!("social-community-membership:{community}"))
 }
 
+pub(super) type MembershipGuard = sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>;
+
 /// Own the existing pooled connection while acquisition can still be cancelled.
 /// SQLx's native guard queues an unlock, but returning a cancelled blocked query
 /// to the pool also waits for that query. Close only unsuccessful acquisitions.
@@ -72,7 +74,7 @@ tokio::task_local! {
 pub(super) async fn acquire_membership(
     pool: &sqlx::PgPool,
     community: CommunityId,
-) -> sqlx::Result<sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>> {
+) -> sqlx::Result<MembershipGuard> {
     let limits = (Duration::from_secs(1), "SET LOCAL lock_timeout = '750ms'");
     #[cfg(test)]
     let limits = TEST_MEMBERSHIP_LIMITS
@@ -96,6 +98,18 @@ pub(super) async fn acquire_membership(
     })
     .await
     .map_err(|_| sqlx::Error::PoolTimedOut)?
+}
+
+/// Runs a write and its effects in a task of its own and waits for it, so a
+/// request that ends early leaves neither half done.
+pub(super) async fn finish_in_task<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
+    match crate::shared::task::finish(work).await {
+        Some(answer) => answer,
+        // The runtime stops, and this request with it.
+        None => std::future::pending().await,
+    }
 }
 
 pub fn refuse(code: StatusCode, message: impl Into<String>) -> Refusal {

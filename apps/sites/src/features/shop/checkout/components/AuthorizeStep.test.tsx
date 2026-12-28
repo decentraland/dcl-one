@@ -364,7 +364,7 @@ describe("an Ethereum sale's approval that first clears an earlier one", () => {
     };
     expect(live.getAttribute("aria-live")).toBe("polite");
     expect(live.textContent).toBe("");
-    expect(live.parentElement!.textContent).toContain("You can revoke it any time from the Shop settings.");
+    expect(live.parentElement!.textContent).toContain("You can turn it off any time in the Shop settings.");
     await click();
     same();
     expect(live.textContent).toBe("Step 1 of 2: clear the earlier approval in your wallet.");

@@ -12,6 +12,7 @@
 //     finish the purchase and the Stripe hand-off. Back from it with the record of what the buyer confirmed
 //     (credits/returns.ts), the dialog finishes on its own, for the same account, at that price or less;
 //   - "Buy Item" when the Credits cover it; a buyer holding MANA chooses how to pay first;
+//   - "Buy Item" with the price in MANA for a resale, which nothing else pays: no Credits, no packs and nothing to choose;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,6 +32,7 @@ import {
   DialogShell,
   DialogTextButton,
   DialogWarning,
+  ManaShortWarning,
   ErrorBody,
   LoadingBody,
   NoFundsBody,
@@ -46,9 +48,11 @@ import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { GeneralVerified, JumpInCTA } from "@dcl/one-ui";
+import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
+import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
+import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { purchaseStopped } from "../reportedToken";
 import { backpackDeepLink, jumpUrl } from "../lib/jump";
@@ -180,6 +184,8 @@ export type BuyModalProps = {
   /** The dialog took the resume (paid with it, or set it aside for a press): the page drops it, so no remount reuses it. */
   onResumeUsed?(): void;
   onClose(): void;
+  /** The purchase went out: it is confirmed, or still confirming. What the page shows for sale is no longer so. */
+  onSent?(): void;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
@@ -208,7 +214,7 @@ export default function BuyModal(props: BuyModalProps) {
 
 type Phase = "loading" | "nofunds" | "ready" | "processing" | "pending" | "complete" | "error";
 
-function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, changed: listingChanged = false, reported = false }: BuyModalProps) {
+function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, onSent, changed: listingChanged = false, reported = false }: BuyModalProps) {
   const changed = listingChanged || reported;
   // The resume this dialog opened with, kept for its life: the page drops its own copy once it is used (so a dialog
   // mounted again never reuses it), but this one still owes the buyer the price-change notice it implies.
@@ -219,7 +225,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", changed });
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", takesResales: true, changed });
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -240,6 +246,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const mixed = holdsMana ? (mana?.mixed ?? null) : null;
   const manaRail = manaPays || !!mixed;
   const priceManaWei = mana?.quote?.method === "mana" ? mana.quote.amount : ZERO_MANA;
+  // A resale is paid in MANA only. Before it is priced, the line says so: it sells a token someone owns, not an item's copy.
+  const manaOnly = view ? view.manaOnly : line.asset.token.kind !== "item";
+  const pricedOffer = cartLine ? (co.offers[cartLine.id] ?? null) : null;
+  const manaChain = pricedOffer ? manaChainOf(pricedOffer) : line.asset.chainId;
+  const manaNetwork = isPolygon(manaChain) ? "polygon" : "ethereum";
+  const manaShort = manaOnly && mana?.state.kind === "insufficientMana" ? mana.state : null;
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
@@ -256,7 +268,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const settling = !!co.summary && co.summary.submitted + co.summary.pending > 0;
   const confirmed = results.length > 0 && results.every((r) => r.status === "confirmed");
   // No price to charge: the whole check failed, or the Credits price is out and no MANA the buyer holds can pay instead.
-  const outage = co.review.kind === "outage" || (credits?.state.kind === "unavailable" && !manaPays);
+  const outage = co.review.kind === "outage" || (credits?.state.kind === "unavailable" && !manaPays) || (manaOnly && mana?.state.kind === "unavailable");
   // Sold or withdrawn since the page showed it: nothing left to price, which the failure panel says.
   const gone = !!cartLine && co.review.kind !== "checking" && co.reviewChanges.some((c) => c.lineId === cartLine.id && c.kind === "unavailable");
   // Loading is the first check only: a re-price after the buyer picks how to pay keeps the screen, with Buy held until
@@ -300,14 +312,21 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                     ? "error"
                     : outage || gone
                       ? "error"
-                      : !view || (!priced && !shown) || (co.balance === undefined && !co.balanceError)
+                      : !view || (!priced && !shown) || (!manaOnly && co.balance === undefined && !co.balanceError)
                         ? "loading"
-                        : (creditsShort !== null || co.topUp || result?.status === "failed") && !manaRail
+                        : !manaOnly && (creditsShort !== null || co.topUp || result?.status === "failed") && !manaRail
                           ? "nofunds"
                           : "ready";
   // Upstream's method step: for a buyer whose MANA pays (alone or with the Credits), or who holds MANA that does not, so
   // the step says so instead of the option going missing.
-  const methodMode = phase === "ready" && (manaRail || (holdsMana && priceManaWei > 0n));
+  const methodMode = phase === "ready" && !manaOnly && (manaRail || (holdsMana && priceManaWei > 0n));
+
+  const sent = phase === "complete" || phase === "pending";
+  const tellSent = useRef(onSent);
+  tellSent.current = onSent;
+  useEffect(() => {
+    if (sent) tellSent.current?.();
+  }, [sent]);
 
   const busy = phase === "processing";
   // Closing drops this dialog's top-up hand-off: a top-up finished later must not come back and buy this item. So does
@@ -359,8 +378,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
   const selected = cartLine?.method ?? view?.primary ?? "credits";
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
-  // since a top-up is only a notice, so a wallet gone in the meantime is still said.
-  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined) ?? null) : null;
+  // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
+  // its own line.
+  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
   const pay = () => {
     if (changed) return;
     if (reviewRepriced) {
@@ -426,7 +446,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
-  const balance = { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
+  const balance = manaOnly
+    ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: manaNetwork as "polygon" | "ethereum" }
+    : { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
   return (
     <DialogShell
       title={title}
@@ -539,7 +561,19 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 {TEXT.priceChanged}
               </DialogWarning>
             ) : null}
-            <DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />
+            <DialogAsset
+              display={display}
+              priceCredits={priceCredits}
+              priceMana={manaOnly ? { network: manaNetwork, wei: priceManaWei } : undefined}
+              testId="buy-modal-asset"
+            />
+            {manaShort ? (
+              <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
+            ) : manaOnly ? (
+              <Alert tone="info">
+                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.{co.session.kind === "web2" ? " There's no network fee." : ""}
+              </Alert>
+            ) : null}
             {held ? (
               <DialogWarning testId="buy-modal-held">
                 <HeldText block={held} wallet={co.wallet} web3={co.session.kind === "web3"} />
@@ -559,7 +593,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               <DialogButton variant="secondary" onClick={close}>
                 {TEXT.cancel}
               </DialogButton>
-              <DialogButton variant="primary" onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+              <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
                 {TEXT.buy}
               </DialogButton>
             </DialogCtas>

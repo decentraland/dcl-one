@@ -689,6 +689,14 @@ async fn interrupted_and_failed_bans_release_the_native_session_lock_and_keep_co
             None,
             "the already committed kick is never rolled back"
         );
+        let banned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM social.community_bans WHERE community_id=$1 AND active)",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(banned, cancel, "a ban outlives its request, not its error");
         remove_barrier(&rig.pool, &function, &trigger).await;
     }
     rig.finish();

@@ -2,7 +2,7 @@
 // signed, sent by the purchase store (market/ethereum) as the action `unlist`. The listing is read and matched to
 // the account's list before the button can be pressed; what the store sends is that one signed trade, whatever a later
 // read says. It is done once the chain says nobody can buy it any more.
-import { GeneralVerified } from "@dcl/one-ui";
+import { GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -21,8 +21,8 @@ import { listingRemoval } from "../../market/ethereum/actions";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../../market/ethereum/venue";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
-import { tradePrice } from "../../market/lib/trades";
 import { listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
+import { preparedPrice } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
@@ -34,7 +34,7 @@ export function useRemovesOnEthereum(token: TokenRecord): boolean {
 }
 
 /** `price`: as the trade was signed, which says whether it is in MANA or in dollars. */
-type Removal = { purchase: EthereumPurchase; order: SellerOrder; price: NonNullable<ReturnType<typeof tradePrice>> };
+type Removal = { purchase: EthereumPurchase; order: SellerOrder; price: NonNullable<ReturnType<typeof preparedPrice>> };
 
 export function RemoveEthereumListing({ token, keep, onClose, env }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
@@ -55,8 +55,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   // The one read for the listing chosen now: a choice just changed has none yet.
   const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {
-    const action = listing && selected && account ? listingRemoval(listing.trade, token, account) : null;
-    const price = listing && tradePrice(listing.trade);
+    const action = listing?.trade && selected && account ? listingRemoval(listing.trade, token, account) : null;
+    const price = listing && preparedPrice(listing);
     return action && selected && price ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected, price } : null;
     // The same removal while the prepared listing is: its list or its token read again reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,7 +141,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
       <DialogBody testId="shop-remove-confirm">
         {asset}
         {choices}
-        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null}
+        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null}
         <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
         {fee}
         {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}

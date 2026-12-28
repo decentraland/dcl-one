@@ -257,7 +257,8 @@
     gap: 28px var(--dcl-space-16);
   }
 
-  [data-creations] .grid {
+  /* Creations and My Assets use category panels. Equipped items keep the default grid. */
+  .panel[role='tabpanel'] > .grid {
     grid-template-columns: repeat(
       auto-fill,
       minmax(max(220px, calc((100% - 5 * var(--dcl-space-16)) / 6)), 1fr)

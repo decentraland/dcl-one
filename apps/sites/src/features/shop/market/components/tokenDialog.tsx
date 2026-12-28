@@ -2,7 +2,7 @@
 // cancelling one's own offer): the purchase modal's row for it, why this account can't act on it now, the profile an address
 // has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
+import { Alert, CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
@@ -87,7 +87,7 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
 }
 
 /** `title`: the dialog's own meanwhile, in place of what it was opened for. */
-export type Block = { title?: string; text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -145,7 +145,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      <DialogWarning>{block.text}</DialogWarning>
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           {block.closeLabel ?? (block.action ? "Cancel" : "Close")}

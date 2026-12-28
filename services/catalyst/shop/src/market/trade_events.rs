@@ -2903,6 +2903,120 @@ ON CONFLICT (id) DO UPDATE
             .unwrap();
     }
 
+    /// A trade of several assets, which either writer receives in the signed
+    /// order, is read back in that order, wherever its rows lie.
+    #[tokio::test]
+    async fn a_trades_assets_are_read_back_in_the_signed_order() {
+        use crate::market::trades;
+        use trades::{AssetValue, TradeScope, UpstreamTradeAsset, UpstreamTradeHead};
+        let v3 = listings::offchain_marketplace_v3(137).unwrap();
+        let mut trade = listings::test_support::signed_trade_on(137, &v3);
+        let tokens = ["42", "7", "31", "5", "19", "3", "28", "11"].map(str::to_owned);
+        trade.sent = tokens
+            .iter()
+            .map(|token_id| TradeAssetInput {
+                asset_type: crate::types::ASSET_TYPE_ERC721,
+                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
+                extra: None,
+                beneficiary: None,
+                amount: None,
+                token_id: Some(token_id.clone()),
+                item_id: None,
+            })
+            .collect();
+        listings::test_support::sign(&mut trade, &v3);
+        let signed = listings::signing_hash(&trade, &v3).unwrap();
+        let hashed_signature = listings::hashed_signature(&trade.signature);
+        let signer = trade.signer.to_lowercase();
+        let now = chrono::Utc::now();
+        let head = UpstreamTradeHead {
+            id: uuid::Uuid::new_v4().to_string(),
+            network: "MATIC".to_owned(),
+            chain_id: 137,
+            signature: trade.signature.clone(),
+            hashed_signature: hashed_signature.clone(),
+            checks: listings::checks_json(&trade.checks),
+            signer: signer.clone(),
+            trade_type: trade.trade_type.clone(),
+            expires_at: now + chrono::Duration::days(1),
+            effective_since: now,
+            created_at: now,
+            contract: v3.address.to_owned(),
+        };
+        let asset = |direction, a: &TradeAssetInput| UpstreamTradeAsset {
+            direction,
+            asset_type: i16::try_from(a.asset_type).unwrap(),
+            contract_address: a.contract_address.to_lowercase(),
+            beneficiary: a.beneficiary.as_deref().map(str::to_lowercase),
+            extra: String::new(),
+            value: match (&a.token_id, &a.amount) {
+                (Some(token_id), _) => AssetValue::Erc721 {
+                    token_id: token_id.clone(),
+                },
+                (None, amount) => AssetValue::Erc20 {
+                    amount: amount.clone().unwrap(),
+                },
+            },
+        };
+        let upstream: Vec<_> = trade.sent.iter().map(|a| asset("sent", a)).collect();
+        let price = trade.received.iter().map(|a| asset("received", a));
+        let upstream: Vec<_> = upstream.into_iter().chain(price).collect();
+        for mirrored in [false, true] {
+            let Some(db) = crate::market::tests::support::OwnDb::create("trade_order").await else {
+                return;
+            };
+            let pool = &db.pool;
+            let id = if mirrored {
+                assert!(
+                    trades::insert_trade(pool, &head, &upstream, "test")
+                        .await
+                        .unwrap()
+                );
+                head.id.clone()
+            } else {
+                listings::insert_trade(pool, &trade, "MATIC", v3.address)
+                    .await
+                    .unwrap_or_else(|e| panic!("the fixture trade is stored: {e}"))
+            };
+            // The first rows written move behind the others.
+            sqlx::query("UPDATE shop.trade_assets SET extra = extra WHERE id IN (SELECT asset_id FROM shop.trade_assets_erc721 WHERE token_id = ANY($1))")
+                .bind(&tokens[..3])
+                .execute(pool)
+                .await
+                .unwrap();
+            let rebuilt = trade_creation(pool, id.parse().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                listings::signing_hash(&rebuilt, &v3).unwrap(),
+                signed,
+                "mirrored: {mirrored}"
+            );
+            let mut conn = pool.acquire().await.unwrap();
+            let stored = stored_trade(&mut conn, &hashed_signature)
+                .await
+                .unwrap()
+                .unwrap();
+            let read: Vec<_> = stored.assets.into_iter().filter_map(|a| a.2).collect();
+            assert_eq!(read, tokens, "mirrored: {mirrored}");
+            drop(conn);
+            let served = trades::get_trade_by_id(pool, &id, None, TradeScope::Any)
+                .await
+                .unwrap()
+                .unwrap();
+            let listed = trades::trades_of_address(pool, &signer, 5, None)
+                .await
+                .unwrap()
+                .remove(0);
+            for read in [served, listed] {
+                let read: Vec<_> = read.sent.into_iter().filter_map(|a| a.token_id).collect();
+                assert_eq!(read, tokens, "mirrored: {mirrored}");
+            }
+            db.drop().await;
+        }
+    }
+
     /// The queue-driven digest candidates are main's at every step, on both
     /// networks:
     /// - new V3 trades, and the step settling them (a digest, failures);
