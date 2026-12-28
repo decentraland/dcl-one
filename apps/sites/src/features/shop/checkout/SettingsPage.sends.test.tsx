@@ -205,6 +205,60 @@ describe("a node that is behind", () => {
   });
 });
 
+describe("a tab that waited, once the first one turned it off, with a node that is behind", () => {
+  /** What the node answers as of a block is off once the first one is mined; "latest" there still says it is on. */
+  function lagging(scenario: Partial<DemoScenario>, chain: number, spender: string) {
+    const state = { mined: false, head: 1n, next: 1n };
+    const demo = open(scenario, (d) => {
+      allow(d, chain, spender);
+      const callAt = d.chain.callAt!.bind(d.chain);
+      d.chain.blockNumber = async () => state.head;
+      d.chain.callAt = async (...args) => {
+        allow(d, chain, spender, state.mined ? 0n : 10n ** 30n);
+        const answer = await callAt(...args);
+        allow(d, chain, spender);
+        if (state.mined) state.head = state.next;
+        return answer;
+      };
+    });
+    return { ...demo, state };
+  }
+  /** Both tabs pressed, the first one's prompt open. */
+  async function pressBoth(demo: Demo, name: RegExp) {
+    page(demo);
+    await waitFor(() => expect(screen.getAllByRole("button", { name })).toHaveLength(2));
+    const tabs = screen.getAllByRole("button", { name });
+    demo.wallet.next = "hold";
+    await press(tabs[0]!);
+    await waitFor(() => expect(prompts(demo)).toBe(1));
+    await press(tabs[1]!);
+    await later();
+  }
+
+  it("asks for nothing: it never reads the permission as it was before that block", async () => {
+    const demo = lagging({ walletChainId: 1 }, 1, BIDS);
+    await pressBoth(demo, OFFERS);
+    demo.state.mined = true;
+    await act(async () => demo.wallet.release());
+    demo.chain.receipts.set(lastSent(demo), "success");
+    await waitFor(() => expect(screen.getAllByText(NOTHING)).toHaveLength(2));
+    expect([prompts(demo), demo.wallet.sent.length]).toEqual([1, 1]);
+  });
+
+  it("asks for nothing when no node gets to that block, and doesn't say it is still on", async () => {
+    const demo = lagging({ walletChainId: 1 }, 1, BIDS);
+    await pressBoth(demo, OFFERS);
+    // The node the second tab asks is behind the one the first tab read it off from.
+    Object.assign(demo.state, { mined: true, next: 0n });
+    await act(async () => demo.wallet.release());
+    demo.chain.receipts.set(lastSent(demo), "success");
+    const alert = await screen.findByRole("alert", undefined, { timeout: 8_000 });
+    expect(alert).toHaveTextContent(RETRY);
+    expect(alert).not.toHaveTextContent(/still on/);
+    expect(prompts(demo)).toBe(1);
+  }, 20_000);
+});
+
 describe("a transaction the network rejected because another one had turned it off", () => {
   /** Off as of the block of the rejected one, and the node that answers "latest" doesn't have that block yet. */
   const offSince = (off: (demo: Demo) => void) => (d: Demo) => {
@@ -345,8 +399,59 @@ describe("a transaction the wallet replaced", () => {
   });
 });
 
+describe("what the wallet took without saying whether it sent it", () => {
+  it("stops a press that was waiting in another tab, which can ask again with a new one", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));
+    page(demo);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: OFFERS })).toHaveLength(2));
+    const tabs = screen.getAllByRole("button", { name: OFFERS });
+    const request = demo.wallet.request.bind(demo.wallet);
+    let lose: (() => void) | null = null;
+    demo.wallet.request = (asked) => (asked.method === "eth_sendTransaction" && !lose ? new Promise((_, reject) => (lose = () => reject(new Error("The wallet was disconnected")))) : request(asked));
+    await press(tabs[0]!);
+    await waitFor(() => expect(lose).not.toBeNull());
+    await press(tabs[1]!);
+    await later();
+    await act(async () => lose!());
+    await waitFor(() => expect(screen.getAllByText(UNKNOWN)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText("Turning it off…")).toBeNull());
+    expect(demo.wallet.sent).toHaveLength(0);
+    await press(tabs[1]!);
+    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+  });
+});
+
 describe("without a connection, or the page", () => {
   const LATER = `0x${"ab".repeat(32)}`;
+
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection it lost while it waited is back (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await later();
+    onlineManager.setOnline(false);
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    await act(async () => onlineManager.setOnline(true));
+    await later();
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
+  it.each(["web3", "web2"] as const)("signs nothing when the permission can't be read after the wait (%s)", async (session) => {
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await checked();
+    demo.services.reader!.call = async () => Promise.reject(new Error("down"));
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
 
   it.each(["web3", "web2"] as const)("sends nothing when it goes while the one another tab sent is checked (%s)", async (session) => {
     onTestFinished(() => onlineManager.setOnline(true));
@@ -417,6 +522,36 @@ describe("a row that goes", () => {
     await backInTheWindow();
     expect(await screen.findByText(SAID)).toHaveAttribute("role", "status");
     expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("leaves the page where it is when nothing had the focus and nobody pressed it", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS), <FocusRefetches />);
+    await button(OFFERS);
+    await checked();
+    allow(demo, 1, BIDS, 0n);
+    await backInTheWindow();
+    expect(await screen.findByText(SAID)).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves the page where it is when a press before had failed", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS), <FocusRefetches />);
+    demo.wallet.next = "reject";
+    await press(await button(OFFERS));
+    await screen.findByText("You declined it in your wallet. It's still on.");
+    allow(demo, 1, BIDS, 0n);
+    await backInTheWindow();
+    expect(await screen.findByText(SAID)).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("gives the page the focus a press in it left nowhere", async () => {
+    // As in Safari, where a click doesn't focus the button.
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    await press(await button(V3));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts).toHaveLength(1);
+    expect(document.activeElement).toHaveTextContent(/^You gave these permissions/);
   });
 
   it("gives the focus it had to the page", async () => {

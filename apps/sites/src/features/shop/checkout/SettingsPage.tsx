@@ -13,7 +13,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { collectionNameQuery, itemPermissions, manaPermissions, permissionKeys, permissionQuery, permissionSentQuery, readPermissionNow, type Permission, type PermissionState } from "@/data/lib/shop/checkout/permissions";
-import { forgetSentPermission, inTurn, keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
+import { forgetSentPermission, inTurn, keepSentPermission, noteUnknownSend, raisePermissionBlock, sentPermission, unknownSendSince } from "@/data/lib/shop/checkout/permissionSends";
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { isPendingTxError, isRevertedTxError, type TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -103,16 +103,13 @@ function PropertyTitle({ name }: { name: string }) {
   );
 }
 
-/** The block where the chain rejected what failed with `e`, for the reads that must not say what was true before it. */
-const rejectedAt = (e: unknown) => (isRevertedTxError(e) ? (e as TxRevertedError).receipt.blockNumber : undefined);
-
 /**
  * `heading` draws it and `named` says it in words. `twin`: another collection here has the same name, so its address tells
  * them apart. `sameHolder`: another row reads the same, so the address of who holds it does.
  */
 type Row = { permission: Permission; named: string; heading: ReactNode; twin: boolean; sameHolder: boolean };
 
-/** `hadFocus` is set when the row goes with the focus, or once nothing has it. */
+/** `hadFocus` is set when the row goes with the focus, or with the press that turned it off when nothing has it by then. */
 function PermissionRow({ permission, account, control, named, heading, twin, sameHolder, hadFocus }: Row & { account: string; control: Control; hadFocus: RefObject<boolean> }) {
   const services = useShopServices();
   const wallet = useShopWallet();
@@ -125,6 +122,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   const attempts = useReviewAttempts();
   /** A press whose outcome is unknown: it may still land, so no later failure says the permission is on. */
   const sent = useRef(false);
+  /** Being turned off from here, or just turned off. */
+  const pressed = useRef(false);
   const query = permissionQuery(permission, account, services.reader);
   const sentQuery = permissionSentQuery(permission, account, services.reader);
   /** On its way, whoever sent it: nothing else is sent for this permission until the chain says how it ended. */
@@ -139,7 +138,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   useLayoutEffect(() => {
     const row = li.current;
     return () => {
-      hadFocus.current ||= document.activeElement === document.body || !!row?.contains(document.activeElement);
+      hadFocus.current ||= !!row?.contains(document.activeElement) || (pressed.current && document.activeElement === document.body);
     };
   }, [hadFocus]);
 
@@ -158,7 +157,19 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     qc.setQueryData(sentQuery.queryKey, hash);
   }
 
-  const readNow = async (since?: bigint) => (await readPermissionNow(qc, permission, account, services.reader, since))?.on ?? null;
+  const readNow = async () => (await readPermissionNow(qc, permission, account, services.reader))?.on ?? null;
+
+  /** What was handed over may still land, if `may`. The other tabs are told too: a press that waits there doesn't go on by itself. */
+  function noteSent(may: boolean) {
+    if (!may) return;
+    sent.current = true;
+    noteUnknownSend(account, permission.id);
+  }
+
+  /** Where the network rejected it, if that is what `e` says: no later read tells what was true before, as another one may have run. */
+  function noteRejected(e: unknown) {
+    if (isRevertedTxError(e)) raisePermissionBlock(account, permission.id, (e as TxRevertedError).receipt.blockNumber);
+  }
 
   /**
    * `pressed`, while the connection is up and nothing sent for this permission is on its way. Whoever asks the wallet reads
@@ -166,12 +177,9 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
    */
   const whileUnsent = (pressed: ReviewToken) => liveWhile(pressed, () => onlineManager.isOnline() && !sentPermission(account, permission.id));
 
-  /**
-   * Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have
-   * turned it off. `since`: where the network rejected the relay's, which may be because another one had run.
-   */
-  async function assertStillOn(review: ReviewToken, since?: bigint) {
-    if (!(await readNow(since))) throw new ReviewEndedError();
+  /** Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have turned it off. */
+  async function assertStillOn(review: ReviewToken) {
+    if (!(await readNow())) throw new ReviewEndedError();
     assertReviewLive(review);
   }
 
@@ -202,10 +210,11 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       });
       return;
     } catch (e) {
-      sent.current ||= mayHaveLanded(e, signed);
+      noteSent(mayHaveLanded(e, signed));
+      noteRejected(e);
       if (isPendingTxError(e)) return;
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
-      const now = isRevertedTxError(e) ? await readNow(rejectedAt(e)) : null;
+      const now = isRevertedTxError(e) ? await readNow() : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
       if (now !== false) setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes. One the network
@@ -220,7 +229,6 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     const review = whileUnsent(pressed);
     let signed = false;
     let relayed: string | null = null;
-    let rejected: bigint | undefined;
     try {
       await setAuthorization({
         ...settings(),
@@ -228,12 +236,12 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
             const signs = asked.method === "eth_signTypedData_v4";
-            if (sends) await assertStillOn(review, rejected);
+            if (sends) await assertStillOn(review);
             if (sends || signs) setAsking(true);
             const answer = await provider
               .request(asked)
               .catch((e: unknown) => {
-                sent.current ||= sends && !walletRefused(e);
+                noteSent(sends && !walletRefused(e));
                 throw e;
               })
               .finally(() => setAsking(false));
@@ -245,13 +253,13 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         walletKind: wallet.host?.walletKind ?? null,
         onRelayed: (hash) => keep((relayed = hash)),
         onRelayFailed: (e) => {
-          rejected = rejectedAt(e);
+          noteRejected(e);
           // Rejected by the network, it holds back the wallet's own no longer.
           if (relayed && isRevertedTxError(e)) {
             forgetSentPermission(account, permission.id, relayed);
             qc.setQueryData(sentQuery.queryKey, null);
           }
-          sent.current ||= mayHaveLanded(e, signed);
+          noteSent(mayHaveLanded(e, signed));
           // What fails from here on is the wallet's own transaction, not what was signed for the relay.
           signed = false;
         },
@@ -263,13 +271,14 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         const needless = qc.getQueryData(query.queryKey)?.on === false || sentPermission(account, permission.id);
         return needless ? undefined : setError({ text: sent.current ? UNKNOWN : NOT_SENT });
       }
-      sent.current ||= mayHaveLanded(e, signed);
+      noteSent(mayHaveLanded(e, signed));
+      noteRejected(e);
       if (isPendingTxError(e)) return;
       const limited = relayLimitText(e);
       // The relay didn't take it, and the wallet can send it itself only on the permission's network.
       const elsewhere = isWrongNetworkError(e) || (provedNotSent(e) && !limited && wallet.chainId !== null && wallet.chainId !== permission.chainId);
       if (elsewhere && !sent.current) return setError({ text: `Switch your wallet to ${network} to turn this off.`, switchTo: permission.chainId });
-      const now = await readNow(rejectedAt(e));
+      const now = await readNow();
       // Off already: its row goes, with nothing to say.
       if (now === false) return;
       // A relay's refusal carries the relay's words, which can sound like the wallet's.
@@ -283,22 +292,31 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   }
 
   async function turnOff() {
-    const offline = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
+    const stop = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
     // The check below would wait for the connection, and the wallet open by itself when it is back.
-    if (!onlineManager.isOnline()) return offline();
+    if (!onlineManager.isOnline()) return stop();
     // Begun with the press, so a page that goes while it looks sends nothing.
     const review = attempts.begin();
+    const pressedAt = Date.now();
+    pressed.current = true;
     setBusy(true);
     setError(null);
     await inTurn(services.locks, turn, async (waited) => {
-      if (waited && review.live()) await readNow();
+      const unread = waited && review.live() && (await readNow()) === null;
+      // It may have gone during the wait too.
+      if (!onlineManager.isOnline()) return stop();
       // Another tab may have sent it since this one looked.
       if (!review.live() || (await qc.fetchQuery(sentQuery)) || qc.getQueryData(query.queryKey)?.on === false) return;
-      if (!onlineManager.isOnline()) offline();
+      // Or handed it to its wallet during the wait, which didn't say whether it was sent.
+      const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
+      sent.current ||= unknown;
+      if (unread || unknown || !onlineManager.isOnline()) stop();
       else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
       // One that ended is let go, once the permission was read after it.
       await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
     });
+    // Read as off, its row is about to go. Otherwise the focus stays where the user takes it.
+    pressed.current = qc.getQueryData(query.queryKey)?.on === false;
     setBusy(false);
   }
 

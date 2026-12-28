@@ -1,5 +1,6 @@
-// A transaction that turns a permission off, from its hash until the chain says how it ended. Kept in this browser: sending
-// it again on Ethereum costs another fee, and the page may be reloaded, or open in another tab, while it is on its way.
+// A transaction that turns a permission off, from its hash until the chain says how it ended, and the block where it did.
+// Kept in this browser: sending it again on Ethereum costs another fee, and the page may be reloaded, or open in another tab,
+// while it is on its way.
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
 import type { ChainId } from "@shop/model/chain";
 
@@ -8,50 +9,83 @@ type Sent = { hash: string; at: number; by?: { from: string; nonce: string } };
 /** `block`: where the chain said how it ended; null when it only stopped knowing it. */
 type Ended = { block: bigint | null };
 
-const PREFIX = "dcl-shop-permission-off:v1:";
+const SENT = "dcl-shop-permission-off:v1:";
+const BLOCK = "dcl-shop-permission-off-block:v1:";
+const UNKNOWN = "dcl-shop-permission-off-unknown:v1:";
 /** How long one the chain doesn't know may still show up. Sent again after that, it takes the lost one's nonce. */
 const LOST_MS = 30 * 60_000;
 /** What this browser wouldn't store, for as long as the page is open. */
-const unstored = new Map<string, Sent>();
+const unstored = new Map<string, string>();
 
 const keyOf = (account: string, id: string) => `${account.toLowerCase()}:${id}`;
 
-export function sentPermission(account: string, id: string): Sent | null {
-  const key = keyOf(account, id);
+function read(key: string): string | null {
   try {
-    const { hash, at, by } = JSON.parse(localStorage.getItem(PREFIX + key) ?? "null") ?? {};
+    return unstored.get(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function write(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+    unstored.delete(key);
+  } catch {
+    unstored.set(key, value);
+  }
+}
+
+export function sentPermission(account: string, id: string): Sent | null {
+  try {
+    const { hash, at, by } = JSON.parse(read(SENT + keyOf(account, id)) ?? "null") ?? {};
     const known = typeof by?.from === "string" && /^\d+$/.test(by.nonce) ? { by: { from: by.from, nonce: String(by.nonce) } } : {};
     if (typeof hash === "string" && /^0x[0-9a-f]{64}$/i.test(hash) && typeof at === "number") return { hash, at, ...known };
   } catch {
     // Nothing readable there.
   }
-  return unstored.get(key) ?? null;
+  return null;
 }
 
 export function keepSentPermission(account: string, id: string, hash: string): void {
   store(account, id, { hash, at: Date.now() });
 }
 
-function store(account: string, id: string, sent: Sent): void {
-  const key = keyOf(account, id);
-  try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(sent));
-  } catch {
-    unstored.set(key, sent);
-  }
-}
+const store = (account: string, id: string, sent: Sent) => write(SENT + keyOf(account, id), JSON.stringify(sent));
 
 /** Forgets `hash`, never a later one. */
 export function forgetSentPermission(account: string, id: string, hash: string): void {
   if (sentPermission(account, id)?.hash !== hash) return;
-  const key = keyOf(account, id);
+  const key = SENT + keyOf(account, id);
   unstored.delete(key);
   try {
-    localStorage.removeItem(PREFIX + key);
+    localStorage.removeItem(key);
   } catch {
     // Not stored either.
   }
 }
+
+/**
+ * The newest block where one sent for the permission is known to have ended; 0n when none is. Kept once its hash is
+ * forgotten: a node behind that block still answers what was true before it, in whichever tab asks.
+ */
+export function permissionBlock(account: string, id: string): bigint {
+  const block = read(BLOCK + keyOf(account, id));
+  return block && /^\d+$/.test(block) ? BigInt(block) : 0n;
+}
+
+/** Before the hash of the one that ended there is forgotten, so no tab finds neither. */
+export function raisePermissionBlock(account: string, id: string, block: bigint): void {
+  if (block > permissionBlock(account, id)) write(BLOCK + keyOf(account, id), String(block));
+}
+
+/** One was handed over without an answer that says whether it was sent. There is no hash to look for. */
+export function noteUnknownSend(account: string, id: string): void {
+  write(UNKNOWN + keyOf(account, id), String(Date.now()));
+}
+
+/** Whether that happened, in any tab, at `at` or later. */
+export const unknownSendSince = (account: string, id: string, at: number): boolean => Number(read(UNKNOWN + keyOf(account, id)) ?? 0) >= at;
 
 /** How `sent` ended: mined, replaced by another at its nonce, or long unknown to the chain. Null while it may still take effect. */
 export async function permissionSendEnded(account: string, id: string, sent: Sent, chainId: ChainId, reader: ShopServices["reader"], signal: AbortSignal): Promise<Ended | null> {

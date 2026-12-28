@@ -14,7 +14,7 @@ import { createLimiter } from "../../creators/limiter";
 import { withDeadline } from "../../request-deadline";
 import { shopReads } from "../reads";
 import { chainContracts, replacedCreditsManagers } from "./chain/contracts";
-import { forgetSentPermission, permissionSendEnded, sentPermission } from "./permissionSends";
+import { forgetSentPermission, permissionBlock, permissionSendEnded, raisePermissionBlock, sentPermission } from "./permissionSends";
 
 /** What the contract does with it. The `old-` ones serve only what was signed for a contract no longer used. */
 export type PermissionUse = "store" | "market" | "old-market" | "original-market" | "first-market" | "publish" | "publish-linked" | "old-offers" | "credits" | "rent" | "name" | "sell" | "old-sell" | "original-sell" | "first-sell" | "rent-out";
@@ -96,16 +96,16 @@ async function askChain(permission: Permission, account: string, reader: ShopSer
 }
 
 /**
- * What the chain says as of its newest block, and never one before `since`: a node that doesn't have that block yet fails
- * the read, where "latest" there is what was true before the transaction.
+ * What the chain says as of its newest block, and which one that was. Never one before `floor`: a node that doesn't have
+ * that block yet is asked again, where "latest" there is what was true before the transaction.
  */
-async function askSince(since: bigint, permission: Permission, account: string, reader: ShopServices["reader"], signal: AbortSignal): Promise<PermissionState> {
+async function askFrom(floor: bigint, permission: Permission, account: string, reader: ShopServices["reader"], signal: AbortSignal): Promise<{ state: PermissionState; block: bigint }> {
   for (let tries = 1; ; tries++) {
     try {
       if (!reader?.blockNumber || !reader.callAt) throw new Error("This reader can't read as of a block");
-      const newest = await reader.blockNumber(permission.chainId, signal);
-      const block = newest > since ? newest : since;
-      return await askChain(permission, account, { ...reader, call: (chain, to, data, within) => reader.callAt!(chain, to, data, block, within) }, signal);
+      const block = await reader.blockNumber(permission.chainId, signal);
+      if (block < floor) throw new Error("The node that answered is behind");
+      return { state: await askChain(permission, account, { ...reader, call: (chain, to, data, within) => reader.callAt!(chain, to, data, block, within) }, signal), block };
     } catch (e) {
       if (tries === TRIES) throw e;
       await defaultSleep(RETRY_MS, signal);
@@ -113,11 +113,17 @@ async function askSince(since: bigint, permission: Permission, account: string, 
   }
 }
 
-async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal?: AbortSignal, since?: bigint | null): Promise<PermissionState> {
+async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal?: AbortSignal): Promise<PermissionState> {
   const sent = sentPermission(account, permission.id);
-  const state = await withDeadline((within) => (since == null ? askChain(permission, account, reader, within) : askSince(since, permission, account, reader, within)), READ_MS, signal);
+  const floor = permissionBlock(account, permission.id);
+  // With nothing sent from here, "latest" will do: an account of many collections asks about each.
+  if (!sent && floor === 0n) return withDeadline((within) => askChain(permission, account, reader, within), READ_MS, signal);
+  const { state, block } = await withDeadline((within) => askFrom(floor, permission, account, reader, within), READ_MS, signal);
   // Off, whatever was sent for it before this read no longer matters. One sent since may be for a later permission.
-  if (!state.on && sent) forgetSentPermission(account, permission.id, sent.hash);
+  if (!state.on && sent) {
+    raisePermissionBlock(account, permission.id, block);
+    forgetSentPermission(account, permission.id, sent.hash);
+  }
   return state;
 }
 
@@ -134,14 +140,13 @@ export const permissionQuery = (permission: Permission, account: string, reader:
 
 /**
  * What the chain says now, for a decision about sending: read ahead of the page's own checks, and never what they read
- * before. Null when it can't be read; offline too, where a query would wait for the connection. `since`: the block of a
- * transaction it must take into account.
+ * before. Null when it can't be read; offline too, where a query would wait for the connection.
  */
-export async function readPermissionNow(client: QueryClient, permission: Permission, account: string, reader: ShopServices["reader"], since?: bigint | null): Promise<PermissionState | null> {
+export async function readPermissionNow(client: QueryClient, permission: Permission, account: string, reader: ShopServices["reader"]): Promise<PermissionState | null> {
   const { queryKey } = permissionQuery(permission, account, reader);
   // An older read that answers later would undo this one.
   await client.cancelQueries({ queryKey });
-  const state = await readPermission(permission, account, reader, undefined, since).catch(() => null);
+  const state = await readPermission(permission, account, reader).catch(() => null);
   if (state) client.setQueryData(queryKey, state);
   return state;
 }
@@ -158,7 +163,8 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
       if (!sent) return null;
       const ended = await withDeadline((within) => permissionSendEnded(account, permission.id, sent, permission.chainId, reader, within), READ_MS, signal).catch(() => null);
       if (!ended) return sent.hash;
-      if (!(await readPermissionNow(client, permission, account, reader, ended.block))) return sent.hash;
+      if (ended.block !== null) raisePermissionBlock(account, permission.id, ended.block);
+      if (!(await readPermissionNow(client, permission, account, reader))) return sent.hash;
       forgetSentPermission(account, permission.id, sent.hash);
       // Another tab may have sent a later one while the permission was read.
       return sentPermission(account, permission.id)?.hash ?? null;

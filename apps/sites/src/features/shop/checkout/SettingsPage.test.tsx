@@ -361,7 +361,7 @@ describe("the settings page (authorizations)", () => {
       demo.chain.receipts.set(hash, "success");
       again(demo);
       expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
-      expect(localStorage).toHaveLength(0);
+      expect(sentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`)).toBeNull();
       expect(demo.wallet.sent).toHaveLength(1);
     });
 
