@@ -766,7 +766,7 @@ impl Plugin for IpfsIoPlugin {
 
 /// Where the player lands in a realm being changed to. `spawn_point` is the name of the spawn
 /// point to be placed on there, which the landing hands to `OutOfWorld`.
-#[derive(Resource, PartialEq, Debug)]
+#[derive(Resource, Clone, PartialEq, Debug)]
 pub enum RealmInitialLocation {
     None,
     Base {
@@ -795,15 +795,14 @@ struct ChangeRealmCommand {
 fn change_realm_command(
     mut input: ConsoleCommand<ChangeRealmCommand>,
     mut writer: EventWriter<ChangeRealmEvent>,
-    mut target: ResMut<RealmInitialLocation>,
     mut pending: ResMut<PendingConsoleResponses>,
 ) {
     if let Some(Ok(command)) = input.take() {
-        *target = RealmInitialLocation::BASE;
         debug!("change realm command -> base");
         let (response, rx) = RpcResultSender::channel();
         let realm = command.new_realm.clone();
-        writer.write(ChangeRealmEvent {
+        writer.write(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::BASE,
             new_realm: command.new_realm,
             content_server_override: command.content_server_override,
             response,
@@ -818,22 +817,25 @@ fn change_realm_command(
 }
 
 #[derive(Event, Clone)]
-pub struct ChangeRealmEvent {
-    pub new_realm: String,
-    pub content_server_override: Option<String>,
-    /// Answered once the new realm is set, or with the reason it could not be (the current realm
-    /// is kept in that case).
-    pub response: RpcResultSender<Result<(), String>>,
-    /// Print the outcome to the console (and so the system chat): set when nothing else will tell
-    /// the player, e.g. a scene that is torn down by the change it asked for.
-    pub report: bool,
+pub enum ChangeRealmEvent {
+    Request {
+        target: RealmInitialLocation,
+        new_realm: String,
+        content_server_override: Option<String>,
+        /// Answered once the new realm is set, or with the reason it could not be (the current realm
+        /// is kept in that case).
+        response: RpcResultSender<Result<(), String>>,
+        /// Print the outcome to the console (and so the system chat): set when nothing else will tell
+        /// the player, e.g. a scene that is torn down by the change it asked for.
+        report: bool,
+    },
+    /// A later teleport inside this realm keeps its own landing through a pending change.
+    KeepLocalLanding,
 }
 
 /// The ids [`change_realm`] issues, and whether a platform ban was known on its last run.
 pub struct RealmChangeIds {
     latest: watch::Sender<world_access::Issued>,
-    /// The latest request's id. A cancellation issues an id of its own.
-    latest_request: u64,
     was_banned: bool,
 }
 
@@ -845,7 +847,6 @@ impl Default for RealmChangeIds {
                 refusal: world_access::SUPERSEDED,
             })
             .0,
-            latest_request: 0,
             was_banned: false,
         }
     }
@@ -866,18 +867,18 @@ impl RealmChangeIds {
         id
     }
 
-    fn observe(&mut self, banned: bool, login_changed: bool, pending: &[InFlightRealmChange]) {
+    fn observe(
+        &mut self,
+        banned: bool,
+        login_changed: bool,
+        pending: Option<&InFlightRealmChange>,
+    ) {
         let newly_banned = banned && !self.was_banned;
         self.was_banned = banned;
-        if pending.is_empty() {
-            return;
-        }
         // The same address can sign out and back in during a single frame.
-        let lost_admission = login_changed
-            && pending
-                .iter()
-                .any(|change| change.checks_world_access && change.id == self.latest.borrow().id);
-        if newly_banned || lost_admission {
+        if pending
+            .is_some_and(|change| newly_banned || (login_changed && change.checks_world_access))
+        {
             self.issue();
         }
     }
@@ -901,9 +902,11 @@ impl HeldRealmContentServer {
 }
 
 /// A realm change being attempted, see [`change_realm`].
+#[derive(Resource)]
 pub struct InFlightRealmChange {
     id: u64,
     realm: String,
+    target: RealmInitialLocation,
     report: bool,
     checks_world_access: bool,
     response: RpcResultSender<Result<(), String>>,
@@ -911,6 +914,10 @@ pub struct InFlightRealmChange {
 }
 
 impl InFlightRealmChange {
+    pub fn target(&self) -> &RealmInitialLocation {
+        &self.target
+    }
+
     fn poll(&mut self, ids: &RealmChangeIds) -> Option<Result<RealmConfig, RealmChangeError>> {
         let latest = *ids.latest.borrow();
         if self.id != latest.id {
@@ -948,7 +955,7 @@ pub fn change_realm(
     mut print: EventWriter<PrintConsoleLine>,
     preview_mode: Res<PreviewMode>,
     mut target: ResMut<RealmInitialLocation>,
-    mut in_flight: Local<Vec<InFlightRealmChange>>,
+    mut in_flight: Option<ResMut<InFlightRealmChange>>,
     mut ids: Local<RealmChangeIds>,
     world_hold: Option<Res<WorldHold>>,
     wallet: Option<Res<Wallet>>,
@@ -968,52 +975,93 @@ pub fn change_realm(
     ids.observe(
         banned,
         wallet.as_ref().is_none_or(|w| w.is_changed()),
-        &in_flight,
+        in_flight.as_deref(),
     );
-    let mut released = false;
-    let mut held_realm_entered = false;
-    let latest = ids.latest_request;
-    in_flight.retain_mut(|change| {
-        let Some(loaded) = change.poll(&ids) else {
-            return true;
-        };
-        let result =
-            loaded.map(|config| ipfs.publish_realm(&mut ipfs.context.blocking_write(), config));
-        change
-            .response
-            .send(result.clone().map_err(RealmChangeError::into_message));
-        // A failed change leaves the player in the current realm, so the landing target it set up
-        // for the new one must not carry over to a later change. Only the latest request owns it.
-        if change.id == latest {
-            if result.is_err() {
-                *target = RealmInitialLocation::None;
+
+    // A bounded run's parcels and walls belong to its starting realm.
+    let refused = if preview_mode.is_preview {
+        Some("Changing realm is disabled in preview mode.")
+    } else if bounds.is_some() {
+        Some(PlayerBounds::HELD)
+    } else {
+        None
+    };
+
+    let mut refusal_to_print = None;
+    let mut next = None;
+    let mut landing = &RealmInitialLocation::None;
+    for event in change_realm_requests.read() {
+        match event {
+            ChangeRealmEvent::KeepLocalLanding => {
+                landing = &RealmInitialLocation::None;
+                if let Some(change) = in_flight.as_deref_mut() {
+                    change.target = RealmInitialLocation::None;
+                }
             }
-            loading.write(LoadingEvent::RealmResolved {
-                id: change.id,
-                result: match &result {
-                    Ok(()) => RealmLoadResult::Applied,
-                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
-                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
-                },
+            ChangeRealmEvent::Request {
+                response, target, ..
+            } => {
+                if let Some(reason) = refused {
+                    refusal_to_print = Some(reason);
+                    response.send(Err(reason.to_owned()));
+                    continue;
+                }
+                if let Some(ChangeRealmEvent::Request { response, .. }) = next.replace(event) {
+                    response.send(Err(world_access::SUPERSEDED.to_owned()));
+                }
+                landing = target;
+            }
+        }
+    }
+    if let Some(reason) = refusal_to_print {
+        print.write(PrintConsoleLine::new(reason.to_owned()));
+    }
+
+    // Update has already submitted this frame's travel. Invalidate the old reply before
+    // polling it, even when the worker has already finished.
+    let next = next.map(|event| (ids.issue(), event));
+    if let Some(mut change) = in_flight {
+        if let Some(loaded) = change.poll(&ids) {
+            commands.remove_resource::<InFlightRealmChange>();
+            let result = loaded.map(|config| {
+                ipfs.publish_realm(&mut ipfs.context.blocking_write(), config);
+                *target = std::mem::replace(&mut change.target, RealmInitialLocation::None);
+                // Only an applied request can release the lobby or consume the launch override.
+                if world_hold.is_some() {
+                    commands.remove_resource::<WorldHold>();
+                }
+                if held_content_server
+                    .as_deref()
+                    .is_some_and(|held| held.is_for(&change.realm))
+                {
+                    commands.remove_resource::<HeldRealmContentServer>();
+                }
             });
+            change
+                .response
+                .send(result.clone().map_err(RealmChangeError::into_message));
+            if next.is_none() {
+                loading.write(LoadingEvent::RealmResolved {
+                    id: change.id,
+                    result: match &result {
+                        Ok(()) => RealmLoadResult::Applied,
+                        Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
+                        Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
+                    },
+                });
+            }
+            if change.report {
+                print.write(PrintConsoleLine::new(match result {
+                    Ok(_) => format!("Realm set to `{}`", change.realm),
+                    Err(error) => format!(
+                        "Failed to set realm `{}`: {}",
+                        change.realm,
+                        error.into_message()
+                    ),
+                }));
+            }
         }
-        released |= result.is_ok();
-        held_realm_entered |= result.is_ok()
-            && held_content_server
-                .as_deref()
-                .is_some_and(|held| held.is_for(&change.realm));
-        if change.report {
-            print.write(PrintConsoleLine::new(match result {
-                Ok(_) => format!("Realm set to `{}`", change.realm),
-                Err(error) => format!(
-                    "Failed to set realm `{}`: {}",
-                    change.realm,
-                    error.into_message()
-                ),
-            }));
-        }
-        false
-    });
+    }
 
     match *realm_change {
         None => *realm_change = Some(ipfs.realm_config_receiver.clone()),
@@ -1057,133 +1105,103 @@ pub fn change_realm(
         }
     }
 
-    // the boot realm never lands in `in_flight`, so a lobby holds until it asks to enter a realm
-    if released && world_hold.is_some() {
-        commands.remove_resource::<WorldHold>();
-    }
-    // the launch's content server has reached its realm: a later change there carries its own
-    let held_content_server = held_content_server.filter(|_| !held_realm_entered);
-    if held_realm_entered {
-        commands.remove_resource::<HeldRealmContentServer>();
-    }
-
-    if !change_realm_requests.is_empty() {
-        // a run held to its parcels (`--bounds`) stays in the realm it started in, whatever asks
-        // (a scene, the HUD's bridge scene, the console, a deep link): its parcels are that realm's,
-        // and its walls stand there. The realm it starts in comes with the app, not as a request.
-        let refused = if preview_mode.is_preview {
-            Some("Changing realm is disabled in preview mode.")
-        } else if bounds.is_some() {
-            Some(PlayerBounds::HELD)
-        } else {
-            None
+    if let Some((
+        id,
+        ChangeRealmEvent::Request {
+            new_realm: requested_realm,
+            content_server_override,
+            response,
+            report,
+            ..
+        },
+    )) = next
+    {
+        let ipfs = ipfs.clone();
+        let new_realm = map_realm_name(requested_realm);
+        let content_server_override = content_server_override.clone().or_else(|| {
+            held_content_server
+                .as_deref()
+                .filter(|held| held.is_for(requested_realm))
+                .map(|held| held.content_server.clone())
+        });
+        let (sx, rx) = oneshot::channel();
+        let superseded = world_access::Superseded {
+            latest: ids.latest.subscribe(),
+            id,
         };
-        if let Some(refused) = refused {
-            print.write(PrintConsoleLine {
-                line: refused.to_owned(),
-            });
-            for request in change_realm_requests.read() {
-                request.response.send(Err(refused.to_owned()));
-            }
-            // as for a change that failed: the landing asked for is not kept for a later change
-            *target = RealmInitialLocation::None;
-        } else {
-            let mut requests = change_realm_requests.read().collect::<Vec<_>>();
-            let request = requests.pop().unwrap();
-            for superseded in requests {
-                superseded
-                    .response
-                    .send(Err(world_access::SUPERSEDED.to_owned()));
-            }
-
-            let ipfs = ipfs.clone();
-            let new_realm = map_realm_name(&request.new_realm);
-            let content_server_override = request.content_server_override.clone().or_else(|| {
-                held_content_server
+        // A world is entered only once it says the player may (see world_access). Not on a
+        // server (it hosts, it never enters) and not without an identity (nothing to check
+        // against, and no comms to be kept out of).
+        let world = world_access::world_name(&new_realm)
+            .filter(|_| !server_mode())
+            .zip(
+                wallet
                     .as_deref()
-                    .filter(|held| held.is_for(&request.new_realm))
-                    .map(|held| held.content_server.clone())
-            });
-            let (sx, rx) = oneshot::channel();
-            let id = ids.issue();
-            ids.latest_request = id;
-            let superseded = world_access::Superseded {
-                latest: ids.latest.subscribe(),
-                id,
-            };
-            // A world is entered only once it says the player may (see world_access). Not on a
-            // server (it hosts, it never enters) and not without an identity (nothing to check
-            // against, and no comms to be kept out of).
-            let world = world_access::world_name(&new_realm)
-                .filter(|_| !server_mode())
-                .zip(
-                    wallet
-                        .as_deref()
-                        .filter(|w| w.address().is_some())
-                        .map(Wallet::snapshot),
-                );
-            in_flight.push(InFlightRealmChange {
-                id,
-                realm: request.new_realm.clone(),
-                report: request.report,
-                checks_world_access: world.is_some(),
-                response: request.response.clone(),
-                result: rx,
-            });
-            loading.write(LoadingEvent::RealmRequested {
-                id,
-                origin: players
-                    .single()
-                    .ok()
-                    .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
-                held: world_hold.is_some(),
-            });
-            // re-entering the current world: its password is known
-            let known_secret = world
-                .as_ref()
-                .filter(|(world, _)| {
-                    world_access::world_name(&current_realm.about_url).as_ref() == Some(world)
-                })
-                .and_then(|_| world_secret.0.clone());
-            let prompter = prompter.as_deref().cloned();
-            let client = ipfs.client();
-            IoTaskPool::get()
-                .spawn_compat(async move {
-                    let mut superseded = superseded;
-                    let result = async {
-                        // a known platform ban refuses the change before world access
-                        if banned {
-                            return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
-                        }
-                        let secret = match &world {
-                            Some((world, wallet)) => {
-                                world_access::check_world_access(
-                                    &new_realm,
-                                    world,
-                                    wallet,
-                                    known_secret,
-                                    &client,
-                                    prompter.as_ref(),
-                                    &mut superseded,
-                                )
-                                .await?
-                            }
-                            None => None,
-                        };
-                        if superseded.is_superseded() {
-                            return Err(RealmChangeError::Refused(superseded.refusal()));
-                        }
-                        tokio::select! {
-                            refusal = superseded.wait() => Err(RealmChangeError::Refused(refusal)),
-                            loaded = ipfs.load_realm(new_realm, content_server_override, secret) =>
-                                loaded.map_err(|e| RealmChangeError::Load(e.to_string())),
-                        }
+                    .filter(|w| w.address().is_some())
+                    .map(Wallet::snapshot),
+            );
+        commands.insert_resource(InFlightRealmChange {
+            id,
+            realm: requested_realm.clone(),
+            target: landing.clone(),
+            report: *report,
+            checks_world_access: world.is_some(),
+            response: response.clone(),
+            result: rx,
+        });
+        loading.write(LoadingEvent::RealmRequested {
+            id,
+            origin: players
+                .single()
+                .ok()
+                .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
+            held: world_hold.is_some(),
+        });
+        // re-entering the current world: its password is known
+        let known_secret = world
+            .as_ref()
+            .filter(|(world, _)| {
+                world_access::world_name(&current_realm.about_url).as_ref() == Some(world)
+            })
+            .and_then(|_| world_secret.0.clone());
+        let prompter = prompter.as_deref().cloned();
+        let client = ipfs.client();
+        IoTaskPool::get()
+            .spawn_compat(async move {
+                let mut superseded = superseded;
+                let result = async {
+                    // a known platform ban refuses the change before world access
+                    if banned {
+                        return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
                     }
-                    .await;
-                    let _ = sx.send(result);
-                })
-                .detach();
-        }
+                    let secret = match &world {
+                        Some((world, wallet)) => {
+                            world_access::check_world_access(
+                                &new_realm,
+                                world,
+                                wallet,
+                                known_secret,
+                                &client,
+                                prompter.as_ref(),
+                                &mut superseded,
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
+                    if superseded.is_superseded() {
+                        return Err(RealmChangeError::Refused(superseded.refusal()));
+                    }
+                    tokio::select! {
+                        refusal = superseded.wait() => Err(RealmChangeError::Refused(refusal)),
+                        loaded = ipfs.load_realm(new_realm, content_server_override, secret) =>
+                            loaded.map_err(|e| RealmChangeError::Load(e.to_string())),
+                    }
+                }
+                .await;
+                let _ = sx.send(result);
+            })
+            .detach();
     }
 }
 
@@ -2956,7 +2974,7 @@ mod tests {
                     tokio::sync::mpsc::unbounded_channel().0,
                 )),
             })
-            .add_systems(Update, change_realm);
+            .add_systems(PostUpdate, change_realm);
         let player = app
             .world_mut()
             .spawn((PrimaryUser::default(), Transform::default()))
@@ -2982,7 +3000,8 @@ mod tests {
 
         for held in [true, false] {
             let (response, mut result) = RpcResultSender::channel();
-            app.world_mut().send_event(ChangeRealmEvent {
+            app.world_mut().send_event(ChangeRealmEvent::Request {
+                target: RealmInitialLocation::BASE,
                 new_realm: realm.clone(),
                 content_server_override: None,
                 response,
@@ -3018,18 +3037,108 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn newer_travel_takes_precedence_over_a_queued_success() {
+        use super::*;
+
+        let (base, server) = scene_list_server(6, |i, _| {
+            if i.is_multiple_of(2) {
+                ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#)
+            } else {
+                ok_with_tag(r#"{"total":0,"scenes":[]}"#)
+            }
+        });
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        let request = |app: &mut App, name: &str| {
+            let (response, reply) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent::Request {
+                target: RealmInitialLocation::Base {
+                    spawn_point: Some(name.to_owned()),
+                },
+                new_realm: format!("{base}/{name}"),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            reply
+        };
+        // Keep the engine between frames until the worker has queued its success.
+        let wait_for_result = |app: &App| {
+            let start = std::time::Instant::now();
+            let change = app.world().resource::<InFlightRealmChange>();
+            while change.result.is_empty() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+
+        let mut first = request(&mut app, "first");
+        app.update();
+        wait_for_result(&app);
+        let mut second = request(&mut app, "second");
+        app.update();
+
+        assert_eq!(
+            first.try_recv().unwrap(),
+            Err(world_access::SUPERSEDED.to_owned())
+        );
+        assert!(app.world().contains_resource::<WorldHold>());
+        assert!(app.world().resource::<CurrentRealm>().about_url.is_empty());
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        wait_for_result(&app);
+        app.update();
+        assert_eq!(second.try_recv().unwrap(), Ok(()));
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{base}/second/about")
+        );
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::Base {
+                spawn_point: Some("second".to_owned()),
+            }
+        );
+        assert!(!app.world().contains_resource::<WorldHold>());
+
+        // A local teleport claims only the landing. The pending realm still applies.
+        let mut third = request(&mut app, "third");
+        app.update();
+        wait_for_result(&app);
+        app.world_mut()
+            .send_event(ChangeRealmEvent::KeepLocalLanding);
+        app.update();
+        assert_eq!(third.try_recv().unwrap(), Ok(()));
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{base}/third/about")
+        );
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert!(!app.world().contains_resource::<InFlightRealmChange>());
+        server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_bounded_run_refuses_every_realm_change_that_reaches_the_handler() {
         use super::*;
 
         // a change sent straight to the handler, past the scene API's and the teleport's own checks
         let (mut app, _) = realm_change_test_app();
         app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
-        *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
-            parcel: IVec2::new(5, 5),
-            spawn_point: None,
-        };
+        app.insert_resource(RealmInitialLocation::BASE);
+
         let (response, mut result) = RpcResultSender::channel();
-        app.world_mut().send_event(ChangeRealmEvent {
+        app.world_mut().send_event(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::Parcel {
+                parcel: IVec2::new(5, 5),
+                spawn_point: None,
+            },
             new_realm: "https://realm.example".to_owned(),
             content_server_override: None,
             response,
@@ -3040,10 +3149,10 @@ mod tests {
             result.poll_once().expect("realm reply channel"),
             Some(Err(PlayerBounds::HELD.to_owned()))
         );
-        // the landing asked for is not kept, and the realm never changed
+        // Refusing a request leaves the current realm's landing alone.
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
-            RealmInitialLocation::None
+            RealmInitialLocation::BASE
         );
         assert!(app
             .world_mut()
@@ -3058,7 +3167,8 @@ mod tests {
         use super::*;
 
         let (response, mut result) = RpcResultSender::channel();
-        app.world_mut().send_event(ChangeRealmEvent {
+        app.world_mut().send_event(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::BASE,
             new_realm: realm.to_owned(),
             content_server_override: None,
             response,
@@ -3147,6 +3257,7 @@ mod tests {
             let change = InFlightRealmChange {
                 id: ids.issue(),
                 realm: "destination".to_owned(),
+                target: RealmInitialLocation::BASE,
                 report: false,
                 checks_world_access,
                 response: RpcResultSender::default(),
@@ -3166,17 +3277,17 @@ mod tests {
         };
 
         let (mut ids, mut world) = queued(true);
-        ids.observe(false, true, std::slice::from_ref(&world));
+        ids.observe(false, true, Some(&world));
         assert!(
             matches!(world.poll(&ids), Some(Err(RealmChangeError::Refused(message))) if message == world_access::SUPERSEDED)
         );
 
         let (mut ids, mut city) = queued(false);
-        ids.observe(false, true, std::slice::from_ref(&city));
+        ids.observe(false, true, Some(&city));
         assert!(matches!(city.poll(&ids), Some(Ok(_))));
 
         let (mut ids, mut city) = queued(false);
-        ids.observe(true, false, std::slice::from_ref(&city));
+        ids.observe(true, false, Some(&city));
         assert!(
             matches!(city.poll(&ids), Some(Err(RealmChangeError::Refused(message))) if message == REALM_CHANGE_BANNED)
         );
@@ -3196,6 +3307,7 @@ mod tests {
         let mut change = InFlightRealmChange {
             id: ids.issue(),
             realm: "destination".to_owned(),
+            target: RealmInitialLocation::BASE,
             report: false,
             checks_world_access: false,
             response: RpcResultSender::default(),
@@ -3230,12 +3342,13 @@ mod tests {
             if !banned {
                 app.world_mut().remove_resource::<PlatformBanStatus>();
             }
-            app.insert_resource(RealmInitialLocation::Parcel {
-                parcel: IVec2::ONE,
-                spawn_point: None,
-            });
+
             let (response, mut result) = RpcResultSender::channel();
-            app.world_mut().send_event(ChangeRealmEvent {
+            app.world_mut().send_event(ChangeRealmEvent::Request {
+                target: RealmInitialLocation::Parcel {
+                    parcel: IVec2::ONE,
+                    spawn_point: None,
+                },
                 new_realm: realm.clone(),
                 content_server_override: None,
                 response,

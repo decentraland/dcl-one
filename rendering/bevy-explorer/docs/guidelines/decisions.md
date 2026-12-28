@@ -805,10 +805,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
   shows no mark: it has its blocking notice. The text is not adapted for preview and local
   scenes, which are exempt from unloading.
-- **Pending realm changes.** A newer realm request supersedes an earlier one as soon as
-  the realm system issues it. A change of login also supersedes a pending World request
-  that checked entry for that login. Both rules apply through the frame that publishes the
-  destination, including when the worker has already queued its result. A superseded request
+- **Pending realm changes.** The realm system accepts the newest request before applying
+  queued results. Each request carries its own parcel and spawn point until its realm is
+  published, so an earlier result cannot place the player at the next destination. A later
+  teleport within the current realm keeps its own landing through a pending realm change.
+  A login change supersedes a pending World request even when the worker has queued its
+  result, because admission and the comms secret belong to that login. A superseded request
   keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
   Boot loads its initial realm separately.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`

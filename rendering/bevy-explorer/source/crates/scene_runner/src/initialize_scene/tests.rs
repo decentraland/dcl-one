@@ -882,7 +882,7 @@ fn change_realm_to(app: &mut App, realm: CurrentRealm) {
 }
 
 /// Runs the app until `done`, for work that ends on another thread.
-fn run_until(app: &mut App, done: impl Fn(&App) -> bool) {
+fn run_until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     for _ in 0..5000 {
         if done(app) {
             return;
@@ -1104,12 +1104,13 @@ fn teleport_to_realm(
     app: &mut App,
     realm: String,
 ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
-    *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+    let target = RealmInitialLocation::Parcel {
         parcel: IVec2::new(3, 4),
         spawn_point: door(),
     };
     let (response, answer) = common::rpc::RpcResultSender::channel();
-    app.world_mut().send_event(ipfs::ChangeRealmEvent {
+    app.world_mut().send_event(ipfs::ChangeRealmEvent::Request {
+        target,
         new_realm: realm,
         content_server_override: None,
         response,
@@ -1130,11 +1131,8 @@ fn a_realm_change_that_fails_leaves_no_landing_for_the_next_one() {
         .local_addr()
         .unwrap();
     let mut answer = teleport_to_realm(&mut app, format!("http://{closed}"));
-    run_until(&mut app, |app| {
-        *landing_target(app) == RealmInitialLocation::None
-    });
-
-    assert!(matches!(answer.try_recv(), Ok(Err(_))));
+    run_until(&mut app, |_| matches!(answer.try_recv(), Ok(Err(_))));
+    assert_eq!(*landing_target(&app), RealmInitialLocation::None);
     assert_eq!(landing_spawn_point(&app, player), None);
     assert_eq!(landing_position(&app, player), None);
 

@@ -861,7 +861,6 @@ fn change_realm(
     mut commands: Commands,
     mut events: EventReader<RpcCallEvent>,
     mut perms: Permission<ChangeRealmAction>,
-    mut target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
     bounds: Option<Res<PlayerBounds>>,
 ) {
@@ -900,9 +899,9 @@ fn change_realm(
 
     for (new_realm, response, report) in perms.drain_success(PermissionType::ChangeRealm) {
         debug!("change realm action -> base");
-        *target = RealmInitialLocation::BASE;
         // answered once the realm is actually set (or failed, keeping the player where they are)
-        commands.send_event(ChangeRealmEvent {
+        commands.send_event(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::BASE,
             new_realm,
             content_server_override: None,
             response,

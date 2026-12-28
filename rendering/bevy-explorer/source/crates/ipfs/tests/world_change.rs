@@ -39,12 +39,19 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         SwitchAccount,
         PlatformBan,
         Unchanged,
+        SwitchAndTravel,
     }
     use DuringLoad::*;
-    let cases = [SignOut, SwitchAccount, PlatformBan, Unchanged];
+    let cases = [
+        SignOut,
+        SwitchAccount,
+        PlatformBan,
+        Unchanged,
+        SwitchAndTravel,
+    ];
     let server = std::thread::spawn(move || {
-        for _ in cases {
-            for (path, body) in [
+        for change in cases {
+            let mut responses = vec![
                 (
                     "/permissions",
                     r#"{"permissions":{"access":{"type":"shared-secret"}}}"#,
@@ -52,7 +59,14 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                 ("/comms", "{}"),
                 ("/about", r#"{"configurations":{"map":{"sizes":[]}}}"#),
                 ("/scenes", r#"{"total":0,"scenes":[]}"#),
-            ] {
+            ];
+            if matches!(change, SwitchAndTravel) {
+                responses.extend([
+                    ("/next/about", r#"{"configurations":{"map":{"sizes":[]}}}"#),
+                    ("/next/scenes", r#"{"total":0,"scenes":[]}"#),
+                ]);
+            }
+            for (path, body) in responses {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.set_read_timeout(Some(TIMEOUT)).unwrap();
                 let mut request = BufReader::new(&stream);
@@ -115,7 +129,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                     tokio::sync::mpsc::unbounded_channel().0,
                 )),
             })
-            .add_systems(Update, change_realm);
+            .add_systems(PostUpdate, change_realm);
         if held {
             app.insert_resource(WorldHold);
         }
@@ -126,7 +140,10 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         app.update();
         let previous = app.world().resource::<CurrentRealm>().about_url.clone();
         let (response, mut reply) = RpcResultSender::channel();
-        app.world_mut().send_event(ChangeRealmEvent {
+        app.world_mut().send_event(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::Base {
+                spawn_point: Some("first".to_owned()),
+            },
             new_realm: "fixture.dcl.eth".to_owned(),
             content_server_override: None,
             response,
@@ -155,6 +172,49 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                             0.0,
                         );
                         app.insert_resource(ban);
+                    }
+                    SwitchAndTravel => {
+                        // The first load stays paused until the engine sees the account
+                        // switch and the next travel request in the same frame.
+                        app.world_mut().resource_mut::<Wallet>().finalize_as_guest();
+                        let target = RealmInitialLocation::Parcel {
+                            parcel: IVec2::new(3, 4),
+                            spawn_point: Some("door".to_owned()),
+                        };
+                        let (response, mut next) = RpcResultSender::channel();
+                        app.world_mut().send_event(ChangeRealmEvent::Request {
+                            target: target.clone(),
+                            new_realm: format!("{base}/next"),
+                            content_server_override: None,
+                            response,
+                            report: false,
+                        });
+                        app.update();
+                        resume.send(()).unwrap();
+                        assert_eq!(reply.poll_once().unwrap(), Some(Err(SUPERSEDED.to_owned())));
+                        assert_eq!(app.world().resource::<CurrentRealm>().about_url, previous);
+                        assert!(app.world().contains_resource::<WorldHold>());
+                        assert!(app.world().resource::<WorldCommsSecret>().0.is_none());
+                        assert_eq!(
+                            *app.world().resource::<RealmInitialLocation>(),
+                            RealmInitialLocation::None
+                        );
+                        loop {
+                            if let Some(result) = next.poll_once().unwrap() {
+                                result.expect("the new login's request should succeed");
+                                break;
+                            }
+                            assert!(start.elapsed() < TIMEOUT);
+                            std::thread::sleep(Duration::from_millis(1));
+                            app.update();
+                        }
+                        assert_eq!(
+                            app.world().resource::<CurrentRealm>().about_url,
+                            format!("{base}/next/about")
+                        );
+                        assert_eq!(*app.world().resource::<RealmInitialLocation>(), target);
+                        assert!(!app.world().contains_resource::<WorldHold>());
+                        break;
                     }
                     Unchanged => {}
                 }
