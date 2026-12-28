@@ -758,6 +758,8 @@ fn listed_miss(miss: Miss, value: f64) -> String {
         format!("{miss:?}(f64::NAN)")
     } else if is_count(miss) {
         format!("{miss:?}({value:.1})")
+    } else if value == 0.0 {
+        format!("{miss:?}(0.0)")
     } else {
         // three significant figures, well inside the band, and a float literal
         let decimals = (2 - value.abs().log10().floor() as i32).max(1) as usize;
@@ -1252,7 +1254,8 @@ impl Receiver for ExactCopy {
 
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
-/// beyond one frame, and no perceived error of speed or gravity of its own.
+/// beyond one frame, and no perceived error of speed or gravity of its own, nor at a steady frame
+/// rate a take-off lag.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1319,12 +1322,19 @@ fn an_exact_copy_scores_next_to_nothing() {
                 && ["m7_g_min", "m7_g_max"].iter().all(|key| {
                     let value = m.perception.get(key);
                     value.is_nan() || (value - 1.0).abs() <= 0.01
+                })
+                // a take-off shown on time at a steady frame rate: a hiccup's long frame across
+                // it moves the crossing read between its frames
+                && (frames.hiccup.is_some() || {
+                    let value = m.perception.get("m7_lag_frames");
+                    value.is_nan() || value <= 1.0
                 });
             assert!(
                 near_zero,
-                "{} at {} fps: {}",
+                "{} at {} fps, hiccup {:?}: {}",
                 scenario.name,
                 frames.fps,
+                frames.hiccup,
                 report(&m)
             );
         }
