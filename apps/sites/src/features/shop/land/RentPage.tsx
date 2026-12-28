@@ -87,7 +87,7 @@ export type RentPageProps = {
 };
 
 type Phase =
-  | { kind: "select"; note?: string }
+  | { kind: "select"; note?: string; refused?: string }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
   /** `txUrl`: an email account's rent, whose transaction the Ethereum store names by its link; `days`: the days it took, if known. */
@@ -380,14 +380,19 @@ export default function RentPage(props: RentPageProps) {
                   <p className="shop-land-page__sub">Select a period to see the total.</p>
                 )}
                 {total !== null && payable === null ? <p role="status">This LAND can&apos;t be rented: its price is too large.</p> : null}
-                {phase.kind === "select" && phase.note ? <p role="status">{phase.note}</p> : null}
+                {phase.kind === "select" && phase.refused ? (
+                  // In the box a wallet's refused rent shows its reason in.
+                  <div className="shop-land-note shop-land-note--error" role="alert">
+                    <p>{phase.refused}</p>
+                  </div>
+                ) : null}
                 <div className="shop-land-actions">
                   <Button
                     size="md"
                     onClick={() => {
                       if (!rental || periodIndex === null) return;
                       // The review shows this LAND and rents the one the listing names: they have to be the same, as a wallet's rent checks first.
-                      if (!listsThisLand(rental, chainId, contractAddress, tokenId)) return setPhase({ kind: "select", note: ANOTHER_LAND });
+                      if (!listsThisLand(rental, chainId, contractAddress, tokenId)) return setPhase({ kind: "select", refused: ANOTHER_LAND });
                       setRenting({ rental, index: periodIndex, estate: d.kind === "estate" ? { parcels: d.parcels } : null });
                     }}
                     disabled={!rental || periodIndex === null || payable === null || revalidation === "checking"}

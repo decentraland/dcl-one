@@ -124,7 +124,7 @@ describe("an email account's rent on Ethereum", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
     const pay = screen.getByRole("region", { name: "Pay with MANA" });
     fireEvent.click(within(pay).getByRole("button", { name: "Rent" }));
-    expect(await within(pay).findByText("This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.")).toBeInTheDocument();
+    expect(await within(pay).findByRole("alert")).toHaveTextContent("This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(hook.seen.filter(Boolean)).toEqual([]);
   });
