@@ -13,7 +13,7 @@ type AXNode = {
   properties?: { name: string; value: { value: unknown } }[]
   backendDOMNodeId?: number
 }
-export type Point = { x: number; y: number }
+type Point = { x: number; y: number }
 
 const POLL = 100
 
@@ -230,9 +230,12 @@ async function released(session: Session, tapped: string): Promise<void> {
   }
 }
 
-/** Moves the mouse to `point`, or tells the page again that it is there. */
-export async function hover(session: Session, point: Point): Promise<void> {
-  await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+/**
+ * Moves the mouse to the window's corner, off what the page draws. As it takes an image, the browser may look again for
+ * what is under the mouse with its place divided by the image's scale: left where it clicked, it can hover another thing.
+ */
+export async function parkMouse(session: Session): Promise<void> {
+  await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
 }
 
 async function press(session: Session, point: Point, touch: boolean, tapped: string) {
@@ -242,7 +245,7 @@ async function press(session: Session, point: Point, touch: boolean, tapped: str
     await released(session, tapped)
     return
   }
-  await hover(session, point)
+  await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
   for (const type of ['mousePressed', 'mouseReleased'])
     await session.send('Input.dispatchMouseEvent', {
       type,
@@ -262,24 +265,23 @@ const KEYS = {
 /**
  * Does `action` once, on `viewport` (its name, for a scope by viewport). The target is looked up again until `timeout`
  * ms pass, but the input is sent once: a purchase is never pressed twice. `touch` taps instead of clicking, as on a phone.
- * Answers where it left the mouse, or null when it moved none.
  */
 export async function act(
   session: Session,
   action: CaptureAction,
   { touch, timeout, viewport }: { touch: boolean; timeout: number; viewport: string }
-): Promise<Point | null> {
+): Promise<void> {
   if ('press' in action) {
     const key = KEYS[action.press]
     await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
     await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key, text: undefined })
-    return null
+    return
   }
   if ('click' in action) {
     const { role, name, within } = action.click
     const { point } = await target(session, role, name, scopeOn(within, viewport), timeout)
     await press(session, point, touch, describeTarget(role, name))
-    return touch ? null : point
+    return
   }
   const { role, name, within, text } = action.type
   const { point, objectId } = await target(session, role, name, scopeOn(within, viewport), timeout)
@@ -293,5 +295,4 @@ export async function act(
   if (!result.value)
     throw new Error(`${describeTarget(role, name)} did not take the focus to type in`)
   await session.send('Input.insertText', { text })
-  return touch ? null : point
 }
