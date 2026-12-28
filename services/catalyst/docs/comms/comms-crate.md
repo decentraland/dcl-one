@@ -102,6 +102,10 @@ metadata; it does not own identity lifecycle.
 The join webhook of a player in a Genesis scene room reads the current bans and
 removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
 metadata could not be written. World rooms are covered by the access sweep.
+In a community voice room it removes a wallet without a seat. When the seat
+moderates and the role of the token does not, or the reverse, the participant gets
+the stored role (`voice::follow_stored_role`); between owner and moderator nothing
+is compared. A late join of an earlier session changes no role.
 
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
@@ -1122,7 +1126,9 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - The controller requests 384 MiB and 250m CPU for the engine by default, limits memory to
   512 MiB and leaves CPU uncapped. Each engine runs one scene with `--scene-threads 2`
-  (`MULTIPLAYER_SCENE_THREADS`). Allow another 32 MiB and 20m CPU for the supervisor,
+  (`MULTIPLAYER_SCENE_THREADS`) and `--compute-threads 1` (`MULTIPLAYER_COMPUTE_THREADS`): with CPU
+  uncapped the engine would otherwise size its compute pool from the node's core count. Allow
+  another 32 MiB and 20m CPU for the supervisor,
   which has a 64 MiB memory limit.
 - The [hosting trial](https://github.com/decentraland/dcl-one/issues/2779#issuecomment-7866792402)
   keeps those requests and sets `MULTIPLAYER_MEMORY_LIMIT=1Gi` and `MULTIPLAYER_CPU_LIMIT=1`.

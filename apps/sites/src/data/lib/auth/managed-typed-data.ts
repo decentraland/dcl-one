@@ -9,6 +9,7 @@
 // no purchase or fee comes near. An NFT is approved only to one of those contracts, and moved only from the account's
 // own address. The older venues (the legacy marketplace, its bids, the rentals) are not among them: the Shop offers them
 // to browser wallets only, so an email account approves none of them, and only revokes what it may have approved there.
+// From their order books it only takes the account's own listing down.
 // Every NFT of a collection is approved only to the chain's current off-chain marketplace, and only on a collection a
 // Decentraland factory deployed, whatever else its address is.
 // A call that buys, sells, bids, moves an NFT or approves all of them is signed only as the account confirmed it
@@ -16,7 +17,7 @@
 
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { isOrderMarketplace, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 
 import { isDecentralandCollection, trustedRpc, type RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract, isRegistryContract } from "../creators/chain/contracts";
@@ -56,6 +57,7 @@ const OPERATIONS = parseAbi([
   "function batchTransferFrom(address from, address to, uint256[] tokenIds)",
   "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
 ]);
+const CANCEL_ORDER = toFunctionSelector("cancelOrder(address,uint256)");
 const SELECTORS: ReadonlySet<string> = new Set(OPERATIONS.map((item) => toFunctionSelector(item)));
 
 // One billion MANA, in wei. The Shop and the creators approve exactly what one purchase, bid or fee needs, far below it;
@@ -254,6 +256,8 @@ export function managedTypedDataCheck(rpc: () => RpcCall = lazyTrustedRpc()): Ma
     const grant = checkOperation(typedData as Record<string, unknown>, chainId, contract);
     // A grant of every NFT is signed only on a collection, which only a factory proves, even at a contract's address.
     if (!grant && (contractAt(chainId, contract) || isRegistryContract(chainId, contract))) return;
+    // The first Polygon marketplace is in neither table: the Shop only takes listings down from it.
+    if (isOrderMarketplace(chainId, contract) && metaTransactionCall(typedData as Record<string, unknown>)?.data.slice(0, 10).toLowerCase() === CANCEL_ORDER) return;
     if (domain.name !== COLLECTION_DOMAIN.name || domain.version !== COLLECTION_DOMAIN.version) {
       refuse("The in-app wallet signs only for Decentraland's contracts.");
     }

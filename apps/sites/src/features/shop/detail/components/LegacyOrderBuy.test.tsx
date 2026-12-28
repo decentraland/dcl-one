@@ -11,7 +11,7 @@ import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
-import { executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
@@ -50,6 +50,13 @@ const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
 /** The order's price. */
 const PRICE = 10n ** 18n;
+
+/** A web3 buyer whose wallet holds `mana` on Polygon, enough for the price unless a test says otherwise. */
+function buyerDemo(scenario: Partial<Parameters<typeof createDemo>[0]> = {}, mana = 10n ** 21n) {
+  const demo = createDemo({ session: "web3", ...scenario });
+  demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, mana);
+  return demo;
+}
 const SALE = `0x${"d".repeat(64)}`;
 
 /** The wallet's node knows what it sent, unless a test says otherwise. */
@@ -61,7 +68,7 @@ let onPending = vi.fn();
 /** Opens the dialog over a page holding a MANA balance, and presses Buy. */
 async function buy() {
   onPending = vi.fn();
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
@@ -111,10 +118,11 @@ describe("LegacyOrderBuy", () => {
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
     it("a sale that confirms is a purchase completed", async () => {
-      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
       await buy();
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      // Confirmed only now, so that the wait is still on screen above however slow the machine is.
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
@@ -245,8 +253,8 @@ const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price:
  * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
  * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
  */
-function open({ display, walletChainId, quoted = null }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null } = {}) {
-  const demo = createDemo({ session: "web3", ...(walletChainId ? { walletChainId } : {}) });
+function open({ display, walletChainId, quoted = null, mana }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
@@ -281,7 +289,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await press(user, screen.getByTestId("order-buy"));
     // Buy and Close are gone while the wallet asks: the focus they held is the dialog's.
-    await screen.findByText("Allow the marketplace to use your MANA in your wallet…", { selector: "div" });
+    await screen.findByText("Checking your MANA authorization…", { selector: "div" });
     expect(document.activeElement).toBe(dialog);
     await tabsStayInside(user, dialog);
 
@@ -315,8 +323,8 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await tabsStayInside(user, dialog);
   });
 
-  it("each step is announced as it comes: the wallet's two asks, then the purchase done", async () => {
-    let step!: (step: "approving" | "confirming" | "pending") => void;
+  it("each step is announced as it comes when the MANA is already authorized, then the purchase done", async () => {
+    let step!: (step: OrderPhase) => void;
     const wallet = held<string>();
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
       step = opts.onPhase!;
@@ -328,13 +336,58 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(status).toHaveTextContent(/^$/);
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Allow the marketplace to use your MANA in your wallet…"));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Checking your MANA authorization…"));
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
     await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
+  });
+
+  it("shows both steps once the MANA has to be authorized, and goes from Authorize to Buy by itself", async () => {
+    let step!: (step: OrderPhase) => void;
+    const wallet = held<string>();
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      step = opts.onPhase!;
+      return wallet.promise;
+    });
+    const dialog = open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(screen.queryByRole("group", { name: "Authorize MANA" })).toBeNull();
+
+    act(() => step("approving"));
+    const authorize = screen.getByRole("group", { name: "Authorize MANA" });
+    // The same dialog, with the steps' own title and one button that waits: nothing in it can be pressed.
+    expect(screen.getByRole("dialog", { name: "Complete your purchase — Vintage Jacket" })).toBe(dialog);
+    expect(within(dialog).getAllByRole("button")).toEqual([within(dialog).getByRole("button", { name: /Authorize/ })]);
+    expect(within(dialog).getByRole("button", { name: /Authorize/ })).toHaveAttribute("aria-disabled", "true");
+    expect(authorize).toHaveFocus();
+    expect(dialog).toHaveTextContent(/MANA balance:/);
+    const ASKS = "Authorize 1 MANA in your wallet, then wait for Polygon to confirm it. The purchase comes next.";
+    const says = within(authorize).getByRole("status");
+    expect(says).toHaveTextContent(ASKS);
+    // The contract authorized is the one that sells it.
+    expect(within(authorize).getByRole("link", { name: /Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${LEGACY_MARKETPLACE[137]!.address}`);
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS));
+
+    act(() => step("confirming"));
+    const buying = screen.getByRole("group", { name: "Buy Vintage Jacket" });
+    expect(buying).toHaveTextContent("MANA authorized. Now confirm the purchase in your wallet: Vintage Jacket for 1 MANA.");
+    expect(within(dialog).getByRole("button", { name: /Buy/ })).toHaveAttribute("aria-disabled", "true");
+    // The steps' own message reads out the ones after the first, so the dialog's region doesn't say them again.
+    expect(within(buying).getByRole("status")).toBe(says);
+    expect(says).toHaveTextContent(/^Confirm the purchase in your wallet… Waiting for your wallet…$/);
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(ASKS);
+
+    act(() => step("pending"));
+    expect(says).toHaveTextContent(/^Waiting for the transaction to confirm…$/);
+    expect(buying).toHaveTextContent("MANA authorized. Your purchase was sent: Vintage Jacket for 1 MANA.");
+    await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
   it("an approval still confirming and a sale still confirming are announced apart", async () => {
@@ -355,6 +408,21 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
   it("a price that moved since the review is an alert", async () => {
     open({ quoted: 9n * 10n ** 17n });
     expect(await screen.findByTestId("order-price-moved")).toHaveAttribute("role", "alert");
+  });
+
+  it("too little MANA says what the wallet holds, in place of how it is paid, and keeps Buy off", async () => {
+    const dialog = open({ mana: PRICE / 2n });
+    expect(await screen.findByTestId("mana-short")).toHaveTextContent(/^You have 0\.5 MANA on Polygon, which doesn't cover this price\.$/);
+    expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("just enough MANA buys it", async () => {
+    const dialog = open({ mana: PRICE });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    expect(screen.queryByTestId("mana-short")).toBeNull();
   });
 
   it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
@@ -392,7 +460,7 @@ function Page({ changed = false, reported = false }: { changed?: boolean; report
 
 /** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
 async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   const page = (now: { changed?: boolean; reported?: boolean }) => (
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
@@ -473,7 +541,7 @@ describe("LegacyOrderBuy as it closes", () => {
 describe("LegacyOrderBuy on an order that changes", () => {
   it.each([
     ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
-    ["after the approval went out", "Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
+    ["after the approval went out", "Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
   ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -499,7 +567,7 @@ describe("LegacyOrderBuy on an order that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("reported while the wallet asks (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
@@ -518,7 +586,7 @@ describe("LegacyOrderBuy on an order that changes", () => {
 
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
-    ["after the approval went out", true, "Your MANA approval went out, but this item was then reported as stolen, so nothing was bought. You can turn that approval off in Settings."],
+    ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
   ])("found reported by the purchase itself (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new ReportedTokenError({ approvalSent }));
@@ -557,7 +625,7 @@ describe("LegacyOrderBuy of an Estate", () => {
     onClose.mockClear();
     vi.mocked(readEstateAsShown).mockReset().mockReturnValue(now);
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path={`/shop/token/${estate}/7`}>
+      <DemoShell demo={buyerDemo()} path={`/shop/token/${estate}/7`}>
         <LegacyOrderBuy
           name="Riverside"
           contractAddress={estate}

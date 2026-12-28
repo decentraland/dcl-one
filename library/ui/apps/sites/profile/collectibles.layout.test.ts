@@ -20,12 +20,12 @@ function declarations(selector: string, media?: string) {
 }
 
 describe('profile collectible layouts', () => {
-  it('caps Creations at six tracks while leaving the default grid uncapped', () => {
+  it('caps My Assets and Creations at six tracks without capping equipped items', () => {
     const desktop = '(min-width: 1024px)'
     expect(declarations('.grid', desktop)['grid-template-columns']).toBe(
       'repeat(auto-fill, minmax(220px, 1fr))'
     )
-    const tracks = declarations('[data-creations] .grid', desktop)['grid-template-columns']
+    const tracks = declarations(".panel[role='tabpanel'] > .grid", desktop)['grid-template-columns']
     expect(tracks?.replace(/\s/g, '')).toBe(
       'repeat(auto-fill,minmax(max(220px,calc((100%-5*var(--dcl-space-16))/6)),1fr))'
     )

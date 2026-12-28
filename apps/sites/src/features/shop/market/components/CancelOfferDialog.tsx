@@ -12,6 +12,7 @@
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ShopManaLine } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -248,7 +249,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     done: "Your offer was cancelled.",
   };
   const row = <TokenAsset token={asset} price={usd !== null ? usdPrice(usd) : price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
-  const inDollars = usd === null ? null : <DialogHint testId="shop-cancel-offer-in-usd">{USD_OFFER_TEXT}</DialogHint>;
+  const inDollars = usd === null ? null : <DialogHint testId="shop-cancel-offer-in-usd"><ShopManaLine network={manaNetworkOf(bid.chainId)}>{USD_OFFER_TEXT}</ShopManaLine></DialogHint>;
   // Doing nothing is free while the offer is open: it ends by itself.
   const avoid = isBidExpired(bid) ? null : <DialogHint>You can avoid the network fee by letting your offer expire on {formatDate(bid.expiresAt)}.</DialogHint>;
   const fee = <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(bid.chainId as ChainId)} from your wallet`} testId="shop-cancel-offer-fee" />;

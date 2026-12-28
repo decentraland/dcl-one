@@ -158,6 +158,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0145_credits_revoke_idempotency",
             "0147_room_presenter_granter",
             "0149_explore_rating_taken",
+            "0150_credits_manager_handover",
         ])
         .collect()
 }
@@ -692,6 +693,32 @@ async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
     .await
     .unwrap();
     assert!(validated);
+    old.drop().await;
+}
+
+#[tokio::test]
+async fn manager_handover_upgrade_does_not_authorize_an_existing_cursor() {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id,contract,last_block) VALUES (137,'0x' || repeat('a',40),123)")
+        .execute(&old.pool).await.unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/0150_credits_manager_handover.sql"
+        )))
+        .execute(&old.pool)
+        .await
+        .unwrap();
+        let cursor: (i64, Option<i64>) = sqlx::query_as(
+            "SELECT last_block, handover_block FROM credits.usage_index_cursor WHERE chain_id=137",
+        )
+        .fetch_one(&old.pool)
+        .await
+        .unwrap();
+        assert_eq!(cursor, (123, None));
+    }
     old.drop().await;
 }
 

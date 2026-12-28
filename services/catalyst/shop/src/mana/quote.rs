@@ -43,7 +43,9 @@ use super::wire::{
 use super::{SharedState, calls, verify};
 use crate::evm::rpc::Reads;
 use crate::market::moderation;
-use crate::policy::{Authoritative, CartLine, Quote, Refusal, eligibility, partition, quote};
+use crate::policy::{
+    Authoritative, CartLine, MissingFact, Quote, Refusal, eligibility, partition, quote,
+};
 use crate::types::{
     AssetId, AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
     SettlementGroupKey, TokenRef,
@@ -612,6 +614,10 @@ pub(super) async fn quote_line(
     let mut mana_amount = None;
     for method in &elig.allowed {
         if without_mana && *method == PaymentMethod::Mana {
+            unavailable.push(Unavailable {
+                method: *method,
+                missing: MissingFact::ChainEndpoint,
+            });
             continue;
         }
         match quote(&authoritative, *method, rate) {

@@ -51,9 +51,6 @@ export function emailTradingStopped(relaysOnly: boolean, trading: MarketplaceAcc
   return relaysOnly && trading !== "on" && emailTradingToken(token);
 }
 
-/** What a permission given to the Marketplace brings back, said where an email account is about to give it. */
-export const OLDER_LISTINGS_TEXT = "If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices.";
-
 /**
  * `friendlyError` for a step an email account's in-app wallet signs. Its refusals carry a wallet's "unauthorized" code
  * (4100), but no wallet is there to unlock, nor to switch to another account: they read as `fallback`, like any other

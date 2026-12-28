@@ -3,6 +3,7 @@ export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
 export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
+export { ShopManaLine, ShopManaText } from './ShopManaText'
 export * from './ShopSearch'
 export { ShopHeldCredits } from './ShopHeldCredits'
 export * from './ShopCartDrawer'
@@ -134,13 +135,7 @@ export { ShopSaleTag } from './ShopSaleTag'
 export { ShopCartSummary, type CartSummaryProps } from './ShopCartSummary'
 export type { FlowTone } from './ShopFlowBanner'
 export { ShopPaymentCtas, type PaymentCtasProps } from './ShopPaymentCtas'
-export {
-  ShopManaGuidance,
-  type ShopManaGuidanceProps,
-  type GuidanceRevalidation
-} from './ShopManaGuidance'
 export { cardRarity } from './cardRarity'
-export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
   type ShopPaymentMethodStepProps,

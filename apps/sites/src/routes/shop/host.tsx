@@ -60,7 +60,7 @@ export function useSitesShopHost(): ShopWalletHost {
   const { disconnect } = auth;
   return useMemo<ShopWalletHost>(() => {
     const walletKind = typeof window === "undefined" ? null : currentWalletKind(identity);
-    const signIn = () => openSignIn({ redirectTo: returnTo.current });
+    const signIn = (opts?: { returnTo?: string }) => openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
     return {
       identity,
       walletKind,
@@ -72,10 +72,10 @@ export function useSitesShopHost(): ShopWalletHost {
             ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
       onSignIn: signIn,
-      onConnectWallet: signIn,
+      onConnectWallet: () => signIn(),
       // Signing in again leaves the page: Magic's logout gets to finish first.
       onSwitchAccount: () => {
-        void disconnect().then(signIn);
+        void disconnect().then(() => signIn());
       },
       resolving: !hydrated,
       web3Usable: typeof window === "undefined" || !identity ? true : web3Usable(identity),

@@ -122,6 +122,8 @@ CREATE TABLE shop.trade_assets (
     contract_address varchar(42) NOT NULL,
     beneficiary varchar(42),
     extra text,
+    -- Orders a trade's assets as their writer received them: the node stores an
+    -- asset a millisecond after the one before it, an import keeps its source's.
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
     CONSTRAINT trade_assets_asset_type_known CHECK (asset_type IN (1, 2, 3, 4))
@@ -20078,8 +20080,9 @@ CREATE INDEX trade_listing_legs_received_asset ON shop.trade_listing_legs (netwo
 -- write journals its trade (old and new) on every network. `asset` names a
 -- leg's id (old and new), journaled by its detail rows on every network.
 -- `nft` names a token key of `shop.nft`. The drain and the readers map
--- assets and keys to trades on their own snapshot, through current parentage
--- and the legs projected earlier. `rebuild` names a whole network (a
+-- entries to trades on their own snapshot: assets through their current parent
+-- and the legs projected earlier, keys through those legs alone, as a trade
+-- without legs has an entry of its own. `rebuild` names a whole network (a
 -- TRUNCATE, or a statement past 10,000 keys). `network` is lower-case.
 -- Consumed only by the drain that recomputes what it removed; while an entry
 -- is visible its trade is read live, and a `rebuild` (or more than 10,000
