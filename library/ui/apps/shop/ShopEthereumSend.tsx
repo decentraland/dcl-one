@@ -413,7 +413,7 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
   }
   // A step that was turned down is an earlier try's, kept as a failure is read again: what wasn't sent is the new one.
   if (state.steps.some((step) => step.state === 'failed'))
-    return state.cause ? `${REFUSED[state.cause]}, so a new try wasn't sent.` : 'A new try was stopped before it was sent.'
+    return state.cause ? `${REFUSED[state.cause]}, so the new try wasn't sent.` : 'The new try was stopped before it was sent.'
   const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : purpose === 'rent' ? 'the rental' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
@@ -500,8 +500,9 @@ function notSentLead(
   left: string | null
 ): string {
   // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`. A step
-  // that was turned down is an earlier try's, kept as a failure is read again: what wasn't sent is the new one.
-  const subject = steps.some((step) => step.state === 'failed') ? 'a new try' : steps.some(isRecordGiven) ? 'the transfer' : 'this try'
+  // that was turned down is an earlier try's, kept as a failure is read again: what wasn't sent is the new one, the one
+  // just asked for with Try again.
+  const subject = steps.some((step) => step.state === 'failed') ? 'the new try' : steps.some(isRecordGiven) ? 'the transfer' : 'this try'
   const why = cause ? `${REFUSED[cause]}, so ${subject} wasn't sent.` : `${subject[0]!.toUpperCase()}${subject.slice(1)} was stopped before it was sent.`
   const lead = cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
   return left ? `${lead} ${left}` : lead
