@@ -14046,7 +14046,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "2ac53ebb858fd506006e9c79d3ac6174da7d9d3016857f80161c2950df2b07c9"
+      "sha256": "4ff01ad6b1d246f2af6aebd2ada3e42e01bcfbc59e868e00dbe08f816c9e6d74"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14054,7 +14054,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "e8d920e3a454222f8b130e91d08a8195b147fe624bbbf11a84ebe274e4e2b270"
+      "sha256": "fb8ca9f7f361a6aab0b15a2ab7e56847c6ae6290c508fa91438894ee205f3e59"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/gpu_cache.js",
@@ -14442,27 +14442,27 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
-      "sha256": "fa8a26cc6677eb3ee7c813c199a38e97c6ceb16bc73c5c377ed8d3f1749f87cf"
+      "sha256": "f63f589139df793c918722f189879658c682c286d26dc0436fd16e15fb82c980"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootFullscreen.test.ts",
-      "sha256": "c51ba4317a549e41b465e4c5be35f2829da3c9bd9e1873b5154c96a5a8915570"
+      "sha256": "6b14977894cc49190af2ac6259369f15eb22996d8fc7c534c3160d254424c12c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "64de53e083b9fad9cbdbf48395c4009593705c510efe0225fca514201031343e"
+      "sha256": "13cbcedd2866061a8c85e5640815a593b8d7c4b6d8a7102e6fbdce66e6f254e2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
-      "sha256": "e1d5de2475939e9f9bb14886bf07966738b924ea00f18126c6558b4fb284940f"
+      "sha256": "46678bbc2cf1c8673058cb3198a391a930feaca855f7171c9c27f554da4cdd5c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
-      "sha256": "b235bdda723f969176e86cc2c1ddd7c5a445ea66ce9d40a1e33382a07cff95d3"
+      "sha256": "95d4351833a7989ced237b393daf2443034e6e936eb10a81efde31ac01d55620"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "2f409d18ba3c0b37cf1382497b1735f669d0d2870045464f28c6c83e69a1ce30"
+      "sha256": "a82db463bb65c254b3c69c823adcbbff0f38a3a64283df8417b69cf2c9da3dfe"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14690,7 +14690,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
-      "sha256": "30ea0efc7ce6079086f28eee4b996d3df06a88f24118d2ad46cda867817427ec"
+      "sha256": "4c71976c82995f7093272aff0451ac4690f59a20ff05bb768523880bad97a2f6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",

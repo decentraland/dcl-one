@@ -91,6 +91,13 @@ unsafe impl GlobalAlloc for SmallOnly {
     }
 }
 
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 #[test]
 fn a_refused_allocation_is_kept_after_smaller_ones_succeed() {
     let heap = RefusalRecorder::new(SmallOnly);
@@ -103,9 +110,12 @@ fn a_refused_allocation_is_kept_after_smaller_ones_succeed() {
         let kept = heap.realloc(kept, small, grown.size());
         assert!(!kept.is_null());
         assert_eq!(heap.refused_bytes(), 0);
+        assert_eq!(heap.refused_at(), 0);
 
+        let before = unix_ms();
         assert!(heap.alloc(large).is_null());
         assert_eq!(heap.refused_bytes(), 4096);
+        assert!((before..=unix_ms()).contains(&heap.refused_at()));
         assert!(heap
             .alloc_zeroed(Layout::from_size_align(2048, 8).unwrap())
             .is_null());

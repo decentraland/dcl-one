@@ -2697,7 +2697,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
   Explorer Error's text starts with which memory ran out, and its source is that of the error that
   told of it, if one did, even when a panic or a stall came after. A refusal that was survived names
-  a later crash too, for as long as the page lives: nothing says when its effect ends. The first
+  a later crash too, for as long as the page lives: nothing says when its effect ends. The player's
+  advice is the same either way, but the Explorer Error keeps the two apart: `confirmed` when the
+  error that stopped the engine tells of the memory, else `suspected`, with the time since the
+  refusal and whose memory it was (`crates/analytics/README.md`). The first
   panic, or error that says memory ran out, that the frames did not outlive is what stopped them,
   and what comes after it does not change the cause. So the engine's refusal names a stall or a
   trap, but not a panic that came first. A hidden tab draws no frames, so there an early memory

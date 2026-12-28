@@ -63,6 +63,7 @@
 //       rendering any overlay (React owns the error UI). `cause` is `memory` for a crash that
 //       running out of memory explains, and `message` then says first which memory. The watchdog
 //       also posts the engine's Explorer Error itself (engine_crash_event): the engine can no longer.
+//       For a crash from memory that one also says which memory, how sure that is and how long before
 //     window.engine / engine_console_command — the console RPC (built by engine.js post-launch)
 //     __bevyStartServer(options) — starts a headless scene server for a local preview beside the
 //       client (engine.js startServer): for the host that opened the preview. `options` are
@@ -80,7 +81,7 @@
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
 //       unknown), so the host can hold a link's world for its welcome page; set alongside too
-import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_refused_allocation, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
+import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_refused_allocation, engine_refused_allocation_at, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
 
 window.__bevyBootRan = false
@@ -178,17 +179,38 @@ publish()
   // shape, since another line's message can quote a scene's text. Kept for the page's life, dismissed
   // crash or not: the card's own errors never say it again.
   const GPU_REFUSAL = /^%cERROR%c [^%]*web_worker\.rs:\d+[^%]*%c\s*uncaptured wgpu error: OutOfMemory/
-  let gpuRefused = false
-  // The line that told of a lost device. It explains every crash after it, a refused buffer's included.
+  let gpuRefusedAt = null
+  // The line that told of a lost device, and when. It explains every crash after it, a refused
+  // buffer's included.
   let lostDevice = null
-  const PAGE_RAN_OUT = 'The page ran out of memory.'
-  /** The engine's refused allocation, if there was one, in words. */
-  function engineRanOut() {
+
+  // Which memory ran out: `says` so to the player, `domain` to analytics; when it was refused; and
+  // whether that is `confirmed`, by the very error that stopped the engine. Any other refusal is only
+  // suspected: nothing ties it to the crash, and nothing says when its effect ends.
+  const pageRanOut = (at) => ({ says: 'The page ran out of memory.', domain: 'page', at, confirmed: true })
+  /** The graphics driver's refusal; `text` is the error that tells of it, null for an earlier one. */
+  function graphicsRanOut(text, at) {
+    // Vulkan alone says whose memory it was: the card's, or the system's, which the driver uses too
+    const whose = /VK_ERROR_OUT_OF_(DEVICE|HOST)_MEMORY/i.exec(text ?? '')?.[1].toLowerCase()
+    return {
+      says: `The graphics ${whose === 'host' ? 'driver' : 'card'} ran out of memory.`,
+      domain: whose ? `graphics_${whose}` : 'graphics',
+      at,
+      confirmed: text != null
+    }
+  }
+  /** The engine's last refused allocation, if there was one; `trapped` for a trap it may have ended in. */
+  function engineRanOut(trapped) {
     let bytes = 0
+    let ago = 0
     try {
       bytes = engine_refused_allocation()
+      // by the wall clock, the one clock the engine's threads share with the page
+      ago = Math.max(0, Date.now() - engine_refused_allocation_at())
     } catch (_) {}
-    return bytes ? `The engine ran out of memory (an allocation of ${bytes} bytes failed).` : null
+    if (!bytes) return null
+    const says = `The engine ran out of memory (an allocation of ${bytes} bytes failed).`
+    return { says, domain: 'engine', at: nowMs() - ago, confirmed: trapped && ago <= 1000 }
   }
 
   // What may have stopped the frames, in order: each panic, and each error that memory explains
@@ -203,25 +225,31 @@ publish()
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // told only once, so kept even while another crash is on screen
-    if (source === 'gpu') lostDevice ??= errMessage(err)
+    if (source === 'gpu') lostDevice ??= { text: errMessage(err), at: nowMs() }
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
     if (latch) floodLatched = true
     let msg = errMessage(err)
     let ranOut = null
+    // when the engine stopped, or its picture did
+    let stoppedAt = lastBeat
     if (lostDevice || source === 'runtime') {
-      if (gpuRefused || MEMORY_ERROR.test(lostDevice || msg)) ranOut = 'The graphics card ran out of memory.'
+      const { text, at } = lostDevice ?? { text: msg, at: nowMs() }
+      stoppedAt = at
+      if (MEMORY_ERROR.test(text) || GPU_REFUSAL.test(text)) ranOut = graphicsRanOut(text, at)
+      else if (gpuRefusedAt != null) ranOut = graphicsRanOut(null, gpuRefusedAt)
     } else {
       const cause = stopCause()
+      if (cause) stoppedAt = cause.at
       // a panic that came first tells its own cause
-      ranOut = cause ? cause.ranOut : engineRanOut()
+      ranOut = cause ? cause.ranOut : engineRanOut(false)
       if (cause?.ranOut) {
         if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
         source = cause.source
       }
     }
-    if (ranOut) msg = `${ranOut}\n\n${msg}`
+    if (ranOut) msg = `${ranOut.says}\n\n${msg}`
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
     try {
@@ -231,7 +259,10 @@ publish()
     // The engine prepared its own crash report (null before the terms are accepted); keepalive
     // so it still goes if the host reloads the page.
     try {
-      const event = engine_crash_event(msg, source || 'error')
+      const memory = ranOut
+        ? [ranOut.domain, ranOut.confirmed ? 'confirmed' : 'suspected', Math.max(0, Math.round(stoppedAt - ranOut.at))]
+        : []
+      const event = engine_crash_event(msg, source || 'error', ...memory)
       if (event) {
         const { url, body } = JSON.parse(event)
         fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {})
@@ -257,7 +288,7 @@ publish()
     const text = errMessage(err)
     // a refused allocation's own trap says only `unreachable`, as a panic's does after the panic
     const trapped = source !== 'panic' && /^(uncaught )?(runtimeerror: )?unreachable\b/i.test(text)
-    const ranOut = MEMORY_ERROR.test(text) ? PAGE_RAN_OUT : trapped ? engineRanOut() : null
+    const ranOut = MEMORY_ERROR.test(text) ? pageRanOut(nowMs()) : trapped ? engineRanOut(true) : null
     if (ranOut || source === 'panic') {
       causes = causes.filter(atTheStop)
       // a full list keeps the first and the newest
@@ -331,7 +362,7 @@ publish()
     try {
       const first = arguments[0]
       if (typeof first === 'string') {
-        if (GPU_REFUSAL.test(first)) gpuRefused = true
+        if (GPU_REFUSAL.test(first)) gpuRefusedAt = nowMs()
         considerFatalRepeat(first)
       }
     } catch (_) {}

@@ -4,7 +4,7 @@ use std::time::Duration;
 #[cfg(any(target_arch = "wasm32", test))]
 use std::{
     alloc::{GlobalAlloc, Layout},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
@@ -115,14 +115,16 @@ fn process_rss(system: &mut sysinfo::System) -> Option<u64> {
     (refreshed > 0).then_some(system.process(pid)?.memory())
 }
 
-/// Passes every call on to `heap` and keeps the size of the last allocation it refused. Running
-/// out of memory aborts the engine with a bare `unreachable`, so this is what tells the page why
-/// (`engine_refused_allocation` in `web.rs`). An engine that lives on after a refusal, as a caller
+/// Passes every call on to `heap` and keeps the size and time of the last allocation it refused.
+/// Running out of memory aborts the engine with a bare `unreachable`, so this is what tells the page
+/// why (`engine_refused_allocation` in `web.rs`), and how long ago. An engine that lives on after a refusal, as a caller
 /// of `try_reserve` can, leaves it recorded.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct RefusalRecorder<A> {
     heap: A,
     refused_bytes: AtomicUsize,
+    /// Milliseconds since the Unix epoch.
+    refused_at: AtomicU64,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -131,6 +133,7 @@ impl<A> RefusalRecorder<A> {
         Self {
             heap,
             refused_bytes: AtomicUsize::new(0),
+            refused_at: AtomicU64::new(0),
         }
     }
 
@@ -139,8 +142,18 @@ impl<A> RefusalRecorder<A> {
         self.refused_bytes.load(Ordering::Relaxed)
     }
 
+    /// When that was, in milliseconds since the Unix epoch, zero for never.
+    pub(crate) fn refused_at(&self) -> u64 {
+        self.refused_at.load(Ordering::Relaxed)
+    }
+
     fn note(&self, allocated: *mut u8, bytes: usize) -> *mut u8 {
         if allocated.is_null() {
+            // reading the clock allocates nothing: on the web it is `Date.now()`
+            let now = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64);
+            self.refused_at.store(now, Ordering::Relaxed);
             self.refused_bytes.store(bytes, Ordering::Relaxed);
         }
         allocated
@@ -185,6 +198,11 @@ static ENGINE_HEAP: RefusalRecorder<cap::Cap<std::alloc::System>> =
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn refused_allocation() -> usize {
     ENGINE_HEAP.refused_bytes()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn refused_allocation_at() -> u64 {
+    ENGINE_HEAP.refused_at()
 }
 
 #[cfg(target_arch = "wasm32")]

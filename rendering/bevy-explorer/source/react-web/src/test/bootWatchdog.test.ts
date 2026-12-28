@@ -17,7 +17,9 @@ const engine = vi.hoisted(() => ({
   perfTake: vi.fn(() => ({ csv: '', log: '' })),
   /** the bytes of the last allocation the engine's memory refused, 0 for none */
   refusedAllocation: vi.fn(() => 0),
-  crashEvent: vi.fn((_message: string, _source: string) => null)
+  /** when that was, by the wall clock */
+  refusedAllocationAt: vi.fn(() => Date.now()),
+  crashEvent: vi.fn((..._report: unknown[]) => null)
 }))
 
 vi.mock('../../../deploy/web/engine/engine.js', () => ({
@@ -28,8 +30,9 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
   applyOptionsToUrlParams: vi.fn(),
   engine_home_scene: vi.fn(),
   engine_terms_accepted: vi.fn(),
-  engine_crash_event: (message: string, source: string) => engine.crashEvent(message, source),
+  engine_crash_event: (...report: unknown[]) => engine.crashEvent(...report),
   engine_refused_allocation: () => engine.refusedAllocation(),
+  engine_refused_allocation_at: () => engine.refusedAllocationAt(),
   engine_set_pulse_certificate_hash: vi.fn(),
   engine_set_perf_stream: vi.fn(),
   engine_perf_take: () => engine.perfTake()
@@ -145,6 +148,7 @@ beforeEach(() => {
   sent.length = 0
   engine.perfTake.mockClear()
   engine.refusedAllocation.mockReturnValue(0)
+  engine.refusedAllocationAt.mockImplementation(() => Date.now())
   engine.crashEvent.mockClear()
   delete page.__engineExited
   delete page.__onEngineCrash
@@ -389,7 +393,7 @@ describe('a death from memory', () => {
     const message = "The engine ran out of memory (an allocation of 67108864 bytes failed).\n\nUncaught RuntimeError: unreachable"
     expect(host).toHaveBeenCalledExactlyOnceWith(message, 'engine worker', 'memory')
     // the Explorer Error says it too, and still where the crash surfaced
-    expect(engine.crashEvent).toHaveBeenCalledExactlyOnceWith(message, 'engine worker')
+    expect(engine.crashEvent).toHaveBeenCalledExactlyOnceWith(message, 'engine worker', 'engine', 'confirmed', 0)
   })
 
   it('is named when the refusal left only a stall', () => {
@@ -680,9 +684,10 @@ describe('a death from memory', () => {
     'vkEndCommandBuffer failed with VK_ERROR_OUT_OF_DEVICE_MEMORY',
     'vkEndCommandBuffer failed with VK_ERROR_OUT_OF_HOST_MEMORY',
     'CreateHeap\n - While handling unexpected error type OutOfMemory when allowed errors are Validation.'
-  ])("is the graphics card's when the lost device gives the driver's code: %s", (why) => {
+  ])("is the graphics card's or its driver's when the lost device gives the driver's code: %s", (why) => {
     const host = stopsAfter(() => console.error(`[gpu fatal] WebGPU device lost (unknown): ${why}`))
-    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The graphics card ran out of memory\./), 'gpu', 'memory')
+    const which = why.includes('HOST') ? 'driver' : 'card'
+    expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(new RegExp(`^The graphics ${which} ran out of memory\\.`)), 'gpu', 'memory')
   })
 
   it('is not claimed for a lost GPU device that only lists memory among the errors it would have allowed', () => {
@@ -720,5 +725,124 @@ describe('a death from memory', () => {
     page.__rearmCrashWatchdog?.()
     console.error('[gpu fatal] the WebGPU device was lost')
     expect(host).toHaveBeenCalledExactlyOnceWith('The graphics card ran out of memory.\n\n[gpu fatal] the WebGPU device was lost', 'gpu', 'memory')
+  })
+
+  describe('in its Explorer Error', () => {
+    const MINUTE = 60_000
+
+    /** The frames go on for `ms`. */
+    function framesFor(ms: number) {
+      for (let passed = 0; passed < ms; passed += 2000) {
+        page.__engineHeartbeat?.()
+        tick()
+      }
+      page.__engineHeartbeat?.()
+    }
+
+    /** The engine is refused an allocation now. */
+    function refuseEngine() {
+      engine.refusedAllocation.mockReturnValue(4096)
+      engine.refusedAllocationAt.mockReturnValue(Date.now())
+    }
+
+    const trap = () => page.reportEngineError?.('Uncaught RuntimeError: unreachable', 'engine worker')
+    const lose = (why: string) => console.error(`[gpu fatal] WebGPU device lost (unknown): ${why}`)
+
+    /** The memory fields of the one report sent: the domain, the confidence, the time since the refusal. */
+    function reported() {
+      ticksUntil(() => engine.crashEvent.mock.calls.length > 0)
+      expect(engine.crashEvent).toHaveBeenCalledOnce()
+      return engine.crashEvent.mock.calls[0].slice(2)
+    }
+
+    it.each([
+      ['the lost device', () => lose('the GPU process ended')],
+      ['a flood of GPU errors', () => flood(INVALID_TEXTURE)]
+    ])('tells a refusal of the graphics card just before %s from one ten minutes earlier', async (_, crash) => {
+      page.__engineHeartbeat?.()
+      console.log(REFUSED_TEXTURE)
+      crash()
+      expect(reported()).toEqual(['graphics', 'suspected', 0])
+
+      await loadPage()
+      engine.crashEvent.mockClear()
+      page.__engineHeartbeat?.()
+      console.log(REFUSED_TEXTURE)
+      framesFor(10 * MINUTE)
+      crash()
+      expect(reported()).toEqual(['graphics', 'suspected', 10 * MINUTE])
+    })
+
+    it('counts from the last refusal', () => {
+      console.log(REFUSED_TEXTURE)
+      framesFor(MINUTE)
+      console.log(REFUSED_TEXTURE)
+      framesFor(4000)
+      lose('the GPU process ended')
+      expect(reported()).toEqual(['graphics', 'suspected', 4000])
+    })
+
+    it.each([
+      ['out of memory', 'graphics'],
+      ['CreateHeap failed with E_OUTOFMEMORY (0x8007000E)', 'graphics'],
+      ['vkEndCommandBuffer failed with VK_ERROR_OUT_OF_DEVICE_MEMORY', 'graphics_device'],
+      ['vkEndCommandBuffer failed with VK_ERROR_OUT_OF_HOST_MEMORY', 'graphics_host']
+    ])('confirms a lost device that says so, whatever was refused before: %s', (why, domain) => {
+      console.log(REFUSED_TEXTURE)
+      framesFor(MINUTE)
+      lose(why)
+      expect(reported()).toEqual([domain, 'confirmed', 0])
+    })
+
+    it('confirms a flood of the refusals themselves', () => {
+      flood(REFUSED_TEXTURE)
+      expect(reported()).toEqual(['graphics', 'confirmed', 0])
+    })
+
+    it("confirms the browser's own error", () => {
+      framesFor(4000)
+      page.reportEngineError?.('RangeError: Array buffer allocation failed', 'engine worker')
+      expect(reported()).toEqual(['page', 'confirmed', 0])
+    })
+
+    it("confirms the trap a refused allocation ends in, but only suspects a refusal the engine had outlived", async () => {
+      framesFor(4000)
+      refuseEngine()
+      trap()
+      expect(reported()).toEqual(['engine', 'confirmed', 0])
+
+      await loadPage()
+      engine.crashEvent.mockClear()
+      refuseEngine()
+      framesFor(10 * MINUTE)
+      trap()
+      expect(reported()).toEqual(['engine', 'suspected', 10 * MINUTE])
+    })
+
+    it('only suspects a stall with no error, and counts to its last frame', () => {
+      refuseEngine()
+      framesFor(MINUTE)
+      expect(reported()).toEqual(['engine', 'suspected', MINUTE])
+    })
+
+    it.each([
+      ['a stall', refuseEngine, () => undefined, ['engine', 'suspected', MINUTE]],
+      ['a trap', () => undefined, () => (refuseEngine(), trap()), ['engine', 'confirmed', 0]],
+      ['a lost device', () => console.log(REFUSED_TEXTURE), () => lose('the GPU process ended'), ['graphics', 'suspected', MINUTE]]
+    ])('is the same when the player dismissed %s and the engine stayed dead', (_, before, stop, memory) => {
+      before()
+      framesFor(MINUTE)
+      stop()
+      expect(reported()).toEqual(memory)
+      page.__rearmCrashWatchdog?.()
+      ticksUntil(() => engine.crashEvent.mock.calls.length > 1)
+      expect(engine.crashEvent.mock.lastCall?.slice(2)).toEqual(memory)
+    })
+
+    it('has none of it for a crash memory does not explain', () => {
+      framesFor(4000)
+      trap()
+      expect(reported()).toEqual([])
+    })
   })
 })
