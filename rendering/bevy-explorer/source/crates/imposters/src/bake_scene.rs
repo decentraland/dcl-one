@@ -121,6 +121,48 @@ const SCENE_BAKE_TICK: u32 = 200;
 // to let scripts / animations / dynamic state settle before capturing.
 const SCENE_BAKE_SETTLE_TICKS: u32 = 60;
 
+#[derive(Default)]
+struct SceneBakeWait {
+    hash: String,
+    saw_context: bool,
+    wait: AssetWait,
+}
+
+impl SceneBakeWait {
+    fn timed_out(&mut self, hash: &str, has_context: bool) -> bool {
+        // A context exists before the main script loads. Retrying that script
+        // replaces the entity, but only the first context starts the asset wait.
+        if self.hash != hash || (has_context && !self.saw_context) {
+            hash.clone_into(&mut self.hash);
+            self.saw_context = has_context;
+            self.wait = AssetWait::default();
+        }
+        self.wait.is_over()
+    }
+}
+
+fn bake_regions(bounds: &[BoundRegion], pointers: &ScenePointers, hash: &str) -> Vec<BoundRegion> {
+    let mut regions = Vec::new();
+    for region in bounds {
+        let min = region.parcel_min();
+        let max = region.parcel_max();
+        for x in min.x..=max.x {
+            for y in min.y..=max.y {
+                let parcel = IVec2::new(x, y);
+                // Only the owner in the clipped pointer table can write the parcel's files.
+                if matches!(pointers.get(parcel), Some(PointerResult::Exists { hash: owner, .. }) if owner == hash)
+                {
+                    regions.push(
+                        BoundRegion::new(parcel, parcel, region.parcel_count)
+                            .with_height(region.height),
+                    );
+                }
+            }
+        }
+    }
+    regions
+}
+
 fn make_scene_oven(
     current_imposter: Res<CurrentImposterScene>,
     mut commands: Commands,
@@ -128,8 +170,7 @@ fn make_scene_oven(
     mut scenes: Query<(&mut RendererSceneContext, &mut Transform)>,
     live_scenes: Res<LiveScenes>,
     tick: Res<FrameCount>,
-    // (scene hash, whether it has loaded, the wait for that or then for its files)
-    mut wait: Local<(String, bool, AssetWait)>,
+    mut wait: Local<SceneBakeWait>,
     // (scene hash, scene tick_number at which all textures were first observed loaded)
     mut settle_tick: Local<Option<(String, u32)>>,
     pointers: Res<ScenePointers>,
@@ -144,14 +185,9 @@ fn make_scene_oven(
         return;
     };
 
-    // Nothing but the scene's own load starts the wait again: a file that never ends loading, or
-    // only seems to, must not hold the bake forever.
     let scene = live_scenes.scenes.get(hash);
-    let loaded = scene.is_some_and(|entity| scenes.contains(*entity));
-    if wait.0 != *hash || wait.1 != loaded {
-        *wait = (hash.clone(), loaded, AssetWait::default());
-    }
-    let timed_out = wait.2.is_over();
+    let has_context = scene.is_some_and(|entity| scenes.contains(*entity));
+    let timed_out = wait.timed_out(hash, has_context);
 
     if let Some(entity) = scene {
         let Ok((mut context, mut transform)) = scenes.get_mut(*entity) else {
@@ -221,27 +257,12 @@ fn make_scene_oven(
             }
         }
 
-        // gather regions
-        let unbaked_parcels = context
-            .bounds
-            .iter()
-            .flat_map(|r| {
-                (r.parcel_min().x..=r.parcel_max().x).map(move |x| {
-                    (r.parcel_min().y..=r.parcel_max().y).map(move |y| {
-                        BoundRegion::new(IVec2::new(x, y), IVec2::new(x, y), r.parcel_count)
-                            .with_height(r.height)
-                    })
-                })
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-
         // spawn oven
         commands.spawn(ImposterOven {
             start_tick: tick.0,
             forced: false,
             hash: hash.clone(),
-            unbaked_parcels,
+            unbaked_parcels: bake_regions(&context.bounds, &pointers, hash),
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
                 crc: scene_key(hash),
@@ -1402,6 +1423,50 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn a_scene_bakes_only_its_own_parcels_inside_the_clip() {
+        use super::*;
+
+        let mut pointers = ScenePointers::default();
+        pointers.set_bake_clip(IVec2::ZERO, IVec2::X);
+        pointers.set_realm(IVec2::ZERO, IVec2::X * 2);
+        for (x, owner) in [(0, "scene"), (1, "other"), (2, "scene")] {
+            pointers.insert(
+                IVec2::new(x, 0),
+                PointerResult::Exists {
+                    hash: owner.into(),
+                    urn: None,
+                },
+            );
+        }
+        let bounds = [BoundRegion::new(IVec2::ZERO, IVec2::X * 2, 3).with_height(42.0)];
+        let regions = bake_regions(&bounds, &pointers, "scene");
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].parcel_min(), IVec2::ZERO);
+        assert_eq!(regions[0].parcel_max(), IVec2::ZERO);
+        assert_eq!(regions[0].height, 42.0);
+        assert_eq!(regions[0].parcel_count, 3);
+    }
+
+    #[test]
+    fn replacing_a_scene_after_a_script_failure_does_not_restart_its_wait() {
+        use super::*;
+        use bevy::platform::time::Instant;
+        use scene_runner::capture_assets::SCENE_ASSET_TIMEOUT;
+
+        let expired = || AssetWait::since(Instant::now() - SCENE_ASSET_TIMEOUT);
+        let mut wait = SceneBakeWait::default();
+        assert!(!wait.timed_out("scene", false));
+        wait.wait = expired();
+        // The first context gives scripts and assets their own wait.
+        assert!(!wait.timed_out("scene", true));
+        wait.wait = expired();
+        // A failed script replaces the entity, then the replacement gets a context.
+        assert!(wait.timed_out("scene", false));
+        assert!(wait.timed_out("scene", true));
+        assert!(!wait.timed_out("next scene", false));
+    }
+
     #[test]
     fn a_direct_level_zero_bake_is_not_picked_again_when_it_finishes() {
         use super::*;

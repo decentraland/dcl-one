@@ -1,4 +1,5 @@
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::prelude::*;
+use common::asset_cache::{clean_asset_cache, AssetCache};
 use scene_material::imposter_light::LitImposter;
 
 use crate::render::{DrawnImposter, SceneImposter};
@@ -12,6 +13,7 @@ impl Plugin for ImposterDebugTintPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugImpostersEnabled>()
             .init_resource::<TintedMaterials>()
+            .add_systems(PostUpdate, clean_asset_cache::<TintKey, LitImposter>)
             .add_systems(
                 PostUpdate,
                 (
@@ -30,29 +32,23 @@ pub(super) struct TileDebugColor {
     material: Handle<LitImposter>,
 }
 
-/// The tinted copies of the imposters' materials, by material and colour, kept while debugging.
-#[derive(Resource, Default)]
-struct TintedMaterials(HashMap<(AssetId<LitImposter>, [u8; 4]), Handle<LitImposter>>);
+type TintKey = (AssetId<LitImposter>, [u8; 4]);
+type TintedMaterials = AssetCache<TintKey, LitImposter>;
 
-impl TintedMaterials {
-    fn get(
-        &mut self,
-        material: &Handle<LitImposter>,
-        color: Vec4,
-        materials: &mut Assets<LitImposter>,
-    ) -> Handle<LitImposter> {
-        let key = (material.id(), color.to_array().map(|c| (c * 255.0) as u8));
-        if let Some(tinted) = self.0.get(&key) {
-            return tinted.clone();
-        }
-        let Some(mut tinted) = materials.get(material).cloned() else {
-            return material.clone();
-        };
+fn tint(
+    cache: &mut TintedMaterials,
+    material: &Handle<LitImposter>,
+    color: Vec4,
+    materials: &mut Assets<LitImposter>,
+) -> Handle<LitImposter> {
+    let Some(mut tinted) = materials.get(material).cloned() else {
+        return material.clone();
+    };
+    let key = (material.id(), color.to_array().map(|c| (c * 255.0) as u8));
+    cache.get_or_add(key, materials, || {
         tinted.extension.tint = color;
-        let tinted = materials.add(tinted);
-        self.0.insert(key, tinted.clone());
         tinted
-    }
+    })
 }
 
 fn tag_new_tiles(
@@ -78,7 +74,7 @@ fn tag_new_tiles(
         let color = tile_debug_color(tile);
         let own = material.0.clone();
         if debug.0 {
-            material.0 = tinted.get(&own, color, &mut materials);
+            material.0 = tint(&mut tinted, &own, color, &mut materials);
         }
         commands.entity(entity).try_insert(TileDebugColor {
             color,
@@ -95,13 +91,10 @@ fn update_tile_colors(
 ) {
     for (tile, mut material) in &mut meshes {
         material.0 = if debug.0 {
-            tinted.get(&tile.material, tile.color, &mut materials)
+            tint(&mut tinted, &tile.material, tile.color, &mut materials)
         } else {
             tile.material.clone()
         };
-    }
-    if !debug.0 {
-        tinted.0.clear();
     }
 }
 
@@ -321,6 +314,26 @@ mod tests {
             compile_pipelines(&mut app);
             assert_eq!(read_target(&mut app, &target), original);
         }
+
+        // Walking away with debugging still enabled must release the copies.
+        app.world_mut().resource_mut::<DebugImpostersEnabled>().0 = true;
+        app.update();
+        let world = app.world_mut();
+        let draws: Vec<_> = world
+            .query_filtered::<(Entity, &MeshMaterial3d<LitImposter>), With<TileDebugColor>>()
+            .iter(world)
+            .map(|(entity, material)| (entity, material.0.id()))
+            .collect();
+        assert_eq!(draws.len(), 2);
+        for (entity, id) in &draws {
+            assert_ne!(*id, material.id());
+            world.despawn(*entity);
+        }
+        for _ in 0..5 {
+            app.update();
+        }
+        let materials = app.world().resource::<Assets<LitImposter>>();
+        assert!(draws.iter().all(|(_, id)| !materials.contains(*id)));
     }
 
     fn read_target(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
