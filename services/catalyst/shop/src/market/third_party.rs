@@ -1558,18 +1558,27 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
+/// A check of worn linked items that a failed read left incomplete.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unchecked {
+    pub error: String,
+    /// What `owner` keeps when the items that could not be checked count as
+    /// theirs, in the order of a complete check.
+    pub kept: Vec<String>,
+}
+
 /// The worn third-party URNs `owner` may keep, each once, in the order the old lambdas
 /// answered them (`tpw-ownership-checker.ts`): the linked items whose NFT is
 /// on L1, then those on L2. A linked item is
 /// kept when its entity's mappings include the NFT and the chain confirms it
 /// (`ownerOf` is the owner, or an ERC-1155 `balanceOf` above zero); any
 /// other URN is not kept. A linked item on a network with no RPC endpoint
-/// reads as not owned (logged). `Err` when an endpoint failed.
+/// reads as not owned (logged). `Err` when a read failed.
 pub async fn sanitize_third_party_urns(
     state: &MarketplaceState,
     owner: &str,
     urns: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Unchecked> {
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
     let mut seen: HashSet<&String> = HashSet::new();
     for urn in urns.iter().filter(|urn| seen.insert(*urn)) {
@@ -1578,7 +1587,7 @@ pub async fn sanitize_third_party_urns(
         }
     }
     let items: Vec<&LinkedItem> = linked.iter().map(|(_, item)| item).collect();
-    let owned = linked_items_owned(state, owner, &items).await?;
+    let (owned, failed) = linked_items_owned(state, owner, &items).await;
     let kept = |l1: bool| {
         linked
             .iter()
@@ -1586,27 +1595,36 @@ pub async fn sanitize_third_party_urns(
             .filter(move |((_, item), owned)| item.on_l1 == l1 && **owned)
             .map(|((urn, _), _)| (*urn).clone())
     };
-    Ok(kept(true).chain(kept(false)).collect())
+    let kept = kept(true).chain(kept(false)).collect();
+    match failed {
+        None => Ok(kept),
+        Some(error) => Err(Unchecked { error, kept }),
+    }
 }
 
-/// Per item, whether `owner` holds its NFT (`third-party-item-checker.ts`).
+/// Per item, whether `owner` holds its NFT (`third-party-item-checker.ts`):
+/// `true` for one a failed read left unchecked, with the first failure.
 async fn linked_items_owned(
     state: &MarketplaceState,
     owner: &str,
     items: &[&LinkedItem],
-) -> Result<Vec<bool>, String> {
+) -> (Vec<bool>, Option<String>) {
     let Ok(owner) = Address::from_str(owner) else {
-        return Ok(vec![false; items.len()]);
+        return (vec![false; items.len()], None);
     };
     if items.is_empty() {
-        return Ok(Vec::new());
+        return (Vec::new(), None);
     }
     let mut pointers: Vec<String> = items.iter().map(|i| i.asset_urn.to_lowercase()).collect();
     pointers.sort();
     pointers.dedup();
-    let mut docs = active_entity_docs_by_pointers(&state.pool, &pointers)
-        .await
-        .map_err(|e| format!("third-party item entities: {e}"))?;
+    let mut docs = match active_entity_docs_by_pointers(&state.pool, &pointers).await {
+        Ok(docs) => docs,
+        Err(e) => {
+            let error = format!("third-party item entities: {e}");
+            return (vec![true; items.len()], Some(error));
+        }
+    };
     retain_non_denylisted(&mut docs, &state.denylist);
     let mappings: HashMap<String, Value> = docs
         .iter()
@@ -1620,14 +1638,16 @@ async fn linked_items_owned(
 }
 
 /// Per item, whether its entity's `mappings` include its NFT and the chain
-/// confirms `owner` holds it.
+/// confirms `owner` holds it: `true` for a mapped one whose network failed to
+/// answer, with the first failure.
 async fn confirm_linked_items(
     state: &MarketplaceState,
     owner: Address,
     items: &[&LinkedItem],
     mappings: &HashMap<String, Value>,
-) -> Result<Vec<bool>, String> {
+) -> (Vec<bool>, Option<String>) {
     let mut owned = vec![false; items.len()];
+    let mut failed = None;
     // The mapped items, grouped by the network their NFT is on.
     let mut by_network: BTreeMap<&str, Vec<(usize, Address, U256)>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
@@ -1656,48 +1676,75 @@ async fn confirm_linked_items(
             );
             continue;
         };
-        let contracts: Vec<Address> = checks
-            .iter()
-            .map(|(_, c, _)| *c)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let probes: Vec<RpcCall> = contracts.iter().copied().map(erc1155_probe).collect();
-        let answers = eth_call_batch(state, &rpc, &probes).await?;
-        let erc1155: BTreeSet<Address> = contracts
-            .iter()
-            .zip(&answers)
-            .filter(|(_, answer)| decodes_1155_balance(Some(answer)))
-            .map(|(c, _)| *c)
-            .collect();
-        let calls: Vec<RpcCall> = checks
-            .iter()
-            .map(|(_, contract, id)| RpcCall {
-                to: *contract,
-                data: if erc1155.contains(contract) {
-                    IERC1155::balanceOfCall {
-                        account: owner,
-                        id: *id,
-                    }
-                    .abi_encode()
-                    .into()
-                } else {
-                    IERC721::ownerOfCall { tokenId: *id }.abi_encode().into()
-                },
-            })
-            .collect();
-        let answers = eth_call_batch(state, &rpc, &calls).await?;
-        for ((i, contract, _), answer) in checks.iter().zip(answers) {
-            owned[*i] = answer.as_ref().is_some_and(|b| {
+        match nfts_held(state, &rpc, owner, &checks).await {
+            Ok(held) => {
+                for ((i, _, _), held) in checks.iter().zip(held) {
+                    owned[*i] = held;
+                }
+            }
+            Err(e) => {
+                for (i, _, _) in &checks {
+                    owned[*i] = true;
+                }
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    (owned, failed)
+}
+
+/// Per `(_, contract, token id)`, whether the chain behind `rpc` says `owner`
+/// holds it.
+async fn nfts_held(
+    state: &MarketplaceState,
+    rpc: &str,
+    owner: Address,
+    checks: &[(usize, Address, U256)],
+) -> Result<Vec<bool>, String> {
+    let contracts: Vec<Address> = checks
+        .iter()
+        .map(|(_, c, _)| *c)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let probes: Vec<RpcCall> = contracts.iter().copied().map(erc1155_probe).collect();
+    let answers = eth_call_batch(state, rpc, &probes).await?;
+    let erc1155: BTreeSet<Address> = contracts
+        .iter()
+        .zip(&answers)
+        .filter(|(_, answer)| decodes_1155_balance(Some(answer)))
+        .map(|(c, _)| *c)
+        .collect();
+    let calls: Vec<RpcCall> = checks
+        .iter()
+        .map(|(_, contract, id)| RpcCall {
+            to: *contract,
+            data: if erc1155.contains(contract) {
+                IERC1155::balanceOfCall {
+                    account: owner,
+                    id: *id,
+                }
+                .abi_encode()
+                .into()
+            } else {
+                IERC721::ownerOfCall { tokenId: *id }.abi_encode().into()
+            },
+        })
+        .collect();
+    let answers = eth_call_batch(state, rpc, &calls).await?;
+    let held = checks
+        .iter()
+        .zip(answers)
+        .map(|((_, contract, _), answer)| {
+            answer.as_ref().is_some_and(|b| {
                 if erc1155.contains(contract) {
                     IERC1155::balanceOfCall::abi_decode_returns(b).is_ok_and(|n| !n.is_zero())
                 } else {
                     IERC721::ownerOfCall::abi_decode_returns(b).is_ok_and(|h| h == owner)
                 }
-            });
-        }
-    }
-    Ok(owned)
+            })
+        });
+    Ok(held.collect())
 }
 
 /// The old lambdas' `FetcherError` label.
@@ -2321,13 +2368,13 @@ mod tests {
         let state = state_with(with_rpcs(""));
         assert_eq!(
             confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
-            Ok(vec![false])
+            (vec![false], None)
         );
         let (rpc, _) = serve_chain().await;
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         assert_eq!(
             confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
-            Ok(vec![true])
+            (vec![true], None)
         );
     }
 
