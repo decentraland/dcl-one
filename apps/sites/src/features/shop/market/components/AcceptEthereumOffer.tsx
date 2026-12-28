@@ -14,7 +14,6 @@ import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import type { Bid } from "@shop/market/lib/api";
-import { ERC721_ABI } from "@shop/market/lib/contracts";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { isEthereumChain, type EthereumChainId } from "@shop/market/lib/sendIntent";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
@@ -24,17 +23,18 @@ import { useResource } from "../../land/useResource";
 import { REPORTED_LINE } from "../../detail/reportedToken";
 import { useTradesOnEthereum } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
-import { callAt, headAtLeast, headBlock, onceBlockIsThere } from "../ethereum/chain";
+import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
-import { pageRecords, recordsOf, unresolved, type SendRecord } from "../ethereum/records";
-import { resolveRecords, rivalOf } from "../ethereum/resolve";
+import { pageRecords, recordsOf } from "../ethereum/records";
+import { rivalOf } from "../ethereum/resolve";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
-import { acceptancesOf, purchaseKey, venueState } from "../ethereum/venue";
+import { purchaseKey, venueState } from "../ethereum/venue";
 import { tokenReported } from "../lib/reported";
 import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance, TokenListedError } from "../purchase/bids";
 import { heldOfferAccept, offerKey, reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
 import { AllowMarketplace } from "./AllowMarketplace";
+import { EARLIER_TEXT, earlierOf, type Earlier } from "./earlierAcceptance";
 import { useFeeUpdated } from "./feeUpdated";
 import { manaNetworkOf } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
@@ -50,13 +50,6 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Another offer on the token was accepted from this browser, and may still go through. */
 class TokenTakenError extends Error {}
 
-/**
- * What became of the acceptances of offers for a token that this browser keeps, when the one on screen can't be told apart
- * from them: `out`, one may still go through; `sold`, one did, and the token left the account; `over`, neither, and
- * something was sent.
- */
-type Earlier = { kind: "out" | "sold" | "over"; txUrl: string | null };
-
 /** The offer can't be accepted (`cause`), and offers for the token were accepted from this browser. */
 class AcceptedEarlierError extends Error {
   constructor(
@@ -65,28 +58,6 @@ class AcceptedEarlierError extends Error {
   ) {
     super("an offer for the token was accepted from this browser");
   }
-}
-
-/** `Earlier` for the token, as the chain says it now; null when this browser keeps no acceptance of it. */
-async function earlierOf(token: TokenRecord, account: string, env?: EthereumPurchaseEnv): Promise<Earlier | null> {
-  const chainId = token.chainId as EthereumChainId;
-  const mine = (records: readonly SendRecord[]) => acceptancesOf(records, chainId, token.contractAddress, token.tokenId).filter((r) => r.outcome !== "refused");
-  const kept = (env?.records ?? pageRecords).show(account);
-  if (mine(kept).length === 0) return null;
-  const sent = mine(await resolveRecords(chainId, account, kept, Date.now()));
-  const out = sent.find(unresolved);
-  if (out) return { kind: "out", txUrl: explorerTxUrl(chainId, out.hash) };
-  const sold = sent.find((r) => r.outcome === "success");
-  // The token may have come back since: only its owner now says that it was sold. Read no earlier than the sale.
-  if (sold && (await ownerSince(chainId, token, BigInt(sold.block ?? 0))) !== account.toLowerCase()) return { kind: "sold", txUrl: explorerTxUrl(chainId, sold.hash) };
-  return { kind: "over", txUrl: null };
-}
-
-async function ownerSince(chainId: EthereumChainId, token: TokenRecord, floor: bigint): Promise<string> {
-  const block = await headAtLeast(chainId, floor, pause);
-  if (block === null) throw new Error("no node has the block of the sale yet");
-  const owner = await onceBlockIsThere(() => callAt(chainId, block, { address: token.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(token.tokenId)] }), pause);
-  return String(owner).toLowerCase();
 }
 
 /** The acceptances read on this page, by account and offer: one that was sent is followed even once its offer can't be read. */
@@ -101,7 +72,7 @@ const wasSent = (account: string, accept: Read["accept"], chainId: EthereumChain
  */
 async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseListed: () => Promise<void>, env?: EthereumPurchaseEnv): Promise<Read> {
   const refused = async (cause: unknown) => {
-    const earlier = await bounded(earlierOf(token, account, env), READ_TIMEOUT_MS);
+    const earlier = await bounded(earlierOf(token, account, env?.records), READ_TIMEOUT_MS);
     return earlier && new AcceptedEarlierError(earlier, cause);
   };
   const read = await readNow(bid, token, account, refuseListed, env).catch(async (error: unknown) => {
@@ -177,8 +148,8 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
     // Before whose token it is: once its sale went through it is somebody else's.
-    earlier && account === openedAs
-      ? earlier
+    account === openedAs && (earlier || (!owner && read.status === "error" && unsure(read.error)))
+      ? (earlier ?? { text: whyNot(read.error), action: again })
       : account !== openedAs || (!owner && !(read.status === "loading" && !offer))
         ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
         : reported
@@ -226,7 +197,7 @@ const endedText = (cause: string | null, sent = false): ReactNode => (cause === 
 function earlierBlock({ kind, txUrl }: Earlier): Block | null {
   if (kind === "over") return null;
   return {
-    text: kind === "out" ? "You accepted an offer for this item, and it may still go through. Check the transaction to see how it ends." : "You already accepted an offer for this item, and it went through.",
+    text: EARLIER_TEXT[kind],
     informs: kind === "sold",
     closeLabel: "Close",
     action: txUrl ? (
@@ -239,6 +210,9 @@ function earlierBlock({ kind, txUrl }: Earlier): Block | null {
 
 /** Whether reading it again would say the same. */
 const settled = (error: unknown): boolean => error instanceof AcceptedEarlierError || error instanceof OfferClosedError || error instanceof OfferConditionsError || error instanceof OfferMismatchError;
+
+/** Whether an acceptance from here may be why the token is somebody else's now: read again, it says so. */
+const unsure = (error: unknown): boolean => !settled(error) && !(error instanceof TokenListedError || error instanceof OfferNotYetEffectiveError);
 
 function whyNot(error: unknown, sent = false): ReactNode {
   if (error instanceof AcceptedEarlierError) return error.cause instanceof Error ? whyNot(error.cause, true) : endedText(error.cause as string | null, true);

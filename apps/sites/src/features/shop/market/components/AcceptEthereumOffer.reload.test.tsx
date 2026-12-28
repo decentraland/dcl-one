@@ -176,15 +176,31 @@ describe("when the page is reloaded after an acceptance was sent and the node ha
     expect(screen.queryByRole("link", { name: "View transaction" })).toBeNull();
   });
 
-  it("should ask to try again while the chain can't say how it ended", async () => {
+  it.each([
+    ["the page still says that the token is theirs", SELLER],
+    ["the page knows its new owner already", BUYER],
+  ])("should ask to try again while the chain can't say how it ended, when %s", async (_, owner) => {
     const { bid, key } = await offer(true);
     keep(key);
     onTestFinished(fakeChain({}));
-    reopen(bid);
+    reopen(bid, owner);
     expect(await blocked()).toHaveTextContent("We couldn't check this offer. Try again in a moment.");
     chain(BUYER);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/it went through/)).toBeInTheDocument();
+  });
+
+  it("should not call the token sold from a node that hasn't seen the account buy it back", async () => {
+    const { bid, key } = await offer(true);
+    keep(key, { outcome: "success", block: "90", settledAt: Date.now() });
+    // Bought back at block 110, and the first node to answer is still at 105, where it was the buyer's.
+    const back: SendRecord = { purchase: `1:legacy:${LAND.toLowerCase()}:7`, step: "buy", attempt: "a-2", hash: `0x${"cd".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), outcome: "success", block: "110", settledAt: Date.now() };
+    stored().write(SELLER, [...stored().show(SELLER), back]);
+    let head = 105;
+    onTestFinished(fakeChain({ head: () => (head += 5) - 5, contracts: { [LAND]: { abi: ERC721_ABI, answer: (_fn, _args, block) => (block! >= 110 ? SELLER : BUYER) } } }));
+    reopen(bid);
+    expect(await blocked()).toHaveTextContent("This offer is no longer available.");
+    expect(screen.queryByText(/went through/)).toBeNull();
   });
 
   it("should say nothing of it to another account that signs in meanwhile", async () => {
