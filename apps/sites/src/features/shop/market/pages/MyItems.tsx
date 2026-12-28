@@ -114,7 +114,7 @@ const subCategoryOf = (asked: typeof FILTERS, section: MyItemsSection | "creatio
 function filtersOf(asked: typeof FILTERS, section: OwnedSection): OwnedFilters {
   return {
     status: Object.hasOwn(STATUS_LABEL, asked.status) ? (asked.status as Status) : "all",
-    rarities: section === "names" ? [] : asked.rarities.filter((r) => RARITIES.includes(r)),
+    rarities: section === "names" ? [] : RARITIES.filter((r) => asked.rarities.includes(r)),
     subCategory: subCategoryOf(asked, section),
     search: asked.search,
     sort: SORTS.find((sort) => sort.key === asked.sort)?.key ?? "newest",
@@ -280,7 +280,9 @@ function OwnedMain({
         onClearChips={() => onFilters(noChips)}
         search={<ShopInventorySearch value={typed} onChange={setTyped} />}
       />
-      <OwnedGrid section={section} owned={owned} onSale={status === "on_sale"} filtered={filtered} onClear={clearAll} />
+      <div {...owned.list}>
+        <OwnedGrid section={section} owned={owned} onSale={status === "on_sale"} filtered={filtered} onClear={clearAll} />
+      </div>
       {owned.pager}
     </BrowseLayout>
   );

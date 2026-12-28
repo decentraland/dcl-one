@@ -466,6 +466,58 @@ describe("My items", () => {
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
     });
 
+    it.each([
+      ["the first card once it is read", false],
+      ["Try again when it fails again", true],
+    ])("takes the keyboard from Try again to %s", async (_, again) => {
+      const state: State = { count: 3, down: true };
+      open("/shop/my-items", state);
+      const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+      retry.focus();
+      state.down = again;
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(retry, { detail: 0 });
+      await screen.findByRole("status", { name: "Loading your wearables…" });
+      expect(document.body).toHaveFocus();
+      answer();
+      if (again) expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 })).toHaveFocus();
+      else expect(within((await screen.findAllByTestId("shop-asset-tile"))[0]!).getAllByRole("link")[0]).toHaveFocus();
+    });
+
+    it("moves no focus after a mouse's press of Try again, nor once it is elsewhere", async () => {
+      const state: State = { count: 3, down: true };
+      open("/shop/my-items", state);
+      const retry = () => screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+      let answer = () => {};
+      const press = async (detail: number) => {
+        const button = await retry();
+        state.held = new Promise((resolve) => (answer = resolve));
+        fireEvent.click(button, { detail });
+        await screen.findByRole("status", { name: "Loading your wearables…" });
+      };
+      await press(1);
+      answer();
+      expect(await retry()).not.toHaveFocus();
+      (await retry()).focus();
+      await press(0);
+      state.down = false;
+      const box = screen.getByRole("searchbox", { name: "Search your items" });
+      box.focus();
+      answer();
+      expect(await screen.findByText("wearable 0")).toBeInTheDocument();
+      expect(box).toHaveFocus();
+    });
+
+    it("reads one list for the rarities the address repeats or lists in another order, each with one chip", async () => {
+      const m = open("/shop/my-items?rarities=rare,epic,epic", { count: 3 });
+      await screen.findByText("wearable 0");
+      expect(screen.getAllByRole("button", { name: /Remove .*(Epic|Rare)/ })).toHaveLength(2);
+      await act(async () => void (await m.router.navigate("/shop/my-items?rarities=epic,rare")));
+      await screen.findByText("wearable 0");
+      expect(m.skips()).toEqual(["0"]);
+    });
+
     it("keeps the space typed after a word that was searched meanwhile", async () => {
       const m = open("/shop/my-items", { count: 3 });
       await screen.findByText("wearable 0");
@@ -509,6 +561,24 @@ describe("My items", () => {
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
       expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(48);
       expect([m.address(), m.skips()]).toEqual(["?page=2", ["0", "48", "48"]]);
+    });
+
+    it("stays on the page it was reading again when an item of another one is put on sale", async () => {
+      const state: State = { count: 48 };
+      const m = open("/shop/my-items?page=2", state);
+      m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+      await screen.findByText("wearable 0");
+      // One more item, which page 1 alone knows of. Page 2 is read again, which had none.
+      state.count = 49;
+      await act(() => m.client.refetchQueries({ queryKey: ["my-assets"], type: "active" }));
+      state.held = new Promise(() => {});
+      fireEvent.click(await screen.findByRole("button", { name: "2" }));
+      await screen.findByRole("status", { name: "Loading your wearables…" });
+      const asked = m.skips().length;
+      state.held = undefined;
+      act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" }));
+      expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+      expect([m.address(), m.skips().slice(asked)]).toEqual(["?page=2", ["48"]]);
     });
 
     it("says that On Sale couldn't be read, and not that nothing is, when it fails after the only item is listed", async () => {

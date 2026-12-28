@@ -913,9 +913,11 @@ describe("capabilities and caches", () => {
     const own = myLandKey(BOOK.buyer, "owned");
     qc.setQueryData(own, { results: [land], total: 1 });
     let dropped = false;
-    void qc.prefetchQuery({ queryKey: own, staleTime: 0, queryFn: ({ signal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))) });
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))));
+    onTestFinished(new QueryObserver(qc, { queryKey: own, queryFn }).subscribe(() => {}));
     await vi.waitFor(() => expect(qc.getQueryState(own)!.fetchStatus).toBe("fetching"));
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
     expect([dropped, qc.getQueryState(own)!.isInvalidated]).toEqual([true, true]);
     expect(qc.getQueryData<{ results: NftResult[] }>(own)!.results).toEqual([]);
   });
@@ -1030,6 +1032,57 @@ describe("capabilities and caches", () => {
     await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 0 }));
     // One that isn't on screen waits until it is.
     expect([qc.getQueryState(closed)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 3]);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is put on sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }],
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("reads again the pages of LAND it was reading as a token %s, had any or not, and drops what they were answering", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const other = parcelResult({ x: 5, y: 5 });
+    const target = { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId };
+    // The first and the third were never read; the second was, a while ago.
+    const pages = [0, 1, 2].map((page) => [...myLandKey(BOOK.buyer, "owned"), page]);
+    const cached = { results: [other], total: 49 };
+    qc.setQueryData(pages[1]!, cached, { updatedAt: 1 });
+    const answers: Array<[unknown, (value: unknown) => void]> = [];
+    const queryFn = vi.fn(({ queryKey, signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push([queryKey.at(-1), resolve]))));
+    for (const queryKey of pages.slice(0, 2)) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: pages[2]!, queryFn });
+    await vi.waitFor(() => expect(answers.map(([page]) => page)).toEqual([0, 1, 2]));
+    patchManageCaches(qc, target, patch);
+    await vi.waitFor(() => expect(answers.slice(3).map(([page]) => page).sort()).toEqual([0, 1]));
+    for (const [, answer] of answers.slice(0, 3)) answer({ results: [land], total: 1 });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(pages.map((key) => qc.getQueryData(key))).toEqual([undefined, cached, undefined]);
+    for (const [, answer] of answers.slice(3)) answer({ results: [other], total: 1 });
+    await vi.waitFor(() => expect(pages.slice(0, 2).map((key) => qc.getQueryData(key))).toEqual([{ results: [other], total: 1 }, { results: [other], total: 1 }]));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(pages[2]!)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 5]);
+  });
+
+  it("reads again a page that doesn't hold the token when the change stops a later read of it, and drops what it was answering", async () => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 1];
+    qc.setQueryData(queryKey, { items: [], total: 48 }, { updatedAt: 1 });
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    // Another one, which isn't on screen: it waits until it is.
+    const closed = ["my-assets", BOOK.buyer, "wearable", "all", 2];
+    qc.setQueryData(closed, { items: [], total: 48 }, { updatedAt: 1 });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const later = vi.fn(() => new Promise<unknown>(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn: later });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(later).toHaveBeenCalledOnce();
+    answers[0]!({ items: [], total: 40 });
+    answers[1]!({ items: [], total: 49 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 49 }));
+    expect(answers).toHaveLength(2);
   });
 
   it("leaves a list that couldn't be read as it is, for who opens it to try again", async () => {

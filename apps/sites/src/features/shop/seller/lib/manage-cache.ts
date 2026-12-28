@@ -37,38 +37,45 @@ const same = (a: { contractAddress: string; tokenId: string }, contractAddress: 
 
 /**
  * The same over My items › LAND, whose rows are the node's own: a new listing is read from it, as it holds it by then. A list
- * without the token isn't written to, and one that was being read, or to be read again, still is.
+ * without the token isn't written to. One that was being read is read again from here, as that answer may be from before the
+ * change, and one to be read again still is.
  */
 function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
   const lists = address ? { queryKey: myLandKey(address, "owned") } : { predicate: isMyLand };
-  if (patch.kind === "listed") return void qc.invalidateQueries(lists);
+  if (patch.kind === "listed") {
+    void qc.cancelQueries(lists);
+    return void qc.invalidateQueries(lists);
+  }
   const is = (row: NftResult) => same(row.nft, contractAddress, tokenId);
   for (const { queryKey, state } of qc.getQueryCache().findAll(lists)) {
+    const reading = state.fetchStatus !== "idle";
+    if (reading) void qc.cancelQueries({ queryKey, exact: true });
     const page = state.data as MyLandPage | undefined;
     // The LAND it rents is no page of a list.
     const rows = page?.results?.filter(is).length;
-    if (!page || !rows) continue;
-    const stale = state.isInvalidated || state.fetchStatus !== "idle";
-    void qc.cancelQueries({ queryKey, exact: true });
+    if (!page || !rows) {
+      if (reading) void qc.invalidateQueries({ queryKey, exact: true });
+      continue;
+    }
     qc.setQueryData<MyLandPage>(
       queryKey,
       patch.kind === "removed"
         ? { ...page, results: page.results.map((row) => (is(row) ? { ...row, order: null } : row)) }
         : { results: page.results.filter((row) => !is(row)), total: Math.max(0, page.total - rows) },
     );
-    if (stale) void qc.invalidateQueries({ queryKey, exact: true });
+    if (reading || state.isInvalidated) void qc.invalidateQueries({ queryKey, exact: true });
   }
   void qc.invalidateQueries({ ...lists, refetchType: "none" });
 }
 
 /**
- * Stops what is being read under `keys`, whose answer may be from before the change. A read on screen that had nothing to show
- * yet would stay so: what this returns starts it again.
+ * Stops what is being read under `keys`, whose answer may be from before the change. What this returns reads again what is on
+ * screen of it, except what the change was written to meanwhile.
  */
 function stopReads(qc: QueryClient, keys: QueryKey[]): () => void {
-  const waited = keys.flatMap((queryKey) => qc.getQueryCache().findAll({ queryKey, type: "active", predicate: ({ state }) => state.fetchStatus !== "idle" && state.data === undefined }));
+  const stopped = keys.flatMap((queryKey) => qc.getQueryCache().findAll({ queryKey, type: "active", predicate: ({ state }) => state.fetchStatus !== "idle" })).map((query) => ({ query, shown: query.state.data }));
   for (const queryKey of keys) void qc.cancelQueries({ queryKey });
-  return () => void qc.refetchQueries({ predicate: (query) => waited.includes(query) });
+  return () => void qc.refetchQueries({ predicate: (query) => stopped.some((one) => one.query === query && one.shown === query.state.data) });
 }
 
 /**

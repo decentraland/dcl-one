@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landTokenId } from "@shop/land/contracts";
 import { isMyLand } from "@shop/land/my-land";
+import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { DAY, estateResult, parcelResult, rentalListing, saleOrder } from "@/features/shop/land/fixtures";
 import { FIXTURE_NOW } from "@/features/shop/market/fixtures";
 import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
@@ -158,6 +159,41 @@ describe("My items › LAND", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(12));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes the keyboard from Try again to the first LAND once it is read", async () => {
+    let down = true;
+    const all = nfts([parcelResult({ x: 0, y: 1 })]);
+    sixty("/shop/my-items?section=land", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+    retry.focus();
+    down = false;
+    fireEvent.click(retry, { detail: 0 });
+    await screen.findAllByTestId("land-card");
+    expect(first()).toHaveFocus();
+  });
+
+  it("doesn't bring back a LAND transferred while its page was being read", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const all = nfts(lands);
+    let release = () => {};
+    let held: Promise<void> | undefined = new Promise((resolve) => (release = resolve));
+    const m = sixty("/shop/my-items?section=land&page=2", {
+      ...all,
+      reply: async (request) => {
+        const answer = await all.reply(request);
+        if (request.url.searchParams.get("skip") === "48") await held;
+        return answer;
+      },
+    });
+    await waitFor(() => expect(m.skips()).toEqual(["48"]));
+    held = undefined;
+    const [last] = lands.splice(48);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: last!.nft.tokenId }, { kind: "gone" }));
+    release();
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    expect([m.router.state.location.search, m.skips()]).toEqual(["?section=land", ["48", "48", "0"]]);
+    expect(first()).toHaveAttribute("href", at(0));
   });
 
   it("says so too when only an earlier count says that the page is no more", async () => {

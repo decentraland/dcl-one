@@ -1,5 +1,5 @@
-import { hashKey, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { hashKey, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from "@tanstack/react-query";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
 
 import { Pager } from "@dcl/one-ui";
@@ -7,10 +7,35 @@ import { ITEMS_PAGE_SIZE, itemsPageIndex } from "@shop/discovery/lib/itemsGrid";
 import gridPager from "../../discovery/components/GridPager.module.css";
 import { pageParams, useScrollTopOnChange } from "../../discovery/navigation";
 
+/** What the keyboard can reach in a card: some lay a second link, out of its reach, over the picture. */
+const REACHABLE = 'a[href]:not([tabindex="-1"]), button:not([tabindex="-1"])';
+
+/**
+ * "Try again" goes away while the page is read, and keyboard focus with it: whoever pressed it with the keyboard goes on to the
+ * first card, or back to it when the page fails again. For the element that holds them all.
+ */
+function useFocusAfterRetry(failed: boolean, { isFetching: reading, dataUpdatedAt: read, errorUpdateCount: failures }: Pick<UseQueryResult, "isFetching" | "dataUpdatedAt" | "errorUpdateCount">) {
+  const ref = useRef<HTMLDivElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (reading || !asked.current) return;
+    asked.current = false;
+    const at = document.activeElement;
+    if (at === null || at === document.body) ref.current?.querySelector<HTMLElement>(REACHABLE)?.focus();
+  }, [reading, read, failures]);
+  return {
+    ref,
+    // A press of the keyboard, or of a screen reader, has no detail.
+    onClickCapture: (event: MouseEvent) => {
+      asked.current = failed && event.detail === 0;
+    },
+  };
+}
+
 /**
  * One of the account's lists, a page at a time as the catalogue's: the page is in the address (`?page=2`), and each has a query of
  * its own under `queryKey`. `current` is the page asked for once it is in, `skeletons` how many cards it will have, `failed` that
- * it couldn't be read, `pager` the numbers that go under them.
+ * it couldn't be read, `list` goes on what holds them, and `pager` is the numbers under it.
  */
 export function usePagedList<Page extends { total: number }>(queryKey: QueryKey, label: string, read: (page: { first: number; skip: number }) => Promise<Page>) {
   const [params, setParams] = useSearchParams();
@@ -37,10 +62,12 @@ export function usePagedList<Page extends { total: number }>(queryKey: QueryKey,
     setParams(pageParams(params, pages - 1), { replace: true });
   }, [past, pages, params, setParams, qc, pageHash]);
   useScrollTopOnChange(String(page));
+  const failed = query.isError && (!query.data || beyond);
   return {
     query,
     total,
-    failed: query.isError && (!query.data || beyond),
+    failed,
+    list: useFocusAfterRetry(failed, query),
     current: query.isPlaceholderData || beyond ? undefined : query.data,
     skeletons: total === undefined || beyond ? undefined : Math.min(total - page * ITEMS_PAGE_SIZE, ITEMS_PAGE_SIZE),
     pager: past ? null : (
