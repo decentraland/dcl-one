@@ -36,6 +36,15 @@
     & > button {
       min-width: 250px;
     }
+
+    @media (max-width: 768px) {
+      flex-wrap: wrap;
+
+      & > button {
+        flex: 1 1 0;
+        min-width: fit-content;
+      }
+    }
   }
 
   .table {

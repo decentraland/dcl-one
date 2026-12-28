@@ -211,7 +211,12 @@ export function LinkedItemRow({
           EMPTY
         )}
       </div>
-      <div className={linked.mappingCell} data-testid="linked-item-mapping" data-saving={isSaving || undefined}>
+      <div
+        className={linked.mappingCell}
+        data-testid="linked-item-mapping"
+        data-saving={isSaving || undefined}
+        data-failed={(failedSave && !isSaving) || undefined}
+      >
         {contract ? (
           <MappingEditor
             value={mapping}

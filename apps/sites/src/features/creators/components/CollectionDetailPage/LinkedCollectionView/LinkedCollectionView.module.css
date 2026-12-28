@@ -194,12 +194,16 @@
 
 .mappingCell {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
   font-size: 14px;
   color: var(--dcl-neutrals-snow);
+
+  /* Only for the retry button: with the spinner, a row would change height on every save. */
+  &[data-failed] {
+    flex-wrap: wrap;
+  }
 
   @media (max-width: 900px) {
     flex: 1 1 100%;
