@@ -542,6 +542,27 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertAlmostEqual(restart['hole_max_ms'], mid['hole_max_ms'], delta=30)
                 self.assertEqual((restart['holds'], mid['holds']), (int(stall >= rm.HOLD),) * 2)
 
+    def test_a_stall_through_a_turn_is_one_hole_and_a_stand_ends_one(self):
+        def hole(extrap, fresh=None):
+            frames = [(k, t, a, b and {**b, 'extrap': extrap[0] <= t < extrap[1] and not (fresh and fresh <= t < fresh + 1 / FPS)})
+                      for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))]
+            write_recording(self.dir / 'custom__run.jsonl', frames)
+            (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+            return m
+
+        # A turns back through standing still at 8 s + 0.2 s: its running on both sides counts, with or without one
+        # fresh frame in the stall, and the stall is one hold
+        for fresh in (None, 8.3):
+            with self.subTest(fresh=fresh):
+                m = hole((7.5, 8.6), fresh)
+                self.assertEqual((m['holds'], m['hole300_pm'], m['hole_pm']), (1, m['hole300_pm'], m['hole300_pm']))
+                self.assertAlmostEqual(m['hole_max_ms'], 1100, delta=100)
+        # 0.28 s of running past the newest state on either side of A's stand at 4.5 s + 0.2 s, the flag up throughout:
+        # two short holes, not one over 0.3 s
+        m = hole((4.5, 6.4))
+        self.assertEqual(m['hole300_pm'], 0)
+        self.assertLess(m['hole_max_ms'], 300)
+
     def test_a_trace_without_the_sources_wallet_draws_one_player(self):
         write_trace(self.dir / 'trace', trajectory())
         (self.dir / 'trace/meta.json').write_text('{}', encoding='utf-8')
@@ -1295,14 +1316,18 @@ class ReferenceTest(unittest.TestCase):
 
     def repeats(self, name, case, *repeats, first=1):
         """MIN_RUNS live traces, each with these repeats of `case` (lists of frames) one after the other."""
+        return self.plays(name, *((f'{case}#{i}', repeat) for i, repeat in enumerate(repeats, first)))  # `#0` left out
+
+    def plays(self, name, *segments):
+        """MIN_RUNS live traces, each playing these (label, frames) one after the other."""
         directory = self.dir / name
         directory.mkdir()
         frames, marks = [], []
-        for i, repeat in enumerate(repeats, first):  # `#0` would be left out
+        for label, repeat in segments:
             k0 = len(frames)
             frames += [(k0 + n, (k0 + n) / FPS, a, b) for n, (_, _, a, b) in enumerate(repeat)]
-            marks += [{'name': f'k={case}#{i}', 'w': 1000.0 * (1000.0 + k0 / FPS)},
-                      {'name': f'k={case}#{i}:done', 'w': 1000.0 * (1000.0 + (len(frames) - 1) / FPS)}]
+            marks += [{'name': f'k={label}', 'w': 1000.0 * (1000.0 + k0 / FPS)},
+                      {'name': f'k={label}:done', 'w': 1000.0 * (1000.0 + (len(frames) - 1) / FPS)}]
         for run in range(rm.MIN_RUNS):
             write_trace(directory / f'r{run}', frames)
             meta = json.loads((directory / f'r{run}/meta.json').read_text(encoding='utf-8'))
@@ -1361,6 +1386,25 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual({r['repeats'] for r in ref['cases']['clean']['runs']}, {3})
         # a recording on its own plays its case once, as the rig does: no repeats to count
         self.assertNotIn('repeats', str(self.check(self.headed)[1].get(('clean', None))))
+
+    def test_repeats_are_held_to_the_reference_run_with_the_most_in_each_case(self):
+        good = [(k, t, a, b or {'pos': player(t - 0.2), 'extrap': False, 'corr': 0.0})
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))]
+
+        def early(*inputs):
+            code, text = run_cli([*map(str, inputs), '--reference', str(self.ref)])
+            return code, sorted({(r['case'], r['why']) for r in map(json.loads, text.splitlines()) if r['metric'] is None})
+
+        # one reference run of two repeats beside four of three: a layer of two stopped early, one of four did not
+        headed = [*self.repeats('three', 'clean', good, good, good)[:4], self.repeats('two', 'clean', good, good)[0]]
+        run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        self.assertEqual(early(*self.repeats('layer-two', 'clean', good, good)),
+                         (3, [('clean', 'stopped early: 2 of 3 repeats')]))
+        self.assertEqual(early(*self.repeats('layer-four', 'clean', good, good, good, good)), (0, []))
+        # a run of two cases whose second one ended after its first repeat: that case alone stopped early
+        both = [(f'{case}#{i}', good) for case in ('clean', 'n3') for i in (1, 2, 3)]
+        run_cli([*map(str, self.plays('both', *both)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        self.assertEqual(early(*self.plays('second-cut', *both[:4])), (3, [('n3', 'stopped early: 1 of 3 repeats')]))
 
     @unittest.skipUnless((SCRIPT.parent / 'cases.json').exists(), 'the shared case spec is not in this tree')
     def test_every_case_that_holds_a_hop_past_the_threshold_is_a_pause(self):

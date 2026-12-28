@@ -93,10 +93,11 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  apart, or 1.5 of B's median frame time, are one when either reaches 0.3 s: a fresh frame inside a
                  stall; a joined hole joins no third) that start while A,
                  B's median delay earlier (the lag when B records no delay), moves >= 1 m/s 0.05 s and
-                 0.15 s in, cut where A slows below 1 m/s: >= 0.1 s and >= 0.3 s per minute of A's motion
-                 (>= 1 m/s at the lag), and the longest. B may stay past the newest state through A's stand: where A
-                 runs again within such a run, a run of its own starts, so a stall as A starts again counts as one
-                 that begins mid-run does
+                 0.15 s in, counting A's running (>= 1 m/s): >= 0.1 s and >= 0.3 s per minute of A's motion
+                 (>= 1 m/s at the lag), and the longest. B may stay past the newest state through A's turn or stand:
+                 A's running again within such a run adds to its hole after a turn, and after a stand (below 0.5 m/s
+                 for 0.2 s) is a hole of its own, the one before ending where A stood; so a stall as A starts again
+                 counts as one that begins mid-run does
   extrap_moving  the share of B's frames drawn past the newest state while A moves (>= 0.5 m/s at the lag)
   corr025_pm, corr_max_m   B's correction offset rising past 0.25 m, per minute; its largest
   far_share      the share of B's frames that put A in the far band (frames that record it): A's measured
@@ -125,9 +126,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  within one band, as 40-70 ms more after a jittery link, still counts as the case's own start
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more, holes up to 0.25 s apart that B did not move between counting as
-one (a fresh frame inside a stall): the link delivered nothing while A ran on. Its length is A's running in it: until A
-first slows below 1 m/s, and again from where A runs again within it, so that a stall through a stand or a turn back
-through standing still adds A's running on both sides, as one hole across a fresh frame does. When
+one (a fresh frame inside a stall): the link delivered nothing while A ran on. Its length is A's running in it, on both
+sides of a turn back through standing still; a stand of A ends it, and A's running after the stand is a hole of its
+own. When
 B records no delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
 when that fit ends on either end of the search). A hold runs from the hole's start until B, moving again, next stands
 for 0.2 s (it has caught up) or the next hold starts; the lag is fitted on the rest. What is read at the lag still
@@ -731,38 +732,61 @@ def motion_parts(speed, va, n):
 
 def hole_runs(A, B, i0, i1, lag, gaps):
     """[(start, end, seconds)] of B's frames i0..i1 drawn past the newest state from while A runs, `lag` s earlier (see
-    `hole_pm` in the docstring); `seconds` stops where A slows below 1 m/s, `end` does not. A
-    time undrawn (`gaps`) ends a run, and A's running again within one starts another."""
+    `hole_pm` in the docstring); `seconds` counts while A runs at 1 m/s or more, `end` does not stop where A slows. A
+    time undrawn (`gaps`) ends a run past the newest state. Within one, A's running again after it slowed adds to the
+    hole, after a stand (STAND) it starts a hole of its own, the one before ending where A stood."""
     bt = B['t']
 
     def a_speed(q):
         return math.hypot(interp(A['t'], A['x'], q) - interp(A['t'], A['x'], q - 0.1),
                           interp(A['t'], A['z'], q) - interp(A['t'], A['z'], q - 0.1)) / 0.1
 
-    out, start = [], None
+    out, start, pieces = [], None, []
 
     def close(s, e):
+        """One piece of a run past the newest state, from `s` to `e`, added to the run's piece before."""
         q = s - lag
         if a_speed(q + 0.05) >= RUNNING and a_speed(q + 0.15) >= RUNNING:
             run = s if a_speed(q) >= RUNNING else s + 0.05  # A may only start to run as the hole does
             end = run
             while end < e and a_speed(end - lag) >= RUNNING:
                 end += STEP
-            out.append((s, e, max(0.0, min(end, e) - run)))
+            piece = (s, e, max(0.0, min(end, e) - run))
+            if pieces:
+                pieces[-1] = (pieces[-1][0], e, pieces[-1][2] + piece[2])
+            else:
+                pieces.append(piece)
 
+    def finish():
+        out.extend(pieces)
+        pieces.clear()
+
+    still, stand = None, None  # where A, at the lag, last went below MOVING within the run, and the last stand's start
     for i in range(i0, i1):
         on = B['ex'][i] == 1
         if start is not None and i in gaps:
             close(bt[start], bt[i - 1])
+            finish()
             start = None
-        # the flag may stay up through A's stand: where A runs again under it, a hole of its own starts
-        if start is not None and on and start < i - 1 and a_speed(bt[i - 1] - lag) < RUNNING <= a_speed(bt[i] - lag):
-            close(bt[start], bt[i - 1])
-            start = i
+        if start is not None and on:
+            v = a_speed(bt[i] - lag)
+            if v < MOVING:
+                still = bt[i] if still is None else still
+                stand = still if bt[i] - still >= STAND - 1e-9 else stand
+            else:
+                still = None
+            # the flag may stay up through A's turn or stand: where A runs again under it, a piece starts; after a
+            # stand, the hole before ends where A stood, so that two short stalls around it do not add up
+            if start < i - 1 and a_speed(bt[i - 1] - lag) < RUNNING <= v:
+                close(bt[start], bt[i - 1] if stand is None else max(bt[start], stand))
+                if stand is not None:
+                    finish()
+                start, still, stand = i, None, None
         if on and start is None:
-            start = i
+            start, still, stand = i, None, None
         if start is not None and (not on or i == i1 - 1):
             close(bt[start], bt[min(i if not on else i + 1, len(bt) - 1)])
+            finish()
             start = None
     # one fresh frame inside a stall leaves it one hole; a joined hole joins no third, so that states arriving one a
     # frame apart, each drawn on one frame, make no one long hole of a steady run
