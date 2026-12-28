@@ -90,6 +90,7 @@ export async function fetchPublicCatalogue(creator: string, c: ShopClient, signa
       collectionId: "",
       collectionName,
       contractAddress,
+      network: row.network ?? undefined,
       blockchainItemId: String(row.itemId ?? ""),
       name: row.name,
       category: row.category,

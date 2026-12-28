@@ -7,7 +7,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useShopServices } from "../../checkout/services";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readOpenOffers } from "../../market/purchase/offerAllowance";
 import { landCategoryOf } from "@shop/land/contracts";
@@ -160,6 +162,7 @@ function useOffersLeftShort(account: string | null, chainId: EthereumChainId, le
 function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
   const { open, changed, reported = false, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
@@ -196,7 +199,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
-  }, [complete, qc, token.contractAddress, token.tokenId, onBought]);
+  }, [complete, qc, token, onBought]);
+  // The purchase itself, after any authorization.
+  const sent = complete || (view.send?.kind === "sending" && view.send.steps.some(({ step, state }) => step === "buy" && (state === "sent" || state === "confirmed")));
+  useEffect(() => {
+    if (sent) removeSentToken(cart, account, token);
+  }, [sent, cart, account, token]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.

@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
-import { createDemo, DemoShell } from "../../checkout/demo";
+import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
@@ -18,6 +18,8 @@ import { landNetwork } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
 import { latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
@@ -79,19 +81,24 @@ const untouched = {
 /** The wallet's node knows what it sent, unless a test says otherwise. */
 const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
 
+/** It, saved in a cart before the cart stopped selling tokens. */
+const SAVED = { asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.tokenId), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } };
+
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding those queries, and presses Buy. */
-async function buy(land?: typeof LAND, listed = trade) {
+async function buy(land?: typeof LAND, listed = trade, { saved = false } = {}) {
   onPending = vi.fn();
   const demo = buyerDemo();
-  render(
-    <DemoShell demo={demo} path="/shop/lands">
+  if (saved) demo.cart.add(SAVED);
+  const page = (shown: typeof demo) => (
+    <DemoShell demo={shown} path="/shop/lands">
       <QueryProbe />
       <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
-    </DemoShell>,
+    </DemoShell>
   );
+  const { rerender } = render(page(demo));
   act(() => {
     for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, null);
   });
@@ -100,7 +107,9 @@ async function buy(land?: typeof LAND, listed = trade) {
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-  return demo;
+  /** Another account signs in with the dialog open. */
+  const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
+  return { ...demo, signIn };
 }
 
 /** The page's invalidations since Buy's dialog opened over those queries. */
@@ -154,6 +163,41 @@ describe("LandTradeBuy", () => {
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
       // It was sent once, for the signed-in account: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: buyerOf }));
+    });
+
+    it("the token leaves the cart it was saved in once the sale is sent, so closing the dialog before it confirms leaves nothing behind", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const { cart } = await buy(LAND, trade, { saved: true });
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toEqual([]);
+    });
+
+    it.each([
+      ["with only its approval sent", approvalStillConfirming, "still confirming"],
+      ["declined in the wallet", async () => Promise.reject(new Error("User rejected the request.")), "went wrong"],
+    ])("%s, the token stays in the cart", async (_, end, shown) => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(end);
+      const { cart } = await buy(LAND, trade, { saved: true });
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(new RegExp(shown, "i")));
+      expect(cart.getSnapshot().lines).toHaveLength(1);
+    });
+
+    it.each(["before the sale is sent", "while it confirms"])("another account that signs in %s keeps its own cart", async (when) => {
+      let send = () => {};
+      const asked = new Promise<void>((resolve) => (send = resolve));
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+        if (when === "before the sale is sent") await asked;
+        return saleStillConfirming(opts);
+      });
+      const { cart, signIn } = await buy(LAND, trade);
+      signIn(BOOK.reseller);
+      expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase());
+      act(() => void cart.add(SAVED));
+      await act(async () => send());
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
     });
 
     it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {
@@ -359,13 +403,14 @@ function LocationProbe() {
  * The dialog over a LAND page that has a control of its own, which Tab must never reach while the dialog is open.
  * `quoted` is the price the page showed; `walletChainId` the network the wallet is on.
  */
-function open({ quoted = PRICE, walletChainId, category = "parcel", mana }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint } = {}) {
+function open({ quoted = PRICE, walletChainId, category = "parcel", mana, listed = trade }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint; listed?: Trade } = {}) {
   const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
+  if (mana !== undefined) demo.chain.manaBalances.set(`${listed.chainId}:${BOOK.buyer.toLowerCase()}`, mana);
   render(
     <DemoShell demo={demo} path="/shop/lands" routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => trade} />
+      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => listed} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" });
@@ -519,6 +564,19 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
     expect(dialog).not.toHaveTextContent("Paid with");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it.each([
+    [1, "Ethereum", "ethereum"],
+    [137, "Polygon", "polygon"],
+  ])("says how it is paid, and that its price moved, with its own network's mark (chain %i)", async (chainId, network, mark) => {
+    const listed = { ...trade, chainId, received: [{ ...trade.received[0]!, contractAddress: manaToken(chainId as 1 | 137).address }] } as Trade;
+    const dialog = open({ listed, walletChainId: chainId, quoted: PRICE * 2n, mana: PRICE });
+    const moved = await within(dialog).findByTestId("order-price-moved");
+    expect(dialog).toHaveTextContent(`Paid with MANA from your wallet on ${network}.`);
+    const marks = (part: Element) => [...part.querySelectorAll("[data-network]")].map((shown) => shown.getAttribute("data-network"));
+    expect(marks(within(dialog).getByText(/^Paid with/))).toEqual([mark]);
+    expect(marks(moved)).toEqual([mark, mark]);
   });
 
   it("just enough MANA buys it", async () => {
