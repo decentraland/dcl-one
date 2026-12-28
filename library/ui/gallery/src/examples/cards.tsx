@@ -563,6 +563,25 @@ export const cardEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'purchased',
+        title: 'Large, on the page a purchase ends on',
+        render: () => (
+          <CartItem
+            size="lg"
+            art={
+              <img
+                src={covers.wearable}
+                alt=""
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            }
+            title="Cyberpunk gloves with a name on two lines"
+            creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+            price={<span>97 Credits</span>}
+          />
+        )
       }
     ]
   },

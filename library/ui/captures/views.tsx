@@ -634,6 +634,7 @@ const held = (mana: bigint, eth: bigint) => ({
 
 const COMPLETES = {
   kind: 'complete' as const,
+  network: 'polygon' as const,
   settingsHref: '#settings',
   onNext: noop
 }
@@ -883,6 +884,7 @@ const SHOP_STEPS: readonly CaptureView[] = [
           at: 'authorize',
           permission: {
             of: 'mana',
+            network: 'ethereum',
             for: 'purchase',
             total: '3,500',
             contract: MARKETPLACE,

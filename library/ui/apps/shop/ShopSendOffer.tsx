@@ -125,6 +125,8 @@ export type ShopSendOfferStep =
   | ({
       /** The offer's MANA isn't authorized yet: Authorize, then Sign, each its own press. */
       kind: 'complete'
+      /** The network the offer is made on, whose mark its MANA takes. */
+      network: 'ethereum' | 'polygon'
       /** Where the account changes what its MANA is authorized for. */
       settingsHref: string
       /** The step is under way: what the wallet waits for, or what is being done. The dialog can't be closed meanwhile. */
@@ -216,13 +218,17 @@ function Sending({ lead, steps }: ShopSendOfferSending) {
 function CompleteOffer({ item, step }: { item: ShopSendOfferItem; step: Extract<ShopSendOfferStep, { kind: 'complete' }> }) {
   const shared = { label: "Your offer's steps", action: 'Sign', settingsHref: step.settingsHref, busy: step.busy, status: step.status }
   return step.at === 'authorize' ? (
-    <ShopAuthorizeSteps {...shared} at="authorize" permission={{ ...step.approval, of: 'mana', for: 'offer', networkFee: step.networkFee }} />
+    <ShopAuthorizeSteps {...shared} at="authorize" permission={{ ...step.approval, of: 'mana', network: step.network, for: 'offer', networkFee: step.networkFee }} />
   ) : (
     <ShopAuthorizeSteps
       {...shared}
       at="action"
       title="Sign your offer"
-      lead={`MANA authorized. Sign to place your offer of ${step.amount} MANA for ${item.name}.`}
+      lead={
+        <>
+          MANA authorized. Sign to place your offer of <ShopManaText network={step.network} amount={step.amount} /> for {item.name}.
+        </>
+      }
       unless="sign this offer"
     />
   )

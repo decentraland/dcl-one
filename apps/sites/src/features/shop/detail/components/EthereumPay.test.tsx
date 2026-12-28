@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createCartStore, type CartStore } from "@shop/cart/store";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import type { ManaWei } from "@shop/model/money";
 import { latestOffChainMarketplace, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
+import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {} }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
     hook.seen.push(purchase);
+    hook.buySent = onBuySent;
     return hook.view;
   },
 }));
@@ -53,12 +58,14 @@ const base: Props = {
   env: { chainId: 1 } as Props["env"],
 };
 
-function mount(over: Partial<Props> = {}) {
+function mount(over: Partial<Props> = {}, cart: CartStore = createCartStore({ storage: () => null })) {
   const props = { ...base, onClose: vi.fn(), onBought: vi.fn(), ...over };
   const client = new QueryClient();
   const tree = (next: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} {...next} />
+      <ShopServicesProvider value={{ cart }}>
+        <EthereumPay {...props} {...next} />
+      </ShopServicesProvider>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -305,6 +312,21 @@ describe("EthereumPay", () => {
     expect(onBought).toHaveBeenCalledOnce();
     expect(onBoughtLater).not.toHaveBeenCalled();
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+  });
+
+  it.each([
+    ["take the token off the cart it was saved in", ACCOUNT, 0],
+    ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
+  ])("should %s, once the purchase is sent, also with the page left", (_what, inCart, left) => {
+    const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(inCart);
+    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
+    show();
+    mount({}, cart);
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+    cleanup();
+    hook.buySent();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
   });
 
   it("should stay open while a step has to be sent", () => {

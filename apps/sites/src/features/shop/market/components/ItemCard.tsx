@@ -1,6 +1,7 @@
 // from: shop@2d3bf62:app/src/components/AssetCard/AssetCard.tsx, app/src/components/AssetCard/AssetCard.styles.ts
 //       (the favorites grid's card: artwork on the rarity wash, name, "By {creator}", price, rarity and category chips, heart)
 
+import { isEthereumItem } from "@shop/discovery/lib/pricing";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { ShopCard, ShopCardFavorite, ShopFavoriteCardActions, ShopThumbnailImage, useThumbnailPublicBase, ShopGlyph as Icon, ChromeLink, type ShopFavoriteCardAction } from "@dcl/one-ui";
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
@@ -17,8 +18,8 @@ import { shopCart, useCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartInputFor } from "../../discovery/components/AssetCard";
 import cardStyles from "../../discovery/components/AssetCard.module.css";
 
-function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits">) {
-  if (!item.isOnSale)
+function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits" | "chainId">) {
+  if (!item.isOnSale || isEthereumItem(item))
     return (
       <span className="shop-price" data-kind="not-for-sale">
         {t("assetCard.notForSale")}
@@ -39,8 +40,8 @@ function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits">) {
 }
 
 /**
- * Add to cart, as the catalogue card offers it: a Polygon item the creator lists for sale in Credits. Ethereum items
- * and items saved before their listing was kept are bought from their page.
+ * Add to cart, as the catalogue card offers it: a Polygon item the creator lists for sale in Credits. One saved before its
+ * listing was kept is bought from its page. An item on Ethereum isn't sold new.
  */
 function useCardCart(item: FavoriteItem) {
   const lines = useCart((s) => s.lines);
