@@ -255,9 +255,15 @@ account's own address.
 
 - The calls are MANA's `approve` to the Rentals contract, when the allowance is
   short, then the Rentals contract's `acceptListing`. That call takes the listing
-  as its lessor signed it, the period and the days the page chose, the account
-  as the operator, and an Estate's fingerprint. The page rents a period for its
-  longest days, as it does for a wallet, and offers no other operator yet.
+  as its lessor signed it, the period and the days the page chose, the operator,
+  and an Estate's fingerprint. The page rents a period for its longest days, as
+  it does for a wallet.
+- The operator can deploy scenes to the LAND while it is rented. It is the
+  account unless the page names another address, which has to pass the rule a
+  transfer's recipient passes (`isOperator`); the sender checks it again. The
+  review shows the operator as it is sent, and warns when its address holds a
+  contract on that chain, holds one only on the other chain, or couldn't be read
+  there.
 - An Estate is rented with the parcels its page shows, read again with its
   fingerprint. The gas sent for the rent stops at a cap that grows with the
   Estate's size. One that needs more than that cap is refused (`too-large`).
