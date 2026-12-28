@@ -14,7 +14,6 @@ import { nameRegistration, nameResale, parcelResale, SIGNED_OUT, storeMint, wear
 import { ruleFor } from "@shop/payment/rule";
 import { withCreditsOutage } from "../fixtures";
 import type { OffersStatus } from "@shop/checkout/offer-source";
-import type { GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import PaymentPanel, { type ListingPrice, type WalletView } from "./PaymentPanel";
 
@@ -31,7 +30,6 @@ function show(
     cardPurchases?: "open" | "paused";
     manaBalance?: ManaWei | null;
     setupUrl?: string;
-    revalidation?: GuidanceRevalidation | null;
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
     resale?: { soldOut: boolean; onViewAll(): void } | null;
     onBuyNow?: () => void;
@@ -54,7 +52,6 @@ function show(
         cardPurchases={opts.cardPurchases}
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
-        revalidation={opts.revalidation}
         sale={opts.sale}
         resale={opts.resale}
         onBuyNow={opts.onBuyNow}
@@ -455,14 +452,14 @@ describe("before the server answers", () => {
     expect(signIn).toHaveBeenCalled();
   });
 
-  it("a failed quote for a resale keeps it MANA only with the guidance", () => {
+  it("a failed quote for a resale keeps it MANA only, with the retry", () => {
     const session = web2();
     const resale = nameResale(session);
     const eligibility = ruleFor(resale, session);
     show(null, session, { status: "failed", listing: { eligibility, credits: null, mana: manaFromWhole(2), chainId: 1 } });
     const panel = screen.getByTestId("payment-panel");
     expect(panel.textContent).toContain("could not be loaded");
-    expect(panel.textContent).toContain("This purchase is paid in MANA");
+    expect(within(panel).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(panel.textContent).not.toMatch(/Credit/);
   });
 });

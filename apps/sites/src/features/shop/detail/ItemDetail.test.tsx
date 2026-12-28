@@ -36,11 +36,13 @@ import { itemAsset, type AssetId } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
-import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { createFakeChain, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { createDemo } from "../checkout/demo";
+import { ShopServicesProvider } from "../checkout/services";
 // The purchase's network (the item and token routes at an address Ethereum and Polygon share).
 import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
-import { storeMint, web3 } from "@shop/payment/fixtures";
+import { storeMint, wearableResale, web3 } from "@shop/payment/fixtures";
 import { purchaseKey } from "../market/ethereum/venue";
 import TokenBid from "../market/pages/TokenBid";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -1183,6 +1185,78 @@ describe("the token route (one existing copy)", () => {
     expect(screen.queryByTestId("bar-add-to-cart")).toBeNull();
   });
 
+  it.each(["web3", "web2"] as const)("Buy with MANA buys the resale over the page, and the cart holds none of it (%s)", async (session) => {
+    onTestFinished(marketplaceOn());
+    render(
+      <ShopManaHeldContext.Provider value={true}>
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session={session} offers={fixtureOfferSource({ kind: "resale" })}>
+          <ItemDetailRoute />
+        </ShopHarness>
+      </ShopManaHeldContext.Provider>,
+    );
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    const dialog = await screen.findByTestId("buy-modal");
+    expect(dialog).toHaveAccessibleName(/^Buy Item — /);
+    await waitFor(() => expect(dialog).toHaveTextContent("Paid with MANA on Polygon."));
+    expect(dialog).not.toHaveTextContent(/credit/i);
+    expect(shopCart.getSnapshot().lines).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("buy-modal")).toBeNull();
+    expect(screen.getByTestId("cta-buy")).toBeTruthy();
+  });
+
+  it("a resale bought from the page keeps its success up, and the page stops offering it once the dialog closes", async () => {
+    onTestFinished(marketplaceOn());
+    const demo = createDemo({
+      session: "web3",
+      lines: [{ offer: (x) => wearableResale(x), listing: { tradeId: RESALE_WEARABLE.tradeId! }, name: "Nacho Hat" }],
+      resolvers: { trade: async () => resaleTrade({ id: RESALE_WEARABLE.tradeId! }) },
+    });
+    demo.cart.clear();
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    let sold = false;
+    const answers = defaultAnswers();
+    const unified = answers["/v3/catalog/unified"];
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => {
+        const owner = sold ? BOOK.buyer : RESELLER;
+        const asked = url.searchParams.get("owner");
+        return asked && asked.toLowerCase() !== owner.toLowerCase() ? { data: [], total: 0 } : { data: [tokenNft(owner, !sold)], total: 1 };
+      },
+      "/v3/catalog/unified": (url: URL) => (sold ? { data: [], total: 0 } : typeof unified === "function" ? (unified as (u: URL) => unknown)(url) : unified),
+    });
+    const offerSource = fixtureOfferSource({ kind: "resale" });
+    render(
+      <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={demo.host} client={client} offers={offerSource}>
+        <ShopServicesProvider value={{ ...demo.services, offerSource }}>
+          <ItemDetailRoute />
+        </ShopServicesProvider>
+      </ShopHarness>,
+    );
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    const pay = await screen.findByTestId("buy-modal-buy");
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    await act(async () => fireEvent.click(approve));
+    sold = true;
+    const done = await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 });
+    const reads = () => client.calls.filter((c) => c.url.includes("/v1/nfts")).length;
+    const before = reads();
+    // The success stays: nothing is read under it.
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(reads()).toBe(before);
+    expect(screen.getByTestId("buy-modal")).toContainElement(done);
+    fireEvent.click(within(screen.getByTestId("buy-modal")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByTestId("cta-buy")).toBeNull());
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
+  });
+
   it("with the NFT index down, the token page shows the failed read with its retry, and sells the resale once the index answers", async () => {
     // The token's own read decides which network's copy the catalogue resale is (an address can be shared), so until it
     // answers nothing is for sale, and nothing says "Not for Sale" either.
@@ -2241,13 +2315,13 @@ describe("the purchase is bound to the displayed listing's network", () => {
     const buy = await screen.findByTestId("cta-buy");
     await waitFor(() => expect(buy).toBeEnabled());
     fireEvent.click(buy);
-    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
-    const line = shopCart.getSnapshot().lines[0]!;
-    expect(line.display.name).toBe("Resolved Ethereum Boots");
-    expect(line.display.urn).toBe(ethereumUrn);
-    expect(line.display.thumbnail).toBe("https://example.com/resolved.png");
+    // Bought over the page, from the wallet: the cart takes no resale.
+    const dialog = await screen.findByTestId("land-trade-buy");
+    expect(dialog).toHaveAccessibleName("Buy Item — Resolved Ethereum Boots");
+    expect(dialog.querySelector('img[src="https://example.com/resolved.png"]')).toBeTruthy();
+    expect(shopCart.getSnapshot().lines).toEqual([]);
+    expect(screen.queryByTestId("cart-page")).toBeNull();
     const asset = { chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } };
-    expect(line.asset).toEqual(asset);
     expect(quoted).toEqual(quoted.map(() => asset));
   });
 

@@ -203,7 +203,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental), it is asked for a
   web3 wallet, except for a token on sale on Ethereum, on its own page behind `dapps-shop-ethereum-by-email`, as
-  above. The cart and the in-world Shop always ask for one.
+  above. A resale is bought from its own page: the web cart takes none, and one saved before waits there unpriced until
+  removed. For an item minted on Ethereum the cart asks for a web3 wallet. The in-world Shop sells neither.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 
