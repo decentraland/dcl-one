@@ -2,7 +2,9 @@
 //!
 //! - `header`, first: `format` ([`FORMAT`]), `clock` (what `t` counts), `tickMs` (the server
 //!   model's tick), `seed`, `tier` (how often the server model sends the ghost the player: `near`,
-//!   `mid` or `far`), `offsetEast` (metres the ghost is drawn east of where it plays; its
+//!   `mid` or `far`; null with a placed observer, whose distance picks it), `observerEast` (metres
+//!   east of the player's first state that observer stands, or null), `inputBudget` (what the
+//!   server model does with an input past its budget: `drop` or `refuse`), `offsetEast` (metres the ghost is drawn east of where it plays; its
 //!   recorded `pos` has it taken off), `tuning` (what reaches the ghost and where it is
 //!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
 //!   ghost among them, as `/remote_playback show` reports it), `net` (the conditions, as
@@ -21,7 +23,8 @@
 //!   `playback`.
 //! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
-//! - `left`, when the server model told the ghost's observer that the player left its sight: `t`.
+//! - `left`, when the server model told the ghost's observer that the player left (its sight, or
+//!   disconnected): `t`.
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
 
@@ -165,8 +168,9 @@ pub(super) fn side_json(side: &Side) -> Value {
     })
 }
 
-/// The movement a state of the path shows: what it announces, else falling off the ground, else
-/// the gait of its blend; `None` where the state carries no blend.
+/// The movement a state of the path announces, else falling off the ground, else the gait of its
+/// blend; `None` where the state carries no blend. A long fall and a slide read as falling, and a
+/// stun as the gait.
 fn point_kind(point: &Point) -> Option<&'static str> {
     match point.announced {
         Announced::Jump => Some(move_kind_name(MoveKind::Jump)),
@@ -198,8 +202,9 @@ pub(crate) fn yaw_degrees(radians: f32) -> f32 {
 }
 
 /// The ghost's playback in a frame: `d` (the delay, s), `tPlay` (the playhead,
-/// server seconds), `tSrc` (the playhead on the recording's clock: when the state it plays reached
-/// the server model, one uplink delay after the player sent it), `tSent` (`t_sent`: when the
+/// server seconds), `tSrc` (the playhead on the recording's clock: where the server model
+/// placed the state it plays, its send time plus the fastest the sender's inputs have come up
+/// their hop), `tSent` (`t_sent`: when the
 /// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
 /// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the

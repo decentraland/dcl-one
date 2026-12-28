@@ -1,5 +1,6 @@
 """Compile the scan bounds and their network constants verbatim from the Shop walker."""
 from pathlib import Path
+import guards
 
 here = Path(__file__).resolve().parent
 root = here.parents[1]
@@ -26,4 +27,17 @@ out.write_text("\n".join([
     item("pub fn block_at_or_before("),
     item("pub fn time_at_most("),
     (here / "Bounds.rs").read_text(),
+]))
+
+source = (root / "services/catalyst/chain-index/src/runtime/scan.rs").read_text()
+predicate, _ = guards.guards()
+out.with_name("Runtime.rs").write_text("\n".join([
+    "#[derive(Clone,Copy)]",
+    item("pub struct Budget {"),
+    item("impl Budget {"),
+    "struct Fence { generation: i64 }",
+    "impl Fence { fn accepts(&self, current: Option<i64>) -> bool {",
+    predicate,
+    "} }",
+    (here / "Runtime.rs").read_text(),
 ]))

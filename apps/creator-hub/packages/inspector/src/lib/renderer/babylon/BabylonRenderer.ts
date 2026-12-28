@@ -7,13 +7,15 @@ import { Vector3 as DclVector3 } from '@dcl/ecs-math';
 import type { SceneContext } from '../../babylon/decentraland/SceneContext';
 import type { CameraManager } from '../../babylon/decentraland/camera';
 import type { Gizmos } from '../../babylon/decentraland/GizmoManager';
-import { getPointerCoords } from '../../babylon/decentraland/mouse-utils';
+import { getPointerCoords, getPointerRay } from '../../babylon/decentraland/mouse-utils';
+import { createBabylonToolSurface } from '../../babylon/decentraland/tool-surface';
 import { setupAxisHelper } from '../../babylon/setup/axisHelper';
 import { GROUND_MESH_PREFIX } from '../../utils/scene';
 import type { GizmoType } from '../../utils/gizmo';
 import type {
   GroundPlane,
   IRenderer,
+  PointerRay,
   RendererActivityTracking,
   RendererAnimation,
   RendererCamera,
@@ -21,6 +23,7 @@ import type {
   RendererEvents,
   RendererGizmos,
   RendererMetrics,
+  RendererToolSurface,
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
@@ -56,7 +59,9 @@ export class BabylonRenderer implements IRenderer {
   readonly spawnPoints: SpawnPointController;
   readonly debug: RendererDebug;
   readonly activity: RendererActivityTracking;
+  readonly tools: RendererToolSurface;
 
+  #toolSurface: ReturnType<typeof createBabylonToolSurface>;
   #axisHelper: AxisHelperHandle;
   #disposeSpeedBridge: () => void;
   #disposeCameraBridge: () => void;
@@ -78,6 +83,8 @@ export class BabylonRenderer implements IRenderer {
     this.spawnPoints = createSpawnPointsFacade(spawnPoints, babylonGizmos);
     this.debug = createDebugFacade(scene);
     this.activity = createBabylonActivityTracking(scene, cameraManager.getCamera());
+    this.#toolSurface = createBabylonToolSurface(context, () => cameraManager.getCamera());
+    this.tools = this.#toolSurface;
 
     // The axis indicator is a renderer editor-visual: it draws an orientation
     // gizmo into a secondary scene and follows the editor camera. The inspector
@@ -128,6 +135,16 @@ export class BabylonRenderer implements IRenderer {
     return point ? DclVector3.create(point.x, point.y, point.z) : null;
   }
 
+  async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {
+    const ray = getPointerRay(this.context.scene, ndc);
+    if (!ray) return null;
+    const { origin, direction } = ray;
+    return {
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      direction: { x: direction.x, y: direction.y, z: direction.z },
+    };
+  }
+
   async getEntityAnimations(entity: Entity): Promise<RendererAnimation[]> {
     const node = this.context.getEntityOrNull(entity);
     if (!node) return [];
@@ -149,7 +166,9 @@ export class BabylonRenderer implements IRenderer {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
+    this.#toolSurface.dispose();
     this.#disposeSpeedBridge();
     this.#disposeCameraBridge();
     this.#axisHelper.dispose();

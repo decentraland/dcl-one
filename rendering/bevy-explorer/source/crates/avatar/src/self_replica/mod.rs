@@ -835,6 +835,12 @@ fn start(
         impairment,
         playback,
     );
+    // with a placed observer the distance picks the tier, frame by frame
+    let tier = match options.observer_east {
+        None => Some(options.tier.name()),
+        Some(_) => None,
+    };
+    header["tier"] = json!(tier);
     header["inputBudget"] = json!(options.input_budget.name());
     header["observerEast"] = json!(options.observer_east);
     header["overPulse"] = json!(options.over_pulse);
@@ -844,7 +850,7 @@ fn start(
         "ghost": format!("{ghost:?}"),
         "net": impairment_json(impairment),
         "seed": options.seed,
-        "tier": options.tier.name(),
+        "tier": tier,
         "inputBudget": options.input_budget.name(),
         "observerEast": options.observer_east,
         "overPulse": options.over_pulse,
@@ -995,7 +1001,7 @@ struct SelfReplicaCommand {
     /// start: metres east of the player's first state the ghost's observer stands, for the server
     /// model to pick the tier by their distance as the Pulse server does (30, 60 and 200 m) in
     /// place of `--tier`
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true, conflicts_with = "tier")]
     observer_east: Option<f32>,
     /// drain: the most lines one reply carries (500 by default, 5000 at most)
     #[arg(long)]
@@ -1159,7 +1165,7 @@ fn status(
     report["shiftLoss"]["lost"] = json!(run.counts.shift_lost);
     report["links"] = record::links_json(&run.loopback.stats());
     let nothing_yet = if run.left {
-        "The player left the ghost's observer's sight"
+        "The player left the ghost's observer's sight, or the server model disconnected it"
     } else {
         "No state has reached the ghost yet"
     };
@@ -2811,7 +2817,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Drawn {
         pos: Vec3,
-        /// The path's own velocity, which the animation reads.
+        /// The velocity the animation reads: the one drawn on the ground, the path's own in the air.
         vel: Vec3,
         probe: PlaybackProbe,
         snaps: u64,
@@ -3039,7 +3045,11 @@ mod tests {
                 "{} frames past the newest state",
                 held.len()
             );
-            assert!(held.iter().all(|drawn| drawn.vel == Vec3::ZERO), "{held:?}");
+            // the last millimetres of a correction may still close under it
+            assert!(
+                held.iter().all(|drawn| drawn.vel.length() < 0.1),
+                "{held:?}"
+            );
         }
     }
 

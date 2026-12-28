@@ -8,9 +8,17 @@ import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { shortAddress } from "@shop/model/address";
+import { shopPath } from "@shop/route-pages";
+/** A token's holder (Figma pdp-info, viewport=DesktopToken), linked to their account page. */
+export function DetailOwner({ address }: { address: string }) {
+  return <DetailPerson address={address} href={shopPath("account", { address })} prefix={`${t("itemDetail.owner")} `} />;
+}
 export function DetailCreator({ address, size = "md", className }: { address?: string; size?: "md" | "sm"; className?: string }) {
-  const { profile, loading } = useCreatorProfile(address);
   if (!address) return null;
+  return <DetailPerson address={address} href={`${SHOP_BASE}/items/creator/${address}`} prefix={size === "md" ? t("search.byCreator", { name: "" }) : undefined} size={size} className={className} />;
+}
+function DetailPerson({ address, href, prefix, size = "md", className }: { address: string; href: string; prefix?: string; size?: "md" | "sm"; className?: string }) {
+  const { profile, loading } = useCreatorProfile(address);
   if (loading && size === "md") return <ShopBadgeSkeleton testId="creator-loading" />;
   const own = profile?.name?.trim();
   return (
@@ -18,8 +26,8 @@ export function DetailCreator({ address, size = "md", className }: { address?: s
       size={size}
       className={className}
       linkComponent={CardLink}
-      href={`${SHOP_BASE}/items/creator/${address}`}
-      prefix={size === "md" ? t("search.byCreator", { name: "" }) : undefined}
+      href={href}
+      prefix={prefix}
       name={own ? own.charAt(0).toUpperCase() + own.slice(1) : shortAddress(address)}
       picture={profile?.picture}
       fallback={{ initial: avatarInitial(own, address), color: addressAvatarColor(address) }}

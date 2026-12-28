@@ -191,6 +191,8 @@ pub struct Sample {
     pub yaw: f32,
     /// The clip the avatar plays and the transition it takes into it; `None` while it has none.
     pub selection: Option<(Clip, f32)>,
+    /// The observer's: the speed the clip plays at, as a multiple of its own; 1 for the source.
+    pub clip_speed: f32,
     /// The observer's: the source's time its playhead plays, seconds on the rig's clock
     /// ([`source_time`]); `None` for the source and for a receiver without a playhead.
     pub t_play: Option<f64>,
@@ -380,6 +382,7 @@ fn play(
                 pos: frame.pos,
                 yaw: frame.yaw,
                 selection: Some((shown.clip, shown.transition)),
+                clip_speed: 1.0,
                 t_play: None,
                 playback: None,
                 ground: frame.ground,
@@ -402,6 +405,7 @@ fn play(
                     pos: pose.pos,
                     yaw: pose.yaw,
                     selection: pose.anim,
+                    clip_speed: pose.clip_speed,
                     t_play: pose
                         .playback
                         .and_then(|playback| playback.t_play)

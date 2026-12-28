@@ -3545,6 +3545,33 @@ async fn metadata_accepts_what_json_parse_accepts() {
     assert_eq!((status, body), (StatusCode::OK, json!({ "value": 1 })));
 }
 
+#[tokio::test]
+async fn a_comms_handshake_is_refused_however_its_intent_is_spelled() {
+    for (intent_key, intent, shape) in [
+        ("intent", "dcl:explorer:comms-handshake", Shape::V6),
+        ("intent", "dcl:explorer:comms-handshake", Shape::Legacy),
+        ("Intent", "dcl:explorer:comms-handshake", Shape::V6),
+        ("INTENT", " DCL:EXPLORER:COMMS-HANDSHAKE", Shape::Legacy),
+    ] {
+        let mut object: serde_json::Map<String, Value> =
+            serde_json::from_str(&posture_metadata("dcl:explorer")).unwrap();
+        object.insert(intent_key.to_string(), json!(intent));
+        let metadata = Value::Object(object).to_string();
+        let err = verify(&signed_as(KEY, shape, METHOD, PATH, &metadata, &metadata).await)
+            .await
+            .expect_err("a comms handshake must not be served");
+        assert!(
+            matches!(err, AuthChainError::SceneSignerRejected(_)),
+            "{shape:?} {metadata}: {err:?}"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+    let ordinary = posture_metadata("dcl:explorer");
+    verify(&signed_as(KEY, Shape::V6, METHOD, PATH, &ordinary, &ordinary).await)
+        .await
+        .expect("the same wallet's ordinary request verifies");
+}
+
 /// The gate answers before signature verification, so a refused request pays
 /// no catalyst round-trip for an EIP-1654 chain.
 #[tokio::test]

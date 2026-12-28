@@ -217,7 +217,8 @@ export default function SitesTopBar({
   const headerRef = useRef<HTMLElement>(null);
   useScrolledMark(headerRef, shadeOnScroll);
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
-  const { labels, actions: actionLabels, walletNetwork, manaTips } = navProfileCopy[locale];
+  const { labels: localizedLabels, actions: actionLabels, walletNetwork, manaTips } = navProfileCopy[locale];
+  const labels = active === "shop" ? { ...localizedLabels, signIn: navProfileCopy.en.labels.signIn } : localizedLabels;
   const [profileOpen, setProfileOpen] = useState(false);
   const isIn = signedIn ?? auth.signedIn;
   const address = account ?? auth.account;
