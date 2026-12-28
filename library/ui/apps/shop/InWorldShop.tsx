@@ -56,7 +56,7 @@ import { InWorldSearch } from './InWorldSearch'
 import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth, type CardColumns } from './cardColumns'
-import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner, Switch } from '@dcl/one-ui'
+import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, ShopManaLine, Spinner, Switch } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import { HolidayLights } from './holiday/HolidayLights'
 import { Snowfall } from './holiday/Snowfall'
@@ -1172,7 +1172,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
       // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
-      body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
+      body:
+        land.priceWei != null ? (
+          // LAND is paid in MANA on Ethereum: its mark before the MANA it names.
+          <ShopManaLine network="ethereum">LAND purchases require MANA and can only be completed in the web Shop.</ShopManaLine>
+        ) : (
+          'This LAND opens on its page in the web Shop.'
+        )
     })
   // JUMP IN on a LAND card: the player goes to its parcel and the Shop closes behind them. Over the lobby the pick closes
   // every page itself ('lobby'), and a refused one leaves the Shop open (the lobby says why).
