@@ -548,8 +548,11 @@ def analyze(rec, ctx=None):
     m["e_p95"] = q(hnorm(go - src.at(tau))[use] * 100, 95)
     m |= reference(rec)
     if ctx is not None:
-        # the ghost's steps over 2 m that neither a received teleport nor the player's own explains
-        unexplained = [(a, b) for a, b in ghost_jumps if not src_masked(np.interp([a, b], gt, tau)).any()]
+        # the ghost's steps over 2 m that neither a received teleport nor the player's own explains, less the
+        # player's own movement between the two playheads, which a long frame makes large
+        off = np.linalg.norm(np.diff(go - src.at(tau), axis=0), axis=1)
+        unexplained = [(a, b) for a, b in ghost_jumps if off[np.searchsorted(gt, a)] > TP_STEP
+                       and not src_masked(np.interp([a, b], gt, tau)).any()]
         ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit,
                    ghost_jumps=unexplained)
     return m
