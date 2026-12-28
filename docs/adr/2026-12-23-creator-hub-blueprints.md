@@ -90,7 +90,9 @@ entity inside it, and an **override** is a value changed on one copy.
     selection, while the last picture of the scene covers the viewport. The viewport draws the
     colour of the card behind it: the sky's place in Babylon, and under Bevy an unlit plane of the
     editor's own scene, as the engine's plain colour is nearly black. The background is not cut
-    out afterwards, which would take the dark parts of a model with it.
+    out afterwards, which would take the dark parts of a model with it. Under Bevy the editor's own
+    scene says when what it was asked for is drawn, and the picture waits for that. Without an
+    answer the card keeps its icon.
 14. **Renaming changes the name in the file only.** The folder, the id and the names of placed
     copies stay. A duplicate gets an id and a folder of its own. Deleting turns the copies into
     ordinary entities, in the same undo step as the file, and is refused while another blueprint
