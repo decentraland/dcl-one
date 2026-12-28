@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { addDays, startOfDay } from '../../features/events/eventFormat'
 import { calendarColumns, communityEvents, dayEvents, emptyEventsStore, eventsReducer, lobbyEvents, placeIds, type EventsStore } from '../../features/events/eventsStore'
 import type { EventData } from '@explorer-core/engine/protocol'
@@ -78,12 +78,25 @@ describe('events store', () => {
       expect(ids(calendarColumns(store, addDays(today, 12), 3, now))).toEqual([['daily'], ['daily'], ['daily']])
     })
 
-    it('stays at its local hour over a change of the clocks', () => {
-      // two weeks around each change of 2026 and 2027 in New York, Santiago and Madrid
-      for (const from of [new Date(2026, 9, 20), new Date(2027, 2, 10), new Date(2026, 8, 1)]) {
-        const store = loaded(emptyEventsStore(), 'range', [repeating('daily', Array.from({ length: 21 }, (_, i) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i, 0, 30)))])
-        for (const page of [0, 7, 14]) expect(ids(calendarColumns(store, addDays(from, page), 7, from))).toEqual(Array.from({ length: 7 }, () => ['daily']))
-      }
+    describe('in New York, on a day the clocks change', () => {
+      afterEach(() => vi.unstubAllEnvs())
+
+      // every day at 04:30 UTC: 00:30 in summer time, 23:30 of the day before in winter time
+      it.each([
+        ['2026-11-01', 25, ['2026-11-01T04:30:00.000Z', '2026-11-02T04:30:00.000Z']],
+        ['2027-03-14', 23, []]
+      ])('has the dates of %s, a day of %i hours', (date, hours, expected) => {
+        vi.stubEnv('TZ', 'America/New_York')
+        const [year, month, dayOfMonth] = date.split('-').map(Number)
+        const day = new Date(year, month - 1, dayOfMonth)
+        expect((addDays(day, 1).getTime() - day.getTime()) / HOUR).toBe(hours)
+        const from = Date.parse(`${date}T04:30:00Z`)
+        const event = repeating('daily', Array.from({ length: 7 }, (_, i) => new Date(from + (i - 3) * 24 * HOUR)))
+        const store = loaded(loaded(emptyEventsStore(), 'range', [event]), 'day', [event])
+        expect(starts(dayEvents(store, day, addDays(day, -3)))).toEqual(expected)
+        // the days beside it have one each
+        expect(calendarColumns(store, addDays(day, -1), 3, addDays(day, -3)).map(starts)).toEqual([[expect.any(String)], expected, [expect.any(String)]])
+      })
     })
   })
 
