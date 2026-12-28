@@ -36,7 +36,7 @@ use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 use ipfs::{map_realm_name, IpfsIoPlugin};
 use nft::asset_source::Nft;
 use restricted_actions::RestrictedActionsPlugin;
-use scene_material::SceneBoundPlugin;
+use scene_material::SceneMaterial;
 use scene_runner::{
     initialize_scene::PARCEL_SIZE, permissions::PermissionManager, SceneRunnerPlugin,
 };
@@ -187,6 +187,7 @@ pub fn assemble(
 
     // the models' materials, which nothing draws, and the gizmos that a scene's raycasts name
     app.init_asset::<StandardMaterial>()
+        .init_asset::<SceneMaterial>()
         .init_asset::<GizmoAsset>()
         .init_gizmo_group::<DefaultGizmoConfigGroup>()
         .add_plugins(UtilsPlugin)
@@ -200,7 +201,6 @@ pub fn assemble(
         // tweens drive transforms (moving platforms → colliders), so they run headless
         // like AnimatorPlugin; texture-move no-ops without material components
         .add_plugins(TweenPlugin)
-        .add_plugins(SceneBoundPlugin)
         .add_plugins(RestrictedActionsPlugin);
 
     register_gltf_scene_types(app);

@@ -18,7 +18,7 @@ use boimp::bake::{
 };
 use common::{
     sky_preset::{ambient_trilight, LIGHT_UNIT_LUX},
-    structs::{NoRenderApp, PreviewMode, ShowOutOfBounds},
+    structs::{PreviewMode, ShowOutOfBounds},
     util::InvertedScaleExt,
 };
 use highlight::HighlightPlugin;
@@ -633,14 +633,6 @@ pub struct SceneBoundPlugin;
 
 impl Plugin for SceneBoundPlugin {
     fn build(&self, app: &mut App) {
-        // Default false; the app entry overrides it.
-        app.init_resource::<ShowOutOfBounds>();
-        // without a render app materials only need to exist, for the models that name them
-        if app.world().contains_resource::<NoRenderApp>() {
-            app.init_asset::<SceneMaterial>();
-            return;
-        }
-
         app.add_plugins((
             MaterialExtPlugin::<SceneMaterial>::default(),
             HighlightPlugin,
@@ -648,6 +640,8 @@ impl Plugin for SceneBoundPlugin {
         ));
 
         app.init_resource::<InvertedMaterials>();
+        // Default false; the app entry overrides it.
+        app.init_resource::<ShowOutOfBounds>();
 
         app.add_observer(new_material);
         app.add_systems(
