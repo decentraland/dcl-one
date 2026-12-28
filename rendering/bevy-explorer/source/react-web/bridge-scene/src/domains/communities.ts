@@ -489,10 +489,11 @@ const answersRequests = (c: CommunityRaw): boolean => (c.role === 'owner' || c.r
 
 // The browser's Invites & Requests section: the user's invites, the join requests each private
 // community they own or moderate received (the first 100 each), and their own join requests. A list
-// that cannot be read is named in `failed`; a community whose requests cannot be read is left out,
-// and the list is failed only when none could be read.
-async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
+// that cannot be read is named in `failed`; a community whose requests cannot be read is left out and
+// named in `unread`, and the list is failed only when none could be read.
+async function invitesAndRequests(): Promise<{ read: CommunityInvitesMessage; unread: string[] }> {
   const failed: CommunityInvitesMessage['failed'] = []
+  let unread: string[] = []
   const asCommunities = async (type: PendingType, list: 'invites' | 'requestsSent'): Promise<Community[]> => {
     const rows = await memberRequests(type).catch((e: unknown) => {
       console.error(`[communities] ${type} read failed`, e)
@@ -510,6 +511,7 @@ async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
     if (managed.length > 0 && groups.length === 0) throw new Error('no community’s requests could be read')
     const withRequests = groups.filter((g) => g.total > 0)
     const listed = await communities(withRequests.map((g) => g.raw))
+    unread = managed.filter((_, i) => reads[i].status === 'rejected').map((c) => c.id)
     return withRequests.map((g, i) => ({ community: listed[i], requests: g.requests, total: g.total }))
   }
   const [invites, requestsReceived, requestsSent] = await Promise.all([
@@ -521,7 +523,7 @@ async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
     }),
     asCommunities('request_to_join', 'requestsSent')
   ])
-  return { kind: 'communityInvites', invites, requestsReceived, requestsSent, failed }
+  return { read: { kind: 'communityInvites', invites, requestsReceived, requestsSent, failed }, unread }
 }
 
 // The sidebar's counter alone, read when the Communities page opens: how many invites the user has
@@ -896,18 +898,19 @@ export function registerCommunities(ctx: Ctx): void {
   let lastInvites: { owner: string; section: CommunityInvitesMessage } | null = null
   const sendInvites = async (keep = false): Promise<void> => {
     const owner = signedInAddress()
-    const read = await invitesAndRequests().catch((e: unknown): CommunityInvitesMessage => {
+    const { read, unread } = await invitesAndRequests().catch((e: unknown): Awaited<ReturnType<typeof invitesAndRequests>> => {
       console.error('[communities] invites and requests failed', e)
-      return { kind: 'communityInvites', invites: [], requestsReceived: [], requestsSent: [], failed: ['invites', 'requestsReceived', 'requestsSent'] }
+      return { read: { kind: 'communityInvites', invites: [], requestsReceived: [], requestsSent: [], failed: ['invites', 'requestsReceived', 'requestsSent'] }, unread: [] }
     })
     const kept = keep && lastInvites?.owner === owner ? lastInvites.section : read
     const from = (list: CommunityInvitesMessage['failed'][number]): CommunityInvitesMessage => (read.failed.includes(list) ? kept : read)
     const section: CommunityInvitesMessage = {
       kind: 'communityInvites',
       invites: from('invites').invites,
-      requestsReceived: from('requestsReceived').requestsReceived,
+      requestsReceived: [...from('requestsReceived').requestsReceived, ...kept.requestsReceived.filter((g) => unread.includes(g.community.id))],
       requestsSent: from('requestsSent').requestsSent,
-      failed: read.failed.filter((list) => kept.failed.includes(list))
+      failed: read.failed.filter((list) => kept.failed.includes(list)),
+      partial: unread.length > 0 || read.failed.some((list) => list !== 'requestsSent')
     }
     lastInvites = { owner, section }
     ctx.send(section)

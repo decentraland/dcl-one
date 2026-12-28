@@ -764,7 +764,7 @@ describe('bridge community invites and requests', () => {
     })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvites' })
-    expect(last(h.sent, 'communityInvites')).toMatchObject({ failed: [], requestsReceived: [{ community: { id: 'c8' }, total: 1 }] })
+    expect(last(h.sent, 'communityInvites')).toMatchObject({ failed: [], partial: true, requestsReceived: [{ community: { id: 'c8' }, total: 1 }] })
   })
 
   it('answers even when the whole read throws, so the section stops loading', async () => {
@@ -945,7 +945,7 @@ describe('bridge community invites and requests', () => {
       const h = fakeCtx()
       await h.req({ kind: 'getCommunityInvites' })
       const section = h.sent[0]
-      expect(section).toMatchObject({ kind: 'communityInvites', invites: [{ id: 'c3' }], requestsReceived: [{ community: { id: 'c8' }, total: 1 }], requestsSent: [{ id: 'c4' }], failed: [] })
+      expect(section).toMatchObject({ kind: 'communityInvites', invites: [{ id: 'c3' }], requestsReceived: [{ community: { id: 'c8' }, total: 1 }], requestsSent: [{ id: 'c4' }], failed: [], partial: false })
       h.sent.length = 0
       return { ...h, section }
     }
@@ -964,7 +964,21 @@ describe('bridge community invites and requests', () => {
       serve({ [accept]: new Error('offline'), ...down })
       await h.req(answer)
       expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityInvites', 'communityRequestSettled'])
-      expect(h.sent[1]).toEqual(h.section)
+      expect(h.sent[1]).toEqual({ ...h.section, partial: true })
+      logged()
+    })
+
+    it("a failed one leaves the requests of the one community that cannot be read, and takes the others' as read", async () => {
+      const h = await opened()
+      const managed = [raw('c8', { role: 'owner', privacy: 'private' }), raw('c9', { role: 'owner', privacy: 'private' })]
+      const c9Read = `GET ${v2}/c9/requests?type=request_to_join&limit=100&offset=0`
+      const lists = { [accept]: new Error('offline'), [`GET ${v2}/c3`]: raw('c3'), [invitesRead]: { results: [] }, [requestsRead]: { results: [] }, [memberOf]: { results: managed, total: 2 } }
+      serve({ ...lists, [receivedRead]: new Error('offline'), [c9Read]: { results: [{ id: 'r-b', memberAddress: '0xb' }], total: 1 } })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ requestsReceived: [{ community: { id: 'c9' }, total: 1 }, { community: { id: 'c8' }, total: 1 }], failed: [], partial: true })
+      serve({ ...lists, [receivedRead]: { results: [], total: 0 }, [c9Read]: new Error('offline') })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ requestsReceived: [{ community: { id: 'c9' }, total: 1 }], failed: [], partial: true })
       logged()
     })
 

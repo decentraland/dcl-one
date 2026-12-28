@@ -772,8 +772,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (the counter alone until the section has been opened). A section that cannot be read says so,
   with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
   stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,

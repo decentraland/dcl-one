@@ -1891,6 +1891,8 @@ export interface CommunityInvitesMessage {
   /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
+  /** Some of the invites or of the requests received could not be read now, so the lists do not give the counter. */
+  partial?: boolean
 }
 
 /** The card's Members tab sections an owner or moderator sees beside Members: banned members,
