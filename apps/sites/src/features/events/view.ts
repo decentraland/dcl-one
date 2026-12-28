@@ -254,7 +254,7 @@ export function relativeStart(iso: string, now: number, timeZone: Zone, locale: 
   if (minutes < 60) return eventText(locale, minutes === 1 ? "Starts in {count} min" : "Starts in {count} mins", { count: minutes });
   const day = dayKey(start, timeZone);
   if (day === dayKey(now, timeZone)) return eventText(locale, "Today {time}", { time: formatTime(iso, timeZone, locale) });
-  if (day === dayKey(now + DAY_MS, timeZone)) return eventText(locale, "Tomorrow {time}", { time: formatTime(iso, timeZone, locale) });
+  if (day === visibleDays(now, timeZone, 1, 1)[0]!.key) return eventText(locale, "Tomorrow {time}", { time: formatTime(iso, timeZone, locale) });
   return `${formatDate(iso, timeZone, locale)} ${formatTime(iso, timeZone, locale)}`;
 }
 

@@ -234,6 +234,18 @@ describe("relativeStart", () => {
     });
   });
 
+  describe("when the clocks change tonight", () => {
+    // New York: 13 March 2027 at 23:30, before a day of 23 hours; 7 November 2027 at 00:30, a day of 25.
+    it.each([
+      ["the short day", "2027-03-14T18:00:00Z", "2027-03-14T04:30:00Z", "Tomorrow 2:00 PM"],
+      ["the day after it", "2027-03-15T18:00:00Z", "2027-03-14T04:30:00Z", "Mon, Mar 15 2:00 PM"],
+      ["the day after the long one", "2027-11-08T19:00:00Z", "2027-11-07T04:30:00Z", "Tomorrow 2:00 PM"],
+      ["the long day itself", "2027-11-07T19:00:00Z", "2027-11-07T04:30:00Z", "Today 2:00 PM"],
+    ])("should name %s by the calendar", (_day, start, now, label) => {
+      expect(relativeStart(start, Date.parse(now), "America/New_York")).toBe(label);
+    });
+  });
+
   describe("when the start is several days away", () => {
     it("should name the date", () => {
       expect(relativeStart("2099-06-05T01:00:00Z", NOW, "UTC")).toBe("Fri, Jun 5 1:00 AM");
