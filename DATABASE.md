@@ -6752,7 +6752,10 @@ This is a configured logical payload budget, not measured PostgreSQL disk or
 memory consumption: tuple/index/WAL overhead and retained watermarks are
 additional. A full budget refuses new intake before its transaction commits;
 admitted obligations consume reserved space without competing for new capacity.
-Completed receipt cleanup releases the reservation. Long-running provider or
+A participant receipt that completes keeps the bytes it holds and returns the
+rest of its reservation in the same transaction; cleanup releases what each
+receipt kept. The budget's bytes are always the sum of `storage_bytes`, and its
+row is the last one a transaction locks. Long-running provider or
 consumer failure can fill that budget and cause visible unavailability.
 
 On scrape, each replica samples the budget and backlog in one statement at
