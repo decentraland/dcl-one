@@ -26,7 +26,7 @@ import type { CartGroup } from "@shop/cart/partition";
 import type { CartStore } from "@shop/cart/store";
 import type { GroupFailure, GroupProgress, PurchaseState, SignedPayment } from "@shop/model/purchase";
 import { isIapMode } from "../../iap";
-import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, fetchUserPurchases, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
+import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
 import { gaslessEnabled } from "../chain/config";
 import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
@@ -46,6 +46,7 @@ import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasles
 import { acceptPayingMana, manaSpenderFor, mintPayingMana, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
+import { findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
 import { coversEverySend, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAgain, signedPayment, takePaymentLock, UNANSWERED_ELSEWHERE, type UnansweredPayment } from "./unanswered";
@@ -1076,17 +1077,17 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
   const creditIds = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && id.length > 0) ? (ids as string[]) : null;
   if (!restored || restored.method !== "credits" || !creditIds) return { status: "pending", txHash: null };
   try {
-    const { items } = await fetchUserPurchases(ctx.buyer, { all: true, first: 50 }, ctx.client);
+    const found = await findCreditRecords(ctx.buyer, creditIds, ctx.client);
     const moved = movedOn(store, progress);
     if (moved) return moved;
-    const mine = items.filter((p) => creditIds.includes(p.id));
-    const settled = mine.find((p) => p.status === "SETTLED");
+    const records = creditIds.map((id) => found.get(id.toLowerCase()) ?? []);
+    const settled = records.flat().find((p) => p.status === "SETTLED");
     if (settled) {
       if (settled.txHash) dispatchSafe(store, progress.keyId, { type: "hash", txHash: settled.txHash });
       dispatchSafe(store, progress.keyId, { type: "confirmed", ...(settled.txHash ? { txHash: settled.txHash } : {}) });
       return { status: "confirmed", txHash: settled.txHash };
     }
-    const expired = mine.length > 0 && mine.every((p) => p.status === "EXPIRED" && !p.submittedTxHash);
+    const expired = records.every((lines) => lines.length > 0 && lines.every((p) => p.status === "EXPIRED" && !p.submittedTxHash));
     if (expired && progress.status === "submitted") {
       // Expired with no consumption indexed past its expiry: the signed purchase can no longer land.
       // That is not proof it was never sent, only that it was never spent.
@@ -1095,7 +1096,7 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       return { status: "failed", failure, released: [] };
     }
   } catch {
-    // Unreadable history is not an answer.
+    // A history that can't be read, or not to its end, is not an answer.
   }
   return { status: "pending", txHash: null };
 }
