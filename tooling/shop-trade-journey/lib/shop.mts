@@ -34,8 +34,9 @@ export async function appears(page: Page, tools: StepTools, awaited: Locator, ti
  * for, and a purchase still confirming.
  */
 export async function followPurchase(page: Page, tools: StepTools, doneId = "buy-modal-complete"): Promise<void> {
-  const approve = page.locator('[data-testid="authorize-step-action"]:not([disabled])');
-  const failed = page.getByTestId("buy-error").or(page.getByTestId("authorize-step").getByRole("alert")).or(page.getByTestId("success-failed")).or(page.getByTestId("success-timed-out"));
+  // Busy, it is `disabled` or only says so, by the version of the dialog.
+  const approve = page.locator('[data-testid="authorize-step-action"]:not([disabled]):not([aria-disabled="true"])');
+  const failed = page.getByTestId("buy-error").or(page.getByTestId("authorize-step").getByRole("alert")).or(page.getByTestId("authorize-step-error")).or(page.getByTestId("success-failed")).or(page.getByTestId("success-timed-out"));
   const done = page.getByTestId(doneId);
   const checkAgain = page.getByTestId("buy-modal-pending").getByRole("button", { name: "Check again" });
   const until = Date.now() + SETTLED_MS;

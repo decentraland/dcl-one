@@ -200,13 +200,14 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
             await opensLand(c, c.b, land);
             await c.b.page.getByTestId("land-buy").click({ timeout: PAGE_MS });
             const dialog = c.b.page.getByTestId("land-trade-buy");
-            const [buy, short] = [dialog.locator('[data-testid="order-buy"]:not([disabled])'), dialog.getByText(/\bETH\b/).first()];
+            const [buy, short] = [dialog.locator('[data-testid="order-buy"]:not([disabled])'), dialog.getByText(/\b(need|enough|short|add|more)\b.{0,40}\bETH\b/i).first()];
             await appears(c.b.page, s, buy.or(short).first());
-            if (await short.isVisible()) {
+            const said = (await short.isVisible()) ? `The Shop says “${(await short.innerText()).replace(/\s+/g, " ").trim()}”` : null;
+            if (said && !(await buy.isVisible())) {
               s.unasked();
-              return `The Shop says “${(await short.innerText()).replace(/\s+/g, " ").trim()}”`;
+              return said;
             }
-            s.note("The Shop says nothing about the ETH before Buy: only the wallet would");
+            s.note(said ? `${said}, and Buy can be pressed` : "The Shop doesn't say before Buy that the ETH is short: only the wallet would");
             await buy.click();
             await finishWith(c.b.page, s, { what: "the purchase", done: dialog.getByTestId("order-complete"), failed: dialog.getByTestId("buy-error") });
             throw new Error("the Shop says that B bought it");

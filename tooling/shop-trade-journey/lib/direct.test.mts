@@ -201,7 +201,8 @@ describe("a wallet's permissions on Sepolia", () => {
     await permitMana(c, x, SEPOLIA.marketplace, 5n);
     await permitMana(c, x, SEPOLIA.marketplace, 9n);
     assert.equal(mana.get(SEPOLIA.marketplace.toLowerCase()), 9n);
-    assert.deepEqual(calls.map((r) => r.args[1]), [5n, 0n, 9n]);
+    await permit(c, x, { what: "MANA", for: SEPOLIA.marketplace }, false);
+    assert.deepEqual(calls.map((r) => r.args[1]), [5n, 0n, 9n, 0n]);
   });
 });
 
@@ -221,6 +222,19 @@ describe("cancelLeftOpen, with a rental", () => {
     wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" }, { what: "to rent it again", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "1" });
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
     assert.equal(calls.length, 1);
+  });
+  it("takes down both when the first one never was, and the second one was signed for the next count", async () => {
+    const { c, x, wallet, calls } = onSepolia();
+    wallet.rentals.push(...["0", "1"].map((index) => ({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index })));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: [] });
+    assert.equal(calls.length, 2);
+  });
+  it("takes down the second one too when the node it reads is behind", async () => {
+    const { c, x, wallet, calls } = onSepolia();
+    Object.assign(c.chain, { readContract: async () => 0n });
+    wallet.rentals.push(...["0", "1", "1"].map((index) => ({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index })));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: [] });
+    assert.equal(calls.length, 2);
   });
   it("names one that it can't take down", async () => {
     const { c, x, wallet } = onSepolia();

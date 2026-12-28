@@ -137,12 +137,17 @@ export async function cancelLeftOpen(c: Context, x: Person): Promise<{ cancelled
       left.push(`what ${x.name} was asked ${trade.what} may still be open: ${plainError(e)}`);
     }
   }
-  // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too.
-  for (const r of new Map(x.wallet.rentals.map((r) => [`${r.contract}:${r.tokenId}`, r])).values()) {
+  // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too. One signed for the next
+  // count opens then: each is looked at in turn, and a node that is behind doesn't hide what was just taken down.
+  const ended = new Map<string, bigint>();
+  for (const r of x.wallet.rentals) {
+    const land = `${r.contract}:${r.tokenId}`;
     try {
       const args = [r.contract, BigInt(r.tokenId)] as const;
-      if (String(await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address] })) !== r.index) continue;
+      const [read, known] = [BigInt(await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address] })), ended.get(land) ?? 0n];
+      if ((read > known ? read : known) !== BigInt(r.index)) continue;
       await call(c, x, SEPOLIA_RENTALS, encodeFunctionData({ abi: CALLS, functionName: "bumpAssetIndex", args }));
+      ended.set(land, BigInt(r.index) + 1n);
       cancelled++;
     } catch (e) {
       left.push(`what ${x.name} was asked ${r.what} may still be open: ${plainError(e)}`);

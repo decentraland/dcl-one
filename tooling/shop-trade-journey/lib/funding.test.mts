@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther, type Hex } from "viem";
-import { planTopUps, targetFunds, treasuryShortfall } from "./funding.mts";
+import { polygonAmoy, sepolia } from "viem/chains";
+import { planTopUps, targetFunds, topUp, treasuryShortfall, type ChainClient } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 const A = `0x${"a".repeat(40)}` as Hex;
@@ -48,4 +49,13 @@ describe("treasuryShortfall", () => {
   it("is null when the treasury covers the plan and its own gas", () => assert.equal(treasuryShortfall({ gas: parseEther("1.05"), mana: parseEther("10") }, plan, "POL"), null));
   it("names what is missing", () => assert.equal(treasuryShortfall({ gas: parseEther("0.05"), mana: parseEther("4") }, plan, "POL"), "1 POL and 6 MANA"));
   it("asks for nothing when nobody needs a top-up", () => assert.equal(treasuryShortfall({ gas: 0n, mana: 0n }, [], "POL"), null));
+});
+
+describe("topUp", () => {
+  it("sends nothing through an RPC of another chain", async () => {
+    const sent: Hex[] = [];
+    const chain = { chain: sepolia, getChainId: async () => polygonAmoy.id } as unknown as ChainClient;
+    await assert.rejects(topUp(chain, `0x${"1".repeat(64)}`, [], (hash) => sent.push(hash)), /the RPC is on chain 80002, not Sepolia/);
+    assert.deepEqual(sent, []);
+  });
 });

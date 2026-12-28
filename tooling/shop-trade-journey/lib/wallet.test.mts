@@ -359,6 +359,20 @@ describe("testnetWallet", () => {
     await assert.rejects(ask(holds, { to, data }), /unexpected eth_call/);
   });
 
+  it("keeps which count of its LAND a rental listing was signed for", async () => {
+    const w = testnetWallet({ key: KEY, chainId: 11155111, transport: fakeRpc().transport });
+    const uints = (...names: string[]) => names.map((name) => ({ name, type: "uint256[]" }));
+    const listing = {
+      domain: { name: "Rentals", version: "1", chainId: 11155111, verifyingContract: "0xe70db6319e9cee3f604909bdade58d1f5c1cf702" },
+      types: { Listing: [{ name: "signer", type: "address" }, { name: "contractAddress", type: "address" }, { name: "tokenId", type: "uint256" }, { name: "expiration", type: "uint256" }, ...uints("indexes", "pricePerDay", "maxDays", "minDays"), { name: "target", type: "address" }] },
+      primaryType: "Listing",
+      message: { signer: w.address, contractAddress: `0x${"2".repeat(40)}`, tokenId: "7", expiration: "4102444800", indexes: ["1", "2", "3"], pricePerDay: ["1"], maxDays: ["1"], minDays: ["1"], target: `0x${"0".repeat(40)}` },
+    };
+    await w.request({ method: "eth_requestAccounts" });
+    await w.request({ method: "eth_signTypedData_v4", params: [w.address, JSON.stringify(listing)] });
+    assert.deepEqual(w.rentals.map((r) => [r.contract, r.tokenId, r.index]), [[`0x${"2".repeat(40)}`, "7", "3"]]);
+  });
+
   it("answers the page with the EIP-1193 code of each refusal", async () => {
     const { transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
