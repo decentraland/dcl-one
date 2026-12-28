@@ -7,7 +7,7 @@ import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
 import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
 import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
-import { StoreCurrencyContext, StoreDelta } from './StoreFigures'
+import { StoreAmount, StoreCurrencyContext, StoreDelta } from './StoreFigures'
 import { StoreCurrencySwitch, StoreTabsBar } from './StoreHeader'
 import { StoreRecentSales } from './StoreOverview'
 import { StoreSalesPanel } from './StoreSalesPanel'
@@ -158,6 +158,35 @@ describe('StoreCurrencySwitch', () => {
       await user.click(mana)
       expect(onChange).toHaveBeenCalledWith('mana')
     })
+  })
+})
+
+const marks = (el: HTMLElement) => [...el.querySelectorAll('[data-network]')].map(mark => mark.getAttribute('data-network'))
+
+describe("the network each of the store's amounts is paid on", () => {
+  it('should take Ethereum for a total, which adds up both networks', () => {
+    const { container } = render(
+      <>
+        <StoreAmount wei={3n * MANA} usd={null} />
+        <StoreCurrencySwitch currency="mana" onChange={() => {}} />
+      </>
+    )
+    expect(marks(container)).toEqual(['ethereum', 'ethereum'])
+  })
+
+  it.each([
+    ['ETHEREUM', 'ethereum'],
+    ['MATIC', 'polygon'],
+    [undefined, 'polygon']
+  ])("should take a collection's own network (%s) for what it earned and what its items cost", (network, mark) => {
+    const priced = item(1, { state: 'classic', priceCredits: null, manaWei: String(2n * MANA) })
+    render(
+      <StoreCollectionsPanel stats={stats([collection(1, { network, items: [priced] })])} currency="mana" windowDays={30} discountFor={() => null} savesByKey={new Map()} hrefs={hrefs} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Collection 1/ }))
+    expect(marks(screen.getByTestId('store-collection-earned'))).toEqual([mark])
+    expect(marks(screen.getByTestId('store-collection-stats'))).toEqual([mark])
+    expect(marks(screen.getByTestId('store-item'))).toEqual([mark])
   })
 })
 
@@ -326,6 +355,8 @@ describe('StoreSalesPanel', () => {
       expect(screen.getByTestId('store-chart-previous')).toHaveTextContent('+200')
       fireEvent.click(screen.getByTestId('store-chart-metric-earnings'))
       expect(screen.getByTestId('store-chart-total')).toHaveTextContent('20')
+      expect(marks(screen.getByTestId('store-chart-panel'))).toContain('ethereum')
+      expect(marks(screen.getByTestId('store-chart-panel'))).not.toContain('polygon')
       expect(screen.getByTestId('store-chart-previous')).toHaveTextContent('-50')
     })
   })
@@ -386,6 +417,25 @@ describe('StoreRecentSales', () => {
       expect(screen.queryByText('No sales in this period yet.')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('when sales were paid on both networks', () => {
+    it("should give each one its own network's mark", () => {
+      const sale = (id: string, network: string): SaleRow => ({
+        id,
+        itemId: '1',
+        contractAddress: '0xc',
+        buyer: '0xb',
+        seller: '0xs',
+        price: String(MANA),
+        timestamp: 1,
+        type: 'mint',
+        network,
+        tokenId: null
+      })
+      const { container } = render(<StoreRecentSales {...props} rows={[sale('a', 'MATIC'), sale('b', 'ETHEREUM')]} pages={1} status="ready" />)
+      expect(marks(container)).toEqual(['polygon', 'ethereum'])
     })
   })
 

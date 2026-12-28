@@ -139,6 +139,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(dialog.queryByText("5")).toBeNull();
     expect(dialog.queryByText("12.5")).toBeNull();
     expect(dialog.getByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
+    expect(dialog.getByTestId("shop-remove-in-usd").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
     expect(did.confirm).toHaveBeenCalledOnce();
     expect(handed()!.action.args.trade.signature).toBe(trade.signature);

@@ -2,7 +2,7 @@
 // permission over the collection when it is missing (AllowMarketplace, with a fee), then the listing, which costs nothing to
 // sign. The in-app wallet asks nobody, so the review here is the only one. A token already on sale is taken down first
 // (RemoveEthereumListing): there is no new price for a listing without its cancellation, which is a transaction of its own.
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -356,7 +356,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               />
             </div>
             <DialogNote>
-              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
+              Buyers pay in <ShopManaText network={network} /> on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
             </DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
@@ -377,7 +377,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
           settingsHref={null}
           at="action"
           title="Sign your listing"
-          lead={<>Authorized. Sign to put {named} on sale for {label} MANA until {formatDate(expiresAtMs)}.</>}
+          lead={<>Authorized. Sign to put {named} on sale for <ShopManaText network={network} amount={label} /> until {formatDate(expiresAtMs)}.</>}
           unless="sign this listing"
         />
       ) : null}

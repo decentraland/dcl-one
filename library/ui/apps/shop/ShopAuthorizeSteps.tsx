@@ -10,6 +10,7 @@ import { Alert } from '../../components/Alert/Alert'
 import { Stepper } from '../../components/Stepper/Stepper'
 import styles from './ShopAuthorizeSteps.module.css'
 import { ShopContractLink } from './ShopContractLink'
+import { ShopManaText } from './ShopManaText'
 
 type PermissionOn = {
   /** The contract that is authorized, by name, with a link to its address. */
@@ -26,7 +27,7 @@ type PermissionOn = {
  * somebody rents it. Amounts are whole MANA to show, such as "180".
  */
 export type ShopPermission =
-  | (PermissionOn & { of: 'mana'; total: string } & (
+  | (PermissionOn & { of: 'mana'; /** Whose mark the amounts take. */ network: 'ethereum' | 'polygon'; total: string } & (
         | {
             for: 'offer'
             /** An offer's permission covers every open offer: this one's part of the total and the others'. */
@@ -173,8 +174,16 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
         </Alert>
       ) : (
         <Alert tone="info" title={only}>
-          Up to {props.permission.total} MANA
-          {parts ? `: ${parts.offer} for this offer and ${parts.others} for your other open offers.` : '.'} {change}
+          Up to <ShopManaText network={props.permission.network} amount={props.permission.total} />
+          {parts ? (
+            <>
+              : <ShopManaText network={props.permission.network} amount={parts.offer} unit="hidden" /> for this offer and{' '}
+              <ShopManaText network={props.permission.network} amount={parts.others} unit="hidden" /> for your other open offers.
+            </>
+          ) : (
+            '.'
+          )}{' '}
+          {change}
         </Alert>
       )}
       {props.status}

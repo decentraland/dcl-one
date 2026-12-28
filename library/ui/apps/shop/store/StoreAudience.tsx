@@ -7,7 +7,7 @@ import { GeneralDownArrow } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook } from '../../../../shop/market/manaUsd'
-import { weiOf } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf } from '../../../../shop/market/sales'
 import { royaltyOf, type RoyaltyRow, type TopOwner, type TopOwnersSort } from '../../../../shop/market/storeAudience'
 import type { Buyer, Collectors, Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
@@ -107,7 +107,7 @@ export function StoreAudienceTiles({
                     {
                       m: chunk => (
                         <>
-                          <ShopManaMark network="polygon" size={12} />
+                          <ShopManaMark network="ethereum" size={12} />
                           {chunk}
                         </>
                       )
@@ -217,12 +217,12 @@ export function StoreRoyalties({
                 </td>
                 <td data-money data-dim>
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.priceWei)} usd={usdOfSale({ ...at, price: row.priceWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
                 <td data-money data-testid="store-royalty-amount">
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} />
+                    <StoreAmount wei={weiOf(row.royaltyWei)} usd={usdOfSale({ ...at, price: row.royaltyWei }, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
               </tr>

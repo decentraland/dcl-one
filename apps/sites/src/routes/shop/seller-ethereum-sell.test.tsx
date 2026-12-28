@@ -194,6 +194,7 @@ describe("when an email account sells its token on Ethereum", () => {
     const listing = within(await screen.findByTestId("shop-sell-confirm"));
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to put .+ on sale for 8 MANA until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(listing.getByTestId("shop-sell-price")).toHaveTextContent("8");
     expect(sign).not.toHaveBeenCalled();
     await press();

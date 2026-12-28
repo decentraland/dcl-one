@@ -12,7 +12,7 @@ import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -26,7 +26,7 @@ import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainR
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
-import { useShopAccountKind } from "../market/components/kit";
+import { manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { reportShopFailure } from "../market/lib/failureReport";
 import { nonceKnown } from "@shop/market/lib/sent";
 import { Mana, shortDateText } from "./format";
@@ -337,7 +337,7 @@ export default function RentPage(props: RentPageProps) {
                       </label>
                     ))}
                   </fieldset>
-                  <p className="shop-land-page__sub">Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
+                  <p className="shop-land-page__sub">Paid in <ShopManaText network={manaNetworkOf(chainId)} /> on {chainLabel(chainId)}. 2.5% of the rent goes to the DAO.</p>
                 </>
               ) : null}
             </section>
