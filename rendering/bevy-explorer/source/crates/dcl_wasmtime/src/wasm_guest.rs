@@ -3387,9 +3387,8 @@ mod tests {
                 bevy::prelude::Vec3::ZERO,
                 kill_flag.clone(),
             );
-            let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-                .expect("build the interpreter guest first");
-            let code = Code::Interpreter(Module::new(&ENGINE, wasm).unwrap());
+            prepare_runtime_files();
+            let code = Code::Interpreter(interpreter().unwrap());
             let mut started = Self {
                 guest: Guest::new(code, state, kill_flag).unwrap(),
                 runtime: tokio::runtime::Builder::new_current_thread()
@@ -3413,10 +3412,13 @@ mod tests {
         }
     }
 
-    // One function of a scene had 180 KB of code: compiled with every batch, each time in
-    // twice the memory the scene has. A server leaves such a function to the interpreter.
+    // Compiling a function takes many times its code in memory, again with every batch. A server
+    // leaves the largest to the interpreter.
     #[test]
-    #[ignore = "needs the guest built: see scene-runtime/README.md"]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
     fn a_server_does_not_compile_a_scenes_largest_functions() {
         // a loop over `steps` steps: hot at once, and the longer the more code
         let scene = |steps: usize| {
