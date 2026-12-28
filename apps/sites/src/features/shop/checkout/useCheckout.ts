@@ -23,6 +23,7 @@ import { bindTopUpReturn, stashCartTopUp, takePressedCart } from "../credits/ret
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { grantDirect, type DirectGrantLeg } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -86,6 +87,8 @@ export type PurchasedLine = {
   keyId: string;
   creator?: string;
   category?: string;
+  wearableCategory?: string;
+  rarity?: string;
   urn?: string;
   contractAddress?: string;
   itemId?: string;
@@ -649,6 +652,16 @@ export function useCheckout(
 
   // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
   const receipted = useRef<PurchasedLine[]>([]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
+  /** The page under a checkout reads itself again when it closes: a purchase confirmed after that has it read once more. */
+  const readAgain = useCallback(() => {
+    invalidateAfterPurchase(qc);
+    if (!mounted.current) invalidateShopQueries();
+  }, [qc]);
   const finish = useCallback(
     (groups: CartGroup[], next: Record<string, GroupResult>, resolved: Map<string, ResolvedLine>) => {
       // Every group this run reports confirmed: the ones it ran, and the stored ones it watched or found already done,
@@ -665,7 +678,7 @@ export function useCheckout(
       // Whatever this run made of a group: another check of it may have seen it confirmed.
       if (allDone) for (const g of stored.groups) if (results[g.keyId]?.status !== "confirmed") results[g.keyId] = { status: "confirmed", txHash: g.txHash };
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
-      if (confirmedKeys.length > 0) invalidateAfterPurchase(qc);
+      if (confirmedKeys.length > 0) readAgain();
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
         const g = ran.get(keyId);
         const own = stored?.groups.find((s) => s.keyId === keyId);
@@ -681,9 +694,9 @@ export function useCheckout(
           const offer = offers[id];
           const quote = r?.quote ?? (g && i >= 0 ? g.quotes[i] : undefined) ?? (offer ? offerQuote(offer, method) : null);
           const credits = method === "credits" && quote?.method === "credits" ? creditsCeil(quote.quoted) * quantity : undefined;
-          const { creator, category, urn } = line.display;
+          const { creator, category, wearableCategory, rarity, urn } = line.display;
           const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : undefined;
-          return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, urn, contractAddress: line.asset.contract, itemId, credits }];
+          return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
       // lines leave the cart as their group confirms; their receipt waits for the checkout's end
@@ -700,7 +713,7 @@ export function useCheckout(
         opts.onComplete?.(receipt, results, settled);
       }
     },
-    [qc, services.cart, opts, offers],
+    [readAgain, services.cart, opts, offers],
   );
 
   /** What the buyer confirms of `groups`: each line as the review shows it, with the offer it is shown at. */
@@ -967,14 +980,14 @@ export function useCheckout(
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
           // a run is under way: its own finish receipts the group, from the stored record, and removes its lines
-          invalidateAfterPurchase(qc);
+          readAgain();
         } else {
           // nothing running: this confirmation is the run's end, receipted, and the checkout's if it was the last
           finish([], { [g.keyId]: r }, new Map());
         }
       });
     }
-  }, [checkout, deps, services.cart, qc, finish]);
+  }, [checkout, deps, services.cart, readAgain, finish]);
 
   const [autoConfirm, setAutoConfirm] = useState(false);
   // This visit's alone, kept from its first render: the page clears it from the history entry before the account may be known.

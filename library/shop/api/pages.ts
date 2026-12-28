@@ -15,7 +15,8 @@ export type PagesOptions = { signal?: AbortSignal; sleep?: (ms: number, signal?:
 /**
  * The first `cap` rows of a list, and whether there are more than the ones read. One page at a time: the server answers
  * few sales reads at once, for everyone, and refuses one (503) that found no place within a short wait. A page refused
- * so is asked for again, so one doesn't lose the pages already read.
+ * so is asked for again, so one doesn't lose the pages already read. A row that left the list between two pages moved a later
+ * one onto a page already read: the list is read again then, once.
  */
 export async function readPages<T>(
   read: (page: { first: number; skip: number }) => Promise<Page<T>>,
@@ -34,9 +35,18 @@ export async function readPages<T>(
       }
     }
   };
-  const rows: T[] = [];
+  let rows: T[] = [];
+  let counted = 0;
+  let again = false;
   for (;;) {
     const { data, total } = await patiently({ first: Math.min(PAGE_SIZE, cap - rows.length), skip: rows.length });
+    if (total < counted && !again) {
+      again = true;
+      counted = 0;
+      rows = [];
+      continue;
+    }
+    counted = total;
     rows.push(...data);
     if (data.length === 0 || rows.length >= Math.min(total, cap)) return { rows, total, truncated: total > rows.length };
   }

@@ -270,7 +270,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("button", { name: "Continue" })).toBeEnabled();
-    expect(screen.getByText(/You first authorize the Rentals contract to transfer your LAND, which has a network fee\. Listing it is free\./)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Renters pay for all the days at once, in MANA on Ethereum. You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. Removing the listing before its date has a network fee.");
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -432,6 +432,21 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(dialog.getByRole("button", { name: allowed ? "List for rent" : "Authorize" }));
     expect(await screen.findByText(text)).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
+  it("should say when it can't tell whether the contract is authorized, and look again", async () => {
+    s.unread = true;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
+    expect(alert).toBeInTheDocument();
+    s.unread = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    // Read, the form goes on.
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
   });
 
   it("should keep the permission it read when reading it again fails on the review", async () => {

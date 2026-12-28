@@ -511,6 +511,62 @@ describe('bridge community member actions', () => {
   })
 })
 
+describe('bridge community online members', () => {
+  const online = 'https://socialApi.example/v2/communities/c1/members'
+  /** Answers as the service does: at most 100 rows a read, whatever limit is asked. */
+  const serveOnline = (total: number): void => {
+    signed.mockImplementation(async (url: string) => {
+      const query = new URL(url).searchParams
+      const offset = Number(query.get('offset'))
+      const count = Math.min(Number(query.get('limit')), 100, Math.max(0, total - offset))
+      return { results: Array.from({ length: count }, (_, i) => ({ memberAddress: `0x${offset + i}`, role: 'member' })), total }
+    })
+  }
+  const listed = async (): Promise<string[]> => {
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityOnlineMembers', id: 'c1' })
+    const m = h.sent.find((s) => s.kind === 'communityOnlineMembers')
+    if (m?.kind !== 'communityOnlineMembers') throw new Error('no online members sent')
+    return m.members.map(({ address }) => address)
+  }
+
+  it('reads every page of them', async () => {
+    serveOnline(250)
+    expect(await listed()).toEqual(Array.from({ length: 250 }, (_, i) => `0x${i}`))
+    expect(signed.mock.calls.map(([url]) => url)).toEqual([
+      `${online}?offset=0&limit=100&onlyOnline=true`,
+      `${online}?offset=100&limit=100&onlyOnline=true`,
+      `${online}?offset=200&limit=100&onlyOnline=true`
+    ])
+  })
+
+  it.each([0, 40, 100])('asks once when %i are online', async (total) => {
+    serveOnline(total)
+    expect(await listed()).toHaveLength(total)
+    expect(signed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['later', 1, 100, '[communities] a later page failed'],
+    ['first', 0, 0, '[communities] online members failed']
+  ])('keeps what it read when the %s page fails', async (_which, before, count, message) => {
+    serveOnline(250)
+    const answer = signed.getMockImplementation()!
+    signed.mockImplementation(async (url: string) => {
+      if (signed.mock.calls.length > before) throw new Error('HTTP 503')
+      return await answer(url)
+    })
+    expect(await listed()).toHaveLength(count)
+    expect(logged()).toEqual([message])
+  })
+
+  it('stops at 1,000', async () => {
+    serveOnline(1357)
+    expect(await listed()).toHaveLength(1000)
+    expect(signed).toHaveBeenCalledTimes(10)
+  })
+})
+
 describe('bridge community browse', () => {
   const v2 = 'https://socialApi.example/v2/communities'
   const memberOf = `GET ${v2}?onlyMemberOf=true&limit=100&offset=0`

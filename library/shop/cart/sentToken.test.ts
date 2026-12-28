@@ -156,6 +156,33 @@ describe("removeSentToken", () => {
     });
   });
 
+  it("keeps a line this page has sent when the browser could no longer save it", () => {
+    const storage = browser();
+    let full = false;
+    let clock = 0;
+    const cart = createCartStore({
+      storage: () => ({
+        ...storage,
+        setItem: (k, v) => {
+          if (full) throw new Error("full");
+          storage.setItem(k, v);
+        },
+      }),
+      now: () => ++clock,
+    });
+    cart.scopeTo(BOOK.buyer);
+    const token = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" }, seen: resale }).id;
+    const keyId = startCheckout(cart, token);
+    cart.dispatch(keyId, { type: "authorize" });
+    cart.dispatch(keyId, DECLINED);
+    full = true;
+    cart.dispatch(keyId, { type: "authorize" });
+    cart.dispatch(keyId, { type: "submit" });
+    expect(tab(storage).getSnapshot().checkout!.groups[0]!.status).toBe("failed");
+    removeSentToken(cart, BOOK.buyer, TOKEN);
+    expect(cart.getSnapshot().lines.map((l) => l.id)).toEqual([token]);
+  });
+
   it("keeps a line this page is authorizing when the browser keeps no storage", () => {
     const { cart, item, token, ids } = saved();
     cart.dispatch(startCheckout(cart, token), { type: "authorize" });

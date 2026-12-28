@@ -268,6 +268,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [recovering, setRecovering] = useState<RecoveryOrder>();
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
+  /** Whether an email account pressed: how it ended keeps its words, whoever is signed in by then. */
+  const [byEmail, setByEmail] = useState(relaysOnly);
   /** The earlier listing went down in an attempt that failed later: the next one has nothing to take down. */
   const [removal, setRemoval] = useState<"trade" | CancelledOrder>();
   const removed = removal !== undefined;
@@ -393,6 +395,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const confirmed = confirmIntent(intent);
       return resale ? forResale(confirmed, resale) : confirmed;
     };
+    setByEmail(relaysOnly);
     let step = "approve" as Step;
     let down = removed;
     /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
@@ -602,7 +605,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const ended = end === "off" ? new EmailTradingOffError() : error;
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
-      const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
+      const until = (row ?? only)?.expiresAt;
+      const open = !until || dateAhead(until, now());
       if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
       const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open, authorized);
       if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
@@ -615,7 +619,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const sellLabel = shownAmount !== null && fitsManaAction(shownAmount) ? <ShopManaAction action="Sell for" amount={shownAmount} network={network} /> : "Put up for sale";
   const heading = current ? "Edit price" : "Sell item";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.
-  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
+  const viaRelay = byEmail || (phase.kind === "unknown" && !!phase.relayed);
+  // A wallet's owner pressed Authorize; an email account, whose dialog has no such step, reads of a permission.
+  const asked = byEmail ? "the Marketplace's permission" : "the authorization";
   const title: Record<Phase["kind"], string> = {
     form: heading,
     review: "Check the price",
@@ -644,7 +650,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const status: Partial<Record<Phase["kind"], string>> = {
     // The steps read out their own.
     working: at ? "" : working,
-    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and ${phase.kind === "pending" && phase.step === "approve" && relaysOnly && replaces ? "the price wasn't changed" : "nothing was listed"}.`,
+    pending: `${chainLabel(chainId)} hasn't confirmed it yet, and ${phase.kind === "pending" && phase.step === "approve" && replaces ? "the price wasn't changed" : "nothing was listed"}.`,
     unknown: "We couldn't tell how it ended.",
     done: `${name} is now on sale.`,
   };
@@ -738,7 +744,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
-            <DialogNote>Buyers pay a resale in <ShopManaText network={network} />, and it goes to your {relaysOnly ? "account" : "wallet"}.</DialogNote>
+            <Alert tone="info" role="note">Buyers pay a resale in <ShopManaText network={network} />, and it goes to your {relaysOnly ? "account" : "wallet"}.</Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
                 Cancel
@@ -868,14 +874,14 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               <>
                 {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.
               </>
-            ) : relaysOnly && replaces ? (
+            ) : replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
-                {chainLabel(chainId)} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once the permission is confirmed.
+                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once {byEmail ? "the permission is confirmed" : "it does"}.
               </>
             ) : (
               <>
-                {chainLabel(chainId)} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so {named} wasn&apos;t listed. Put it up for sale once it does.{gone}
+                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so {named} wasn&apos;t listed. Put it up for sale once it does.{gone}
               </>
             )
           }
@@ -909,15 +915,19 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             ) : viaRelay && replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
-                We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
+                We couldn&apos;t tell whether {asked} went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
               </>
             ) : viaRelay ? (
               <>
-                We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so {named} wasn&apos;t listed. Wait a few minutes before you try again.{gone}
+                We couldn&apos;t tell whether {asked} went through, so {named} wasn&apos;t listed. Wait a few minutes before you try again.{gone}
+              </>
+            ) : replaces ? (
+              <>
+                We couldn&apos;t tell whether the authorization went out, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Check your wallet&apos;s activity before you try again.
               </>
             ) : (
               <>
-                We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so {named} wasn&apos;t listed. Check your wallet&apos;s activity before you try again.{gone}
+                We couldn&apos;t tell whether the authorization went out, so {named} wasn&apos;t listed. Check your wallet&apos;s activity before you try again.{gone}
               </>
             )
           }

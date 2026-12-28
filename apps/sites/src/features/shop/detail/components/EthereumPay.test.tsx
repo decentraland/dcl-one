@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCartStore, type CartStore } from "@shop/cart/store";
@@ -17,11 +17,12 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {} }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
     hook.seen.push(purchase);
+    hook.buySent = onBuySent;
     return hook.view;
   },
 }));
@@ -316,26 +317,16 @@ describe("EthereumPay", () => {
   it.each([
     ["take the token off the cart it was saved in", ACCOUNT, 0],
     ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
-  ])("should %s, once the purchase is sent", (_what, inCart, left) => {
+  ])("should %s, once the purchase is sent, also with the page left", (_what, inCart, left) => {
     const cart = createCartStore({ storage: () => null });
     cart.scopeTo(inCart);
     cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
-    // Its authorization went out, not the purchase itself.
-    show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "sent" }, { step: "buy", state: "waiting" }] } });
-    const { update } = mount({}, cart);
-    expect(cart.getSnapshot().lines).toHaveLength(1);
-    show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "confirmed" }, { step: "buy", state: "sent" }] } });
-    update();
-    expect(cart.getSnapshot().lines).toHaveLength(left);
-  });
-
-  it("should take the token off the cart it was saved in when it opens on a purchase that already went through", () => {
-    const cart = createCartStore({ storage: () => null });
-    cart.scopeTo(ACCOUNT);
-    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
-    show({ review: null, send: { kind: "complete", item: base.item, price: 120n * MANA, steps: [{ step: "buy", state: "confirmed" }] } });
+    show();
     mount({}, cart);
-    expect(cart.getSnapshot().lines).toEqual([]);
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+    cleanup();
+    hook.buySent();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
   });
 
   it("should stay open while a step has to be sent", () => {
