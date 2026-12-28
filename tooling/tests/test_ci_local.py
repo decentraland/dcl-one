@@ -1,6 +1,7 @@
 """The local hooks select the same workflows GitHub would for a change."""
 import importlib.util
 import errno
+from functools import partial
 import io
 import os
 import shutil
@@ -24,6 +25,59 @@ class CiLocalTest(unittest.TestCase):
         tree = patch.object(ci, 'TREE', ci.ROOT)
         tree.start()
         self.addCleanup(tree.stop)
+
+    def test_tooling_workers_keep_discovery_and_cache_only_complete_success(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'STATE', Path(folder)), \
+                patch.object(ci, 'TREE', Path(folder)), patch.object(ci, 'git', return_value='tree'), \
+                patch.object(ci, 'nix_env', return_value=None), patch('sys.stdout', io.StringIO()):
+            root = Path(folder)
+            tests = root / 'tooling/tests'
+            tests.mkdir(parents=True)
+            shutil.copy(ci.ROOT / 'tooling/run-unittest-parallel.py', tests.parent)
+            stamps = root / 'passed/tree'
+            case = """import unittest
+from pathlib import Path
+
+class Example(unittest.TestCase):
+    def test_run(self):
+        with Path(__file__).with_suffix('.seen').open('a') as output:
+            output.write('x')
+"""
+            # The old discover default includes files without an underscore after "test".
+            first = tests / 'testExample.py'
+            first.write_text(case)
+            second = tests / 'test_second.py'
+            second.write_text('')
+
+            def run():
+                step = ci.Step('tooling tests', ci.TOOLING_TESTS.command, tools=())
+                # Keep the intentional failures out of the outer test report.
+                with patch.object(subprocess, 'run', wraps=partial(
+                        subprocess.run, capture_output=True)):
+                    return ci.run_steps('test', 'HEAD', [step])
+
+            self.assertFalse(run(), 'an empty module must fail the step')
+            self.assertFalse(stamps.exists())
+            second.write_text(case + '        self.fail()\n')
+            self.assertFalse(run())
+            self.assertFalse(stamps.exists())
+            second.write_text(case)
+            self.assertTrue(run())
+            self.assertEqual(len(list(stamps.iterdir())), 1)
+            self.assertTrue(run())
+            self.assertEqual(first.with_suffix('.seen').read_text(), 'xxx')
+            self.assertEqual(second.with_suffix('.seen').read_text(), 'xx')
+
+    def test_tooling_on_a_revision_without_the_parallel_runner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tests = Path(folder) / 'tooling/tests'
+            tests.mkdir(parents=True)
+            (tests / 'test_old.py').write_text('import unittest\nclass Legacy(unittest.TestCase):\n'
+                                               '    def test_old(self): self.fail()\n')
+            result = subprocess.run(['bash', '-ec', ci.TOOLING_TESTS.command], cwd=folder,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('FAIL: test_old', result.stderr)
 
     def test_reads_pull_request_path_filters(self):
         # Development runs on every pull request (its CI gate always reports); what it tests is its push.paths.

@@ -146,7 +146,12 @@ MACHETE = ('nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-mach
 # sdk.yml's check for the scene CLI alone.
 SCENE_CLI_MACHETE = ('nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete && '
                      '.cache/cargo-machete/bin/cargo-machete apps/dcl-scene-cli')
-TOOLING_TESTS = Step('tooling tests', 'python3 -m unittest discover -s tooling/tests', tools=('nix',))
+# The hook can check an older revision that predates the parallel runner. Keep unittest's
+# test*.py discovery pattern and allow slow modules to finish on developer machines.
+TOOLING_TESTS = Step('tooling tests',
+                     'if [ -f tooling/run-unittest-parallel.py ]; then '
+                     'python3 tooling/run-unittest-parallel.py -s tooling/tests -j 4 --timeout 0; '
+                     'else python3 -m unittest discover -s tooling/tests; fi', tools=('nix',))
 # The Changes job runs these on every pull request.
 WORKFLOW_TESTS = Step('workflow tests', 'python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local '
                       'tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest',

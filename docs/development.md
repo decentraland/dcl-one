@@ -392,6 +392,10 @@ nix develop --command bash tooling/dev-test.sh [rust|e2e]   # rust: PostgreSQL o
 Run both in a fresh checkout. `python3 tooling/ci-local.py run [REV]` checks a commit
 (default `HEAD`) locally, with the checks its changes since `origin/main` select (images
 need Linux or `CI_LOCAL_IMAGES=1`).
+When a local check selects the full `tooling/tests` suite, it runs up to four Python
+processes in parallel, one module at a time per worker. A module that runs zero tests
+fails the check. Revisions without the parallel runner use serial unittest discovery.
+The hook reuses a successful result for the same tree, command and shell environment.
 
 `python3 tooling/ci-local.py install` makes ci-local's pre-commit and pre-push checks the
 git hooks of every worktree. Each run uses the `tooling/ci-local.py` its worktree has checked
