@@ -132,11 +132,6 @@ export function groundActions(shared: Shared) {
       const layout = await ctx.scene.layout();
       // Read from the files: the load after the save makes the edits still queued again.
       const loaded = await shared.loadField(layout);
-      // A parcel that has a model has a file: saving it without would flatten it.
-      const unread = loaded.unread.map(parcelKey).filter(key => shared.chunks.has(key));
-      if (unread.length > 0) {
-        throw new Error(`Some parcels could not be read: ${unread.join('; ')}. Try again.`);
-      }
       const next = loaded.field;
       shape?.(next);
       quantizeParcels(next, layout.parcels);

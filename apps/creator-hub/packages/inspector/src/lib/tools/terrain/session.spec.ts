@@ -1507,32 +1507,40 @@ describe('the terrain session with model previews', () => {
       await session.dispose();
     });
 
-    it('should keep the start of a held stroke that an older stroke saved over', async () => {
-      // Where model files preview a stroke, the older stroke's save waits for this one's release.
-      surface = { ...surface, preview: 'mesh' } as any;
-      const session = await start();
-      await session.perform({ type: 'setBrush', brush: raise });
-      const first = slowSave();
-      edge(session, 1);
-      await first.started();
-      edge(session, 0.5);
-      await press(13, 13, 100);
-      edge(session, 0.8);
-      // The second layer edit saves this stroke's start; the older stroke then saves without it.
-      await hold(8, 8, 300);
-      const write = dataLayer.importAsset.getMockImplementation()!;
-      dataLayer.importAsset.mockImplementationOnce(write).mockImplementationOnce(write);
-      dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
-      first.release();
-      pointer('move', 3, 3);
-      await until(() => session.getState().error === 'The disk is full');
-      await wait(100);
-      pointer('up', 3, 3);
-      await session.settled!();
-      expect(saved().sample(8, 8)).toBeGreaterThan(0.5);
-      expect(saved().sample(13, 13)).toBeGreaterThan(0.1);
-      await session.dispose();
-    });
+    it.each([
+      ['', false],
+      [' after the edges changed', true],
+    ])(
+      'should keep the start of a held stroke that an older stroke saved over%s',
+      async (_, edges) => {
+        // Where model files preview a stroke, the older stroke's save waits for this one's release.
+        surface = { ...surface, preview: 'mesh' } as any;
+        const session = await start();
+        await session.perform({ type: 'setBrush', brush: raise });
+        const first = slowSave();
+        edge(session, 1);
+        await first.started();
+        edge(session, 0.5);
+        if (edges) void session.perform({ type: 'setEdges', edges: { lock: true, falloff: 1 } });
+        await press(13, 13, 100);
+        edge(session, 0.8);
+        // The second layer edit saves this stroke's start; the older stroke then saves without it.
+        await hold(8, 8, 300);
+        const write = dataLayer.importAsset.getMockImplementation()!;
+        for (let saves = edges ? 3 : 2; saves > 0; saves--)
+          dataLayer.importAsset.mockImplementationOnce(write);
+        dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+        first.release();
+        pointer('move', 3, 3);
+        await until(() => session.getState().error === 'The disk is full');
+        await wait(100);
+        pointer('up', 3, 3);
+        await session.settled!();
+        expect(saved().sample(8, 8)).toBeGreaterThan(0.5);
+        expect(saved().sample(13, 13)).toBeGreaterThan(0.1);
+        await session.dispose();
+      },
+    );
 
     it('should leave other paint alone when a layer removal fails under a held stroke', async () => {
       const session = await start();
@@ -1554,6 +1562,90 @@ describe('the terrain session with model previews', () => {
       await session.settled!();
       expect(saved().paintAt(3, 3)).toBe(2);
       expect(saved().sample(12, 12)).toBeGreaterThan(0.3);
+      await session.dispose();
+    });
+
+    it('should drop a failed paint from an image under a held stroke', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const first = slowSave();
+      edge(session, 1);
+      await first.started();
+      const image = { width: 1, height: 1, data: new Float32Array([1]) } as any;
+      void session.perform({
+        type: 'paintLayerFromImage',
+        index: 2,
+        image,
+        fit: 'stretch',
+        threshold: 0.5,
+      } as any);
+      await hold(12, 12, 200);
+      dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+      first.release();
+      await until(() => session.getState().error === 'The disk is full');
+      await wait(100);
+      pointer('up', 12, 12);
+      await session.settled!();
+      expect(saved().paintAt(3, 3)).toBe(0);
+      expect(saved().sample(12, 12)).toBeGreaterThan(0.3);
+      await session.dispose();
+    });
+
+    it('should not save a parcel flat when its file fails to read after a failed save', async () => {
+      const session = await start();
+      await session.perform({ type: 'fill', height: 3 });
+      await session.perform({ type: 'setBrush', brush: raise });
+      const read = dataLayer.getFile.getMockImplementation()!;
+      const save = await failingEdit(session);
+      await press(12, 12, 200);
+      dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+        if (req.path === sourcePath(parcel)) throw new Error('EBUSY');
+        return read(req);
+      });
+      save.fail();
+      await session.settled!();
+      dataLayer.getFile.mockImplementation(read);
+      expect(session.getState().status).toBe('error');
+      expect(saved().sample(3, 3)).toBeCloseTo(3, 2);
+
+      await session.perform({ type: 'reload' });
+      expect(session.getState().status).toBe('ready');
+      await stroke(session, 12, 12, 100);
+      expect(saved().sample(3, 3)).toBeCloseTo(3, 2);
+      await session.dispose();
+    });
+
+    it('should leave the ground alone under a stroke held while it could not be read', async () => {
+      const session = await start();
+      await session.perform({ type: 'fill', height: 3 });
+      await session.perform({ type: 'setBrush', brush: raise });
+      const first = slowSave();
+      edge(session, 1);
+      await first.started();
+      await press(4, 4, 200);
+      await hold(12, 12, 100);
+      // The save of the stroke at 4,4 fails, and so does reading the ground after it.
+      const read = dataLayer.getFile.getMockImplementation()!;
+      dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+        if (req.path === sourcePath(parcel)) throw new Error('EBUSY');
+        return read(req);
+      });
+      dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+      first.release();
+      await until(() => session.getState().status === 'error');
+      dataLayer.getFile.mockImplementation(read);
+      await session.perform({ type: 'reload' });
+      expect(session.getState().status).toBe('ready');
+
+      await wait(100);
+      dataLayer.importAsset.mockRejectedValueOnce(new Error('No connection'));
+      edge(session, 0.5);
+      await until(() => session.getState().error === 'No connection');
+      await wait(100);
+      pointer('up', 12, 12);
+      await session.settled!();
+      expect(saved().sample(4, 4)).toBeCloseTo(3, 2);
+      expect(saved().sample(12, 12)).toBeGreaterThan(3.1);
       await session.dispose();
     });
 

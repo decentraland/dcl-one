@@ -210,9 +210,13 @@ export function installEdits(shared: Shared): void {
     shared.field = live.field;
     const held = shared.heldEdit;
     if (held) {
-      held.before.field = startOf(held);
-      held.begun.clear();
       change(held.before);
+      // The parts of it in the files change too, apart: an older stroke's save may still undo them.
+      for (const [key, { parcel, field }] of held.begun) {
+        const begun: Ground = { field: field.clone(), copies: copyCopies(held.before.copies) };
+        change(begun);
+        held.begun.set(key, { parcel, field: begun.field });
+      }
       held.layers = layerIds();
       held.pairs = [...shared.strokeScatter.values()];
       renumberPairs(held, modelIds());
@@ -315,6 +319,10 @@ export function installEdits(shared: Shared): void {
       held.pairs = [...shared.strokeScatter.values()];
       redo(held, live);
       keepStrokePairs(held);
+    } else if (held) {
+      // The ground was lost to a failed load, and the stroke so far with it: it goes on from here.
+      Object.assign(held, { before: groundNow(), layers: layerIds(), models: modelIds() });
+      held.begun.clear();
     }
     shared.strokeWet = null;
     drawAgain(held && live ? [...shared.waitingEdits, held] : shared.waitingEdits);

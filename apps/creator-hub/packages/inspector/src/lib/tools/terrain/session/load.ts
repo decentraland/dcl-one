@@ -244,14 +244,27 @@ export function installLoad(shared: Shared): void {
       ],
     });
 
+  /**
+   * Read a terrain file; null when the scene has none. One it has but can't read now stops the
+   * load: taken as missing, the next save would write it empty. `expected` tells that the file
+   * must be there, for when the listing failed too.
+   */
+  const readListed = async (path: string, expected = false) => {
+    const bytes = await ctx.files.read(path);
+    const { knownFiles } = shared;
+    if (!bytes && (knownFiles.has(path) || (expected && knownFiles.size === 0))) {
+      throw new Error(`The terrain file ${path} could not be read. Try again.`);
+    }
+    return bytes;
+  };
+
   const loadField = async (layout: { base: Coords; parcels: Coords[] }) => {
     const next = new TerrainField(layout, shared.settings.edges, shared.settings.cellSize);
     const problems: string[] = [];
-    const unread: Coords[] = [];
     await Promise.all(
       layout.parcels.map(async parcel => {
-        const bytes = await ctx.files.read(sourcePath(parcel));
-        if (!bytes) return void unread.push(parcel);
+        const bytes = await readListed(sourcePath(parcel), shared.chunks.has(parcelKey(parcel)));
+        if (!bytes) return;
         try {
           decodeParcelInto(next, parcel, bytes);
         } catch (e) {
@@ -259,7 +272,7 @@ export function installLoad(shared: Shared): void {
         }
       }),
     );
-    return { field: next, problems, unread };
+    return { field: next, problems };
   };
 
   /** Load, and on failure leave the panel in its error state instead of loading forever. */
@@ -397,7 +410,7 @@ export function installLoad(shared: Shared): void {
     const copies: ScatterCopies = new Map();
     await Promise.all(
       layout.parcels.map(async parcel => {
-        const bytes = await ctx.files.read(scatterPath(parcel));
+        const bytes = await readListed(scatterPath(parcel));
         if (!bytes) return;
         try {
           copies.set(

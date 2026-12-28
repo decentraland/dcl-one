@@ -233,7 +233,7 @@ export interface Shared {
   loadField: (layout: {
     base: Coords;
     parcels: Coords[];
-  }) => Promise<{ field: TerrainField; problems: string[]; unread: Coords[] }>;
+  }) => Promise<{ field: TerrainField; problems: string[] }>;
   clearPreviews: () => void;
   /** Show a pair's baked model again and take its live copies away. */
   dropLiveScatter: (key: string) => void;

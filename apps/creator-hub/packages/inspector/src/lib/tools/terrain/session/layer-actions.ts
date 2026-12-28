@@ -233,11 +233,13 @@ export function layerActions(shared: Shared) {
       threshold: number,
     ) {
       if (!shared.field || !shared.settings.layers[index]) return;
-      const changed = paintFromImage(shared.field, index, {
-        image,
-        fit,
-        threshold: Math.min(1, Math.max(0, threshold)),
-      });
+      const changed = shared.changeGround(({ field }) =>
+        paintFromImage(field, index, {
+          image,
+          fit,
+          threshold: Math.min(1, Math.max(0, threshold)),
+        }),
+      );
       if (changed.length === 0) {
         shared.setState({ hint: 'No ground was light enough in the image to paint.' });
         return;
