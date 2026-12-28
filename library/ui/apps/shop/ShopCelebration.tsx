@@ -64,7 +64,7 @@ function pieces(width: number, height: number): Piece[] {
 }
 
 /**
- * Confetti over its box, once, for about eight seconds. It moves by the time that passed, so it lasts the same on a 60Hz
+ * Confetti over its box, once, for about seven seconds. It moves by the time that passed, so it lasts the same on a 60Hz
  * and on a 120Hz screen. Nothing for a visitor who asked for reduced motion.
  */
 export function ShopConfetti({ className }: { className?: string }) {
@@ -114,7 +114,9 @@ export function ShopConfetti({ className }: { className?: string }) {
         ctx.fillStyle = piece.color
         ctx.beginPath()
         if (piece.round) ctx.arc(0, 0, piece.width / 2, 0, Math.PI * 2)
-        else ctx.roundRect(-piece.width / 2, -piece.height / 2, piece.width, piece.height, 1.5)
+        // Browsers from before 2023 may have no rounded rectangles.
+        else if (ctx.roundRect) ctx.roundRect(-piece.width / 2, -piece.height / 2, piece.width, piece.height, 1.5)
+        else ctx.rect(-piece.width / 2, -piece.height / 2, piece.width, piece.height)
         ctx.fill()
         ctx.restore()
       }
