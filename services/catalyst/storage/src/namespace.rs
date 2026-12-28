@@ -12,6 +12,7 @@
 //! Content, item files and, when a layout binds it, report evidence are bound to blob handles
 //! here; the other declarations do not change their domains' existing file handling.
 
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 /// A named file namespace of the node.
@@ -425,6 +426,7 @@ pub enum MountRequirement {
 pub struct TreeBinding {
     pub dir: PathBuf,
     pub mount: MountRequirement,
+    pub(crate) read_views: Vec<PathBuf>,
 }
 
 impl TreeBinding {
@@ -432,6 +434,7 @@ impl TreeBinding {
         Self {
             dir: dir.into(),
             mount: MountRequirement::Any,
+            read_views: Vec::new(),
         }
     }
 
@@ -439,6 +442,7 @@ impl TreeBinding {
         Self {
             dir: dir.into(),
             mount: MountRequirement::MountPoint,
+            read_views: Vec::new(),
         }
     }
 }
@@ -468,6 +472,7 @@ pub struct StorageLayout {
     item_files: TreeBinding,
     report_evidence: Option<TreeBinding>,
     scratch: PathBuf,
+    pub(crate) read_view_min_bytes_per_second: Option<NonZeroU64>,
     legacy_spool_names: bool,
     /// The content tree is still the legacy `<root>/contents`.
     legacy_content: bool,
@@ -482,6 +487,7 @@ impl StorageLayout {
             item_files: TreeBinding::any(root.join("item-files")),
             report_evidence: None,
             scratch: root.join("tmp"),
+            read_view_min_bytes_per_second: None,
             legacy_spool_names: true,
             legacy_content: true,
         }
@@ -517,6 +523,48 @@ impl StorageLayout {
         self
     }
 
+    /// Minimum aggregate throughput for a single CID comparison across all copies.
+    pub fn with_read_view_min_bytes_per_second(mut self, rate: Option<NonZeroU64>) -> Self {
+        self.read_view_min_bytes_per_second = rate;
+        self
+    }
+
+    /// Additional roots contain the same sharded CIDs as their writer. Only
+    /// publication checks open them. Scratch, readers and GC use the primary roots.
+    pub fn with_read_views(
+        mut self,
+        content: Vec<PathBuf>,
+        items: Vec<PathBuf>,
+        evidence: Vec<PathBuf>,
+    ) -> std::io::Result<Self> {
+        for roots in [&content, &items, &evidence] {
+            if roots.len() > 8
+                || roots.iter().any(|root| {
+                    !root.is_absolute()
+                        || root
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                })
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "each tree accepts up to eight absolute read view paths without '..'",
+                ));
+            }
+        }
+        self.content.read_views = content;
+        self.item_files.read_views = items;
+        if let Some(tree) = &mut self.report_evidence {
+            tree.read_views = evidence;
+        } else if !evidence.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "report evidence read views require a restricted report evidence tree",
+            ));
+        }
+        Ok(self)
+    }
+
     /// Each directory named on its own; scratch spools are named after their namespace.
     pub fn explicit(content: TreeBinding, item_files: TreeBinding, scratch: PathBuf) -> Self {
         Self {
@@ -524,6 +572,7 @@ impl StorageLayout {
             item_files,
             report_evidence: None,
             scratch,
+            read_view_min_bytes_per_second: None,
             legacy_spool_names: false,
             legacy_content: false,
         }
@@ -574,19 +623,38 @@ impl StorageLayout {
         }
     }
 
-    /// Public content, private items, report evidence and scratch must never share or contain
-    /// each other's trees. Resolve existing symlinks as well as `..` before opening anything;
-    /// missing suffixes are compared without creating directories in a tree another route might
-    /// already serve.
-    pub(crate) fn validate(&self) -> std::io::Result<()> {
-        let mut paths = vec![
-            ("content", resolved_directory(&self.content.dir)?),
-            ("item-files", resolved_directory(&self.item_files.dir)?),
-            ("scratch", resolved_directory(&self.scratch)?),
-        ];
-        if let Some(binding) = &self.report_evidence {
-            paths.push(("report-evidence", resolved_directory(&binding.dir)?));
+    /// All directories reserved by this layout, including read-only views.
+    pub fn directories(&self) -> Vec<(&'static str, &Path)> {
+        let mut paths = vec![("scratch", self.scratch())];
+        for (name, tree) in self.trees() {
+            paths.push((name, &tree.dir));
+            paths.extend(tree.read_views.iter().map(|path| (name, path.as_path())));
         }
+        paths
+    }
+
+    fn trees(&self) -> impl Iterator<Item = (&'static str, &TreeBinding)> {
+        [("content", &self.content), ("item-files", &self.item_files)]
+            .into_iter()
+            .chain(self.report_evidence().map(|tree| ("report-evidence", tree)))
+    }
+
+    /// Resolve writable trees and scratch. Read views must be absolute and free of
+    /// symlinks, so reserve their paths lexically and enforce that rule on each
+    /// publication. Probing a peer here could stall startup and local reads.
+    fn reserved_paths(&self) -> std::io::Result<Vec<(&'static str, PathBuf)>> {
+        let mut paths = vec![("scratch", resolved_directory(self.scratch())?)];
+        for (name, tree) in self.trees() {
+            paths.push((name, resolved_directory(&tree.dir)?));
+            paths.extend(tree.read_views.iter().map(|path| (name, view_path(path))));
+        }
+        Ok(paths)
+    }
+
+    /// Public content, private items, report evidence and scratch must never share or
+    /// contain each other's trees.
+    pub(crate) fn validate(&self) -> std::io::Result<()> {
+        let paths = self.reserved_paths()?;
         for (index, (name, path)) in paths.iter().enumerate() {
             for (other_name, other) in &paths[index + 1..] {
                 if path.starts_with(other) || other.starts_with(path) {
@@ -604,16 +672,7 @@ impl StorageLayout {
     /// [`Self::validate`] resolves them; `None` when it is apart from all of them.
     pub fn tree_overlapping(&self, dir: &Path) -> std::io::Result<Option<&'static str>> {
         let dir = resolved_directory(dir)?;
-        let mut trees = vec![
-            ("content", self.content.dir.as_path()),
-            ("item-files", self.item_files.dir.as_path()),
-            ("scratch", self.scratch.as_path()),
-        ];
-        if let Some(binding) = &self.report_evidence {
-            trees.push(("report-evidence", binding.dir.as_path()));
-        }
-        for (name, tree) in trees {
-            let tree = resolved_directory(tree)?;
+        for (name, tree) in self.reserved_paths()? {
             if dir.starts_with(&tree) || tree.starts_with(&dir) {
                 return Ok(Some(name));
             }
@@ -636,6 +695,18 @@ impl StorageLayout {
         }
         Some(self.scratch.join(namespace.name()))
     }
+}
+
+/// macOS exposes its temporary directories through system links. Reserve
+/// and open the real paths so view traversal can refuse every symlink.
+pub(crate) fn view_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    for alias in ["/var", "/tmp"] {
+        if let Ok(rest) = path.strip_prefix(alias) {
+            return Path::new("/private").join(&alias[1..]).join(rest);
+        }
+    }
+    path.to_owned()
 }
 
 fn resolved_directory(path: &Path) -> std::io::Result<PathBuf> {

@@ -83,10 +83,8 @@ async fn get_image(pool: &PgPool, hash: &str) -> Result<Option<CampaignImage>, A
     )
 }
 
-/// Stores the bytes and the row in one transaction, under the store lock's
-/// shared side (`gc::store_for_row`): an unlink batch either ran before the
-/// existence check or sees the row. Content-addressed, so a second upload
-/// of the same bytes is a no-op.
+/// Verify copies before checking out a connection, then hold the shared GC
+/// lock through the row commit. Uploads of the same bytes are idempotent.
 async fn put_image(
     pool: &PgPool,
     storage: &Storage,
@@ -94,8 +92,8 @@ async fn put_image(
     image: &CampaignImage,
     actor: &str,
 ) -> Result<(), crate::storage::gc::GcError> {
-    let mut tx = pool.begin().await?;
-    crate::storage::gc::store_for_row(&mut tx, storage, &image.blob_cid, bytes).await?;
+    let (mut tx, _) =
+        crate::storage::gc::begin_for_rows(pool, storage, &[(&image.blob_cid, bytes)]).await?;
     sqlx::query(
         "INSERT INTO shop.campaign_images (hash, blob_cid, content_type, size, added_by) \
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT (hash) DO NOTHING",
@@ -165,8 +163,8 @@ async fn upload(State(state): State<Arc<ImageState>>, request: Request) -> Respo
             Json(json!({ "ok": true, "data": { "hash": image.hash, "contentType": image.content_type, "size": image.size } })),
         )
             .into_response(),
-        Err(crate::storage::gc::GcError::LockTimeout) => {
-            ApiError::http(503, "the blob store is busy; retry").into_response()
+        Err(error) if error.retryable_write() => {
+            crate::storage::retry_later(ApiError::http(503, "the blob store is busy; retry"))
         }
         Err(e) => ApiError::internal(format!("blob store: {e}")).into_response(),
     }

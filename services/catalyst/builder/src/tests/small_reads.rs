@@ -960,6 +960,10 @@ async fn a_wallet_that_saves_an_item_cannot_open_another_wallets_file_through_it
         (Some(private.clone()), Some(MANAGER.to_string())),
         "the video's writer is the wallet whose save wrote it"
     );
+    // Sent to review, so only the missing upload record can keep the video closed.
+    crate::items::sent::collection_sent(&mut d.pool.acquire().await.unwrap(), c)
+        .await
+        .unwrap();
     for mount in MOUNTS {
         let (status, _, _) = get(&d.app, &format!("{mount}/v1/storage/contents/{private}")).await;
         assert_eq!(

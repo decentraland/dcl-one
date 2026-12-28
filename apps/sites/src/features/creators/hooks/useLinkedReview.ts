@@ -14,11 +14,11 @@ import { ApprovalError, waitForIndexer, APPROVAL_INDEX_TIMEOUT_MS } from '@/data
 import { sendContractTransaction, settleTransaction, signWithIdentity, type Session } from '@/data/lib/creators/auth'
 import {
   fetchAllLinkedCollectionItems,
-  fetchContent,
   fetchItem,
   fetchItemCurations,
   fetchLinkedApprovalData,
   fetchPendingLinkedItems,
+  fetchPublicContent,
   fetchThirdParty,
   updateItemCuration
 } from '@/data/lib/creators/builder'
@@ -219,7 +219,7 @@ export function useLinkedApprovalFlow(
         collection,
         plan,
         {
-          fetchContent,
+          fetchContent: fetchPublicContent,
           sign: entityId => signWithIdentity(address, entityId),
           fetchAvailableContent,
           deployEntity,

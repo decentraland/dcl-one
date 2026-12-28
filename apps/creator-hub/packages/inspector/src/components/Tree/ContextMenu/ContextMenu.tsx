@@ -1,9 +1,8 @@
 import React from 'react';
 import { Item } from 'react-contexify';
-import { AiFillFileAdd as AddChildIcon } from 'react-icons/ai';
 
 import { ContextMenu as Menu } from '../../ContexMenu';
-import { DeleteIcon, DuplicateIcon, RenameIcon } from '../../Icons/ContextMenu';
+import { AddChildIcon, DeleteIcon, DuplicateIcon, RenameIcon } from '../../Icons/ContextMenu';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
 
 export interface Props {

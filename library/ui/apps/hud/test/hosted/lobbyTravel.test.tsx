@@ -144,7 +144,7 @@ describe('travel from a page over the startup lobby', () => {
     const hud = renderHud()
     await inLobby(hud)
     act(() => hud.session().places.toggle())
-    await userEvent.click(screen.getByRole('tab', { name: 'Recent' }))
+    await userEvent.click(within(screen.getByRole('group', { name: 'Places sections' })).getByRole('button', { name: 'Recent' }))
     await userEvent.click(await placeJumpIn())
     expect(hud.driver.last('teleport')).toMatchObject({ x: 10, y: -5 })
     expect(hud.session().phase).toBe('entering')

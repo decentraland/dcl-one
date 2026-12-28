@@ -82,9 +82,15 @@ export const CAT_PINS: Record<string, string> = {
   sports: pinSports
 }
 
-/** The sea and shores around Genesis City, rendered once; it covers SEA_SIZE map units square, centred on the origin. */
+/** The sea and shores around Genesis City, rendered once; it covers SEA_SIZE map units square, centred on SEA_CENTER. */
 export const SEA_ART = sea
 export const SEA_SIZE = 24000
+/**
+ * Where the art's centre goes, map units. Its island (x -3469..3703, y -3703..3469 about the art's
+ * centre) is not centred in the art; this centres it on the city with its strips (x -3020..3260,
+ * y -3020..3160), leaving 22 parcels of ground east and west of it and 25 north and south.
+ */
+export const SEA_CENTER = { x: 3, y: 187 } as const
 
 export const MARKER_ART = {
   compass: markersCompass,

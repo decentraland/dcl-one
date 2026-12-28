@@ -113,7 +113,10 @@ pub fn propagate_avatar_events(
                 .retain(|scene, _| scene.is_none_or(|scene| live_scenes.contains(&scene)));
         }
 
-        foreign_player_lookup.insert(foreign_player.scene_id, entity);
+        // a player without a scene slot is one no scene can name
+        if let Some(scene_id) = foreign_player.scene_id {
+            foreign_player_lookup.insert(scene_id, entity);
+        }
     }
 
     // add new/updated

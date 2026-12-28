@@ -1,0 +1,1 @@
+Dfunction(L0){let{uiTransform:L1,uiBackground:L2,onMouseDown:L3,onMouseUp:L4,...L5}=L0,L6=F0({uiTransform:L1,uiBackground:L2,onMouseDown:L3,onMouseUp:L4}),{font:L7,textAlign:L8,fontSize:L9,...L10}=L5,L11={...L10,...F1(L7),...F2(L8),...F3(L9)};return F4.createElement(`entity`,{...L6,uiText:L11})}

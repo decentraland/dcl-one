@@ -313,7 +313,10 @@ async fn validate_synced_within(
         files: &files,
         auth_chain,
     };
-    let checks = validation.validate(&deployment);
+    let checks = validation.validate_with_storage(
+        &deployment,
+        (!synced.assumed_present()).then_some(sources.storage.as_ref()),
+    );
     tokio::time::timeout(deadline, checks)
         .await
         .unwrap_or_else(|_| {

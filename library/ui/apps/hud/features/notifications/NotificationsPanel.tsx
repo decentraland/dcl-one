@@ -2,15 +2,15 @@
 // the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
 // Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
-import { EventEntry, NotificationsPanel as SharedNotificationsPanel, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, NotificationsPanel as SharedNotificationsPanel, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
-import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
-import type { OpenExternalUrl } from '../gallery/reelActions'
+import type { NotificationsState } from '../session/useEngineSession'
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import emptyArt from '../../../../assets/notifications-empty.webp'
-import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, isCredits, summarize } from './summary'
+import { notificationTarget, type NotificationClickContext } from './notificationTarget'
 import styles from './NotificationsPanel.module.css'
 
 // The kind badge on the thumbnail's corner, marking each notification: a
@@ -57,27 +57,20 @@ function KindBadge({ type }: { type: string }): React.JSX.Element {
   )
 }
 
-function NotificationRow({
-  n,
-  friends,
-  voiceChat,
-  chat,
-  platformBan,
-  openExternalUrl
-}: {
-  n: AppNotification
-  friends?: FriendsState
-  voiceChat?: VoiceChatSession
-  chat?: ChatState
-  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
-  openExternalUrl?: OpenExternalUrl
-}): React.JSX.Element {
+function NotificationRow({ n, click }: { n: AppNotification; click: NotificationClickContext }): React.JSX.Element {
   const { title, body, image, fitImage } = summarize(n)
+  const onOpen = notificationTarget(n, click)
   const eventBadge = eventEntryBadge(n.type)
   if (eventBadge) {
-    return <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+    const entry = <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+    // an event that started travels to it; a community's new event opens that community's card
+    if (onOpen == null) return entry
+    return (
+      <div className={styles.clickable} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') onOpen() }}>
+        {entry}
+      </div>
+    )
   }
-  const onOpen = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n) ?? banTarget(n, platformBan, openExternalUrl)
   return (
     <div
       className={`${styles.row} ${onOpen ? styles.clickable : ''}`.trim()}
@@ -87,8 +80,14 @@ function NotificationRow({
       onKeyDown={onOpen ? (e) => { if (e.key === 'Enter') onOpen() } : undefined}
     >
       <div className={styles.thumb}>
-        <span className={styles.thumbFrame}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
-        <KindBadge type={n.type} />
+        {!image && isCredits(n) ? (
+          <NotificationsReward className={styles.typeIcon} size={50} aria-hidden="true" />
+        ) : (
+          <>
+            <span className={styles.thumbFrame}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+            <KindBadge type={n.type} />
+          </>
+        )}
       </div>
       <div className={styles.info}>
         <span className={styles.title}>{title}</span>
@@ -102,27 +101,13 @@ function NotificationRow({
 
 export function NotificationsPanel({
   notifications,
-  friends,
-  voiceChat,
-  chat,
-  platformBan,
-  openExternalUrl,
-  anchor = 'rail'
+  anchor = 'rail',
+  ...click
 }: {
   notifications: NotificationsState
   /** Docked by the sidebar in-world; dropped under the lobby's bell (left of a Close in-world). */
   anchor?: 'rail' | 'lobby' | 'lobbyInWorld'
-  /** Makes friendship notifications open the request, the friends panel or the passport. */
-  friends?: FriendsState
-  /** Makes a community stream notification join the stream. */
-  voiceChat?: VoiceChatSession
-  /** A stream notification opens the community's chat. */
-  chat?: ChatState
-  /** Makes a platform ban notification check the ban again. */
-  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
-  /** Opens a ban warning's Support page in the system browser on native. */
-  openExternalUrl?: OpenExternalUrl
-}): React.JSX.Element | null {
+} & NotificationClickContext): React.JSX.Element | null {
   if (!notifications.open) return null
   return (
     <div className={`${styles.root} ${anchor === 'rail' ? '' : styles[anchor]}`.trim()}>
@@ -152,7 +137,7 @@ export function NotificationsPanel({
             }}
           />
         ) : (
-          notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} platformBan={platformBan} openExternalUrl={openExternalUrl} />)
+          notifications.list.map((n) => <NotificationRow key={n.id} n={n} click={click} />)
         )}
       </div>
       </SharedNotificationsPanel>

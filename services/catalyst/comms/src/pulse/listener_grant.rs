@@ -23,7 +23,7 @@ pub const GRANT_MAX_LIFETIME_MS: i64 = 60 * 60 * 1000;
 /// reason 20, rather than lost in transport.
 pub const MAX_GRANT_PAYLOAD_BYTES: usize = 1536;
 
-/// Why a grant was refused; the metric label.
+/// Why a grant was refused. `HandshakeOutcome` carries the metric label of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantError {
     Malformed,
@@ -31,18 +31,6 @@ pub enum GrantError {
     Signer,
     Expired,
     Session,
-}
-
-impl GrantError {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Malformed => "grant_malformed",
-            Self::Signature => "grant_signature",
-            Self::Signer => "grant_signer",
-            Self::Expired => "grant_expired",
-            Self::Session => "grant_session",
-        }
-    }
 }
 
 /// A verified grant, pinned to the listener's session.

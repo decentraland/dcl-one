@@ -33,7 +33,7 @@ export const PAGES: Record<PageName, Page> = {
   communities: { key: 'KeyO', rail: { button: 'Discover', row: 'Communities' }, tab: 'Communities [O]', marker: { name: 'Communities', role: 'heading' } },
   gallery: { key: 'KeyK', rail: { button: 'Camera', row: 'Gallery' }, tab: 'Gallery [K]', marker: { name: 'Gallery', role: 'heading' } },
   settings: { key: 'KeyP', rail: { button: 'System', row: 'Settings' }, tab: 'Settings [P]', marker: { name: 'Settings', role: 'heading' } },
-  places: { key: 'KeyZ', rail: { button: 'Discover', row: 'Places' }, tab: 'Places [Z]', marker: { name: 'Places sections', role: 'tablist' } },
+  places: { key: 'KeyZ', rail: { button: 'Discover', row: 'Places' }, tab: 'Places [Z]', marker: { name: 'Places sections', role: 'group' } },
   events: { key: 'KeyX', rail: { button: 'Discover', row: 'Events' }, tab: 'Events [X]', marker: { name: 'Events', role: 'heading' } },
   map: { key: 'KeyM', tab: 'Map [M]', marker: { name: 'Search', role: 'textbox' } }
 }

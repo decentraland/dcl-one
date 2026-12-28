@@ -17,6 +17,7 @@ import {
 import { ProfileBadges, type ProfileBadgeItem } from './ProfileBadges'
 import { useBrokenImage } from '../useBrokenImage'
 import styles from './ProfileOverview.module.css'
+import { useProfileCopy } from './profile-copy'
 
 const INFO_ICONS: Record<string, ReactNode> = {
   country: <ProfileCountry size={20} />,
@@ -39,28 +40,49 @@ function isHttpUrl(url: string): boolean {
   }
 }
 
-/** The avatar's full-body snapshot, as the source shows when its 3D preview cannot load. */
-export function AvatarBody({ imageUrl, name }: { imageUrl?: string; name: string }) {
-  const { broken, ref, onError } = useBrokenImage(imageUrl)
+/** A passive live portrait with the full-body snapshot while the preview is unavailable. */
+export function AvatarBody({
+  imageUrl,
+  name,
+  preview
+}: {
+  imageUrl?: string
+  name: string
+  preview?: { content: ReactNode; ready: boolean }
+}) {
+  const copy = useProfileCopy()
+  const snapshot = preview?.ready ? undefined : imageUrl
+  const { broken, ref, onError } = useBrokenImage(snapshot)
   return (
     <div className={styles.body}>
-      {imageUrl && !broken ? (
+      {snapshot && !broken ? (
         <img
           ref={ref}
           className={styles.bodyImage}
-          src={imageUrl}
-          alt={`${name}'s avatar`}
+          src={snapshot}
+          alt={copy.avatarAlt(name)}
           onError={onError}
         />
+      ) : null}
+      {preview ? (
+        <div
+          className={styles.bodyPreview}
+          role="img"
+          aria-label={copy.avatarAlt(name)}
+          aria-hidden={!preview.ready}
+        >
+          {preview.content}
+        </div>
       ) : null}
     </div>
   )
 }
 
 export function EquippedItems({ children }: { children: ReactNode }) {
+  const copy = useProfileCopy()
   return (
     <div className={styles.section}>
-      <h2 className={styles.title}>Equipped items</h2>
+      <h2 className={styles.title}>{copy.equippedItems}</h2>
       {children}
     </div>
   )
@@ -89,9 +111,8 @@ export function ProfileOverview({
   editHref,
   equipped
 }: ProfileOverviewProps) {
-  const emptyBio = own
-    ? 'No information yet. Jump in world and complete your bio!'
-    : 'This member has not added a bio yet.'
+  const copy = useProfileCopy()
+  const emptyBio = own ? copy.emptyBioOwn : copy.emptyBioMember
   const links = profileLinks.filter((link) => isHttpUrl(link.url))
   return (
     <div className={styles.root}>
@@ -102,33 +123,36 @@ export function ProfileOverview({
             variant="dark"
             size="md"
             href={editHref}
-            aria-label="Edit profile in Decentraland"
+            aria-label={copy.editProfile}
             trailingIcon={<GeneralEdit size={18} aria-hidden="true" />}
           >
-            Edit
+            {copy.edit}
           </Button>
         ) : null}
         <div className={styles.section}>
           <ProfileBadges
             badges={badges}
             loading={badgesLoading}
-            emptyText="No badges yet. Jump in world and start collecting badges!"
+            copy={copy}
+            emptyText={copy.noBadges}
             // A failed background re-read keeps the badges already shown.
-            errorText={badgesError ? 'Badges are unavailable right now.' : undefined}
+            errorText={badgesError ? copy.badgesUnavailable : undefined}
           />
         </div>
         <div className={styles.section}>
-          <h2 className={styles.title}>About</h2>
+          <h2 className={styles.title}>{copy.about}</h2>
           {bio ? <p className={styles.bio}>{bio}</p> : <p className={styles.empty}>{emptyBio}</p>}
           {info.length > 0 ? (
             <dl className={styles.info}>
               {info.map((item) => {
-                const icon = INFO_ICONS[item.key]
+                const icon = Object.hasOwn(INFO_ICONS, item.key) ? INFO_ICONS[item.key] : null
                 return (
                   <div key={item.key} className={styles.infoItem}>
                     <dt className={styles.infoLabel}>
                       {icon ? <span className={styles.infoIcon}>{icon}</span> : null}
-                      {item.label}
+                      {Object.hasOwn(copy.infoLabels, item.key)
+                        ? copy.infoLabels[item.key]
+                        : item.label}
                     </dt>
                     <dd className={styles.infoValue}>{item.value}</dd>
                   </div>
@@ -139,7 +163,7 @@ export function ProfileOverview({
         </div>
         {links.length > 0 ? (
           <div className={styles.section}>
-            <h2 className={styles.title}>Links</h2>
+            <h2 className={styles.title}>{copy.links}</h2>
             <ul className={styles.links}>
               {links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>

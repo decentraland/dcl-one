@@ -1,21 +1,18 @@
 /**
- * Tracks the live keyboard-modifier state (Shift / Ctrl / Cmd) for the Bevy
- * viewport, so a viewport pick can be a multi-select.
+ * Tracks the keyboard modifiers of the Bevy viewport: whether a click is a multi-select,
+ * and whether Shift is held.
  *
- * The pick itself is reported by the editor-agent scene, which runs in the
- * engine's wasm sandbox and can't read raw DOM modifier keys. But the engine
- * iframe is SAME-ORIGIN, so the host CAN observe its key events directly (the
- * input-focus bridge already does). This listens on both the host window and the
- * engine window and remembers whether a multi-select modifier is currently held;
- * the pick bridge consults it when a pick arrives, instead of trusting the
- * agent's (always-single) flags.
- *
- * Shift and Ctrl/Cmd both count as multi-select, matching the hierarchy tree's
- * multi-select modifiers (and the reverse channel's `multi` = shift || ctrl).
+ * The editor-agent scene reports picks from the engine's wasm sandbox, where it can't read
+ * raw DOM modifier keys. But the engine iframe is SAME-ORIGIN, so the host can observe its
+ * events directly (the input-focus bridge already does).
  */
 
 export interface ModifierTracker {
-  /** True while a multi-select modifier (Shift / Ctrl / Cmd) is held down. */
+  /**
+   * Whether the latest left-button press in the viewport was made with a multi-select
+   * modifier (Shift / Ctrl / Cmd), matching the hierarchy tree's. Read from the press
+   * because its pick arrives after the release, when the key may already be up.
+   */
   isMultiSelect(): boolean;
   /** True while Shift is held down IN THE VIEWPORT (engine-window key events
    * only). Used to toggle snap during a gizmo drag (Shift inverts the Snap panel:
@@ -27,25 +24,19 @@ export interface ModifierTracker {
    * sends to the agent depends on `isShift()`, so a Shift toggle must re-post the
    * selection — this fires exactly when `isShift()` flips. Returns an unsubscribe. */
   onShiftChange(cb: () => void): () => void;
-  /** Move the engine-window listeners to a new engine window (after the engine
-   * iframe reboots on a layout reload — its contentWindow is replaced). The host
-   * window listener is untouched; the tracker object identity is preserved so its
-   * consumers (pick/selection bridges) keep working. */
+  /** Move the listeners to a new engine window (after the engine iframe reboots on
+   * a layout reload — its contentWindow is replaced). The tracker object identity is
+   * preserved so its consumers (pick/selection bridges) keep working. */
   retarget(engineWindow: Window): void;
   disconnect(): void;
 }
 
 export interface ModifierTrackerOptions {
-  /** The engine iframe's content window (same-origin — we read its key events). */
+  /** The engine iframe's content window (same-origin — we read its events). */
   engineWindow: Window;
-  /** The host window. Defaults to the real `window`. */
-  hostWindow?: Window;
 }
 
 export function createModifierTracker(options: ModifierTrackerOptions): ModifierTracker {
-  const { engineWindow } = options;
-  const hostWindow = options.hostWindow ?? window;
-
   let multi = false;
   let shift = false;
   const shiftListeners = new Set<() => void>();
@@ -56,39 +47,30 @@ export function createModifierTracker(options: ModifierTrackerOptions): Modifier
     for (const cb of shiftListeners) cb();
   };
 
-  const syncHost = (e: KeyboardEvent) => {
-    multi = e.shiftKey || e.ctrlKey || e.metaKey;
+  const onPress = (e: PointerEvent) => {
+    if (e.button === 0) multi = e.shiftKey || e.ctrlKey || e.metaKey;
   };
-  const syncEngine = (e: KeyboardEvent) => {
-    syncHost(e);
-    setShift(e.shiftKey);
+  const onKey = (e: KeyboardEvent) => setShift(e.shiftKey);
+  // A blur (tab/window switch) can eat the keyup, stranding `shift` true — clear it
+  // so a later drag isn't a phantom snap-toggle.
+  const clearShift = () => setShift(false);
+
+  const capture = { capture: true };
+  const attach = (w: Window) => {
+    w.addEventListener('pointerdown', onPress, capture);
+    w.addEventListener('keydown', onKey, capture);
+    w.addEventListener('keyup', onKey, capture);
+    w.addEventListener('blur', clearShift, capture);
   };
-  // A blur (tab/window switch) can eat the keyup, stranding `multi`/`shift` true —
-  // clear both whenever focus leaves so a later plain click isn't a phantom
-  // multi-select and a later drag isn't a phantom snap-toggle.
-  const clear = () => {
-    multi = false;
-    setShift(false);
+  const detach = (w: Window) => {
+    w.removeEventListener('pointerdown', onPress, capture);
+    w.removeEventListener('keydown', onKey, capture);
+    w.removeEventListener('keyup', onKey, capture);
+    w.removeEventListener('blur', clearShift, capture);
   };
 
-  const attach = (w: Window, sync: (e: KeyboardEvent) => void) => {
-    for (const type of ['keydown', 'keyup'] as const) {
-      w.addEventListener(type, sync as EventListener, { capture: true });
-    }
-    w.addEventListener('blur', clear, { capture: true });
-  };
-  const detach = (w: Window, sync: (e: KeyboardEvent) => void) => {
-    for (const type of ['keydown', 'keyup'] as const) {
-      w.removeEventListener(type, sync as EventListener, { capture: true } as never);
-    }
-    w.removeEventListener('blur', clear, { capture: true } as never);
-  };
-
-  // Track the engine window separately so it can be swapped on a reboot; the host
-  // window stays put for the tracker's lifetime.
-  let currentEngineWindow = engineWindow;
-  attach(hostWindow, syncHost);
-  attach(currentEngineWindow, syncEngine);
+  let currentEngineWindow = options.engineWindow;
+  attach(currentEngineWindow);
 
   return {
     isMultiSelect: () => multi,
@@ -99,15 +81,14 @@ export function createModifierTracker(options: ModifierTrackerOptions): Modifier
     },
     retarget: (nextEngineWindow: Window) => {
       if (nextEngineWindow === currentEngineWindow) return;
-      detach(currentEngineWindow, syncEngine);
+      detach(currentEngineWindow);
       currentEngineWindow = nextEngineWindow;
-      clear(); // a reboot drops any held keys
-      attach(currentEngineWindow, syncEngine);
+      clearShift(); // a reboot drops any held keys
+      attach(currentEngineWindow);
     },
     disconnect: () => {
       shiftListeners.clear();
-      detach(hostWindow, syncHost);
-      detach(currentEngineWindow, syncEngine);
+      detach(currentEngineWindow);
     },
   };
 }

@@ -1,4 +1,3 @@
-/* The 224px column floor follows the profile’s five-column desktop grid. */
 .root {
   width: 100%;
 }
@@ -13,19 +12,16 @@
   color: var(--dcl-text-primary);
 }
 
+/* Not in Figma, which draws no count: the secondary grey reads under 4.5:1 on the profile gradient. */
 .count {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
 }
 
+/* On the profile gradient the disabled and secondary greys fall under 4.5:1; this one reads at 5.4:1 or more. */
 .note {
-  color: var(--dcl-text-disabled);
+  color: var(--dcl-text-secondary-on-brand);
   font-style: italic;
-}
-
-.spinner {
-  display: block;
-  margin: var(--dcl-space-24) 0;
 }
 
 .visuallyHidden {
@@ -46,7 +42,10 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr));
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(224px, calc((100% - 5 * var(--dcl-space-16)) / 6))), 1fr)
+  );
   gap: var(--dcl-space-16);
   margin: 0;
   padding: 0;

@@ -1,42 +1,35 @@
 // The calendar: a bar of day names over one column of event cards a day, with the highlighted
-// events' carousel in place of the last day when there are any.
+// events' banner in place of the last day when there are any. The bar's arrows page through the
+// next CALENDAR_PAGES pages of days and wrap around at either end.
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import type { EventData, Friend } from '@explorer-core/engine/protocol'
-import type { EventCommunity } from '../session/useEngineSession'
+import type { EventData } from '@explorer-core/engine/protocol'
 import arrowDownIcon from '../../assets/events/arrow-down.png'
-import arrowLeftIcon from '../../assets/events/arrow-left.png'
-import arrowRightIcon from '../../assets/events/arrow-right.png'
 import arrowUpIcon from '../../assets/events/arrow-up.png'
-import { EventCardBanner, EventCardBig, EventCardEmptySlot, EventCardSkeleton, EventCardSmall, friendsAtEvent } from './EventCard'
 import { SCROLL_ARROWS_OCCUPANCY, addDays, columnOccupancy, dayLabel, emptySlotCount, eventCardSize, sameDay, startOfDay } from './eventFormat'
-import type { EventActions } from './useEventActions'
+import { CalendarEventCard, HighlightedBanner, communityOf, type EventCardContext } from './SharedEventCard'
 import styles from './EventsCalendar.module.css'
-import { Button, EmptyState, MaskIcon, PaginationDots, ScrollThumb } from '@dcl/one-ui'
+import { Button, CalendarDate, EditorPause, EditorPlay, EmptyState, EventCardEmptySlot, EventCardSkeleton, MaskIcon, NavArrow, ScrollThumb } from '@dcl/one-ui'
+
+export type { EventCardContext }
 
 const SCROLL_STEP_PX = 300
 export const CAROUSEL_DELAY_MS = 10_000
 const SKELETON_CARDS = 3
+/** How many pages of days the bar's arrows go through before they wrap around. */
+export const CALENDAR_PAGES = 5
 
-export interface EventCardContext {
-  friends: Friend[]
-  memberOf: EventCommunity[]
-  remindedWhenRead: string[]
-  actions: EventActions
-  onOpen: (event: EventData) => void
+/** The page `startDay` is, counted from today's: 0 to CALENDAR_PAGES - 1. */
+export function calendarPage(startDay: Date, days: number, today: Date = startOfDay(new Date())): number {
+  const offset = Math.round((startOfDay(startDay).getTime() - today.getTime()) / 86_400_000)
+  const page = Math.round(offset / days)
+  return Math.min(Math.max(page, 0), CALENDAR_PAGES - 1)
 }
 
-function communityOf(event: EventData, memberOf: EventCommunity[]): EventCommunity | undefined {
-  return event.community_id != null ? memberOf.find((c) => c.id === event.community_id) : undefined
-}
-
-function DayPill({ day, onClick }: { day: Date; onClick: () => void }): React.JSX.Element {
-  const today = sameDay(day, startOfDay(new Date()))
+function DayCell({ day, onClick }: { day: Date; onClick: () => void }): React.JSX.Element {
   return (
     <span className={styles.dayCell}>
-      <button type="button" className={`${styles.dayPill} ${today ? styles.dayToday : ''}`.trim()} onClick={onClick}>
-        {dayLabel(day)}
-      </button>
+      <CalendarDate label={dayLabel(day)} today={sameDay(day, startOfDay(new Date()))} onClick={onClick} />
     </span>
   )
 }
@@ -75,25 +68,15 @@ function Column({ day, events, loading, context }: { day: Date; events: EventDat
       ) : (
         <>
           <div ref={scroller} className={styles.columnScroll} onScroll={measure}>
-            {events.map((event, i) => {
-              const community = communityOf(event, context.memberOf)
-              const Card = sizes[i] === 'big' ? EventCardBig : EventCardSmall
-              return (
-                <Card
-                  key={event.id}
-                  event={event}
-                  friends={friendsAtEvent(event, context.friends)}
-                  community={community}
-                  actions={context.actions}
-                  onOpen={() => context.onOpen(event)}
-                />
-              )
-            })}
+            {events.map((event, i) => (
+              <CalendarEventCard key={event.id} event={event} size={sizes[i]!} context={context} />
+            ))}
+            {/* every column ends in a slot that creates an event; an empty or near-empty one shows more */}
             {Array.from({ length: emptySlotCount(occupancy) }, (_, i) => (
-              <EventCardEmptySlot key={`empty-${i}`} onClick={() => context.actions.createEvent(false)} />
+              <EventCardEmptySlot key={`empty-${i}`} createLabel="Create event" aria-label={`Create event on ${dayLabel(day)}`} onCreate={() => context.actions.createEvent(false)} />
             ))}
           </div>
-          <ScrollThumb target={scroller} tone="dark" className={styles.columnThumb} />
+          <ScrollThumb target={scroller} tone="dark" size="md" className={styles.columnThumb} />
           {arrows && !edge.top && (
             <button type="button" className={`${styles.more} ${styles.moreUp}`} aria-label="Earlier events" onClick={() => scroll(-SCROLL_STEP_PX)}>
               <MaskIcon src={arrowUpIcon} size={20} />
@@ -114,24 +97,37 @@ function Carousel({ events, context }: { events: EventData[]; context: EventCard
   const [index, setIndex] = useState(0)
   const current = Math.min(index, events.length - 1)
   const count = events.length
-  // each event stays its time, counted again from a pick
+  // The banner holds still while the player is on it (pointer or focus) or its share menu is open, so an
+  // action never lands on the next event, and stops for good with Pause.
+  const [paused, setPaused] = useState(false)
+  const [pointer, setPointer] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const [menu, setMenu] = useState(false)
+  const held = paused || pointer || focus || menu
+  // each event stays its time, counted again from a pick or a release
   useEffect(() => {
-    if (count < 2) return
+    if (count < 2 || held) return
     const timer = setTimeout(() => setIndex((current + 1) % count), CAROUSEL_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [current, count])
-  const event = events[current]
+  }, [current, count, held])
+  const event = events[current]!
   return (
-    <section className={styles.carousel} aria-label="Highlighted events">
-      <EventCardBanner event={event} friends={friendsAtEvent(event, context.friends)} actions={context.actions} onOpen={() => context.onOpen(event)} withDots={count > 1} />
-      <PaginationDots
-        appearance="lobby"
-        className={styles.dots}
-        count={count}
-        current={current}
-        onSelect={setIndex}
-        pageLabel={(page, total) => `Highlighted event ${page} of ${total}`}
-      />
+    <section
+      className={styles.carousel}
+      aria-label="Highlighted events"
+      onPointerEnter={() => setPointer(true)}
+      onPointerLeave={() => setPointer(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false)
+      }}
+    >
+      <HighlightedBanner event={event} context={context} pagination={{ count, current, onSelect: setIndex }} onShareMenu={setMenu} />
+      {count > 1 && (
+        <Button square="sm" iconOnly variant="translucent" className={styles.carouselPause} aria-label={paused ? 'Play highlighted events' : 'Pause highlighted events'} onClick={() => setPaused((p) => !p)}>
+          {paused ? <EditorPlay size={22} /> : <EditorPause size={22} />}
+        </Button>
+      )}
     </section>
   )
 }
@@ -161,36 +157,18 @@ export function EventsCalendar({
 }): React.JSX.Element {
   const days = columns.length
   const today = startOfDay(new Date())
-  const atToday = startDay.getTime() <= today.getTime()
-  // the day count changes with the highlighted events, so a step back can pass today
-  const previous = addDays(startDay, -days)
+  // the day count changes with the highlighted events, so the page is read again from today
+  const page = calendarPage(startDay, days, today)
+  const toPage = (next: number): void => onStartDay(addDays(today, ((next + CALENDAR_PAGES) % CALENDAR_PAGES) * days))
   return (
     <div className={styles.calendar}>
       <div className={styles.dayBar}>
         {columns.map((_, i) => {
           const day = addDays(startDay, i)
-          return <DayPill key={day.getTime()} day={day} onClick={() => onDay(day)} />
+          return <DayCell key={day.getTime()} day={day} onClick={() => onDay(day)} />
         })}
-        <Button appearance="hud" size="bare"
-          radius="pill"
-          variant="clear"
-          className={`${styles.rangeArrow} ${styles.rangePrev}`}
-          aria-label="Previous days"
-          disabled={arrowsLocked || atToday}
-          onClick={() => onStartDay(previous.getTime() < today.getTime() ? today : previous)}
-        >
-          <MaskIcon src={arrowLeftIcon} size={20} />
-        </Button>
-        <Button appearance="hud" size="bare"
-          radius="pill"
-          variant="clear"
-          className={`${styles.rangeArrow} ${styles.rangeNext}`}
-          aria-label="Next days"
-          disabled={arrowsLocked}
-          onClick={() => onStartDay(addDays(startDay, days))}
-        >
-          <MaskIcon src={arrowRightIcon} size={20} />
-        </Button>
+        <NavArrow direction="left" appearance="gold" className={`${styles.rangeArrow} ${styles.rangePrev}`} aria-label="Previous days" disabled={arrowsLocked} onClick={() => toPage(page - 1)} />
+        <NavArrow direction="right" appearance="gold" className={`${styles.rangeArrow} ${styles.rangeNext}`} aria-label="Next days" disabled={arrowsLocked} onClick={() => toPage(page + 1)} />
       </div>
       <div className={styles.columns}>
         {failed ? (

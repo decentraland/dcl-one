@@ -37,7 +37,8 @@
   visibility: visible;
 }
 
-/* Four fields to a row, on the read-only grid's columns. */
+/* Four 240px fields to a row, 20px apart, so the row ends where About Me does. A cell is its 20px label, 8px, and
+   its 36px field. */
 .grid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
@@ -48,23 +49,28 @@
 .cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--dcl-space-8);
   min-width: 0;
-  min-height: 70px;
 }
 .cellHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  width: 235px;
   height: 20px;
 }
 .control {
-  width: 235px;
+  width: 100%;
 }
+/* The 20px control holds its cross whole: no padding to squeeze it. */
 .clear {
   flex: none;
+  padding: 0;
+}
+.clearIcon {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 /* CANCEL and SAVE under a line, at the section's right edge. */
@@ -72,24 +78,44 @@
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--dcl-space-12);
   height: 56px;
   margin-top: 16px;
   border-top: 1px solid var(--passport-divider);
 }
-.actionsLinks {
-  gap: 16px;
+
+/* A link being edited keeps the read-only link button's outline (40px, a 1.5px White 40 rim, the title as
+   written in 14px semibold after the 20px link mark), with a remove button where the external-link mark
+   stands. It is not a link while it is edited, so it is drawn here and not by the shared button. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 8px 0 16px;
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 1.5px var(--dcl-transparencies-white-40);
+  color: var(--text);
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5;
 }
-.action {
-  min-width: 80px;
+.chipIcon {
+  flex: none;
+}
+.chipTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* A link being edited is its read-only chip with a remove button in it. */
-.chip {
-  padding-right: 8px;
-}
-.add {
-  min-height: 36px;
+/* Which links the passport leaves out, under the links. */
+.hiddenLinks {
+  margin-top: var(--dcl-space-8);
+  overflow-wrap: anywhere;
 }
 
 .error {

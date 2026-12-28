@@ -134,6 +134,7 @@ pub(super) fn performance_state(
             "vsync": config.graphics.vsync,
             "overrideFps": override_fps,
             "limit30": override_fps == Some(30),
+            "runInBackground": cfg!(target_arch = "wasm32").then_some(config.graphics.run_in_background),
             "gpuFrameMs": gpu_ms.map(tenths),
             "sampling": {
                 "status": match sample.status() { SamplingStatus::Sampling => "sampling", SamplingStatus::Paused(_) => "paused" },

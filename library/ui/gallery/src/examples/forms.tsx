@@ -1,15 +1,18 @@
 import { useState, type ReactNode } from 'react'
 import {
+  Button,
   Checkbox,
   CoverUploader,
   CheckboxLabel,
   Dropdown,
+  LanguageDropdown,
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
   DateCalendarDay,
   DatePresetItem,
   DateRangeDropdown,
+  formatDateRange,
   DateRangePicker,
   DateRangePickerMobile,
   DateRangeTrigger,
@@ -19,6 +22,7 @@ import {
   QuantityStepper,
   PaymentOption,
   type PaymentOptionProps,
+  CreditsPack,
   Radio,
   RadioLabel,
   ResultsBlogEntry,
@@ -51,6 +55,12 @@ import {
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import flagEn from '../../../assets/flags/1f1ec-1f1e7.svg'
+import flagEs from '../../../assets/flags/1f1ea-1f1f8.svg'
+import flagFr from '../../../assets/flags/1f1eb-1f1f7.svg'
+import flagZh from '../../../assets/flags/1f1e8-1f1f3.svg'
+import flagKo from '../../../assets/flags/1f1f0-1f1f7.svg'
+import flagJa from '../../../assets/flags/1f1ef-1f1f5.svg'
 import { covers } from './data'
 import layout from './layout.module.css'
 
@@ -154,10 +164,12 @@ type Network = (typeof networks)[number]['value']
 
 function SingleDropdownDemo({
   initial,
-  variant
+  variant,
+  description
 }: {
   initial: Network | null
   variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
+  description?: string
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -170,6 +182,53 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+        description={description}
+      />
+    </div>
+  )
+}
+
+const plots = Array.from({ length: 24 }, (_, index) => ({
+  value: `plot-${index + 1}`,
+  label: `Plot ${index + 1}`
+}))
+
+function CompactDropdownDemo() {
+  const [value, setValue] = useState<string | null>('plot-3')
+  return (
+    <div className={layout.field}>
+      <Dropdown
+        variant="white"
+        size="compact"
+        label="Plot"
+        labelHidden
+        placeholder="Select an option"
+        options={plots}
+        value={value}
+        onChange={setValue}
+      />
+    </div>
+  )
+}
+
+const languages = [
+  { code: 'en', label: 'English', flag: flagEn },
+  { code: 'es', label: 'Español', flag: flagEs },
+  { code: 'fr', label: 'Français', flag: flagFr },
+  { code: 'zh', label: '中文', flag: flagZh },
+  { code: 'ko', label: '한국어', flag: flagKo },
+  { code: 'ja', label: '日本語', flag: flagJa }
+]
+
+function LanguageDropdownDemo() {
+  const [value, setValue] = useState('en')
+  return (
+    <div className={layout.languageRoom}>
+      <LanguageDropdown
+        languages={languages}
+        value={value}
+        onChange={setValue}
+        label={(current) => `Change language: ${current}`}
       />
     </div>
   )
@@ -229,7 +288,7 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
     },
     {
       id: 'details',
-      title: 'Hint, description, counter and suffix',
+      title: 'Hint, description, counter, suffix and date',
       render: () => (
         <div className={layout.stack}>
           <div className={layout.field}>
@@ -243,6 +302,9 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
           </div>
           <div className={layout.field}>
             <Input label="Price" defaultValue="12" suffix="MANA" />
+          </div>
+          <div className={layout.field}>
+            <Input label="Expiration date" type="date" defaultValue="2027-01-24" />
           </div>
         </div>
       )
@@ -296,6 +358,48 @@ function DateRangeDemo() {
       presets={rangePresets}
       onApply={setRange}
       onCancel={() => undefined}
+    />
+  )
+}
+
+function MonthSelectDemo({ variant }: { variant?: 'shop' }) {
+  const [range, setRange] = useState(sampleDateRange)
+  return (
+    <DateRangeDropdown
+      variant={variant}
+      monthSelect
+      triggerLabel={formatDateRange(range, 'en-US')}
+      value={range}
+      min="2020-01-01"
+      max="2026-10-26"
+      locale="en-US"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
+function StartingDayDemo() {
+  const [value, setValue] = useState('2026-10-26')
+  // As Sites' All Events names it: the trigger is an icon on phones, so its name carries the chosen day.
+  return (
+    <DateRangeDropdown
+      selection="day"
+      value={value}
+      today="2026-10-26"
+      todayLabel="Today"
+      min="2026-10-26"
+      max="2027-10-26"
+      locale="en-US"
+      triggerLabel={`Starting day, ${formatDateRange({ start: value, end: value }, 'en-US')}`}
+      labels={{
+        previousMonth: 'Previous month',
+        nextMonth: 'Next month',
+        keyboardHint:
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
+      }}
+      onSelect={setValue}
     />
   )
 }
@@ -370,7 +474,10 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
-type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+type PaymentRow = Omit<
+  Extract<PaymentOptionProps, { name: string }>,
+  'name' | 'checked' | 'onSelect'
+>
 
 const paymentRows: PaymentRow[] = [
   {
@@ -416,7 +523,91 @@ function PaymentChoice() {
   )
 }
 
+// Rows the buyer may tick together, Credits and Polygon MANA paying one price; a refused one stays reachable.
+function PaymentTicks() {
+  const [ticked, setTicked] = useState({ credits: true, polygon: false })
+  return (
+    <div role="group" aria-label="Pay with" className={layout.purchaseSurface}>
+      <PaymentOption
+        multiple
+        currency="credits"
+        label="Credits"
+        balanceLabel="Credits Balance:"
+        balance="200"
+        price="50"
+        checked={ticked.credits}
+        onCheckedChange={(credits) => setTicked((all) => ({ ...all, credits }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="3,400"
+        price="500"
+        checked={ticked.polygon}
+        onCheckedChange={(polygon) => setTicked((all) => ({ ...all, polygon }))}
+      />
+      <PaymentOption
+        multiple
+        currency="mana"
+        network="polygon"
+        label="Polygon MANA"
+        balanceLabel="MANA Balance:"
+        balance="12"
+        price="500"
+        checked={false}
+        disabled
+        unavailableText="Not enough MANA"
+        onCheckedChange={() => {}}
+      />
+    </div>
+  )
+}
+
+const galleryPacks = [
+  { value: 'pack_5', credits: '40', usd: '$5.99' },
+  { value: 'pack_10', credits: '100', usd: '$11.99' },
+  { value: 'pack_25', credits: '260', usd: '$29.99' },
+  { value: 'pack_50', credits: '540', usd: '$59.99' }
+]
+
+// The packs are one choice: the arrow keys move it.
+function PackChoice() {
+  const [picked, setPicked] = useState('pack_10')
+  return (
+    <div className={layout.purchaseSurface}>
+      <fieldset aria-label="Choose a Credits pack" className={layout.packGrid}>
+        {galleryPacks.map((pack) => (
+          <CreditsPack
+            key={pack.value}
+            {...pack}
+            name="packs-gallery"
+            checked={picked === pack.value}
+            onSelect={setPicked}
+          />
+        ))}
+      </fieldset>
+    </div>
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
+  {
+    name: 'CreditsPack',
+    group: 'Forms',
+    summary:
+      'A Credits pack to pick in a purchase dialog, as a radio; the packs are one choice. Desktop, and the mobile size below 600px.',
+    components: ['CreditsPack'],
+    examples: [
+      {
+        id: 'choice',
+        title: 'Four packs, 100 Credits picked',
+        render: () => <PackChoice />
+      }
+    ]
+  },
   {
     name: 'PaymentOption',
     group: 'Forms',
@@ -428,6 +619,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'choice',
         title: 'Credits (not enough) and Ethereum MANA (picked)',
         render: () => <PaymentChoice />
+      },
+      {
+        id: 'multiple',
+        title: 'Rows ticked together: Credits, Polygon MANA, and one that cannot pay',
+        render: () => <PaymentTicks />
       }
     ]
   },
@@ -685,6 +881,17 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
       {
+        id: 'month-select',
+        title: 'Pick an interval years back, with month and year selects',
+        render: () => <MonthSelectDemo />
+      },
+      {
+        id: 'shop',
+        title: "The Shop's look, as My Store's period",
+        render: () => <MonthSelectDemo variant="shop" />
+      },
+      { id: 'starting-day', title: 'Pick a starting day', render: () => <StartingDayDemo /> },
+      {
         id: 'parts',
         title: 'Trigger, preset, day and the open pickers',
         render: () => (
@@ -836,13 +1043,14 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'states',
-        title: 'Off, on, disabled and hidden label',
+        title: 'Off, on, disabled, hidden label and a label in capitals',
         render: () => (
           <div className={layout.stack}>
             <Switch label="Notifications" />
             <Switch label="Background music" defaultChecked />
             <Switch label="Unavailable" disabled />
             <Switch label="Voice chat" labelHidden defaultChecked />
+            <Switch label="Voice streaming" labelStyle="caps" />
           </div>
         )
       },
@@ -890,7 +1098,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, the field and the multi-line one at the Dropdown control's size, and a bare multi-line one, whose box is its host's",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -938,6 +1146,15 @@ export const formEntries: GalleryEntry[] = [
               resize="none"
               label="About me"
               placeholder="Write about you"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="bare"
+              resize="none"
+              rows={2}
+              label="New announcement"
+              placeholder="Any Announcement to share with your Community?"
             />
           </div>
         )
@@ -1166,8 +1383,21 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'white',
         title: 'White (the Explorer dropdown-field)',
-        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
-        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+        note: "Figma's dropdown-field (title, description and info) over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => (
+          <SingleDropdownDemo
+            initial="ethereum"
+            variant="white"
+            description="The network the purchase settles on."
+          />
+        )
+      },
+      {
+        id: 'white-compact',
+        title:
+          'White, compact, with more options than its panel holds (the Explorer profile editor)',
+        note: "Not in the design system: a 36px trigger in regular type for a dense form. Its panel is the White dropdown-panel, whose options scroll beside the dark Scrollbar at size sm, 4px from the panel's edge.",
+        render: () => <CompactDropdownDemo />
       },
       {
         id: 'semi-transparent',
@@ -1178,13 +1408,30 @@ export const formEntries: GalleryEntry[] = [
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
-        title: 'Disabled',
+        title: 'Disabled, nothing chosen and no placeholder',
         render: () => (
           <div className={layout.field}>
             <Dropdown
               label="Network"
               options={networks}
               value={null}
+              onChange={() => {}}
+              disabled
+            />
+          </div>
+        )
+      },
+      {
+        id: 'disabled-chosen',
+        title: 'Disabled, chosen (White)',
+        note: "Figma's White Disabled dropdown-trigger: the chosen value stays visible.",
+        render: () => (
+          <div className={layout.field}>
+            <Dropdown
+              variant="white"
+              label="Network"
+              options={networks}
+              value="ethereum"
               onChange={() => {}}
               disabled
             />
@@ -1216,6 +1463,17 @@ export const formEntries: GalleryEntry[] = [
           </div>
         )
       }
+    ]
+  },
+  {
+    name: 'LanguageDropdown',
+    group: 'Forms',
+    summary:
+      'The Sites footer language selector: the current flag and name, opening the supported languages above it.',
+    components: ['LanguageDropdown'],
+    minHeight: 360,
+    examples: [
+      { id: 'footer', title: 'Footer language selector', render: () => <LanguageDropdownDemo /> }
     ]
   },
   {
@@ -1402,9 +1660,9 @@ export const formEntries: GalleryEntry[] = [
         render: () => <ColorPickerExample />
       },
       {
-        id: 'swatch',
-        title: 'A swatch with the hue bar only, beside a name',
-        render: () => <ColorPickerExample swatch />
+        id: 'trigger',
+        title: 'The hue bar only, opened by a button of the page beside a name',
+        render: () => <ColorPickerExample trigger />
       }
     ]
   },
@@ -1580,9 +1838,9 @@ const HAIR_COLORS = [
 ]
 const NAME_COLORS = ['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']
 
-function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
-  const [color, setColor] = useState(swatch ? '#40eaff' : '#5b310f')
-  if (!swatch)
+function ColorPickerExample({ trigger = false }: { trigger?: boolean }) {
+  const [color, setColor] = useState(trigger ? '#40eaff' : '#5b310f')
+  if (!trigger)
     return (
       <ColorPicker label="Hair color" value={color} presets={HAIR_COLORS} onChange={setColor} />
     )
@@ -1594,7 +1852,17 @@ function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
         value={color}
         presets={NAME_COLORS}
         hueOnly
-        swatch
+        trigger={(button) => (
+          <Button
+            appearance="hud"
+            control="pill"
+            variant="solid"
+            aria-pressed={undefined}
+            {...button}
+          >
+            Color
+          </Button>
+        )}
         onChange={setColor}
       />
     </span>

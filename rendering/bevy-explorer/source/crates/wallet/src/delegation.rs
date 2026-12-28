@@ -96,8 +96,9 @@ fn delegated_meta(meta: &str, body_hash: Option<String>) -> Result<String, serde
 
 /// Sign a request with a delegation: the signed-fetch chain of its ephemeral `wallet` over
 /// `method` and the URI's path, with the delegation's `meta` (plus `hashPayload` for a body), and
-/// its claim as `x-authoritative-scope`. Storage and Credits requests are both signed here.
-pub async fn sign_delegated(
+/// its claim as `x-authoritative-scope`. Storage and Credits requests are both signed here, through
+/// [`StorageDelegation::sign`] and [`CreditsDelegation::sign`].
+async fn sign_delegated(
     method: &str,
     uri: &http::Uri,
     wallet: &Wallet,
@@ -186,6 +187,24 @@ impl StorageDelegation {
     pub fn is_expired(&self, now_millis: i64) -> bool {
         now_millis >= self.expiration
     }
+
+    /// Sign a world-storage request with this delegation (see `sign_delegated`).
+    pub async fn sign(
+        &self,
+        method: &str,
+        uri: &http::Uri,
+        body_hash: Option<String>,
+    ) -> Result<Vec<(String, String)>, anyhow::Error> {
+        sign_delegated(
+            method,
+            uri,
+            &self.wallet,
+            &self.meta,
+            body_hash,
+            &self.scope_header,
+        )
+        .await
+    }
 }
 
 /// Per-scene world-storage delegations, plus a fallback slot for single-scene
@@ -219,6 +238,15 @@ const AUDIENCE_CLAIM_FIELDS: [&str; 6] = [
     "Expiration:",
 ];
 const CREDITS_AUDIENCE: &str = "credits";
+/// Optional last line naming the run the claim was minted for; credits-server reads it.
+const ASSIGNMENT_FIELD: &str = "Assignment:";
+
+fn is_assignment(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+}
 
 /// A scene's Credits delegation: an orchestrator-minted ephemeral key and the root-signed
 /// `Audience: credits` claim that authorizes it for one scene until it expires. The engine signs
@@ -239,8 +267,8 @@ pub struct CreditsDelegation {
 
 impl CreditsDelegation {
     /// Decode a base64 Credits delegation and check its claim's structure: the prefix line, then
-    /// exactly the six fields once each with a value free of whitespace, `Audience: credits`, and
-    /// the `Ephemeral` the key it came with. The value formats are credits-server's to enforce.
+    /// exactly the six fields once each with a value free of whitespace, at most one
+    /// `Assignment` line, `Audience: credits`, and the `Ephemeral` the key it came with. The value formats are credits-server's to enforce.
     /// Errors never echo decoded content (it holds the key).
     pub fn parse(encoded: &str) -> Result<Self, anyhow::Error> {
         let envelope = decode_envelope(encoded, "credits")?;
@@ -250,7 +278,20 @@ impl CreditsDelegation {
             anyhow::bail!("credits delegation claim has the wrong prefix");
         }
         let mut values: HashMap<&str, &str> = HashMap::new();
+        let mut assigned = false;
         for line in lines {
+            if let Some(value) = line
+                .strip_prefix(ASSIGNMENT_FIELD)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                if assigned || !is_assignment(value) {
+                    anyhow::bail!(
+                        "credits delegation claim has a repeated or malformed Assignment"
+                    );
+                }
+                assigned = true;
+                continue;
+            }
             let field = AUDIENCE_CLAIM_FIELDS
                 .iter()
                 .find(|field| {
@@ -309,7 +350,7 @@ impl CreditsDelegation {
         now_millis >= self.expiration
     }
 
-    /// Sign a request to credits-server with this delegation (see [`sign_delegated`]).
+    /// Sign a request to credits-server with this delegation (see `sign_delegated`).
     pub async fn sign(
         &self,
         method: &str,
@@ -384,18 +425,18 @@ impl CreditsDelegations {
 
     /// Open the scene's slot for a newly accepted add-scene, replacing any earlier assignment.
     /// A delegation that does not check out leaves the slot open but empty, to be filled by a
-    /// renewal for this assignment.
+    /// renewal for this assignment. Returns whether a delegation was stored: false when none came.
     pub fn assign(
         &mut self,
         scene: &str,
         assignment: String,
         encoded: Option<&str>,
-    ) -> Result<(), CreditsRefusal> {
+    ) -> Result<bool, CreditsRefusal> {
         let delegation = encoded.map(|encoded| Self::checked(scene, encoded));
         let (delegation, result) = match delegation {
-            Some(Ok(delegation)) => (Some(delegation), Ok(())),
+            Some(Ok(delegation)) => (Some(delegation), Ok(true)),
             Some(Err(refusal)) => (None, Err(refusal)),
-            None => (None, Ok(())),
+            None => (None, Ok(false)),
         };
         self.slots.insert(
             scene.to_owned(),
@@ -408,13 +449,14 @@ impl CreditsDelegations {
     }
 
     /// Store a renewal for the scene's current assignment. Its claim must name the scene, and the
-    /// world and parcel of the delegation already held, if any.
+    /// world and parcel of the delegation already held, if any. Returns whether it was stored:
+    /// false when the delegation held expires later, as one renewal overtaken by another does.
     pub fn renew(
         &mut self,
         scene: &str,
         assignment: &str,
         encoded: &str,
-    ) -> Result<(), CreditsRefusal> {
+    ) -> Result<bool, CreditsRefusal> {
         let Some(slot) = self
             .slots
             .get_mut(scene)
@@ -429,14 +471,14 @@ impl CreditsDelegations {
             return Err(CreditsRefusal::WrongScene);
         }
         // renewals can arrive out of order: keep whichever expires later
-        if slot
+        let later = slot
             .delegation
             .as_ref()
-            .is_none_or(|current| delegation.expiration >= current.expiration)
-        {
+            .is_none_or(|current| delegation.expiration >= current.expiration);
+        if later {
             slot.delegation = Some(delegation);
         }
-        Ok(())
+        Ok(later)
     }
 
     /// End the scene's Credits assignment. Returns whether it had one.
@@ -591,6 +633,27 @@ mod test {
             .unwrap()
             .contains("Audience: credits"));
         assert_eq!(scope["signature"], "0xsig");
+    }
+
+    #[test]
+    fn accepts_one_assignment_line_and_refuses_a_repeated_or_malformed_one() {
+        let with = |extra: &[&str]| {
+            let mut lines = credits_lines("2030-01-01T00:00:00.000Z");
+            lines.extend(extra.iter().map(|line| (*line).to_owned()));
+            parse_credits(&lines)
+        };
+        let d = with(&["Assignment: exec-1:3"]).unwrap();
+        assert_eq!(d.scene_id, "bafkreiplaza");
+        for bad in [
+            &["Assignment: exec-1:3", "Assignment: exec-1:4"][..],
+            &["Assignment: "],
+            &["Assignment: a b"],
+            &["Assignment: a/b"],
+            &["Assignment:exec-1:3"],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+        assert!(with(&[&format!("Assignment: {}", "a".repeat(129))]).is_err());
     }
 
     #[test]
@@ -776,8 +839,9 @@ mod test {
         delegations
             .assign("bafkreiplaza", "a1".into(), Some(&earlier))
             .unwrap();
-        delegations.renew("bafkreiplaza", "a1", &later).unwrap();
-        delegations.renew("bafkreiplaza", "a1", &earlier).unwrap();
+        assert_eq!(delegations.renew("bafkreiplaza", "a1", &later), Ok(true));
+        // the overtaken renewal is not stored, and says so
+        assert_eq!(delegations.renew("bafkreiplaza", "a1", &earlier), Ok(false));
         let expiry = 1_893_456_000_000;
         assert!(delegations.valid_for("bafkreiplaza", expiry).is_some());
     }

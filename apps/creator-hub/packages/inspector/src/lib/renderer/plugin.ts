@@ -3,6 +3,7 @@ import type { IEngine } from '@dcl/ecs';
 import { connectReverseChannel } from './reverse-channel';
 import type { ReverseChannelTarget } from './reverse-channel';
 import type { IRenderer } from './types';
+import type { ReadRange } from '../utils/gltf';
 
 /**
  * The open renderer-registration API.
@@ -29,6 +30,8 @@ export interface RendererMountContext {
   container: HTMLElement;
   /** Load asset bytes (GLBs, textures) by scene path, via the data layer. */
   loadAsset(src: string): Promise<Uint8Array | null>;
+  /** Read parts of an asset by scene path, for one that is not needed whole. */
+  openAsset(src: string): ReadRange;
   /**
    * Wire a renderer's reverse channel (pick/gizmo events) into the inspector's
    * ECS operations. Call this with the renderer's scene-engine surface so

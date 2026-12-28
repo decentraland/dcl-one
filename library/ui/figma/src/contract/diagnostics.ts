@@ -78,7 +78,13 @@ const DIAGNOSTICS = {
     severity: 'warning',
     audience: 'consumer',
     action:
-      'The component was identified by its set name and checked against its variant properties, not by a stable id. Repeat this when you report the result.'
+      'The component was identified by its set name and checked against its variant properties, not by a stable id (details.matchedBy says how). Repeat this when you report the result.'
+  },
+  'mapping-manifest-unreadable': {
+    severity: 'warning',
+    audience: 'consumer',
+    action:
+      'The figma-mapping-manifest.json of the library (details.manifest) cannot be read, so no component is identified by its tracked Figma set name. A result that resolved is still valid. Tell a maintainer the manifest is unreadable, and do not take a refused name for a missing component.'
   },
   'capture-revision-unknown': {
     severity: 'warning',

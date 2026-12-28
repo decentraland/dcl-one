@@ -20,8 +20,9 @@
 //! `acceptWithCoupon`, the CollectionStore `buy`, anything else is a custom
 //! call whose `data` the contract never decodes. Of those we decode one, the
 //! CollectionManager's `createCollection`
-//! ([`CustomEffect::CollectionPublication`]); every other is
-//! [`CustomEffect::Opaque`].
+//! ([`CustomEffect::CollectionPublication`]), and `execute` on dcl-one's own
+//! NAME executor ([`CustomEffect::NameRoute`], its route left to the relay
+//! guard); every other is [`CustomEffect::Opaque`].
 
 use std::sync::LazyLock;
 
@@ -37,7 +38,7 @@ use super::types::{
     TradeCoupon, chain_id_column,
 };
 use crate::checkout::trade::TradeIn;
-use crate::evm::abi::{ItemToBuy, buyCall, executeOrderCall, offchain};
+use crate::evm::abi::{DecodeCall, ItemToBuy, buyCall, executeOrderCall, offchain};
 use crate::market::catalogue::{self, NetworkState, Purpose};
 
 /// `useCredits(UseCreditsArgs)` (tests/fixtures/shop/offchain-marketplace-contract@87350c63e/derived/selectors.json).
@@ -46,8 +47,8 @@ pub const USE_CREDITS_SELECTOR: [u8; 4] = [0x18, 0x63, 0x57, 0x2d];
 /// custom call the shared manager allows on its executors.
 pub const EXECUTOR_EXECUTE_SELECTOR: [u8; 4] = [0xfd, 0x16, 0x5a, 0x73];
 
-/// The CreditsManagers upstream operates (docs/shop/CONTRACTS.md): v2 never
-/// issues a credit against one of them, whatever their flags read today.
+/// Historical CreditsManagers for receipt attribution. The live Polygon entry
+/// also has an explicit handover rule for issuance in `credits::settlement`.
 pub const SHARED_UPSTREAM_MANAGERS: [Address; 4] = [
     address!("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5"),
     address!("0xe9f961e6ded4e1476bbee4faab886d63a2493eb9"),
@@ -594,7 +595,7 @@ pub fn decode_use_credits(
     chain_id: ChainId,
 ) -> Result<UseCreditsCall, DecodeError> {
     let routes = manager_routes(chain_id).ok_or(DecodeError::UnknownChain(chain_id))?;
-    let call = credits_abi::useCreditsCall::abi_decode(calldata)
+    let call = credits_abi::useCreditsCall::decode_call(calldata)
         .map_err(|e| DecodeError::Args(e.to_string()))?;
     let args = call._args;
     let external = &args.externalCall;
@@ -612,7 +613,7 @@ pub fn decode_use_credits(
     };
     let call = if target == routes.legacy_marketplace {
         if selector == executeOrderCall::SELECTOR {
-            let order = executeOrderCall::abi_decode_raw(data)
+            let order = executeOrderCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("executeOrder: {e}")))?;
             ExternalCall::LegacyExecuteOrder {
                 venue,
@@ -625,7 +626,7 @@ pub fn decode_use_credits(
         }
     } else if routes.marketplaces.contains(&target) {
         if selector == offchain::acceptCall::SELECTOR {
-            let accept = offchain::acceptCall::abi_decode_raw(data)
+            let accept = offchain::acceptCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("accept: {e}")))?;
             ExternalCall::MarketplaceAccept {
                 venue,
@@ -637,7 +638,7 @@ pub fn decode_use_credits(
                 coupons: Vec::new(),
             }
         } else if selector == offchain::acceptWithCouponCall::SELECTOR {
-            let accept = offchain::acceptWithCouponCall::abi_decode_raw(data)
+            let accept = offchain::acceptWithCouponCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("acceptWithCoupon: {e}")))?;
             ExternalCall::MarketplaceAccept {
                 venue,
@@ -657,7 +658,7 @@ pub fn decode_use_credits(
         }
     } else if target == routes.collection_store {
         if selector == buyCall::SELECTOR {
-            let buy = buyCall::abi_decode_raw(data)
+            let buy = buyCall::decode_call_args(data)
                 .map_err(|e| DecodeError::Args(format!("buy: {e}")))?;
             ExternalCall::CollectionStoreBuy {
                 venue,
@@ -666,10 +667,18 @@ pub fn decode_use_credits(
         } else {
             opaque()
         }
+    } else if selector == EXECUTOR_EXECUTE_SELECTOR
+        && crate::credits::name_route::registry_executors(chain_id.0).contains(&target)
+    {
+        ExternalCall::Custom {
+            venue,
+            selector,
+            effect: CustomEffect::NameRoute,
+        }
     } else if target == routes.collection_manager {
         if selector == crate::credits::publication::createCollectionCall::SELECTOR {
             let publication =
-                crate::credits::publication::createCollectionCall::abi_decode_raw(data)
+                crate::credits::publication::createCollectionCall::decode_call_args(data)
                     .map_err(|e| DecodeError::Args(format!("createCollection: {e}")))?;
             ExternalCall::Custom {
                 venue,
@@ -1161,10 +1170,7 @@ mod tests {
             !SHARED_UPSTREAM_MANAGERS.contains(&DCL_ONE_AMOY_MANAGER),
             "credits are issued for it: it must never read as a shared upstream manager"
         );
-        assert!(
-            !crate::credits::settlement::SHARED_MANAGERS
-                .contains(&format!("{DCL_ONE_AMOY_MANAGER:#x}").as_str())
-        );
+        assert!(!crate::credits::settlement::SHARED_MANAGERS.contains(&DCL_ONE_AMOY_MANAGER));
         // The shared Amoy pair stays a manager beside it.
         assert!(is_credits_manager(
             ChainId::AMOY,
@@ -1191,18 +1197,18 @@ mod tests {
             !SHARED_UPSTREAM_MANAGERS.contains(&DCL_ONE_POLYGON_MANAGER),
             "credits are issued for it: it must never read as a shared upstream manager"
         );
-        assert!(
-            !crate::credits::settlement::SHARED_MANAGERS
-                .contains(&format!("{DCL_ONE_POLYGON_MANAGER:#x}").as_str())
-        );
-        // The shared Polygon pair stays a manager beside it, and still a shared one.
-        for shared in &SHARED_UPSTREAM_MANAGERS[..2] {
-            assert!(is_credits_manager(ChainId::POLYGON, *shared));
-            assert!(
-                crate::credits::settlement::SHARED_MANAGERS
-                    .contains(&format!("{shared:#x}").as_str())
-            );
+        assert!(!crate::credits::settlement::SHARED_MANAGERS.contains(&DCL_ONE_POLYGON_MANAGER));
+        for manager in &SHARED_UPSTREAM_MANAGERS[..2] {
+            assert!(is_credits_manager(ChainId::POLYGON, *manager));
         }
+        assert_eq!(
+            crate::credits::settlement::HANDOVER_MANAGER,
+            credits_managers(ChainId::POLYGON)[0]
+        );
+        assert_eq!(
+            crate::credits::settlement::SHARED_MANAGERS,
+            SHARED_UPSTREAM_MANAGERS[1..]
+        );
     }
 
     /// The routes the guard decodes a Polygon manager's `useCredits` on: the legacy

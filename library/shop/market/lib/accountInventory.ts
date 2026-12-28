@@ -4,7 +4,7 @@
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { type ShopClient } from "../../api/shop";
-import { catalogCategoryParams } from "../../discovery/lib/categories";
+import { catalogCategoryParams, SUBCAT_MAP } from "../../discovery/lib/categories";
 import type { Gender } from "../../discovery/lib/catalogItem";
 import { toMyAsset, type MyAsset } from "./api";
 
@@ -18,32 +18,40 @@ export type AccountNft = MyAsset & {
 
 export type AssetType = "nft" | "item";
 
-export type Section =
-  | "all"
-  | "wearables"
-  | "wearables_head"
-  | "wearables_upper_body"
-  | "wearables_hands"
-  | "wearables_lower_body"
-  | "wearables_feet"
-  | "wearables_accessories"
-  | "wearables_skin"
-  | "emotes"
-  | "ens"
-  | "land"
-  | "on_rent";
+/** Upstream's section for each row under Wearables and Emotes, with the row's key in the catalogue's filters (SUBCAT_MAP). */
+const SUB_OF_SECTION = {
+  wearables_head: "Head",
+  wearables_facial_hair: "Facial Hair",
+  wearables_hair: "Hair",
+  wearables_eyes: "Eyes",
+  wearables_eyebrows: "Eyebrows",
+  wearables_mouth: "Mouth",
+  wearables_upper_body: "Upper Body",
+  wearables_hands: "Handwear",
+  wearables_lower_body: "Lower Body",
+  wearables_feet: "Feet",
+  wearables_accessories: "Accessories",
+  wearables_earring: "Earring",
+  wearables_eyewear: "Eyewear",
+  wearables_hat: "Hat",
+  wearables_helmet: "Helmet",
+  wearables_mask: "Mask",
+  wearables_tiara: "Tiara",
+  wearables_top_head: "Top Head",
+  wearables_skin: "Skins",
+  emotes_dance: "Dance",
+  emotes_stunt: "Stunt",
+  emotes_greetings: "Greetings",
+  emotes_fun: "Fun",
+  emotes_poses: "Poses",
+  emotes_reactions: "Reactions",
+  emotes_horror: "Horror",
+  emotes_miscellaneous: "Miscellaneous",
+} as const;
 
-export const WEARABLE_SECTIONS: { key: Section; label: string; icon: string; categories: string[] }[] = [
-  { key: "wearables_head", label: "Head", icon: "cat-head", categories: ["eyebrows", "eyes", "facial_hair", "hair", "mouth"] },
-  { key: "wearables_upper_body", label: "Upper Body", icon: "cat-upper", categories: ["upper_body"] },
-  { key: "wearables_hands", label: "Handwear", icon: "cat-handwear", categories: ["hands_wear"] },
-  { key: "wearables_lower_body", label: "Lower Body", icon: "cat-lower", categories: ["lower_body"] },
-  { key: "wearables_feet", label: "Feet", icon: "cat-feet", categories: ["feet"] },
-  { key: "wearables_accessories", label: "Accessories", icon: "cat-accessories", categories: ["earring", "eyewear", "hat", "helmet", "mask", "tiara", "top_head"] },
-  { key: "wearables_skin", label: "Skins", icon: "cat-skins", categories: ["skin"] },
-];
+export type Section = "all" | "wearables" | "emotes" | "ens" | "land" | "on_rent" | keyof typeof SUB_OF_SECTION;
 
-const SECTIONS = new Set<string>(["all", "wearables", "emotes", "ens", "land", "on_rent", ...WEARABLE_SECTIONS.map((s) => s.key)]);
+const SECTIONS = new Set<string>(["all", "wearables", "emotes", "ens", "land", "on_rent", ...Object.keys(SUB_OF_SECTION)]);
 
 export function parseSection(raw: string | null, assetType: AssetType): Section {
   const s = raw === "names" ? "ens" : raw === "parcels" || raw === "estates" ? "land" : raw;
@@ -55,9 +63,22 @@ export function parseSection(raw: string | null, assetType: AssetType): Section 
 }
 
 export const isWearableSection = (s: Section) => s === "wearables" || s.startsWith("wearables_");
+export const isEmoteSection = (s: Section) => s === "emotes" || s.startsWith("emotes_");
 
-export function wearableCategoriesOf(s: Section): string[] | undefined {
-  return WEARABLE_SECTIONS.find((w) => w.key === s)?.categories;
+/** The filters' row a section is, as Head for `wearables_head`; null for a whole category. */
+export function subCategoryOf(s: Section): string | null {
+  return SUB_OF_SECTION[s as keyof typeof SUB_OF_SECTION] ?? null;
+}
+
+/** The section a filters' row opens; null for a key that isn't one. */
+export function sectionOfSubCategory(key: string): Section | null {
+  return (Object.keys(SUB_OF_SECTION) as (keyof typeof SUB_OF_SECTION)[]).find((s) => SUB_OF_SECTION[s] === key) ?? null;
+}
+
+/** The on-chain categories a section holds; undefined for a whole category. */
+export function categoriesOf(s: Section): string[] | undefined {
+  const sub = subCategoryOf(s);
+  return sub === null ? undefined : SUBCAT_MAP[sub];
 }
 
 type SortOption = { value: string; label: string };
@@ -96,7 +117,9 @@ type AccountNftsQuery = {
   skip: number;
   search?: string;
   sortBy: string;
-  onlyOnSale: boolean;
+  /** Only what is listed for sale, or only what isn't; everything without either. */
+  onlyOnSale?: boolean;
+  onlyNotOnSale?: boolean;
   rarities?: string[];
 };
 
@@ -108,7 +131,7 @@ export async function fetchAccountNfts(c: ShopClient, address: string, q: Accoun
     sortBy: q.sortBy,
     orderDirection: "desc",
     search: q.search || undefined,
-    isOnSale: q.onlyOnSale ? "true" : undefined,
+    isOnSale: q.onlyOnSale ? "true" : q.onlyNotOnSale ? "false" : undefined,
     itemRarity: q.rarities?.length ? q.rarities : undefined,
   };
   if (q.section === "on_rent") {
@@ -117,11 +140,10 @@ export async function fetchAccountNfts(c: ShopClient, address: string, q: Accoun
     query.owner = addr;
     if (q.section === "land") query.isLand = "true";
     else if (q.section === "ens") query.category = "ens";
-    else if (q.section === "emotes") query.category = "emote";
-    else if (isWearableSection(q.section)) {
-      query.category = "wearable";
+    else if (isWearableSection(q.section) || isEmoteSection(q.section)) {
+      query.category = isEmoteSection(q.section) ? "emote" : "wearable";
       // A group (Head, Accessories) is its flag, as the catalog's: /v1/nfts reads one wearableCategory.
-      Object.assign(query, catalogCategoryParams(wearableCategoriesOf(q.section)));
+      Object.assign(query, catalogCategoryParams(categoriesOf(q.section)));
     }
   }
   const res = await c.market.nfts(query);

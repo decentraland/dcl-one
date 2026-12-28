@@ -130,7 +130,7 @@ fn asset_load_on_insert(
         ));
         // gltfs must load with the same settings as gltf containers: assets are keyed by
         // path and the first load's settings win, so preloading with default settings
-        // would strip `include_source` (and the render asset usages) from any
+        // would drop the source document (and the render asset usages) from any
         // GltfContainer sharing the file.
         // Audio is held as well: kira's loaders take no settings, so a scene `AudioSource` of
         // the file shares the held clip, and avatar movement sounds find it through

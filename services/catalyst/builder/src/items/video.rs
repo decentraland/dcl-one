@@ -511,7 +511,7 @@ impl ItemsComponent {
             access::confirm_item_change(&mut conn, &view, change).await?;
             named_video(&mut conn, id, &video.hash).await?;
         }
-        if !self.held(&video.hash).await? {
+        if !self.blobs.published(&video.hash).await? {
             self.blobs
                 .store_file(&video.hash, video.claim.path())
                 .await
@@ -523,7 +523,7 @@ impl ItemsComponent {
         access::confirm_item_change(&mut tx, &view, change).await?;
         named_video(&mut tx, id, &video.hash).await?;
         lock_store_shared(&mut tx).await?;
-        if !self.held(&video.hash).await? {
+        if !self.blobs.present_on_views(&video.hash).await? {
             return Err(store_collected());
         }
         let added: bool = sqlx::query_scalar(
@@ -535,15 +535,32 @@ impl ItemsComponent {
         .bind(change.signer())
         .fetch_one(&mut *tx)
         .await?;
+        // A video another wallet named without uploading it passes to the wallet that did.
+        sqlx::query(
+            "UPDATE builder.item_contents ic SET named_by = $3 \
+             WHERE ic.item_id = $1 AND ic.file = $4 AND ic.hash = $2 \
+               AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+                 WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by AND u.video)",
+        )
+        .bind(id)
+        .bind(&video.hash)
+        .bind(change.signer())
+        .bind(VIDEO_FILE)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE builder.items i SET video_named_by = $3 \
+             WHERE i.id = $1 AND i.video = $2 \
+               AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+                 WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video)",
+        )
+        .bind(id)
+        .bind(&video.hash)
+        .bind(change.signer())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(added)
-    }
-
-    async fn held(&self, hash: &str) -> Result<bool, ApiError> {
-        self.blobs
-            .exist(hash)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))
     }
 
     /// Whether item `id` names a video at [`VIDEO_FILE`].

@@ -144,6 +144,17 @@ export function getBuiltInEmote(asset: Partial<Asset>): string | undefined {
   return asset.builtInEmote;
 }
 
+// The file of an item's folder that says what it is made of, and of which version.
+export const COMPOSITE_PATH = 'composite.json';
+
+// Where that file goes while the folder keeps the one of older copies of the item.
+export const getVersionedCompositePath = (version: number) => `composite.v${version}.json`;
+
+// The folder of `assets/asset-packs` that an item's files go to.
+export function getAssetFolderName(asset: Pick<Asset, 'name'>): string {
+  return asset.name.trim().replaceAll(' ', '_').toLowerCase();
+}
+
 export function isGround(asset: Partial<Asset>) {
   return asset.category === 'ground';
 }
@@ -154,10 +165,7 @@ export function getAssetByModel(path: string) {
     const [model, name, _] = path.split('/').reverse();
     for (const assetPack of _catalog) {
       for (const asset of assetPack.assets) {
-        if (
-          !!asset.contents[model] &&
-          asset.name.trim().replaceAll(' ', '_').toLowerCase() === name.toLowerCase()
-        ) {
+        if (!!asset.contents[model] && getAssetFolderName(asset) === name.toLowerCase()) {
           return asset;
         }
       }

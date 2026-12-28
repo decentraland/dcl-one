@@ -115,6 +115,45 @@ mod tests {
         );
     }
 
+    /// The vectors the wearable validator job's tests check its own signer against.
+    #[test]
+    fn the_shared_vectors_sign_and_verify() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/services/catalyst/tests/fixtures/validator-signature/vectors.json"
+        )))
+        .unwrap();
+        let secret = fixture["secret"].as_str().unwrap().as_bytes();
+        let vectors = fixture["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let field = |name: &str| vector[name].as_str().unwrap();
+            let (timestamp, method, path, body) = (
+                field("timestamp"),
+                field("method"),
+                field("path"),
+                field("body"),
+            );
+            assert_eq!(
+                sign(secret, timestamp, method, path, body.as_bytes()),
+                field("signature")
+            );
+            let now = timestamp_ms(timestamp).unwrap();
+            assert!(
+                verify(
+                    secret,
+                    timestamp,
+                    field("signature"),
+                    method,
+                    &[path],
+                    body.as_bytes(),
+                    now
+                )
+                .is_some()
+            );
+        }
+    }
+
     #[test]
     fn a_signature_binds_its_body_route_and_secret() {
         let ts = "1767225600000";

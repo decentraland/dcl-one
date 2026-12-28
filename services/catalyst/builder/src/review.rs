@@ -32,7 +32,9 @@ use crate::curation::rows::{self, CollectionCurationOut};
 use crate::curation::slack::Notice;
 use crate::curation::transitions::{self, Change, Curation, Request, Status};
 use crate::http::{ApiError, iso};
+use crate::items::sent;
 use crate::shared::audit;
+use crate::shared::query_params::parse_int_js;
 use crate::validator::{self, Timeline, Trigger};
 use crate::{SharedState, State};
 
@@ -59,11 +61,11 @@ pub const MAX_PAGE: i64 = 10_000;
 /// The most a verdict keeps on the timeline. A verdict's body may be 5 MiB
 /// and a page may ask for [`MAX_EVENTS`] of them, so a verdict past this
 /// keeps what the node itself reads of each item (its id, the content hash
-/// judged and whether it passed) and drops the findings, the visual
+/// judged and whether it passed) with the pictures it names, and drops the findings, the visual
 /// summaries and the validator's error texts, marked `truncated`.
 pub const MAX_VERDICT_PAYLOAD: usize = 64 << 10;
 /// The fields of a judged item a truncated verdict keeps.
-const KEPT_ITEM_FIELDS: [&str; 3] = ["itemId", "contentHash", "passed"];
+const KEPT_ITEM_FIELDS: [&str; 4] = ["itemId", "contentHash", "passed", "pictures"];
 /// The validator's name where it decides a curation.
 pub const VALIDATOR: &str = "validator";
 
@@ -71,7 +73,13 @@ pub const VALIDATOR: &str = "validator";
 /// ([`validator::enabled`]) and so is `builder-auto-curation-review-flow`,
 /// as the boolean `true`; read on `conn`.
 pub async fn enabled(conn: &mut PgConnection, state: &State) -> Result<bool, ApiError> {
-    validator::features_on(conn, state, &[validator::FEATURE, FEATURE]).await
+    enabled_with(conn, state.settings.validator_secret.is_some()).await
+}
+
+/// [`enabled`] for a caller that holds only whether the validator's secret
+/// is set.
+pub(crate) async fn enabled_with(conn: &mut PgConnection, secret: bool) -> Result<bool, ApiError> {
+    validator::flags_on(conn, secret, &[validator::FEATURE, FEATURE]).await
 }
 
 fn conflict(message: &str, collection: Uuid) -> ApiError {
@@ -135,13 +143,10 @@ pub fn pagination(query: Option<&str>) -> (i64, i64) {
             _ => {}
         }
     }
-    let page = page
-        .as_deref()
-        .and_then(crate::collections::listing::js_int)
-        .unwrap_or(1);
+    let page = page.as_deref().and_then(parse_int_js).unwrap_or(1);
     let limit = limit
         .as_deref()
-        .and_then(crate::collections::listing::js_int)
+        .and_then(parse_int_js)
         .filter(|l| *l < 100_000)
         .unwrap_or(DEFAULT_EVENTS);
     (page.clamp(1, MAX_PAGE), limit.clamp(1, MAX_EVENTS))
@@ -382,6 +387,7 @@ pub async fn appeal(
         None,
     )
     .await?;
+    sent::collection_sent(&mut tx, id).await?;
     let row = rows::collection_curation(&mut tx, opened).await?;
     tx.commit().await?;
     state.notices.send(
@@ -588,11 +594,15 @@ pub async fn retry(state: &SharedState, curator: Curator) -> Result<EventOut, Ap
         )
         .await?;
     }
+    sent::collection_sent(&mut tx, id).await?;
     tx.commit().await?;
-    if let Some(notice) = recorded.notice {
-        state
-            .notices
-            .send(&state.guarded, id, &curated.name, curator.signer(), notice);
+    match recorded.notice {
+        Some(notice) => {
+            state
+                .notices
+                .send(&state.guarded, id, &curated.name, curator.signer(), notice)
+        }
+        None => state.notices.sync(&state.guarded, id),
     }
     Ok(start.redacted())
 }

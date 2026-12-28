@@ -62,10 +62,11 @@ type HudProps = Omit<
   variant?: 'dark' | 'light'
   /**
    * `lg` is display-sized text, for a field that is the point of its page. `control` is the box and type of the
-   * `Dropdown` control, for a field that sits in a row with one.
+   * compact white `Dropdown` trigger (`size="compact"`), for a field that sits in a row with one: its focus is a
+   * white ring off the field's edge, and only an `invalid` value turns the ring red.
    */
   fieldSize?: 'md' | 'lg' | 'control'
-  /** A red border and `aria-invalid`, for a value the reader still has to fix. */
+  /** The error red (a border, or the `control` size's ring) and `aria-invalid`, for a value the reader still has to fix. */
   invalid?: boolean
   /**
    * An icon button inside the field's right edge. `disabled` holds it while the field stays editable; `size` is
@@ -90,8 +91,10 @@ type HudMultilineProps = Omit<
   ref?: Ref<HTMLTextAreaElement>
   /** The field's accessible name, when no label element gives it one. */
   label?: string
-  variant?: 'dark' | 'light'
-  /** `control` is the type and corners of the `Dropdown` control, for a field in a form that has one. */
+  /** `bare` draws no box, takes the surrounding type and grows with its text: the text of a composer whose box
+   *  holds its buttons too, and draws the focus around both. */
+  variant?: 'dark' | 'light' | 'bare'
+  /** `control` is the type, corners and focus ring of the compact white `Dropdown` trigger, for a field in a form that has one. */
   fieldSize?: 'md' | 'control'
   /** `none` is a box that stays the size its place gives it, with no grip. */
   resize?: 'vertical' | 'none'
@@ -161,7 +164,7 @@ function HudTextArea({
       rows={rows}
       className={[
         styles.hudArea,
-        variant === 'light' ? styles.hudLight : styles.hudDark,
+        variant === 'light' ? styles.hudLight : variant === 'bare' ? styles.hudAreaBare : styles.hudDark,
         fieldSize === 'control' && styles.hudAreaControl,
         resize === 'none' && styles.hudAreaFixed,
         className

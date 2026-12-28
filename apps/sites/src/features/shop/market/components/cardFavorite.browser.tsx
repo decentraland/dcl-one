@@ -62,13 +62,11 @@ createRoot(document.getElementById("root")!).render(
     <ShopSavedItems
       count={2}
       loading={false}
-      hasTabs={false}
       updateFailed={false}
       hasMore={false}
       onLoadMore={() => {}}
       exploreHref="/shop/items"
       onExplore={() => {}}
-      picker={null}
       suggestions={null}
     >
       <div id="list-saved" style={{ display: "contents" }}>

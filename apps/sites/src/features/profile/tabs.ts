@@ -1,3 +1,5 @@
+import type { ProfileTabCopy } from "@dcl/one-ui";
+
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 
 export type ProfileTab =
@@ -9,33 +11,44 @@ export type ProfileTab =
   | "photos"
   | "referral-rewards";
 
-type TabEntry = { id: ProfileTab; label: string };
+/** `menuLabel` names the row of the phone menu when Figma's phone frames name the section differently. */
+type TabEntry = { id: ProfileTab; label: string; menuLabel?: string };
+type TabName = keyof ProfileTabCopy;
+type TabSpec = { id: ProfileTab; label: TabName; menuLabel?: TabName };
 
 /** Another member's profile, in the order the tab bar shows it. */
-const MEMBER_TABS: readonly TabEntry[] = [
-  { id: "overview", label: "Overview" },
-  { id: "creations", label: "Creations" },
-  { id: "communities", label: "Communities" },
-  { id: "places", label: "Places" },
-  { id: "photos", label: "Photos" },
+const MEMBER_TABS: readonly TabSpec[] = [
+  { id: "overview", label: "overview" },
+  { id: "creations", label: "creations" },
+  { id: "communities", label: "communities" },
+  { id: "places", label: "places" },
+  { id: "photos", label: "photos" },
 ];
 
-/** The signed-in member's own profile. */
-const OWN_TABS: readonly TabEntry[] = [
-  { id: "overview", label: "Overview" },
-  { id: "assets", label: "My Assets" },
-  { id: "communities", label: "My Communities" },
-  { id: "places", label: "My Places" },
-  { id: "photos", label: "My Photos" },
-  { id: "referral-rewards", label: "Referral Rewards" },
+/** The signed-in member's own profile: the full screen frames' tab names, the phone frames' menu rows. */
+const OWN_TABS: readonly TabSpec[] = [
+  { id: "overview", label: "overview" },
+  { id: "assets", label: "assets" },
+  { id: "communities", label: "communities", menuLabel: "myCommunities" },
+  { id: "places", label: "places", menuLabel: "myPlaces" },
+  { id: "photos", label: "photos" },
+  { id: "referral-rewards", label: "referralRewards" },
 ];
 
 /** What decides a tab beyond whose profile it is: Referral Rewards is shown only while its rollout flag is on. */
 export type ProfileTabOptions = { referral?: boolean };
 
-export function profileTabs(own: boolean, { referral = false }: ProfileTabOptions = {}): readonly TabEntry[] {
+function visibleTabs(own: boolean, { referral }: ProfileTabOptions): readonly TabSpec[] {
   if (!own) return MEMBER_TABS;
   return referral ? OWN_TABS : OWN_TABS.filter((tab) => tab.id !== "referral-rewards");
+}
+
+export function profileTabs(own: boolean, options: ProfileTabOptions, names: ProfileTabCopy): readonly TabEntry[] {
+  return visibleTabs(own, options).map(({ id, label, menuLabel }) => ({
+    id,
+    label: names[label],
+    ...(menuLabel ? { menuLabel: names[menuLabel] } : {}),
+  }));
 }
 
 /** Tab ids of the profile site's old links, and the tab each one is now. */
@@ -59,13 +72,19 @@ export function readProfileTab(
   const raw = tabSegment(segment);
   if (raw === "") return "overview";
   const id = Object.hasOwn(LEGACY_TAB_IDS, raw) ? LEGACY_TAB_IDS[raw] : raw;
-  return profileTabs(own, options).some((tab) => tab.id === id) ? (id as ProfileTab) : null;
+  return visibleTabs(own, options).find((tab) => tab.id === id)?.id ?? null;
 }
 
 /** Overview lives at the profile's root; every other tab is a path segment. */
 export function profileHref(address: string, tab: ProfileTab = "overview"): string {
   const base = `/profile/${encodeURIComponent(normalizeAddress(address))}`;
   return tab === "overview" ? base : `${base}/${tab}`;
+}
+
+/** The link a profile is shared by: its canonical page on this site. */
+export function profileShareUrl(address: string): string {
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  return `${origin}${profileHref(address)}`;
 }
 
 /** Whether the signed-in wallet is the profile's own address. */

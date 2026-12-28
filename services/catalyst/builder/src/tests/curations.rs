@@ -245,6 +245,7 @@ async fn a_collection_event_is_one_of_upstreams_and_a_verdict_is_recorded_once()
         "review.automated_rejected",
         "review.automated_error",
         "review.appeal_requested",
+        "review.approval_requested",
         "review.assigned",
         "review.approved",
         "review.rejected",
@@ -1237,7 +1238,7 @@ async fn every_read_of_an_items_newest_curation_takes_the_last_created_one() {
         .out(
             &crate::network::POLYGON,
             crate::items::body::Reached::InList,
-            true,
+            crate::access::View::Team,
         )
         .unwrap();
     drop(conn);

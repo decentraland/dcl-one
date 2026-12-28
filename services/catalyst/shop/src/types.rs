@@ -943,6 +943,12 @@ pub enum CustomEffect {
     /// accepts it only for the authorization this node issued for the same
     /// call (`credits::publication::guard_relayed`).
     CollectionPublication { creator: EvmAddress },
+    /// `execute` on dcl-one's own NAME executor (the contract registry's
+    /// `RegisterNameCrossChainExecutor_DCL_ONE`): a cross-chain NAME route.
+    /// Its forwarded route is not decoded here; the asset rule refuses it and
+    /// the relay accepts it only for a route this node checked and co-signed
+    /// for the same sender and call (`credits::name_route::guard_relayed`).
+    NameRoute,
     /// Arguments nobody decoded: never spendable with credits.
     Opaque,
 }
@@ -1080,6 +1086,28 @@ mod tests {
             chain_id_column::<i64>(u64::MAX),
             Err(ChainIdOverflow(u64::MAX))
         );
+    }
+
+    #[test]
+    fn a_usd_amount_settles_for_the_floored_mana() {
+        let wad = U256::from(10u64).pow(U256::from(18u64));
+        for text in [
+            "0.26960836",
+            "1",
+            "0.000000000000000001",
+            "12345.678901234567890123",
+        ] {
+            let rate = ManaUsdRate::parse_usd_per_mana(text).unwrap();
+            let largest = U256::MAX / wad;
+            for usd_wei in [U256::ZERO, U256::from(1), wad + U256::from(3), largest] {
+                assert_eq!(
+                    ManaWei::from_usd_wei(usd_wei, rate),
+                    Some(ManaWei(usd_wei * wad / rate.rate())),
+                    "{text} {usd_wei}"
+                );
+            }
+            assert_eq!(ManaWei::from_usd_wei(largest + U256::from(1), rate), None);
+        }
     }
 
     #[test]

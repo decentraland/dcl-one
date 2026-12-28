@@ -1,6 +1,6 @@
 # Pulse is the online authority
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 - Supersedes in part: [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md), for its heartbeat population and the observation and producer feeds that fill it. The same statistics stream stays and now carries native members.
 - Supersedes in part: [World presence counts as online](2026-11-21-world-presence-counts-as-online.md), for the topology union that decides social presence: its World LiveKit leg and its Genesis island leg.
@@ -46,12 +46,11 @@ still waiting for its first lease, is not a member, and a session that loses its
 lease or is denied leaves the member table. The identity is the lower-cased wallet,
 and a wallet is one member however many sessions it holds; Pulse already evicts the
 older session, also between a scene listener and a player session of one wallet.
-Scene listeners and
-the authoritative host do hold native sessions and can state a realm; they are
-excluded by their markers (`PeerState.scene_listener` and the authoritative-server
-address). Cast streamers and watchers, voice-only participants and bots never
-connect to Pulse, so no filter is needed for them. Where a member is means the
-realm that admission resolved for its session and the parcel of its last accepted
+Scene listeners and the authoritative host do hold native sessions and can state a
+realm; they are excluded by their markers (`PeerState.scene_listener` and the
+authoritative-server address). Cast streamers and watchers, voice-only participants
+and bots never connect to Pulse, so no filter is needed for them. Where a member
+is means the realm that admission resolved for its session and the parcel of its last accepted
 position.
 
 **Which realm is which.** Admission decides, once, and Pulse stamps the result on
@@ -137,29 +136,34 @@ falls inside `Stale` when the successor publishes within about 25 s of the
 predecessor's last update; that is a target, not a guarantee, because a held lease
 fails the successor's startup and upgrades stop the whole process.
 
-An unknown count is never reported as a count where the shape can say unknown; on
-a pinned integer field it reads 0 and the row names the signal that marks it
-unknown. What an `Unavailable` view answers depends on who owns the shape:
+Outside a mixed deployment (see Rollout), an unknown count is never reported as a
+count where the shape can say unknown; on a pinned integer field it reads 0 and the
+row names the signal that marks it unknown. What an `Unavailable` view answers
+depends on who owns the shape:
 
-- `/v1` shapes answer `user_count`, or their own count field, as `null`, and their
-  clients show no number.
-- Shapes pinned for external clients keep their types and mark unknown with the
-  signal they already carry. External clients parse the count fields below as
-  integers, so a `null` would break their whole page.
+- Shapes this repository owns (`/v1`, and `/api/worlds/{world_id}/scenes`) answer
+  `user_count`, or their own count field, as `null`, and their clients show no
+  number. The world-scenes route returns the pinned place row, whose `user_count`
+  is already optional in the contract, so `null` is inside its shape; it is only
+  dcl-one's own route, not one an external client reads.
+- Shapes pinned for external clients keep their types and mark unknown with a
+  signal that does not change their body: a field they already carry, or a response
+  header. External clients parse the count fields below as integers, so a `null`
+  would break their whole page.
 
 | Surface | Answer |
 |---|---|
 | Places `/v1` (`connected_addresses`, `user_count`) | `connected_addresses: null`, `user_count: null` |
-| Explore parity `/api/places`, `/api/events`, destinations | the integer `user_count` stays and reads 0, together with `connected_addresses: null`, which is what marks it unknown. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
-| Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`, so it reads 0 with no signal that marks it unknown. This is the one known gap, because the shape has no field for it |
+| Explore parity `/api/places`, `/api/events`, `POST /api/events/search`, `/api/destinations` | the integer `user_count` stays and reads 0. `/api/events`, `POST /api/events/search` and `/api/destinations` also send `connected_addresses: null` when asked for it (`with_connected_users=true`; without it the field is omitted), and for events that is a change, since an unknown room answers `[]` today; `/api/places` never sends `connected_addresses`. Every Explore answer that reads the population carries the response header `X-Population-State: fresh`, `stale` or `unavailable`, exposed through CORS (the fixed exposed-header list and the test that pins it change with it, and the header reaches allowlisted origins only, except the public events routes, `GET /api/events`, `GET /api/events/{id}` and `POST /api/events/search`, which answer `Access-Control-Allow-Origin: *` and so reach every origin), and that header is what marks the count unknown on a pinned route. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
+| Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`; it reads 0 and `X-Population-State: unavailable` marks it unknown, which closes the gap this shape would otherwise have |
 | Events `connected_addresses` (parity) | `null`. The field is an array in the OpenAPI contract and in the generated Sites schema, which drops a row that fails it, so the contract, the regenerated schema and the HUD type become nullable together, before any surface answers `null` there. Unity's place card reads `connected_addresses?.Length ?? user_count`, so on that route unknown still renders as 0 online |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
+| Every legacy comms statistics route (pinned): `parcels`, `peers`, `peers/{id}`, `islands` and `islands/{id}`, served under `/` and `/comms`, and under `/stats` only with `shared_root`; `/hot-scenes` and `/core-status`, root only | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. A signed-fetch verifier that checks `/comms/peers` rejects every Genesis player for as long as the route answers 503, and the in-repo map and friend-location readers throw on a non-OK answer. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
 | `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer (0 while unknown). `comms.healthy` stays true until the view's last update is older than 90 s and is false after that. `acceptingUsers` follows `healthy`, and the capacity gate does not refuse while the count is unknown |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (pinned shape, no health field) |
 | `/live-data`, `/wallet/{w}/connected-world` | HTTP 503 with `Retry-After`; their upstream shapes carry no unknown |
 | Worlds `/status` comms block | `rooms` and `users` are `null` |
 | Connector `/status` `userCount` | unchanged: it counts authenticated `/ws` connections, a transport metric and not an online count |
-| Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. The hold ends after 5 minutes of `Unavailable`, when the state is too old to call anyone online and social marks everyone offline. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
+| Social online status | the last known state stands through `Stale` and `Unavailable`: outside a mixed deployment (see Rollout) nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. The hold ends after 5 minutes of `Unavailable`, when the state is too old to call anyone online and social marks everyone offline. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
 | Presence archive sampler | skips the sample, so history has a gap, never a zero row |
 | HUD, lobby, Sites and ui3 | show no number for `null`; they do not take `max` of two sources. The bridge that maps `null` to `[]` for the HUD, and the unguarded `.length` calls behind it, change so that unknown is not read as 0 |
 
@@ -175,19 +179,27 @@ reader swap.
 
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
-byte, except the `Unavailable` answer of the legacy statistics routes above (HTTP 503).
-What changes is what the numbers mean: the legacy statistics routes list
-native Pulse members instead of heartbeat peers, with lower-cased ids (the
-2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed order (it keeps
-insertion order), with positions up to five seconds old,
-and a place's count is the number of distinct wallets on its parcels now.
+byte, except what this ADR lists: the `Unavailable` answers in the table above (the
+503 on the legacy statistics routes, the `X-Population-State` header, `null`
+`connected_addresses` on events and `null` counts on world scenes), the
+Genesis-only rosters below and the connector's diagnostic `/stats/health`, whose
+`peers_total` counts what `/comms/peers` lists (`null` while the view is
+`Unavailable`) and which no longer reports `statistics_publish_dropped`. What changes is what the numbers mean: the legacy
+statistics routes list native Pulse members instead of heartbeat peers. Every peer
+and island route, under every prefix the stats router mounts (`/` and `/comms`,
+and `/stats` only with `shared_root`), lists Genesis members only, the same set, and
+so do `/parcels` and `/hot-scenes`: all four legacy statistics answers (`peers`,
+`islands`, `parcels`, `hot-scenes`) read Genesis members only. No World player's
+wallet or position appears in them, while World totals still count them. Explore's
+`connected_addresses` (with `with_connected_users=true`) keeps its parity behaviour:
+it lists wallets, never positions, for World places and events, as the pinned
+upstream API does, and nothing is filtered there. Ids are lower-cased (the 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed
+order (it keeps insertion order), with positions up to five seconds old, and a
+place's count is the number of distinct wallets on its parcels now.
 
 **Readers that are not online status.** These keep their sources and are not
 exceptions to the rule, because none of them answers who is online:
 
-- Credits room goals read `Presence::session_observed_at`, which says whether a
-  LiveKit session was observed in a room; complete LiveKit roster reads own it and
-  webhooks only invalidate it. It is a media-room fact, like `/scene-participants`.
 - World admission and capacity, below.
 
 **Readers that move to the view**, so that no answer reads two sources:
@@ -208,8 +220,8 @@ exceptions to the rule, because none of them answers who is online:
   and `scene_occupancy`; parity Events `connected_addresses` (`fill_connected`) reads
   the view too, while `/v1` events carry no `connected_addresses` and do not start
   filling it; `/core-status` `userCount` reads the view's total.
-- The `dcl_connector_peers` gauge reads the view's total (or is retired) in the pull
-  request that deletes `Snapshot.peers`, which it reads today.
+- The `dcl_connector_peers` gauge was retired with `Snapshot.peers`, which it read; the
+  online count's series are the view's `comms_population_*`.
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
   instead of heartbeat peers, in the same response as `usersCount`.
 - The Explore parity contract's rule that the mirrored headcount stands in when no
@@ -240,19 +252,28 @@ for this series only: new fields and the new change type land first; readers mov
 one pull request at a time; an old field, change type or subject keeps its old
 meaning until it is deleted, and is deleted in the same change as its last reader;
 and no answer reads two sources. Client-facing contracts stay compatible
-throughout, except the `Unavailable` answers listed above.
+throughout, except what "Public shapes stay" lists.
 
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
   producer feeds. From then on the atomic rule applies again, and no pair of old
-  and new forms remains.
+  and new forms remains. Met on 2026-12-17: that pull request also made the
+  member table a required field of the snapshot and retired the
+  `dcl_connector_peers` gauge.
 - **Rollout.** The pull requests merge in order, but the series is deployed as a
   whole, and this stage accepts what a mixed deployment shows: while some process
   still runs the old code, counts may be stale, missing or zero, and social may mark
   players offline for a moment. Players dropping during a deploy is accepted. No
-  gate, deploy order or optional member table is added to avoid that. An absent
-  member table reads as no members, because Pulse always publishes it once this
-  lands.
+  gate, deploy order or optional member table is added to avoid that. Since the
+  heartbeat population was retired, the member table is required and the peer
+  forms are gone. An old `serve` beside a new Pulse cannot decode its snapshots
+  (they carry no `peers`), keeps its last state and reads `Unavailable`. A new
+  `serve` beside an old Pulse accepts its snapshots (they already carry the member
+  table, and the extra `peers` is ignored) but refuses each heartbeat change in the
+  retired `Change::Peer` and `Change::Remove` forms, so the next member change
+  arrives after a skipped revision and the view stays in a gap until the next
+  checkpoint. Every refused update is counted
+  (`comms_statistics_updates_refused_total`).
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
@@ -286,8 +307,13 @@ throughout, except the `Unavailable` answers listed above.
 - Pulse is a single process per deployment. When it is down the counts age to
   `Stale` and then `null` instead of silently reading 0; a restart repopulates the
   view as clients reconnect, and the count is low, not frozen, until then.
-- Every supported client connects to Pulse, so a connection that only uses `/ws` is
-  not online.
+- Every supported client is required to run Pulse, and no exception is made. A
+  connection that only uses `/ws` is not online and is not in `/comms/peers`, so
+  scene servers that verify signed fetches against `/comms/peers` no longer accept
+  its signed fetches. The same holds for World players: a World's `/about` hostname
+  is this node and there is no per-World statistics route, so a World scene cannot
+  verify signed fetches against `/comms/peers`. That is the price of keeping World
+  positions out of the legacy statistics rosters.
 - Realm and position are claimed by the client, as heartbeats were. One wallet is
   one member, so inflating a count takes many wallets, and admission is not keyed
   on them.

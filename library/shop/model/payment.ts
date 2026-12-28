@@ -23,7 +23,12 @@ export type WalletGuidance = {
   account: EvmAddress | null;
 };
 
-export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate";
+/** `chainEndpoint`: the node's endpoint for the line's chain, which has not answered. */
+export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate" | "chainEndpoint";
 
-/** `policy::Quote`: what one line costs in its chosen method. */
-export type Quote = { method: "credits"; quoted: UsdCents } | { method: "mana"; amount: ManaWei };
+/**
+ * `policy::Quote`: what one line costs in its chosen method. A USD-pegged trade's MANA quote also carries its USD price
+ * (`usdCents`, the very cents its Credits quote is), which a wallet's signer holds the trade to; a price set in MANA
+ * carries none.
+ */
+export type Quote = { method: "credits"; quoted: UsdCents } | { method: "mana"; amount: ManaWei; usdCents?: UsdCents };

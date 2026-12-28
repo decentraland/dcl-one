@@ -401,8 +401,8 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
-    let (status, body) = call(
+    // Who picked an item is not served; its count is, pickedByUser only when signed.
+    let (status, _) = call(
         app(),
         "GET",
         &format!("/v1/picks/{item}"),
@@ -410,15 +410,7 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["results"][0]["userAddress"].as_str(),
-            body["data"]["total"].as_i64(),
-            body["data"]["pages"].as_i64()
-        ),
-        (Some(other.as_str()), Some(1), Some(1))
-    );
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let (status, body) = get(app(), &format!("/v1/picks/{item}/stats")).await;
     assert_eq!(
         (
@@ -969,18 +961,20 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
 }
 
 fn item_order_json(signer: &str, contract: &str, item_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "5000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
 }
 
 fn token_order_json(signer: &str, contract: &str, token_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_nft_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 3, "contractAddress": "{contract}", "tokenId": "{token_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 2, "contractAddress": "0x2222222222222222222222222222222222222222", "amount": "2500000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -1136,7 +1130,11 @@ async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_sh
     state.refresh_feature_flags().await.unwrap();
     assert!(!state.marketplace_features(), "absent reads off");
 
-    assert_eq!(stored().await, before, "the shared dapps row is Social's");
+    assert_eq!(
+        stored().await,
+        before,
+        "only the shared publisher writes the dapps row"
+    );
     state.set_marketplace_features(true);
 }
 
@@ -1206,9 +1204,15 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
         "0x{}",
         hex::encode(sf::wallet().sign_hash_sync(&hash).unwrap().as_bytes())
     );
-    let old_id = listings::create_trade(&pool, None, &trade, &creator, 1_000)
-        .await
-        .unwrap();
+    let old_id = listings::create_trade(
+        &pool,
+        None,
+        &trade,
+        &creator,
+        *listings::test_support::NOW_MS,
+    )
+    .await
+    .unwrap();
     let (status, body) = call(
         app(),
         "POST",

@@ -25,6 +25,8 @@ const fn range(label: &'static str, field: &'static str, min: f64, max: f64, ste
     }
 }
 
+const MAX_IK_LIMIT: usize = 1000;
+
 const FEET: &[Range] = &[
     range("Plant height (m)", "plant_y", 0.0, 2.0, 0.001),
     range("Raycast above foot (m)", "raycast_up", 0.0, 5.0, 0.01),
@@ -78,6 +80,25 @@ pub(super) struct IkDebugPlugin;
 impl Plugin for IkDebugPlugin {
     fn build(&self, app: &mut App) {
         app.add_console_command::<IkCommand, _>(ik_command);
+        app.add_preview_debug_inputs(DebugSection {
+            title: "Remote IK",
+            query: "/ik crowd",
+            fields: &[
+                ("Ranking active", "active"),
+                ("Selected players", "selected"),
+            ],
+            actions: &[],
+            inputs: &[DebugInput {
+                label: "Remote players (0 = unlimited)",
+                field: "limit",
+                command: "/ik crowd limit {value}",
+                kind: DebugInputKind::Number {
+                    min: 0.,
+                    max: MAX_IK_LIMIT as _,
+                    step: 1.,
+                },
+            }],
+        });
         for (title, query, ranges) in [("Feet IK", "/ik feet", FEET), ("Head IK", "/ik head", HEAD)]
         {
             let enabled = format!("{query} enabled {{value}}");
@@ -116,7 +137,7 @@ impl Plugin for IkDebugPlugin {
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/ik")]
 struct IkCommand {
-    #[arg(value_parser = ["feet", "head"])]
+    #[arg(value_parser = ["feet", "head", "crowd"])]
     solver: String,
     #[arg(requires = "value")]
     field: Option<String>,
@@ -127,6 +148,11 @@ struct IkCommand {
 fn ik_command(
     mut cmd: ConsoleCommand<IkCommand>,
     preview: Option<Res<common::structs::PreviewMode>>,
+    mut limit: ResMut<crate::remote_ik::IkLimit>,
+    config: Res<common::structs::AppConfig>,
+    camera: Res<crate::remote_ik::AvatarCamera>,
+    poses: Option<Res<crate::pose_lod::PoseLod>>,
+    players: Query<&crate::remote_ik::RemoteIk>,
     mut feet: ResMut<FootIkConfig>,
     mut head: ResMut<HeadIkConfig>,
 ) {
@@ -138,6 +164,24 @@ fn ik_command(
         return;
     }
     let result = match request.solver.as_str() {
+        "crowd" => {
+            if let Some(field) = request.field {
+                let Some(n) = request
+                    .value
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|&n| field == "limit" && n <= MAX_IK_LIMIT)
+                else {
+                    cmd.reply_failed(format!("expected /ik crowd limit 0..={MAX_IK_LIMIT}"));
+                    return;
+                };
+                limit.0 = n;
+            }
+            Ok(json!({
+                "limit": limit.0,
+                "active": limit.active(&config, &camera, poses.is_some_and(|poses| poses.active)),
+                "selected": players.iter().filter(|p|p.selected).count(),
+            }))
+        }
         "feet" => tune(&request, feet.reborrow(), FEET),
         _ => tune(&request, head.reborrow(), HEAD),
     };

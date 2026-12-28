@@ -10,6 +10,7 @@ import { ShopGlyph as Icon } from "@dcl/one-ui";
 import { categoryIcon, genderIcon } from "../../../discovery/lib/itemIcons";
 import type { AccountNft } from "@shop/market/lib/accountInventory";
 import AssetTile from "../../components/AssetTile";
+import styles from "./NftCard.module.css";
 
 const NETWORK: Record<string, string> = { MATIC: "Polygon", ETHEREUM: "Ethereum" };
 
@@ -18,30 +19,30 @@ export default function NftCard({ asset }: { asset: AccountNft }) {
   const gender = asset.category === "wearable" ? genderIcon(asset.gender) : null;
   const tags = [
     cat ? (
-      <span key="category" className="acct-card__icon" title={asset.wearableCategory}>
+      <span key="category" className={styles.icon} title={asset.wearableCategory}>
         <Icon name={cat} size={12} />
       </span>
     ) : null,
     gender ? (
-      <span key="gender" className="acct-card__icon" title={asset.gender ?? undefined}>
+      <span key="gender" className={styles.icon} title={asset.gender ?? undefined}>
         <Icon name={gender} size={12} />
       </span>
     ) : null,
     asset.isSmart ? (
-      <span key="smart" className="acct-card__icon" title="Smart">
+      <span key="smart" className={styles.icon} title="Smart">
         <Icon name="smart" size={12} />
       </span>
     ) : null,
     asset.parcel ? (
-      <span key="parcel" className="acct-card__coord">
+      <span key="parcel" className={styles.words}>
         {asset.parcel.x},{asset.parcel.y}
       </span>
     ) : null,
-    asset.estateSize != null ? <span key="estate" className="acct-card__coord">{asset.estateSize} LAND</span> : null,
+    asset.estateSize != null ? <span key="estate" className={styles.words}>{asset.estateSize} LAND</span> : null,
     // A parcel both for sale and offered for rent or held by a tenant: the label is the sale's price, so the rental
     // is a badge, in the words the label would use.
     asset.isOnSale && asset.openRentalId ? (
-      <span key="rental" className="acct-card__coord">
+      <span key="rental" className={styles.words}>
         {asset.rentalStatus === "executed" ? "Rented" : "Listed for rent"}
       </span>
     ) : null,

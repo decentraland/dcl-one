@@ -60,6 +60,8 @@ use super::{MarketplaceState, Source, is_valid_eth_address, unavailable};
 /// `/v1/users` reads of one owner costs one query.
 pub const OWNED_TTL: Duration = Duration::from_secs(30);
 const OWNED_CACHE_MAX_ENTRIES: usize = 20_000;
+/// The heap the copies may hold (`DATABASE.md`, "Response memo bounds").
+const OWNED_CACHE_BYTES: usize = 64 << 20;
 
 /// One copy of a collection item an owner holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,25 @@ pub struct OwnedCopy {
     pub category: String,
     /// `wearable_v1`, `wearable_v2`, `smart_wearable_v1` or `emote_v1`.
     pub item_type: String,
+}
+
+impl OwnedCopy {
+    fn text_bytes(&self) -> usize {
+        let Self {
+            urn,
+            token_id,
+            transferred_at: _,
+            price,
+            rarity,
+            name,
+            category,
+            item_type,
+        } = self;
+        [urn, token_id, price, rarity, name, category, item_type]
+            .map(String::capacity)
+            .iter()
+            .sum()
+    }
 }
 
 /// `owner` -> URN -> the token ids held, newest transfer first.
@@ -180,7 +201,14 @@ pub struct Caches {
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            owned: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
+            owned: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES).max_bytes(
+                OWNED_CACHE_BYTES,
+                |(owner, category, _), copies| {
+                    2 * (owner.capacity() + category.capacity())
+                        + copies.capacity() * size_of::<OwnedCopy>()
+                        + copies.iter().map(OwnedCopy::text_bytes).sum::<usize>()
+                },
+            ),
         }
     }
 }
@@ -264,6 +292,32 @@ pub fn not_ready(message: &str) -> Response {
     unavailable(Source::NftIndex, message)
 }
 
+/// Why `net`'s nft index refuses a read, on the reader's snapshot `conn`:
+/// withdrawn for an owed backfill, or the general causes.
+pub(super) async fn unpublished(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    cursor: Option<&Cursor>,
+) -> Result<(Source, String), sqlx::Error> {
+    let withdrawn = cursor.is_some_and(|c| c.folded_block.is_none() && c.quarantined_at.is_none());
+    if withdrawn && super::nft_index::backfill_owed_on(conn, net).await? {
+        return Ok((
+            Source::NftIndexBackfill,
+            format!(
+                "the {} nft index is not published: a late collection's backfill is owed (it publishes when the backfill folds)",
+                net.db_name()
+            ),
+        ));
+    }
+    Ok((
+        Source::NftIndex,
+        format!(
+            "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
+            net.db_name()
+        ),
+    ))
+}
+
 /// The networks an inventory of `category` reads: emotes exist on Polygon only.
 pub fn category_networks(category: &str) -> &'static [ChainNet] {
     if category == "emote" {
@@ -311,14 +365,12 @@ pub async fn check(
 ) -> Result<(), ReadError> {
     for &net in nets {
         let cursor = chain_walk::cursor(&mut *conn, INDEXER_NFT, net).await?;
-        if !cursor.is_some_and(|c| rule.holds_on(catalogue, &c, now)) {
-            return Err(ReadError::NotReady(
-                Source::NftIndex,
-                format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
-            ));
+        if !cursor
+            .as_ref()
+            .is_some_and(|c| rule.holds_on(catalogue, c, now))
+        {
+            let (source, why) = unpublished(conn, net, cursor.as_ref()).await?;
+            return Err(ReadError::NotReady(source, why));
         }
         if let Naming::Items(node) = items {
             let row = sqlx::query(sqlx::AssertSqlSafe(ITEMS_STATE_SQL.as_str()))
@@ -922,6 +974,28 @@ mod token_read_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_memo_counts_the_copies_it_keeps() {
+        let copy = OwnedCopy {
+            urn: "u".repeat(90),
+            token_id: "1".into(),
+            transferred_at: 1,
+            price: "5".into(),
+            rarity: "epic".into(),
+            name: "n".repeat(10),
+            category: "hat".into(),
+            item_type: "wearable_v2".into(),
+        };
+        assert_eq!(copy.text_bytes(), 90 + 1 + 1 + 4 + 10 + 3 + 11);
+        let owned = Caches::default().owned;
+        let key = |owner: &str| (owner.into(), "wearable".into(), Publications::default());
+        owned.insert(key("a"), Arc::new(Vec::new()));
+        let empty = owned.bytes();
+        owned.insert(key("b"), Arc::new(vec![copy; 100]));
+        let each = size_of::<OwnedCopy>() + 120;
+        assert_eq!(owned.bytes(), 2 * empty + 100 * each);
+    }
 
     fn cursor_at(
         now: DateTime<Utc>,

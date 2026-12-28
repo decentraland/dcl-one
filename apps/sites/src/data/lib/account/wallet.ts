@@ -205,12 +205,25 @@ export function isHistoryUnavailable(error: unknown): boolean {
 
 const WEI_PER_HUNDREDTH = 10n ** 16n;
 
+/** What a positive amount under a hundredth of a MANA reads as: it is not zero. */
+export const BELOW_HUNDREDTH = "< 0.01";
+
+/** Whether `wei` is a positive amount too small to show at two decimals. */
+export function isBelowHundredth(wei: bigint): boolean {
+  return wei > 0n && wei < WEI_PER_HUNDREDTH;
+}
+
+/** `wei` in MANA, cut (never rounded up) to the hundredth, for a locale's number format. */
+export function manaToHundredths(wei: bigint): number {
+  return Number(wei / WEI_PER_HUNDREDTH) / 100;
+}
+
 /**
  * Wei as the section shows MANA: grouped, cut (never rounded up) to two decimals. An amount under a
  * hundredth is not zero, so it reads "< 0.01".
  */
 export function formatManaAmount(wei: string): string {
   const value = BigInt(wei);
-  if (value > 0n && value < WEI_PER_HUNDREDTH) return "< 0.01";
+  if (isBelowHundredth(value)) return BELOW_HUNDREDTH;
   return formatMana(manaWei(value), { group: true, decimals: 2 });
 }

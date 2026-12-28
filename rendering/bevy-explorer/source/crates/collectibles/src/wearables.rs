@@ -3,13 +3,12 @@ use std::{str::FromStr, sync::Arc};
 use crate::{
     spring_bones::{model_spring_bones, spring_bone_models, SpringBoneModel},
     urn::{CollectibleInstance, CollectibleUrn},
-    Collectible, CollectibleData, CollectibleType, Collectibles, CollectiblesTypePlugin,
+    Collectible, CollectibleData, CollectibleType, CollectiblesTypePlugin,
 };
 use anyhow::anyhow;
 use bevy::{
     asset::{io::AssetSourceId, AssetEvents, AssetLoader, AssetPath, RenderAssetTransferPriority},
-    diagnostic::FrameCount,
-    gltf::{Gltf, GltfLoaderSettings},
+    gltf::{Gltf, GltfLoaderSettings, GltfSourceMode},
     image::ImageLoaderSettings,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -32,7 +31,7 @@ impl Plugin for WearablePlugin {
             .init_resource::<WearableCollections>();
         app.register_asset_loader(WearableLoader);
         app.register_asset_loader(WearableMetaLoader);
-        app.add_systems(Update, (load_collections, retain_wearables));
+        app.add_systems(Update, load_collections);
         app.add_systems(PostUpdate, clean_images.before(AssetEvents));
     }
 
@@ -462,7 +461,7 @@ impl AssetLoader for WearableLoader {
                         s.load_lights = false;
                         // the avatar reads its materials' emissive strengths from the source,
                         // then drops it (avatar::drop_emissive_strengths)
-                        s.include_source = true;
+                        s.source = GltfSourceMode::Document;
                         s.load_meshes = RenderAssetUsages::MAIN_WORLD;
                         s.load_materials = RenderAssetUsages::RENDER_WORLD;
                         s.transfer_priority = RenderAssetTransferPriority::Priority(2);
@@ -565,25 +564,6 @@ impl AssetLoader for WearableLoader {
     }
 }
 
-#[derive(Component)]
-pub struct UsedWearables(pub HashSet<CollectibleUrn<Wearable>>);
-
-fn retain_wearables(
-    used: Query<&UsedWearables>,
-    mut collectibles: ResMut<Collectibles<Wearable>>,
-    frame: Res<FrameCount>,
-) {
-    let urns = used.iter().fold(
-        HashSet::<&CollectibleUrn<Wearable>>::default(),
-        |mut urns, used| {
-            urns.extend(used.0.iter());
-            urns
-        },
-    );
-
-    collectibles.retain(frame.0, |urn| urns.contains(urn));
-}
-
 struct WearableMetaLoader;
 
 impl AssetLoader for WearableMetaLoader {
@@ -647,6 +627,9 @@ fn clean_images(
     mut retry: Local<Vec<AssetId<Image>>>,
     asset_server: Res<AssetServer>,
 ) {
+    // This reader sees every image. CPU-only sources such as the sky strips need
+    // their pixels until the last strip loads and the array can be assembled.
+    let shared = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
     for id in retry.drain(..) {
         if asset_server
             .get_path(id)
@@ -658,7 +641,7 @@ fn clean_images(
         let Some(image) = images.get(id) else {
             continue;
         };
-        if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+        if image.asset_usage.contains(shared) {
             let image = images.get_mut(id).unwrap();
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
@@ -678,7 +661,7 @@ fn clean_images(
                 retry.push(*id);
                 continue;
             };
-            if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+            if image.asset_usage.contains(shared) {
                 let image = images.get_mut(*id).unwrap();
                 image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             }
@@ -694,8 +677,53 @@ fn screenshot_reference(path: &AssetPath<'_>) -> bool {
 }
 
 #[cfg(test)]
-mod screenshot_reference_tests {
+mod image_cleanup_tests {
     use super::*;
+
+    #[test]
+    fn cleanup_preserves_cpu_only_images_and_releases_shared_images_even_after_retry() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_systems(PostUpdate, clean_images.before(AssetEvents));
+        let cpu = RenderAssetUsages::MAIN_WORLD;
+        let shared = cpu | RenderAssetUsages::RENDER_WORLD;
+        let pairs = [[cpu, shared]; 2].map(|pair| {
+            pair.map(|usage| {
+                let handle = app.world().resource::<Assets<Image>>().reserve_handle();
+                app.world_mut()
+                    .send_event(AssetEvent::LoadedWithDependencies { id: handle.id() });
+                (handle, usage)
+            })
+        });
+        // Two images are available immediately. The others arrive on the retry frame.
+        for pair in &pairs {
+            for (handle, usage) in pair {
+                app.world_mut().resource_mut::<Assets<Image>>().insert(
+                    handle.id(),
+                    Image {
+                        asset_usage: *usage,
+                        ..default()
+                    },
+                );
+            }
+            app.update();
+        }
+
+        let images = app.world().resource::<Assets<Image>>();
+        for [(source, _), (shared, _)] in pairs {
+            assert_eq!(
+                images.get(&source).unwrap().asset_usage,
+                RenderAssetUsages::MAIN_WORLD
+            );
+            assert_eq!(
+                images.get(&shared).unwrap().asset_usage,
+                RenderAssetUsages::RENDER_WORLD
+            );
+        }
+    }
 
     #[test]
     fn preserves_only_embedded_screenshot_references() {

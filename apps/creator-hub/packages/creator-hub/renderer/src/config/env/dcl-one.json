@@ -3,7 +3,7 @@
   "ENVIRONMENT": "production",
   "AUTH_SERVER_URL": "https://dcl.dev/auth-api",
   "AUTH_DAPP_URL": "https://dcl.dev/auth",
-  "DCL_NAME_STATS_URL": "https://dcl-name-stats.decentraland.org",
+  "DCL_NAME_STATS_URL": "https://dcl.dev/worlds-content-server",
   "PEER_URL": "https://dcl.dev",
   "WORLDS_CONTENT_SERVER_URL": "https://dcl.dev/worlds-content-server",
   "SOCIAL_API_URL": "https://dcl.dev/social-api",
@@ -28,7 +28,7 @@
   "CREATOR_FUND_RULES_URL": "https://docs.decentraland.org/creator/creator-fund/program-rules",
   "CREATE_EVENT_URL": "https://dcl.dev/whats-on/new-hangout",
   "FEATURE_FLAGS_URL": "https://feature-flags.decentraland.org",
-  "WORLDS_STORAGE_SERVICE_URL": "https://dcl.dev/world-storage",
+  "WORLDS_STORAGE_SERVICE_URL": "https://dcl.dev/storage",
   "METRICS_API_URL": "https://creators-data.decentraland.zone/v2",
   "CREATOR_FUND_API_URL": "https://creators-data.decentraland.zone",
   "AI_SHARING_API_URL": ""

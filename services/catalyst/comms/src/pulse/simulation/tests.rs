@@ -16,6 +16,7 @@ use crate::pulse::snapshot::{EmoteState, PeerSnapshotPublisher};
 
 mod resync_metrics;
 mod scene_listener;
+mod staleness_metrics;
 
 fn v3(x: f32, z: f32) -> Vector3 {
     Vector3 { x, y: 0.0, z }
@@ -106,12 +107,16 @@ impl World {
     }
 
     fn publish_state(&mut self, id: u32, state: PlayerState) {
+        self.publish_state_at(id, 20, state);
+    }
+
+    fn publish_state_at(&mut self, id: u32, now: u32, state: PlayerState) {
         PeerSnapshotPublisher {
             board: &mut self.board,
             grids: &mut self.grid,
             encoder: &self.encoder,
         }
-        .publish_from_player_state(id, 20, &state, None, None);
+        .publish_from_player_state(id, now, &state, None, None);
     }
 }
 
@@ -570,29 +575,63 @@ fn delta_included_only_when_code_changes() {
 }
 
 #[test]
-fn tier2_omits_velocity_and_blend() {
+fn far_tier_carries_velocity_and_blend_when_they_change() {
     let from = PeerSnapshot {
         seq: 0,
+        velocity_y: spec::VELOCITY_Y.encode(-1.0),
         ..Default::default()
     };
     let to = PeerSnapshot {
         seq: 1,
         velocity_x: spec::VELOCITY_X.encode(5.0),
+        velocity_y: spec::VELOCITY_Y.encode(-1.0),
+        velocity_z: spec::VELOCITY_Z.encode(-3.0),
         movement_blend: spec::MOVEMENT_BLEND.encode(2.0),
+        slide_blend: spec::SLIDE_BLEND.encode(1.0),
+        head_yaw: Some(spec::HEAD_YAW.encode(90.0)),
+        head_pitch: Some(spec::HEAD_PITCH.encode(10.0)),
         position_x: spec::POSITION_X.encode(1.0),
         ..Default::default()
     };
-    let d2 = create_delta_message(1, &from, &to, PeerViewSimulationTier::TIER_2);
-    assert!(d2.velocity_x.is_none(), "TIER_2 omits velocity");
-    assert!(d2.movement_blend.is_none(), "TIER_2 omits movement blend");
-    assert!(
-        d2.position_x.is_some(),
-        "TIER_2 still carries spatial position"
-    );
-
-    let d0 = create_delta_message(1, &from, &to, PeerViewSimulationTier::TIER_0);
-    assert!(d0.velocity_x.is_some(), "TIER_0 includes velocity");
-    assert!(d0.movement_blend.is_some());
+    for tier in [
+        PeerViewSimulationTier::TIER_0,
+        PeerViewSimulationTier::TIER_1,
+        PeerViewSimulationTier::TIER_2,
+    ] {
+        let d = create_delta_message(1, &from, &to, tier);
+        assert_eq!(
+            (d.velocity_x, d.velocity_z, d.movement_blend),
+            (
+                Some(to.velocity_x),
+                Some(to.velocity_z),
+                Some(to.movement_blend)
+            ),
+            "tier {} carries the changed velocity and blend",
+            tier.value()
+        );
+        assert_eq!(
+            d.velocity_y,
+            None,
+            "tier {} omits an unchanged velocity axis",
+            tier.value()
+        );
+        assert!(
+            d.position_x.is_some(),
+            "tier {} carries position",
+            tier.value()
+        );
+        let near = tier == PeerViewSimulationTier::TIER_0;
+        assert_eq!(
+            (
+                d.slide_blend.is_some(),
+                d.head_yaw.is_some(),
+                d.head_pitch.is_some()
+            ),
+            (near, near, near),
+            "only the near tier carries slide blend and head yaw/pitch, tier {}",
+            tier.value()
+        );
+    }
 }
 
 #[test]
@@ -636,9 +675,14 @@ fn promotion_to_a_closer_tier_repairs_the_tier_gated_fields() {
             _ => None,
         })
         .expect("a TIER_2 delta expected");
+    assert_eq!(
+        (far.velocity_x, far.movement_blend),
+        (Some(200), Some(20)),
+        "TIER_2 carries velocity and blend, got {far:?}"
+    );
     assert!(
-        far.velocity_x.is_none() && far.movement_blend.is_none() && far.head_yaw.is_none(),
-        "TIER_2 withholds the gated fields, got {far:?}"
+        far.slide_blend.is_none() && far.head_yaw.is_none() && far.head_pitch.is_none(),
+        "TIER_2 withholds slide blend and head yaw/pitch, got {far:?}"
     );
 
     w.input(0, 0, v3(8.0, 8.0));
@@ -726,6 +770,7 @@ fn emote_start_then_stop_broadcast() {
             emote_id: None,
             start_seq: active.start_seq,
             start_tick: active.start_tick,
+            start_sample_tick: active.start_sample_tick,
             duration_ms: None,
             mask: None,
             stop_reason: Some(EmoteStopReason::Cancelled),
@@ -793,6 +838,7 @@ fn an_emote_stop_that_left_the_ring_is_still_delivered() {
             emote_id: None,
             start_seq: active.start_seq,
             start_tick: active.start_tick,
+            start_sample_tick: active.start_sample_tick,
             duration_ms: None,
             mask: None,
             stop_reason: Some(EmoteStopReason::Cancelled),
@@ -1453,6 +1499,7 @@ fn baseline_foreign_emote_events_use_destination_pose_and_following_delta() {
                     emote_id: if stop { None } else { Some("wave".into()) },
                     start_seq: seq,
                     start_tick: 77,
+                    start_sample_tick: 77,
                     duration_ms: None,
                     mask: Some(3),
                     stop_reason: if stop {
@@ -1606,6 +1653,7 @@ fn baseline_evicted_foreign_stop_reconciles_idle_and_new_start_supersedes_stop()
                     emote_id: None,
                     start_seq: seq,
                     start_tick: 30,
+                    start_sample_tick: 30,
                     duration_ms: None,
                     mask: None,
                     stop_reason: Some(EmoteStopReason::Completed),
@@ -1684,4 +1732,29 @@ fn baseline_realm_retirement_precedes_tier_pacing() {
     assert!(
         matches!(&sim.outbox[0].message.message, Some(server_message::Message::PlayerJoined(j)) if j.realm == "b")
     );
+}
+
+/// an observer is counted as holding only the latest keys it was told: one that gave way is told
+/// again when a state next names it, and one still counted is not
+#[test]
+fn a_key_past_the_latest_told_is_told_again() {
+    let file = |id: u32| SceneContent {
+        id,
+        scene_hash: Arc::from("scene"),
+        content_hash: Arc::from("file"),
+    };
+    let mut told = ContentTold::default();
+    assert!(told.tell(&file(1)));
+    assert!(!told.tell(&file(1)));
+    for id in (2..).take(MAX_SCENE_CONTENT_TOLD - 1) {
+        assert!(told.tell(&file(id)));
+    }
+    assert!(!told.tell(&file(1)), "still among the latest");
+    assert!(told.tell(&file(5000)));
+    assert!(told.tell(&file(1)), "the oldest gave way");
+    assert!(
+        !told.tell(&file(3)),
+        "the next oldest went for it, no other"
+    );
+    assert_eq!(told.ids.len(), MAX_SCENE_CONTENT_TOLD);
 }

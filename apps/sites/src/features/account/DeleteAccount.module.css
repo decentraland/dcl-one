@@ -1,0 +1,85 @@
+/* The delete account section (Figma Account Settings > Delete Account): the irreversible notice, what
+ * is lost, the on-chain warning with the way to Security, then the acknowledgement and the action. */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  padding: var(--dcl-space-12);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
+}
+
+.cardTitle {
+  composes: text626f64792f6d642d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
+.lost {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lostItem {
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+
+.lostItem svg {
+  flex: none;
+}
+
+.lostName {
+  composes: text626f64792f6d642d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
+}
+
+/* The way to Security: drawn on the desktop frame only. */
+.end {
+  display: none;
+  justify-content: flex-end;
+}
+
+.unavailable {
+  composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-text-secondary);
+}
+
+/* Full width on a phone; Figma's 381px from 1024px. */
+.delete {
+  width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .root {
+    gap: var(--dcl-space-24);
+  }
+
+  .card {
+    padding: var(--dcl-space-24);
+  }
+
+  .lostItem {
+    font-size: var(--dcl-font-size-body-sm);
+  }
+
+  .end {
+    display: flex;
+  }
+
+  .delete {
+    align-self: flex-start;
+    width: 381px;
+  }
+}

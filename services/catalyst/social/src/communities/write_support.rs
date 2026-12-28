@@ -30,6 +30,8 @@ pub(super) fn membership_lock(community: CommunityId) -> sqlx::postgres::PgAdvis
     sqlx::postgres::PgAdvisoryLock::new(format!("social-community-membership:{community}"))
 }
 
+pub(super) type MembershipGuard = sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>;
+
 /// Own the existing pooled connection while acquisition can still be cancelled.
 /// SQLx's native guard queues an unlock, but returning a cancelled blocked query
 /// to the pool also waits for that query. Close only unsuccessful acquisitions.
@@ -58,6 +60,12 @@ impl Drop for MembershipConnection {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// A request waiting at a test barrier must outlive the observation of that barrier.
+    pub(super) static TEST_MEMBERSHIP_LIMITS: (Duration, &'static str);
+}
+
 /// Bound checkout and acquisition to one second. The short acquisition-only
 /// transaction scopes PostgreSQL's lock timeout; its COMMIT restores autocommit
 /// before any source-defined independent writes. On every error or cancellation
@@ -66,15 +74,21 @@ impl Drop for MembershipConnection {
 pub(super) async fn acquire_membership(
     pool: &sqlx::PgPool,
     community: CommunityId,
-) -> sqlx::Result<sqlx::postgres::PgAdvisoryLockGuard<MembershipConnection>> {
-    tokio::time::timeout(Duration::from_secs(1), async {
+) -> sqlx::Result<MembershipGuard> {
+    let limits = (Duration::from_secs(1), "SET LOCAL lock_timeout = '750ms'");
+    #[cfg(test)]
+    let limits = TEST_MEMBERSHIP_LIMITS
+        .try_with(|limits| *limits)
+        .unwrap_or(limits);
+    let (checkout_and_lock, lock_timeout) = limits;
+    tokio::time::timeout(checkout_and_lock, async {
         let acquiring = Arc::new(AtomicBool::new(true));
         let mut connection = MembershipConnection {
             connection: pool.acquire().await?,
             acquiring: acquiring.clone(),
         };
         sqlx::query("BEGIN").execute(connection.as_mut()).await?;
-        sqlx::query("SET LOCAL lock_timeout = '750ms'")
+        sqlx::query(lock_timeout)
             .execute(connection.as_mut())
             .await?;
         let mut guard = membership_lock(community).acquire(connection).await?;
@@ -84,6 +98,18 @@ pub(super) async fn acquire_membership(
     })
     .await
     .map_err(|_| sqlx::Error::PoolTimedOut)?
+}
+
+/// Runs a write and its effects in a task of its own and waits for it, so a
+/// request that ends early leaves neither half done.
+pub(super) async fn finish_in_task<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
+    match crate::shared::task::finish(work).await {
+        Some(answer) => answer,
+        // The runtime stops, and this request with it.
+        None => std::future::pending().await,
+    }
 }
 
 pub fn refuse(code: StatusCode, message: impl Into<String>) -> Refusal {

@@ -1,6 +1,6 @@
 import type { ComponentType, CSSProperties, MouseEvent, ReactNode } from 'react'
 import { preload } from 'react-dom'
-import { GeneralLike, GeneralLock } from '../../foundations/icons/general'
+import { GeneralFeatured, GeneralLike, GeneralLock } from '../../foundations/icons/general'
 import { JumpInCTA } from '../JumpInCTA/JumpInCTA'
 import { ProfilePic } from '../ProfilePic/ProfilePic'
 import { Skeleton } from '../Skeleton/Skeleton'
@@ -39,8 +39,8 @@ export type PlaceCardProps = {
   accessLabel?: string
   /** Grid only. The action that starts the host's password flow. */
   accessAction?: ReactNode
-  /** Figma "loading": a skeleton in place of the card, marked busy. */
-  loading?: boolean
+  /** A busy skeleton. Grid feeds with action and travel rows can reserve their full footprint. */
+  loading?: boolean | 'with-actions'
   /** The name assistive technology reads for the loading card. */
   loadingLabel?: string
   title?: string
@@ -80,6 +80,11 @@ export type PlaceCardProps = {
   friends?: ReactNode
   /** Grid only. Secondary actions supplied by the host. */
   actions?: ReactNode
+  /**
+   * Grid only. Keep the creator, rating and coordinates shown while hover or focus reveals the
+   * actions and JUMP IN, which open beneath them as the cover gives up their room.
+   */
+  keepDetails?: boolean
   creator?: PlaceCardCreator
   /** The word before the creator's name. */
   byLabel?: string
@@ -144,6 +149,7 @@ export function PlaceCard({
   rating,
   friends,
   actions,
+  keepDetails = false,
   creator,
   byLabel = 'By',
   jumpLabel = 'Jump in',
@@ -153,13 +159,33 @@ export function PlaceCard({
 }: PlaceCardProps) {
   // The cover is a CSS background, so it has no <img> to mark eager; a high-priority preload stands in.
   if (priority && image && !loading) preload(image, { as: 'image', fetchPriority: 'high' })
-  const gridClass = product === 'explorer' ? `${styles.card} ${styles.explorer}` : styles.card
+  const gridClass = [styles.card, product === 'explorer' && styles.explorer, keepDetails && styles.keepDetails].filter(Boolean).join(' ')
   if (loading) {
     return (
       <div className={styles.container} role="progressbar" aria-label={loadingLabel} aria-busy="true">
         <div className={variant === 'live' ? styles.card : gridClass}>
           {variant === 'live' ? (
             <Skeleton className={styles.liveSkeleton} />
+          ) : loading === 'with-actions' ? (
+            <>
+              <Skeleton className={styles.media} />
+              <div className={styles.body} aria-hidden="true">
+                <div className={`${styles.title} ${styles.loadingHeading}`}>
+                  <Skeleton className={styles.skeletonTitle} />
+                </div>
+                <div className={styles.swap}>
+                  <div className={styles.meta}>
+                    <Skeleton className={styles.skeletonMeta} />
+                  </div>
+                  <div className={styles.reveal}>
+                    <div className={styles.actions}>
+                      <Skeleton className={styles.loadingActions} />
+                    </div>
+                    <Skeleton className={styles.jump} />
+                  </div>
+                </div>
+              </div>
+            </>
           ) : (
             <>
               <Skeleton className={styles.skeleton} />
@@ -173,7 +199,9 @@ export function PlaceCard({
       </div>
     )
   }
-  const badges = { players, showPlayers, playersLabel, live, liveLabel, liveEventName, featured, featuredLabel }
+  const badges = { players, showPlayers, playersLabel, live, liveLabel, liveEventName, featured, featuredLabel, explorer: product === 'explorer' }
+  // the cover's top scrim is there for what sits over it
+  const overCover = live || showPlayers || featured || friends != null
   const cover = image ? coverStyle(image) : undefined
   const heading = { title, href, Link, onOpen, openAction, heading: titleHeading }
   const travel = (access === 'public' || access === 'private') && (jumpHref || jumpAction)
@@ -215,7 +243,7 @@ export function PlaceCard({
   return (
     <div className={styles.container}>
       <div className={gridClass} data-access={access}>
-        <div className={styles.media}>
+        <div className={styles.media} data-over={overCover || undefined}>
           {image && lazyCover && !priority ? (
             <img className={styles.cover} src={image} alt="" loading="lazy" draggable={false} />
           ) : (
@@ -240,7 +268,7 @@ export function PlaceCard({
               <div className={styles.stats}>
                 {rating !== undefined && Number.isFinite(rating) && (
                   <span className={styles.rating}>
-                    <GeneralLike size={14} aria-hidden="true" />
+                    <GeneralLike size={product === 'explorer' ? 18 : 14} aria-hidden="true" />
                     {rating}%
                   </span>
                 )}
@@ -352,7 +380,8 @@ function Badges({
   featured,
   featuredLabel,
   friends,
-  medalClassName
+  medalClassName,
+  explorer = false
 }: Pick<
   Required<PlaceCardProps>,
   'players' | 'showPlayers' | 'live' | 'liveLabel' | 'featured' | 'featuredLabel'
@@ -361,6 +390,8 @@ function Badges({
   liveEventName?: string
   friends?: ReactNode
   medalClassName: string | undefined
+  /** The Explorer's tag draws the design system's featured glyph. */
+  explorer?: boolean
 }) {
   return (
     <div className={styles.topRow}>
@@ -389,7 +420,7 @@ function Badges({
       </div>
       {featured && (
         <div className={styles.featured}>
-          <MedalGlyph className={medalClassName} />
+          {explorer ? <GeneralFeatured size={16} aria-hidden="true" focusable="false" className={styles.featuredIcon} /> : <MedalGlyph className={medalClassName} />}
           {featuredLabel}
         </div>
       )}

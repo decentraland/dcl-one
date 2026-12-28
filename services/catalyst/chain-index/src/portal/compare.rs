@@ -15,8 +15,8 @@
 //! equal verdict. The predecessor proves no block inside the window. With no
 //! common height the read is unanchored and nothing is compared.
 //!
-//! The RPC side's own conflicts are not seen: `fetch_window` already keeps
-//! one log per position.
+//! `fetch_window` merges compatible RPC repeats and rejects a window with
+//! conflicting observations before it reaches this comparison.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

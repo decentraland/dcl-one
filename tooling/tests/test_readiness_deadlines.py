@@ -76,8 +76,8 @@ class FinalReadinessSampleTest(unittest.TestCase):
 
                 with patch.object(dev, 'settings', return_value={'port': 5210, 'profile': profile}), \
                         patch.object(dev, 'pc', return_value=SimpleNamespace(returncode=0, stdout='[]')), \
-                        patch.object(dev.urllib.request, 'urlopen', side_effect=response), \
-                        patch.object(dev, 'wait_first_mirror_pass', return_value=0):
+                        patch.object(dev, 'warm_base_wearables'), \
+                        patch.object(dev.urllib.request, 'urlopen', side_effect=response):
                     self.assertEqual(dev.wait_ready(.3), 0)
                 self.assertEqual(checks[-2:], [(.3, f'http://127.0.0.1:5210{api_path}'),
                                                (.3, 'http://127.0.0.1:5212/')])

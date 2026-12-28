@@ -39,9 +39,11 @@
   padding: 18px;
   margin: 0 -18px;
   scroll-padding-inline: 18px;
-  /* The 18px gutter bleeds out on both sides so the cards span the row, as in shop-carousel. It is 2px wider
-     than the gap, so trim those 2px: otherwise a sliver of the neighbouring page's card shows at each edge. */
-  clip-path: inset(0 2px);
+  /* The 18px gutter bleeds out on both sides so the cards span the row, as in shop-carousel. It is wider than the gap,
+     so it is trimmed to 4px short of it: otherwise a sliver of the neighbouring page's card, whose edge rounds to a
+     fraction of a pixel and whose ring is drawn around it, shows at each edge. */
+  --rail-gap: 16px;
+  clip-path: inset(0 calc(18px - var(--rail-gap) + 4px));
 }
 .shop-rail__track::-webkit-scrollbar {
   display: none;
@@ -71,6 +73,7 @@
   .shop-rail__track {
     grid-auto-columns: calc((100% - 12px) / 2);
     gap: var(--dcl-space-12);
+    --rail-gap: 12px;
   }
 }
 /* The design system's nav-arrow (NavArrow, desktop): shop-carousel/desktop puts it 20px outside the cards (64px sides,
@@ -100,8 +103,8 @@
   padding: 0 10px;
   margin-top: calc(var(--rail-dots-gap, 12px) - var(--rail-gutter, 18px));
 }
-/* A suggested card's cell keeps room for the 33px its card grows by when hovered (ShopCard's note: its 17px line, 4px
-   under the creator, then the 14px the actions rise above the row they cover and 6px between them), so the rail does
+/* A suggested card's cell keeps room for what its card grows by when hovered (ShopCard's note, the library's
+   --shop-card-note-growth, with its value as the fallback where the card's stylesheet has not loaded), so the rail does
    not grow under the pointer: the hovered card takes that room. Where nothing hovers, the note always shows and the
    card is already that tall. */
 .shop-suggested {
@@ -110,7 +113,7 @@
 }
 @media (hover: hover) and (min-width: 721px) {
   .shop-suggested {
-    padding-bottom: calc(var(--dcl-space-4) + 17px + 6px + 6px);
+    padding-bottom: var(--shop-card-note-growth, 33.16px);
   }
   .shop-suggested:has([data-note]:hover, [data-note] :focus-visible) {
     padding-bottom: 0;

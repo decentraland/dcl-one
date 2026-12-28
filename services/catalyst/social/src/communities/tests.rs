@@ -34,6 +34,7 @@ mod dependency_errors;
 mod fixture_shapes;
 mod full_http_parity;
 mod gateway_auth;
+mod live_call;
 mod membership_concurrency;
 mod mute_body;
 mod native_notifications;
@@ -2867,6 +2868,33 @@ async fn a_thumbnail_waits_for_an_unlink_batch_and_stores_what_it_removed() {
     assert!(
         rig.state.storage.exist(&hash).await.unwrap(),
         "stored again"
+    );
+    rig.finish();
+}
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    super::fed::spawn_job(&rig.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "community-content-gc" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "community-content-gc")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
     );
     rig.finish();
 }

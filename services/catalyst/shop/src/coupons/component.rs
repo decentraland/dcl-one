@@ -82,15 +82,19 @@ mod sql {
     }
 
     /// The coupons whose on-chain state is worth re-reading at `$2`: live
-    /// ones and ones starting within a day, least recently checked first,
+    /// ones and ones starting within a day, least recently attempted first,
     /// bounded; cancelled and revoked ones cannot revert and are left out.
     pub fn coupons_to_refresh() -> String {
         format!(
-            "{SELECT_WITH_STATE} WHERE c.expires_at > $2 \
+            "{SELECT_WITH_STATE} \
+             LEFT JOIN shop.coupon_refresh_failure f ON f.coupon_id = c.id \
+               AND (cs.checked_at IS NULL OR f.attempted_at > cs.checked_at) \
+             WHERE c.expires_at > $2 \
+               AND (f.attempted_at IS NULL OR f.attempted_at <= $2 - interval '1 minute') \
                AND c.effective_since <= $2 + interval '1 day' \
                AND cs.cancelled IS NOT TRUE \
                AND cs.revoked IS NOT TRUE \
-             ORDER BY cs.checked_at ASC NULLS FIRST \
+             ORDER BY COALESCE(f.attempted_at, cs.checked_at) ASC NULLS FIRST, c.id \
              LIMIT $1"
         )
     }
@@ -551,6 +555,10 @@ impl CouponsComponent {
             }
         }
         tx.commit().await?;
+        // A future coupon still needs the producer's clock.
+        if coupon.checks.effective <= now_ms {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::COUPONS).await;
+        }
 
         tracing::info!(
             coupon = %id,
@@ -673,10 +681,14 @@ impl CouponsComponent {
     /// Re-reads the on-chain state of every live or upcoming coupon. Answers how many were
     /// refreshed.
     pub async fn refresh_state(&self) -> Result<usize, CouponError> {
+        // Use the clock that stamps successful observations on every replica.
+        let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', now())")
+            .fetch_one(&self.pool)
+            .await?;
         let rows: Vec<DbCouponWithState> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql::coupons_to_refresh()))
                 .bind(REFRESH_BATCH)
-                .bind(Utc::now().naive_utc())
+                .bind(started)
                 .fetch_all(&self.pool)
                 .await?;
 
@@ -686,9 +698,13 @@ impl CouponsComponent {
         // timeout for the rest of the tick.
         let mut indexes = HashMap::new();
         let mut refreshed = 0usize;
+        // This also covers unrecognised managers, malformed checks and failed
+        // index reads, where no state upsert will be attempted.
+        let mut failed: std::collections::BTreeSet<&str> =
+            rows.iter().map(|r| r.id.as_str()).collect();
 
         for chunk in rows.chunks(REFRESH_CONCURRENCY) {
-            let readable: Vec<(&DbCouponWithState, Vec<String>)> = chunk
+            let mut readable: Vec<(&DbCouponWithState, Vec<String>)> = chunk
                 .iter()
                 .filter_map(|row| match state_keys_of(row) {
                     Some(keys) => Some((row, keys)),
@@ -729,6 +745,9 @@ impl CouponsComponent {
                 }
             }
 
+            // Failed signature reads stay in the retry set. Fetching usage
+            // and cancellation cannot produce a usable verdict without them.
+            readable.retain(|(row, _)| indexes.contains_key(&index_key(row)));
             let states = join_all(readable.iter().map(|(row, keys)| {
                 self.chain
                     .read_state(row.chain_id as i64, &row.coupon_manager, keys)
@@ -766,16 +785,29 @@ impl CouponsComponent {
                     )
                     .await
                 {
-                    Ok(true) => refreshed += 1,
-                    Ok(false) => tracing::info!(
-                        coupon = %row.id,
-                        "coupon state written since this refresh read it; keeping the newer state"
-                    ),
+                    Ok(stored) => {
+                        failed.remove(row.id.as_str());
+                        if stored {
+                            refreshed += 1;
+                        } else {
+                            tracing::info!(coupon = %row.id, "keeping a newer coupon state");
+                        }
+                    }
                     Err(e) => {
                         tracing::warn!(error = %e, coupon = %row.id, "could not store the refreshed coupon state")
                     }
                 }
             }
+        }
+
+        if !failed.is_empty() {
+            sqlx::query("INSERT INTO shop.coupon_refresh_failure (coupon_id, attempted_at)
+                         SELECT id, $2 FROM shop.coupons WHERE id = ANY($1::text[]::uuid[]) ORDER BY id
+                         ON CONFLICT (coupon_id) DO UPDATE SET attempted_at = EXCLUDED.attempted_at
+                         WHERE shop.coupon_refresh_failure.attempted_at < EXCLUDED.attempted_at")
+                .bind(failed.into_iter().collect::<Vec<_>>())
+                .bind(started)
+                .execute(&self.pool).await?;
         }
 
         // A per-tick line, not just the per-coupon warnings: failures are swallowed rather than

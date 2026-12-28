@@ -3,8 +3,8 @@
 //! /v1/lists/{id}/picks`, `DELETE /v1/lists/{id}/picks/{item_id}`,
 //! `POST`/`DELETE /v1/picks/{item_id}`), their sharing (`POST`/`DELETE
 //! /v1/lists/{id}/access`: a `view` or `edit` grant to one wallet or to
-//! everyone, `*`) and the per-item reads (`GET /v1/picks/{item_id}`, who
-//! picked it; `GET /v1/picks/{item_id}/stats` and `GET /v1/picks/stats`)
+//! everyone, `*`) and the per-item counts (`GET /v1/picks/{item_id}/stats`
+//! and `GET /v1/picks/stats`; who picked an item is not served)
 //! over the local `shop.lists`, `picks` and `list_acl` (the old
 //! `favorites` schema). Local authority: the writes sit behind
 //! `DATA_WRITES_ENABLED` (`market::DataWrites`, applied by the router).
@@ -301,6 +301,29 @@ pub async fn get_picks_by_list_id<'e>(
     ))
 }
 
+async fn begin_pick_read(
+    pool: &PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('statement_timeout', CASE
+        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+        END, true)")
+        .execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+pub(super) async fn picks_revision(pool: &PgPool) -> sqlx::Result<i64> {
+    let mut tx = begin_pick_read(pool).await?;
+    let revision = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(revision)
+}
+
 /// One row per requested id (never-picked ids at zero), `picked_by_user`
 /// only when a checking address was given.
 pub async fn picks_stats(
@@ -311,17 +334,12 @@ pub async fn picks_stats(
     if item_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', CASE
-        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
-        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
-        END, true)")
-        .execute(&mut *tx).await?;
+    let mut tx = begin_pick_read(pool).await?;
     let rows = sqlx::query(
         "SELECT items_to_find.item_id AS item_id, COUNT(DISTINCT p.user_address)::int8 AS count, \
                 CASE WHEN $2::text IS NULL THEN CAST(NULL AS boolean) ELSE COALESCE(BOOL_OR(p.user_address = $2), false) END AS picked_by_user \
          FROM (SELECT unnest($1::text[]) AS item_id) items_to_find \
-         LEFT JOIN shop.picks p ON p.item_id = items_to_find.item_id \
+         LEFT JOIN shop.picks p ON p.item_id = lower(items_to_find.item_id) \
          GROUP BY items_to_find.item_id",
     )
     .bind(item_ids)
@@ -555,7 +573,8 @@ async fn lists_inner(
     let p = Params::new(pairs);
     let sort_by = parse_sort_by(p.get_string("sortBy", None).as_deref())?;
     let sort_direction = parse_sort_direction(p.get_string("sortDirection", None).as_deref())?;
-    let item_id = p.get_string("itemId", None);
+    // The rows hold lower case, as in `pick_inner`.
+    let item_id = p.get_string("itemId", None).map(|id| id.to_lowercase());
     let q = p.get_string("q", None);
     let (results, total) = get_lists_rows(
         &state.pool,
@@ -763,6 +782,8 @@ async fn pick_inner(
     if !item_exists(state, item_id).await? {
         return Err(PicksError::ItemNotFound(item_id.to_string()));
     }
+    // The signature above covers the path as sent; the rows hold lower case.
+    let item_id = item_id.to_lowercase();
     let (pick_ids, unpick_ids) = if picked_for.is_empty() && unpicked_from.is_empty() {
         (
             vec![get_or_create_default_list(&state.pool, &user).await?],
@@ -772,7 +793,7 @@ async fn pick_inner(
         (picked_for, unpicked_from)
     };
     let picked_by_user =
-        pick_and_unpick_in_bulk(&state.pool, item_id, &user, &pick_ids, &unpick_ids).await?;
+        pick_and_unpick_in_bulk(&state.pool, &item_id, &user, &pick_ids, &unpick_ids).await?;
     state.catalog_cache.invalidate();
     Ok(ok(serde_json::json!({ "pickedByUser": picked_by_user })))
 }
@@ -798,7 +819,7 @@ pub async fn unpick_everywhere(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id, &user).await {
+    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id.to_lowercase(), &user).await {
         return e.into_response();
     }
     state.catalog_cache.invalidate();
@@ -1294,48 +1315,6 @@ pub async fn delete_access(
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemPicker {
-    pub user_address: String,
-}
-
-/// Upstream `getPicksByItemId` without the `voting` table (v2 has none, as
-/// `get_picks_stats` notes): every distinct picker of the item, the caller
-/// first, then newest first.
-pub async fn picks_by_item(
-    pool: &PgPool,
-    item_id: &str,
-    user: Option<&str>,
-    limit: i64,
-    offset: i64,
-) -> Result<(Vec<ItemPicker>, i64), ApiError> {
-    let rows = sqlx::query(
-        "SELECT user_address, COUNT(*) OVER()::int8 AS picks_count FROM ( \
-             SELECT DISTINCT ON (p.user_address) p.user_address, p.created_at, (p.user_address = $2) AS picked_by_user \
-             FROM shop.picks p WHERE p.item_id = $1 ORDER BY p.user_address, p.created_at DESC \
-         ) AS pickers ORDER BY picked_by_user DESC, created_at DESC LIMIT $3 OFFSET $4",
-    )
-    .bind(item_id)
-    .bind(user.map(|u| u.to_lowercase()).unwrap_or_default())
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
-    let total = rows
-        .first()
-        .map(|r| r.get::<i64, _>("picks_count"))
-        .unwrap_or(0);
-    Ok((
-        rows.iter()
-            .map(|r| ItemPicker {
-                user_address: r.get("user_address"),
-            })
-            .collect(),
-        total,
-    ))
-}
-
 /// Upstream's list-shaped 404s and 422s: each carries the ids it is about.
 #[derive(Debug)]
 pub enum ListsError {
@@ -1585,6 +1564,7 @@ async fn delete_list_inner(
 ) -> Result<Response, ListsError> {
     let user = authenticate(state, headers, "delete", &format!("/v1/lists/{id}")).await?;
     delete_list(&state.pool, id, &user).await?;
+    state.catalog_cache.invalidate();
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
@@ -1726,70 +1706,6 @@ pub async fn delete_access_route(
         return error.into_response();
     }
     access_inner(&state, &id, &headers, body.map(|Json(b)| b), false)
-        .await
-        .unwrap_or_else(IntoResponse::into_response)
-}
-
-#[derive(Debug, Serialize)]
-pub struct PickersPage {
-    pub results: Vec<ItemPicker>,
-    pub total: i64,
-    pub page: i64,
-    pub pages: i64,
-    pub limit: i64,
-}
-
-async fn picks_by_item_inner(
-    state: &MarketplaceState,
-    item_id: &str,
-    headers: &HeaderMap,
-    pairs: &[(String, String)],
-) -> Result<Response, ApiError> {
-    let user = optional_signer(
-        state.eip1654.as_deref(),
-        headers,
-        "get",
-        &format!("/v1/picks/{item_id}"),
-    )
-    .await?;
-    get_number_parameter("power", pairs)?;
-    let pg = get_pagination_params(pairs);
-    let (results, count) = picks_by_item(
-        &state.pool,
-        &item_id.to_lowercase(),
-        user.as_deref(),
-        pg.limit,
-        pg.offset,
-    )
-    .await?;
-    let page = if pg.limit > 0 {
-        pg.offset / pg.limit
-    } else {
-        0
-    };
-    let pages = if !results.is_empty() && pg.limit > 0 {
-        (count + pg.limit - 1) / pg.limit
-    } else {
-        0
-    };
-    let total = if results.is_empty() { 0 } else { count };
-    Ok(ok(PickersPage {
-        results,
-        total,
-        page,
-        pages,
-        limit: pg.limit,
-    }))
-}
-
-/// `GET /v1/picks/{item_id}` (signature optional): who picked the item, the caller first.
-pub async fn get_picks_by_item(
-    State(state): State<SharedState>,
-    Path(item_id): Path<String>,
-    headers: HeaderMap,
-    Query(pairs): Query<Vec<(String, String)>>,
-) -> Response {
-    picks_by_item_inner(&state, &item_id, &headers, &pairs)
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }

@@ -4,12 +4,16 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 
 import { DEFAULT_SOCIAL_IMAGE, SOCIAL_LOGO } from "../lib/social-meta";
 import { canonicalHrefs, rootMatches, tagContent } from "../lib/social-meta.test-utils";
+import { staticPageMeta } from "../lib/static-page-meta";
 import { meta as createMeta } from "./create._index";
 import { meta as downloadMeta } from "./download";
 import { meta as creatorHubMeta } from "./download_.creator-hub";
 import { meta as creatorHubSuccessMeta } from "./download_.creator-hub-success";
 import { meta as downloadSuccessMeta } from "./download_success";
+import { meta as discordMeta } from "./discord";
 import { meta as helpMeta } from "./help";
+import { meta as playMeta } from "./play";
+import { meta as reelsMeta } from "./reels._index";
 import { meta as pressMeta } from "./press";
 import { meta as reportMeta } from "./report._index";
 import { meta as reportSuccessMeta } from "./report.success";
@@ -36,6 +40,7 @@ describe.each([
     "Creator Hub installed | Decentraland",
     "Open the Creator Hub and start building for Decentraland.",
   ],
+  ["/discord", discordMeta, "Join Discord | Decentraland", "Join the Decentraland community on Discord."],
   ["/help", helpMeta, "Help & Support | Decentraland", "Find answers, troubleshoot issues, and get the most out of Decentraland."],
   ["/report", reportMeta, "Report a player | Decentraland", "Report disruptive behaviour and help keep Decentraland a safe community."],
   [
@@ -110,6 +115,22 @@ describe("when rendering the /create head", () => {
   });
 });
 
+describe("when rendering the /creator-fund head", () => {
+  describe("and the root loader answered the public page base", () => {
+    it("should show the share picture this site serves", () => {
+      const tags = staticPageMeta("/creator-fund", "https://public.test");
+      expect(tagContent(tags, "og:image")).toEqual(["https://public.test/assets/creator-fund-share-f40c02f7.jpg"]);
+      expect(tagContent(tags, "twitter:image")).toEqual(["https://public.test/assets/creator-fund-share-f40c02f7.jpg"]);
+    });
+  });
+
+  describe("and there is no public page base", () => {
+    it("should fall back to the shared picture, since a card image must be absolute", () => {
+      expect(tagContent(staticPageMeta("/creator-fund", undefined), "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
+    });
+  });
+});
+
 describe("when rendering the /press head", () => {
   const title = "Press Kit | Decentraland";
   const description = "Decentraland brand assets, screenshots and media resources for press and partners.";
@@ -136,5 +157,22 @@ describe("when rendering the /press head", () => {
       expect(tagContent(tags, "og:url")).toEqual([]);
       expect(canonicalHrefs(tags)).toEqual([]);
     });
+  });
+});
+
+describe("public entry cards", () => {
+  it("keeps Play on a summary card without an image", () => {
+    const tags = playMeta({} as never);
+    expect(tagContent(tags, "og:type")).toEqual(["website"]);
+    expect(tagContent(tags, "twitter:card")).toEqual(["summary"]);
+    expect(tagContent(tags, "og:image")).toEqual([]);
+  });
+
+  it("shares the home card without changing the Reels document title", () => {
+    const tags = reelsMeta();
+    expect(tags.filter((tag) => "title" in tag)).toEqual([{ title: "Decentraland Reels" }]);
+    expect(tagContent(tags, "og:title")).toEqual(["Decentraland — Come Hang Out"]);
+    expect(tagContent(tags, "twitter:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
+    expect(canonicalHrefs(tags)).toEqual([]);
   });
 });

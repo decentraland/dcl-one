@@ -1,0 +1,290 @@
+From 0000000000000000000000000000000000000000
+Subject: Allow metadata-only glTF source without retaining GLB binary buffers
+Date: 2026-12-14T23:01:26+00:00
+
+---
+diff --git a/crates/bevy_gltf/src/assets.rs b/crates/bevy_gltf/src/assets.rs
+index fe3303dd810595e14483d1a11a3f65df116f16c3..7e9712a0db3e0a72ba42f5fb9671cf6ca6914d5b 100644
+--- a/crates/bevy_gltf/src/assets.rs
++++ b/crates/bevy_gltf/src/assets.rs
+@@ -43,7 +43,7 @@ pub struct Gltf {
+     /// Named animations loaded from the glTF file.
+     #[cfg(feature = "bevy_animation")]
+     pub named_animations: HashMap<Box<str>, Handle<AnimationClip>>,
+-    /// The gltf root of the gltf asset, see <https://docs.rs/gltf/latest/gltf/struct.Gltf.html>. Only has a value when `GltfLoaderSettings::include_source` is true.
++    /// Source data retained according to [`crate::GltfLoaderSettings::source`].
+     pub source: Option<gltf::Gltf>,
+ }
+ 
+diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
+index 74447cf1e7952725f29e5ab02475cce0dba7537c..ba1d64963f1280adb208b929e057e822cdaa915d 100644
+--- a/crates/bevy_gltf/src/loader/mod.rs
++++ b/crates/bevy_gltf/src/loader/mod.rs
+@@ -231,6 +231,18 @@ pub struct GltfLoader {
+     pub custom_vertex_attributes: HashMap<Box<str>, MeshVertexAttribute>,
+ }
+ 
++/// How much of the original glTF to keep in [`Gltf::source`] after loading.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub enum GltfSourceMode {
++    /// Discard the source after loading the assets.
++    #[default]
++    None,
++    /// Keep the document for metadata queries without retaining a GLB binary chunk.
++    Document,
++    /// Keep the document and any GLB binary chunk.
++    Full,
++}
++
+ /// Specifies optional settings for processing gltfs at load time. By default, all recognized contents of
+ /// the gltf will be loaded.
+ ///
+@@ -262,8 +274,9 @@ pub struct GltfLoaderSettings {
+     pub load_cameras: bool,
+     /// If true, the loader will spawn lights for gltf light nodes.
+     pub load_lights: bool,
+-    /// If true, the loader will include the root of the gltf root node.
+-    pub include_source: bool,
++    /// Source data to retain in [`Gltf::source`].
++    #[serde(default)]
++    pub source: GltfSourceMode,
+     /// force immediate upload for the meshes/textures in this gltf
+     pub transfer_priority: RenderAssetTransferPriority,
+ }
+@@ -275,7 +288,7 @@ impl Default for GltfLoaderSettings {
+             load_materials: RenderAssetUsages::default(),
+             load_cameras: true,
+             load_lights: true,
+-            include_source: false,
++            source: GltfSourceMode::default(),
+             transfer_priority: RenderAssetTransferPriority::default(),
+         }
+     }
+@@ -504,7 +517,7 @@ async fn load_gltf<'a, 'b, 'c>(
+     load_context: &'b mut LoadContext<'c>,
+     settings: &'b GltfLoaderSettings,
+ ) -> Result<Gltf, GltfError> {
+-    let gltf = prefer_extension_sources(parse_gltf(bytes)?);
++    let mut gltf = prefer_extension_sources(parse_gltf(bytes)?);
+ 
+     let file_name = load_context
+         .asset_path()
+@@ -515,7 +528,13 @@ async fn load_gltf<'a, 'b, 'c>(
+             "Gltf file name invalid",
+         ))))?
+         .to_string();
+-    let buffer_data = load_buffers(&gltf, load_context, loader.uri_resolver.as_ref()).await?;
++    let buffer_data = load_buffers(
++        &mut gltf,
++        settings.source,
++        load_context,
++        loader.uri_resolver.as_ref(),
++    )
++    .await?;
+ 
+     let linear_textures = get_linear_textures(&gltf.document);
+     let uris = GltfUris {
+@@ -1263,11 +1282,7 @@ async fn load_gltf<'a, 'b, 'c>(
+         animations,
+         #[cfg(feature = "bevy_animation")]
+         named_animations,
+-        source: if settings.include_source {
+-            Some(gltf)
+-        } else {
+-            None
+-        },
++        source: (settings.source != GltfSourceMode::None).then_some(gltf),
+     })
+ }
+ 
+@@ -2205,13 +2220,20 @@ fn load_node(
+ 
+ /// Loads the raw glTF buffer data for a specific glTF file.
+ async fn load_buffers(
+-    gltf: &gltf::Gltf,
++    gltf: &mut gltf::Gltf,
++    source: GltfSourceMode,
+     load_context: &mut LoadContext<'_>,
+     uri_resolver: Option<&GltfUriResolver>,
+ ) -> Result<Vec<Vec<u8>>, GltfError> {
+     const VALID_MIME_TYPES: &[&str] = &["application/octet-stream", "application/gltf-buffer"];
+ 
+-    let mut buffer_data = Vec::new();
++    // Full source keeps the original. Only copy it if a buffer references the chunk.
++    let mut binary = match source {
++        GltfSourceMode::Full => None,
++        GltfSourceMode::None | GltfSourceMode::Document => gltf.blob.take(),
++    };
++    let mut first_binary: Option<usize> = None;
++    let mut buffer_data: Vec<Vec<u8>> = Vec::new();
+     for buffer in gltf.buffers() {
+         match buffer.source() {
+             gltf::buffer::Source::Uri(uri) => {
+@@ -2234,8 +2256,12 @@ async fn load_buffers(
+                 buffer_data.push(buffer_bytes);
+             }
+             gltf::buffer::Source::Bin => {
+-                if let Some(blob) = gltf.blob.as_deref() {
+-                    buffer_data.push(blob.into());
++                if let Some(blob) = binary.take().or_else(|| gltf.blob.clone()) {
++                    first_binary = Some(buffer_data.len());
++                    buffer_data.push(blob);
++                } else if let Some(index) = first_binary {
++                    // Every BIN reference gets the same bytes.
++                    buffer_data.push(buffer_data[index].clone());
+                 } else {
+                     return Err(GltfError::MissingBlob);
+                 }
+@@ -2406,6 +2432,16 @@ mod test {
+     }
+ 
+     fn load_gltf_into_app(gltf_path: &str, gltf: &str) -> App {
++        let dir = Dir::default();
++        dir.insert_asset_text(Path::new(gltf_path), gltf);
++        load_with_settings(dir, gltf_path, |_| {}).0
++    }
++
++    fn load_with_settings(
++        dir: Dir,
++        path: &str,
++        settings: impl Fn(&mut super::GltfLoaderSettings) + Send + Sync + 'static,
++    ) -> (App, Handle<Gltf>) {
+         #[expect(
+             dead_code,
+             reason = "This struct is used to keep the handle alive. As such, we have no need to handle the handle directly."
+@@ -2413,14 +2449,12 @@ mod test {
+         #[derive(Resource)]
+         struct GltfHandle(Handle<Gltf>);
+ 
+-        let dir = Dir::default();
+-        dir.insert_asset_text(Path::new(gltf_path), gltf);
+         let mut app = test_app(dir);
+         app.update();
+         let asset_server = app.world().resource::<AssetServer>().clone();
+-        let handle: Handle<Gltf> = asset_server.load(gltf_path.to_string());
++        let handle: Handle<Gltf> = asset_server.load_with_settings(path.to_string(), settings);
+         let handle_id = handle.id();
+-        app.insert_resource(GltfHandle(handle));
++        app.insert_resource(GltfHandle(handle.clone()));
+         app.update();
+         run_app_until(&mut app, |_world| {
+             let load_state = asset_server.get_load_state(handle_id).unwrap();
+@@ -2430,7 +2464,117 @@ mod test {
+                 _ => None,
+             }
+         });
+-        app
++        (app, handle)
++    }
++
++    #[test]
++    fn glb_source_settings_preserve_mesh_data() {
++        use super::GltfSourceMode;
++        use bevy_mesh::{Mesh, VertexAttributeValues};
++        use gltf::binary::{Glb, Header};
++
++        let positions = [[0.0_f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]];
++        let bin: Vec<u8> = positions
++            .into_iter()
++            .flatten()
++            .flat_map(f32::to_le_bytes)
++            .collect();
++        use Layout::*;
++        enum Layout {
++            Single,
++            Repeated,
++            UriFirst,
++            UriOnly,
++        }
++        assert_eq!(super::GltfLoaderSettings::default().source, GltfSourceMode::None);
++        for (source_mode, layout) in [
++            (GltfSourceMode::None, Single),
++            (GltfSourceMode::Document, Single),
++            (GltfSourceMode::Full, Single),
++            (GltfSourceMode::Document, Repeated),
++            (GltfSourceMode::Full, Repeated),
++            (GltfSourceMode::Document, UriFirst),
++            (GltfSourceMode::Full, UriFirst),
++            (GltfSourceMode::Document, UriOnly),
++            (GltfSourceMode::Full, UriOnly),
++        ] {
++            let view_buffer = match layout {
++                Single | UriOnly => 0,
++                Repeated => 1,
++                UriFirst => 2,
++            };
++            let mut json = serde_json::json!({
++                "asset": {"version": "2.0"},
++                "buffers": [{"byteLength": 36}],
++                "bufferViews": [{"buffer": view_buffer, "byteLength": 36}],
++                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
++                    "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
++                "meshes": [{"name": "Triangle", "primitives": [{"attributes": {"POSITION": 0}}]}]
++            });
++            if matches!(layout, Repeated) {
++                json["buffers"] = serde_json::json!([{"byteLength": 36}, {"byteLength": 36}]);
++            } else if matches!(layout, UriFirst) {
++                json["buffers"] = serde_json::json!([
++                    {"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4},
++                    {"byteLength":36},
++                    {"byteLength":36}
++                ]);
++            } else if matches!(layout, UriOnly) {
++                let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bin);
++                json["buffers"][0]["uri"] =
++                    format!("data:application/octet-stream;base64,{encoded}").into();
++            }
++            let chunk = if matches!(layout, UriOnly) {
++                &[1, 2, 3, 4][..]
++            } else {
++                bin.as_slice()
++            };
++            let bytes = Glb {
++                header: Header {
++                    magic: *b"glTF",
++                    version: 2,
++                    length: 0,
++                },
++                json: serde_json::to_vec(&json).unwrap().into(),
++                bin: Some(chunk.into()),
++            }
++            .to_vec()
++            .unwrap();
++            let dir = Dir::default();
++            dir.insert_asset(Path::new("triangle.glb"), bytes);
++            let (app, handle) = load_with_settings(dir, "triangle.glb", move |settings| {
++                settings.source = source_mode;
++            });
++            let world = app.world();
++            let asset = world.resource::<Assets<Gltf>>().get(&handle).unwrap();
++            if source_mode != GltfSourceMode::None {
++                let source = asset.source.as_ref().unwrap();
++                assert_eq!(
++                    source.document.meshes().next().unwrap().name(),
++                    Some("Triangle")
++                );
++                assert_eq!(
++                    source.blob.as_deref(),
++                    (source_mode == GltfSourceMode::Full).then_some(chunk)
++                );
++            } else {
++                assert!(asset.source.is_none());
++            }
++            let mesh = world
++                .resource::<Assets<crate::GltfMesh>>()
++                .get(&asset.meshes[0])
++                .unwrap();
++            let primitive = world
++                .resource::<Assets<Mesh>>()
++                .get(&mesh.primitives[0].mesh)
++                .unwrap();
++            let Some(VertexAttributeValues::Float32x3(actual)) =
++                primitive.attribute(Mesh::ATTRIBUTE_POSITION)
++            else {
++                panic!("missing positions");
++            };
++            assert_eq!(actual.as_slice(), positions);
++        }
+     }
+ 
+     #[test]

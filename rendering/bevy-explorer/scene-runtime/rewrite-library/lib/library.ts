@@ -12,7 +12,6 @@
 // (`require('~system/EngineApi').ecs` in the rewritten bundle, undefined on a host without a
 // core, where the engine then runs as the cooperative SDK does without one).
 import { Engine as CooperativeEngine } from '../../../../../library/js-sdk-toolchain/packages/@dcl/ecs/src/engine/index'
-import { componentNumberFromName } from '../../../../../library/js-sdk-toolchain/packages/@dcl/ecs/src/components/component-number'
 // The tween system of the same @dcl/ecs, in place of the bundle's own where that is the one this
 // was made from (scene_rewrite/src/core.rs says which). It asks the engine's components for the
 // core itself, so it is given nothing but the engine.
@@ -37,28 +36,6 @@ import type { PointerEventsSystem } from '../../../../../library/js-sdk-toolchai
 export const made = { engines: 0, withCore: 0 }
 
 /**
- * The core as the engine is to see it: the same, but for the components named in `sdkWrites`,
- * whose stores it keeps and whose values it does not write. Those stay the bundle's own
- * encoder's to write, as a scene's own components are (`NativeStore.take` with no `kind`).
- *
- * That is for components whose values the bundle's SDK makes in a way the core writes as other
- * bytes than that SDK's encoder does: see scene_rewrite/src/core.rs for which, and why.
- */
-function leavingToTheSdk(core: NativeCore, sdkWrites: string[]): NativeCore {
-  const store = core.store
-  if (!store || sdkWrites.length === 0) return core
-  const left = new Set(sdkWrites.map(componentNumberFromName))
-  return {
-    ...core,
-    store: {
-      ...store,
-      take: (componentId, kind, data, dirty, definition, copy) =>
-        store.take(componentId, left.has(componentId) ? undefined : kind, data, dirty, definition, copy)
-    }
-  }
-}
-
-/**
  * What a rewritten bundle says of itself, for the library to act on. The rewrite writes it
  * into the bundle; it is where one core is to be told what varies from bundle to bundle.
  */
@@ -80,8 +57,6 @@ export type Config = {
    * the two differ in (`BuiltWith.authoritativePuts`), with a core or without.
    */
   authoritativePuts?: boolean
-  /** The components the core keeps and the bundle's own encoders still write, by name. */
-  writtenByTheBundle?: string[]
 }
 
 export function Engine(
@@ -89,7 +64,6 @@ export function Engine(
   core: () => NativeCore | undefined,
   config: Config = {}
 ): IEngine {
-  const sdkWrites = config.writtenByTheBundle ?? []
   // the engine's entity container reads it as it is made (`composite-entities.ts`)
   startAfter(config.maxCompositeEntity ?? 0)
   const engine = CooperativeEngine(options, config.authoritativePuts ? { authoritativePuts: true } : undefined)
@@ -111,8 +85,7 @@ export function Engine(
         offered = undefined
       }
       if (offered) {
-        const left = leavingToTheSdk(offered, sdkWrites)
-        transport.core = config.sendTouched ? { ...left, sendTouched: true } : left
+        transport.core = config.sendTouched ? { ...offered, sendTouched: true } : offered
         made.withCore += 1
       }
     }

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Animator",
@@ -45,16 +45,6 @@
         "0": {
           "json": {
             "value": "Bell"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": ["core::Animator", "core::AudioSource"]
           }
         }
       }

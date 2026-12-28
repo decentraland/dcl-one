@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 
 import type { Asset, CustomAsset } from '../lib/logic/catalog';
-import { ANIMATED_PREVIEW_PATH } from '../lib/logic/catalog';
+import { ANIMATED_PREVIEW_PATH, getAssetFolderName } from '../lib/logic/catalog';
 import { getConfig } from '../lib/logic/config';
 import { DIRECTORY, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { getRelativeResourcePath, getResourcesBasePath } from '../lib/utils/path-utils';
@@ -21,6 +21,8 @@ const isAssetFile = (value: string): boolean => value.endsWith('.gltf') || value
 type ImportCatalogAssetOptions = {
   // Leaves matching content files out of the import (the thumbnail is always kept).
   skipContent?: (path: string) => boolean;
+  /** The path a file of the item gets in its folder, when it isn't its own. */
+  renameContent?: (path: string) => string;
 };
 
 export function useImportAssetToFilesystem() {
@@ -37,10 +39,10 @@ export function useImportAssetToFilesystem() {
   );
 
   const importCatalogAssetToFilesystem = useCallback(
-    async (asset: Asset, { skipContent }: ImportCatalogAssetOptions = {}) => {
+    async (asset: Asset, { skipContent, renameContent }: ImportCatalogAssetOptions = {}) => {
       const fileContent: Record<string, Uint8Array> = {};
       const destFolder = DIRECTORY.ASSET_PACKS;
-      const assetPackageName = asset.name.trim().replaceAll(' ', '_').toLowerCase();
+      const assetPackageName = getAssetFolderName(asset);
       const assetPath = Object.keys(asset.contents).find(isAssetFile);
       let thumbnail: Uint8Array | undefined;
       let animatedThumbnail: Uint8Array | undefined;
@@ -63,7 +65,7 @@ export function useImportAssetToFilesystem() {
               } else if (path === ANIMATED_PREVIEW_PATH) {
                 animatedThumbnail = content;
               } else {
-                fileContent[path] = content;
+                fileContent[renameContent?.(path) ?? path] = content;
               }
             } catch (err) {
               console.error('Error fetching an asset import ' + path);

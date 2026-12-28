@@ -56,6 +56,9 @@ export type AssetData = {
   // script uses components that older SDKs don't have. The editor refuses to place it in a scene
   // on an older SDK and offers to update the scene.
   minSdkVersion?: string;
+  // The smart item's own version, the same number as its composite's. Raise both when the item
+  // changes.
+  version?: number;
 };
 
 export type AssetDataWithoutComposite = Omit<AssetData, 'composite'>;

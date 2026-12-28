@@ -1,40 +1,88 @@
-// from: marketplace@3bf3662f:webapp/src/components/AccountPage (the public /accounts/:address page: AccountBanner,
-//       then AssetBrowse in the ACCOUNT view), webapp/src/components/AssetBrowse/AssetBrowse.tsx,
-//       webapp/src/components/AssetTopbar/AssetTopbar.tsx (search, count, sort, selected-filter chips),
-//       webapp/src/modules/routing/url-parser.ts (getSortByOptionsFromUrl, hasFiltersEnabled)
+// from: marketplace@3bf3662f:webapp/src/components/AccountPage (the public /accounts/:address page),
+//       webapp/src/components/AssetBrowse/AssetBrowse.tsx, webapp/src/modules/routing/url-parser.ts
+//       (getSortByOptionsFromUrl, hasFiltersEnabled)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
+// What an account holds (Collectibles) and what it made (Originals), under the storefront header the creator's page has.
+// The filters, the toolbar and the grid are the catalogue's and My Items'. The address is the state: the list, the
+// section, the status, the rarities, the search and the sort are its parameters.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
+import {
+  EmptyState,
+  ShopBrowseLayout as BrowseLayout,
+  ShopCategoryButton,
+  ShopCategoryFilter as CategoryFilter,
+  ShopCategoryLandsIcon,
+  ShopFilterBar as FilterBar,
+  ShopFilterSection,
+  ShopFilterSidebar,
+  ShopInventoryFilters,
+  ShopInventorySearch,
+  ShopLoadMore as LoadMore,
+  ShopSkeletonCards,
+  Button,
+  Tabs,
+  TabsBar,
+  type ShopFilterChip as FilterChip,
+} from "@dcl/one-ui";
 import { fetchCatalogItems } from "@shop/discovery/api";
-import AssetCard from "../../discovery/components/AssetCard";
+import { t } from "@shop/discovery/intl";
+import { subCategoryLabel } from "@shop/discovery/lib/categories";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import type { FilterStatus } from "@shop/discovery/lib/itemsGrid";
+import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { parseEvmAddress, sameAddress } from "@shop/model/address";
+import {
+  categoriesOf,
+  fetchAccountNfts,
+  isEmoteSection,
+  isWearableSection,
+  parseSection,
+  sectionOfSubCategory,
+  sortOptions,
+  subCategoryOf,
+  type AccountNft,
+  type AssetType,
+  type Section,
+} from "@shop/market/lib/accountInventory";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import AssetCard from "../../discovery/components/AssetCard";
+import CreatorHero from "../../discovery/pages/creator/CreatorHero";
 import { EnsureQueryClient, LoadFailure } from "../components/kit";
-import AccountBanner from "./account/AccountBanner";
-import AccountSidebar from "./account/AccountSidebar";
 import NftCard from "./account/NftCard";
+import searchEmptyIllustration from "../../discovery/pages/creator/search-empty.svg?url";
+import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { fetchAccountNfts, isWearableSection, parseSection, sortOptions, wearableCategoriesOf, type AccountNft, type AssetType, type Section } from "@shop/market/lib/accountInventory";
 import { shopReads } from "@/data/lib/shop/reads";
-import "./account/account.css";
+import "../../discovery/components/browselayout.css";
+import "../../discovery/pages/creator.css";
 
 const PAGE_SIZE = 24;
 
-type Browse = { assetType: AssetType; section: Section; onlyOnSale: boolean; sortBy: string; search: string; rarities: string[] };
+const LISTS: { value: AssetType; label: string }[] = [
+  { value: "nft", label: "Collectibles" },
+  { value: "item", label: "Originals" },
+];
+/** The rows of the filters' categories a section is, or belongs to. */
+const categoryOf = (section: Section) => (isWearableSection(section) ? "wearable" : isEmoteSection(section) ? "emote" : section === "ens" ? "names" : "");
+const SECTION_OF_CATEGORY: Record<string, Section> = { all: "all", wearable: "wearables", emote: "emotes", names: "ens" };
+
+type Browse = { assetType: AssetType; section: Section; status: FilterStatus; sortBy: string; search: string; rarities: string[] };
 
 export function readBrowse(params: URLSearchParams): Browse {
   const assetType: AssetType = params.get("assetType") === "item" ? "item" : "nft";
   const section = parseSection(params.get("section"), assetType);
-  const onlyOnSale = params.get("onlyOnSale") === "true";
-  const options = sortOptions(assetType, onlyOnSale);
+  // LAND on rent is neither on sale nor not: it has no status to choose.
+  const status: FilterStatus = section === "on_rent" ? "all" : params.get("onlyOnSale") === "true" ? "on_sale" : params.get("onlyNotOnSale") === "true" ? "not_for_sale" : "all";
+  const options = sortOptions(assetType, status === "on_sale");
   const raw = params.get("sortBy");
   const sortBy = options.some((o) => o.value === raw) ? raw! : assetType === "item" ? "newest" : options[0]!.value;
-  const rarities = (params.get("rarities") ?? "").split("_").filter(Boolean);
-  return { assetType, section, onlyOnSale, sortBy, search: params.get("search") ?? "", rarities };
+  const hasRarity = isWearableSection(section) || isEmoteSection(section);
+  const rarities = hasRarity ? (params.get("rarities") ?? "").split("_").filter((r) => RARITIES.includes(r)) : [];
+  return { assetType, section, status, sortBy, search: params.get("search") ?? "", rarities };
 }
 
 type Page = { kind: "nft"; items: AccountNft[]; total: number } | { kind: "item"; items: CatalogItem[]; total: number };
@@ -44,14 +92,16 @@ function useAccountBrowse(address: string, b: Browse) {
     queryKey: ["account-browse", address.toLowerCase(), b],
     initialPageParam: 0,
     queryFn: async ({ pageParam }): Promise<Page> => {
+      const rarities = b.rarities.length ? b.rarities : undefined;
       if (b.assetType === "item") {
         const res = await fetchCatalogItems({
           creator: address.toLowerCase(),
           first: PAGE_SIZE,
           skip: pageParam,
-          category: b.section === "emotes" ? "emote" : "wearable",
-          wearableCategories: wearableCategoriesOf(b.section),
-          rarities: b.rarities.length ? b.rarities : undefined,
+          category: isEmoteSection(b.section) ? "emote" : "wearable",
+          wearableCategories: categoriesOf(b.section),
+          rarities,
+          isOnSale: b.status === "all" ? undefined : b.status === "on_sale",
           search: b.search || undefined,
           sortBy: b.sortBy,
         }, shopReads());
@@ -63,8 +113,9 @@ function useAccountBrowse(address: string, b: Browse) {
         skip: pageParam,
         search: b.search || undefined,
         sortBy: b.sortBy,
-        onlyOnSale: b.onlyOnSale,
-        rarities: isWearableSection(b.section) || b.section === "emotes" ? b.rarities : undefined,
+        onlyOnSale: b.status === "on_sale",
+        onlyNotOnSale: b.status === "not_for_sale",
+        rarities,
       });
       return { kind: "nft", items: res.assets, total: res.total };
     },
@@ -75,32 +126,47 @@ function useAccountBrowse(address: string, b: Browse) {
   });
 }
 
-function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/** The search as it is typed, sent on once it rests. A search changed elsewhere (Clear all, Back) replaces it. */
+function useTypedSearch(value: string, onChange: (value: string) => void) {
   const [text, setText] = useState(value);
+  const change = useRef(onChange);
+  change.current = onChange;
   useEffect(() => setText(value), [value]);
   useEffect(() => {
     if (text.trim() === value) return;
-    const id = setTimeout(() => onChange(text.trim()), 400);
+    const id = setTimeout(() => change.current(text.trim()), 400);
     return () => clearTimeout(id);
-  }, [text, value, onChange]);
-  return (
-    <label className="acct-search">
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-        <circle cx="6.8" cy="6.8" r="4.8" fill="none" stroke="currentColor" strokeWidth="2" />
-        <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-      <input type="search" value={text} placeholder="Search" aria-label="Search" onChange={(e) => setText(e.target.value)} />
-    </label>
-  );
+  }, [text, value]);
+  return [text, setText] as const;
 }
 
-function Skeletons({ count }: { count: number }) {
+function AccountFilters({ browse: b, onSection, onRarity, onStatus }: { browse: Browse; onSection: (section: Section) => void; onRarity: (rarity: string) => void; onStatus: (status: FilterStatus) => void }) {
+  const originals = b.assetType === "item";
   return (
-    <>
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i} className="acct-skeleton" aria-hidden="true" />
-      ))}
-    </>
+    <ShopFilterSidebar testId="account-sidebar">
+      <nav aria-label="Account sections">
+        <ShopFilterSection variant="filterSection" divider {...(originals ? { title: "Originals" } : { title: "All assets", onPick: () => onSection("all"), picked: b.section === "all" })}>
+          <CategoryFilter
+            key={b.assetType}
+            category={categoryOf(b.section)}
+            subCategory={subCategoryOf(b.section)}
+            onCategory={(key) => onSection(SECTION_OF_CATEGORY[key] ?? "all")}
+            onSub={(key) => onSection((key && sectionOfSubCategory(key)) || (isEmoteSection(b.section) ? "emotes" : "wearables"))}
+            hideNames={originals}
+          >
+            {originals ? null : (
+              <>
+                <ShopCategoryButton icon={<ShopCategoryLandsIcon />} label="Lands" selected={b.section === "land"} onClick={() => onSection("land")} />
+                <ShopCategoryButton icon={<ShopCategoryLandsIcon />} label="Lands on rent" selected={b.section === "on_rent"} onClick={() => onSection("on_rent")} />
+              </>
+            )}
+          </CategoryFilter>
+        </ShopFilterSection>
+      </nav>
+      {b.section === "on_rent" ? null : (
+        <ShopInventoryFilters rarities={b.rarities} showRarity={isWearableSection(b.section) || isEmoteSection(b.section)} onRarity={onRarity} status={b.status} onStatus={onStatus} />
+      )}
+    </ShopFilterSidebar>
   );
 }
 
@@ -109,9 +175,8 @@ export function AccountView({ address }: { address: string }) {
   const own = sameAddress(address, account);
   const [params, setParams] = useSearchParams();
   const b = useMemo(() => readBrowse(params), [params]);
-  const [railOpen, setRailOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const query = useAccountBrowse(address, b);
-  const sentinel = useRef<HTMLDivElement>(null);
 
   const update = (patch: Record<string, string | null>) =>
     setParams(
@@ -125,116 +190,114 @@ export function AccountView({ address }: { address: string }) {
       },
       { replace: true, preventScrollReset: true },
     );
-  const updateRef = useRef(update);
-  updateRef.current = update;
-  const onSearch = useMemo(() => (v: string) => updateRef.current({ search: v }), []);
+  const [search, setSearch] = useTypedSearch(b.search, (v) => update({ search: v }));
+  const status = (next: FilterStatus) => ({ onlyOnSale: next === "on_sale" ? "true" : null, onlyNotOnSale: next === "not_for_sale" ? "true" : null, sortBy: null });
+  // Another list or section starts without the filters of the one before; its search and status stay. A wearable's or an
+  // emote's category is the same section still.
+  const show = (assetType: AssetType, section: Section) => {
+    const same = assetType === b.assetType && ((isWearableSection(section) && isWearableSection(b.section)) || (isEmoteSection(section) && isEmoteSection(b.section)));
+    update({ assetType, section, ...(same ? {} : { rarities: null, sortBy: null }) });
+  };
+  // A phone's sheet closes on a pick, to show what was picked, as My Items' does.
+  const pick = (section: Section) => {
+    setFiltersOpen(false);
+    show(b.assetType, section);
+  };
+  const toggleRarity = (r: string) => update({ rarities: (b.rarities.includes(r) ? b.rarities.filter((x) => x !== r) : [...b.rarities, r]).join("_") });
+  // The toolbar's Clear all clears what it shows; the empty panel's, the search as well.
+  const clearChips = { ...status("all"), rarities: null, ...(subCategoryOf(b.section) ? { section: isEmoteSection(b.section) ? "emotes" : "wearables" } : {}) };
+  const clearAll = () => {
+    setSearch("");
+    update({ ...clearChips, search: null });
+  };
 
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !hasNextPage || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !isFetchingNextPage) void fetchNextPage();
-      },
-      { rootMargin: "600px" },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  const sub = subCategoryOf(b.section);
+  const chips: FilterChip[] = [
+    ...(sub ? [{ key: "sub", label: subCategoryLabel(sub), onRemove: () => show(b.assetType, isEmoteSection(b.section) ? "emotes" : "wearables") }] : []),
+    ...b.rarities.map((r) => ({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) })),
+    ...(b.status === "all" ? [] : [{ key: "status", label: t(b.status === "on_sale" ? "filter.onSale" : "filter.notForSale"), onRemove: () => update(status("all")) }]),
+  ];
 
   const pages = query.data?.pages ?? [];
-  const total = pages[0]?.total;
   const nfts = pages.flatMap((p) => (p.kind === "nft" ? p.items : []));
   const items = pages.flatMap((p) => (p.kind === "item" ? p.items : []));
-  const count = nfts.length + items.length;
-  const options = sortOptions(b.assetType, b.onlyOnSale);
-  const includesNotOnSale = b.assetType === "nft" && b.section !== "on_rent" && !b.onlyOnSale;
-  const hasFilters = includesNotOnSale || b.rarities.length > 0;
+  const filtered = chips.length > 0 || b.search !== "";
+
+  const grid = () => {
+    if (query.isError && !query.data) return <LoadFailure error={query.error} what={b.assetType === "item" ? "Their creations" : "Their assets"} onRetry={() => void query.refetch()} />;
+    if (!query.isPending && nfts.length + items.length === 0)
+      return (
+        <EmptyState
+          appearance="shop"
+          titleAs="h2"
+          data-testid="shop-empty"
+          icon={<img className="shop-creator__empty-illus" src={filtered ? searchEmptyIllustration : itemsEmptyIllustration} alt="" />}
+          title={filtered ? "Nothing matches these filters" : "Nothing here yet"}
+          subtitle={filtered ? "Try other filters, or clear them to see everything." : b.assetType === "item" ? "This account hasn't created any items of this kind." : "This account doesn't hold any items of this kind."}
+          actions={
+            filtered ? (
+              <Button variant="secondary" size="md" onClick={clearAll}>
+                Clear all
+              </Button>
+            ) : null
+          }
+        />
+      );
+    return (
+      <>
+        <div className="shop-grid" data-testid="grid" aria-busy={query.isPending || undefined}>
+          {nfts.map((a) => (
+            <NftCard key={a.id} asset={a} />
+          ))}
+          {items.map((item, i) => (
+            <AssetCard key={item.id} item={item} source="creator" position={i} />
+          ))}
+          {query.isPending || query.isFetchingNextPage ? <ShopSkeletonCards count={query.isPending ? 12 : 6} /> : null}
+        </div>
+        <LoadMore hasNextPage={query.hasNextPage} isFetching={query.isFetchingNextPage} isError={query.isFetchNextPageError} onLoadMore={() => void query.fetchNextPage()} />
+      </>
+    );
+  };
 
   return (
-    <div className="acct" data-testid="shop-account">
-      {own ? <h1 className="acct-vh">Your account</h1> : <AccountBanner address={address} />}
-      <div className="acct-browse" data-rail-open={railOpen || undefined}>
-        <AccountSidebar
-          assetType={b.assetType}
-          section={b.section}
-          rarities={b.rarities}
-          onBrowse={(next) => {
-            setRailOpen(false);
-            update({ assetType: next.assetType ?? b.assetType, section: next.section, rarities: null, sortBy: null, ...(next.section === "on_rent" ? { onlyOnSale: null } : {}) });
-          }}
-          onRarities={(r) => update({ rarities: r.join("_") })}
-        />
-        <div className="acct-main">
-          <SearchBox value={b.search} onChange={onSearch} />
-          <div className="acct-topbar">
-            <span className="acct-count" data-testid="shop-account-count">
-              {total === undefined ? "" : b.search ? (total > 0 ? `${total.toLocaleString("en-US")} results for "${b.search}"` : "No results") : `${total.toLocaleString("en-US")} items`}
-            </span>
-            <div className="acct-topbar__right">
-              <label className="acct-sort">
-                <span className="acct-vh">Sort by</span>
-                <select value={b.sortBy} onChange={(e) => update({ sortBy: e.target.value })}>
-                  {options.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button type="button" className="acct-filterbtn" aria-label="Filters" aria-expanded={railOpen} onClick={() => setRailOpen((v) => !v)}>
-                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                  <path d="M2 4h12M4 8h8M6 12h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
-          </div>
-          {hasFilters ? (
-            <div className="acct-chips">
-              {includesNotOnSale ? (
-                <button type="button" className="acct-chip" onClick={() => update({ onlyOnSale: "true", sortBy: null })}>
-                  Includes not on sale <span aria-hidden="true">✖</span>
-                </button>
-              ) : null}
-              {b.rarities.map((r) => (
-                <button key={r} type="button" className="acct-chip" onClick={() => update({ rarities: b.rarities.filter((x) => x !== r).join("_") })}>
-                  {r} <span aria-hidden="true">✖</span>
-                </button>
-              ))}
-              <button type="button" className="acct-clear" onClick={() => update({ rarities: null, onlyOnSale: "true", search: null, sortBy: null })}>
-                <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
-                  <path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9.5h5.6l.7-9.5M7 6.5v5M9 6.5v5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-                </svg>
-                Clear all filters
-              </button>
-            </div>
-          ) : b.assetType === "nft" && b.onlyOnSale && b.section !== "on_rent" ? (
-            <div className="acct-chips">
-              <button type="button" className="acct-chip acct-chip--ghost" onClick={() => update({ onlyOnSale: null, sortBy: null })}>
-                Include not on sale
-              </button>
-            </div>
-          ) : null}
-          {query.isError ? (
-            <LoadFailure error={query.error} what={b.assetType === "item" ? "Their creations" : "Their assets"} onRetry={() => void query.refetch()} />
-          ) : !query.isPending && count === 0 ? (
-            <div className="acct-empty" data-testid="shop-empty">
-              <p>{b.search || hasFilters ? "No results found." : "No items found."}</p>
-            </div>
-          ) : (
-            <div className="acct-grid" data-kind={b.assetType}>
-              {nfts.map((a) => (
-                <NftCard key={a.id} asset={a} />
-              ))}
-              {items.map((item, i) => (
-                <AssetCard key={item.id} item={item} source="creator" position={i} />
-              ))}
-              {query.isPending || isFetchingNextPage ? <Skeletons count={query.isPending ? 12 : 8} /> : null}
-            </div>
-          )}
-          {hasNextPage ? <div ref={sentinel} className="acct-sentinel" /> : null}
-        </div>
+    <div className="shop-page shop-creatorpage" data-testid="shop-account">
+      {own ? <h1 className="u-sr-only">Your account</h1> : <CreatorHero address={address} showAddress />}
+      <TabsBar variant="pill" label="Items of this account">
+        {LISTS.map(({ value, label }) => (
+          <Tabs
+            key={value}
+            id={`shop-account-${value}`}
+            variant="pill"
+            label={label}
+            selected={b.assetType === value}
+            aria-controls="shop-account-items"
+            onClick={() => b.assetType !== value && show(value, value === "item" ? "wearables" : "all")}
+          />
+        ))}
+      </TabsBar>
+      <div role="tabpanel" id="shop-account-items" aria-labelledby={`shop-account-${b.assetType}`} className="shop-account__items">
+        <BrowseLayout
+          testId="account-browse"
+          sidebarWidth={291}
+          open={filtersOpen}
+          onClose={() => setFiltersOpen(false)}
+          sidebar={<AccountFilters browse={b} onSection={pick} onRarity={toggleRarity} onStatus={(next) => update(status(next))} />}
+        >
+          <FilterBar
+            sort={b.sortBy}
+            onSort={(sortBy) => update({ sortBy })}
+            sortOptions={sortOptions(b.assetType, b.status === "on_sale").map(({ value, label }) => ({ key: value, label }))}
+            // A failed read has no count: "0 Items" would read as an empty account.
+            total={query.isError && !query.data ? null : (pages[0]?.total ?? 0)}
+            loading={query.isPending}
+            query={b.search}
+            onOpenFilters={() => setFiltersOpen(true)}
+            chips={chips}
+            onClearChips={() => update(clearChips)}
+            search={<ShopInventorySearch label="Search items" value={search} onChange={setSearch} />}
+          />
+          {grid()}
+        </BrowseLayout>
       </div>
     </div>
   );
@@ -248,8 +311,8 @@ export default function Account() {
       {parsed ? (
         <AccountView address={parsed} />
       ) : (
-        <div className="acct acct-invalid">
-          <p role="alert">This link does not name an account.</p>
+        <div className="shop-page shop-creatorpage">
+          <EmptyState appearance="shop" titleAs="h1" title="This link does not name an account." role="alert" />
         </div>
       )}
     </EnsureQueryClient>

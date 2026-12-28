@@ -4,5 +4,6 @@
   "category": "utils",
   "tags": ["area", "avatar", "invisible", "hide", "passport", "profile", "modifier", "region"],
   "description": "An invisible area that changes how avatars behave or appear for players inside it",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

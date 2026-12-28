@@ -127,6 +127,10 @@ async fn main() -> anyhow::Result<()> {
             .with_max_pods(cli.max_scene_pods as usize),
             cli.empty_grace(),
         )
+        .with_lifecycle_logs(
+            cli.lifecycle_logs_url.as_deref(),
+            cli.lifecycle_token_path.as_deref(),
+        )?
         .with_genesis_room_realm(genesis)
         .with_tuning(Tuning {
             concurrency: cli.reconcile_concurrency as usize,
@@ -170,7 +174,14 @@ async fn main() -> anyhow::Result<()> {
     consumer.abort();
     // Mints in flight finish; the pod retries anything refused after this.
     let _ = stopping.send(true);
-    if tokio::time::timeout(MINT_DRAIN, mint_server).await.is_err() {
+    let (mints, logs) = tokio::join!(
+        tokio::time::timeout(MINT_DRAIN, mint_server),
+        tokio::time::timeout(MINT_DRAIN, controller.drain_lifecycle()),
+    );
+    if logs.is_err() {
+        tracing::warn!("scene lifecycle logs still queued at shutdown");
+    }
+    if mints.is_err() {
         tracing::warn!("mints still in flight at shutdown");
     }
     outcome

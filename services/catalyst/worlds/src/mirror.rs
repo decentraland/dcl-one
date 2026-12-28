@@ -77,8 +77,7 @@ use crate::comms::world_identity::WorldName;
 use crate::content::read_through::{DownloadSlot, Downloads};
 use crate::core::settings::MAX_THUMBNAIL_BYTES;
 use crate::core::settings_policy::{
-    MAX_CATEGORIES, VALID_RATINGS, detect_image_format, storable_skybox_time,
-    storable_thumbnail_hash,
+    MAX_CATEGORIES, VALID_RATINGS, storable_skybox_time, storable_thumbnail_hash,
 };
 use crate::core::store::{AccessSetting, SetHere, mirror_keeps_local, replace_mirrored_access};
 use crate::explore::places::scene_identity;
@@ -99,6 +98,8 @@ mod upstream;
 
 use catalogue::*;
 pub use config::{DEFAULT_BLOB_CONCURRENCY, DEFAULT_CONCURRENCY, DEFAULT_INTERVAL, MirrorSettings};
+#[cfg(test)]
+pub(crate) use reconcile::name_holder;
 use reconcile::*;
 use upstream::*;
 
@@ -669,7 +670,6 @@ mod tests {
             source,
         ])
         .unwrap();
-        assert!(!read_through.scheduled);
         assert!(!read_through.trust_upstream_grants);
         assert_eq!(read_through.source, source);
         let trusting = mirror(&[
@@ -682,14 +682,15 @@ mod tests {
         ])
         .unwrap();
         assert!(trusting.trust_upstream_grants);
-        let scheduled = mirror(&[
-            "--worlds-content-mirror-enabled",
-            "true",
-            "--worlds-content-mirror-source",
-            source,
-        ])
-        .unwrap();
-        assert!(scheduled.scheduled);
+        assert!(
+            mirror(&[
+                "--worlds-content-mirror-enabled",
+                "true",
+                "--worlds-content-mirror-source",
+                source,
+            ])
+            .is_none()
+        );
         let config = crate::config::Config::parse_for_tests(&[
             "x",
             "--database-url",

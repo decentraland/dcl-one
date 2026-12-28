@@ -16,6 +16,8 @@ export type CreditsTopUpView =
   /** `balance`: the buyer's whole Credits, null when it couldn't be read. */
   | { step: 'packs'; packs: TopUpPack[]; balance: number | null }
   | { step: 'packsFailed' }
+  /** Nobody can buy a pack for now; `message` says so. */
+  | { step: 'paused'; message: string }
   /** The payment page is being asked for. */
   | { step: 'creating'; pack: TopUpPack }
   /** The payment page is open in another tab; `url` opens it again. */

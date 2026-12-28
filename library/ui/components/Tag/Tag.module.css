@@ -78,15 +78,16 @@
   }
 
   .root[data-variant='streaming'] {
-    gap: 2px;
+    gap: var(--dcl-space-4);
     height: 26px;
-    padding: 0 var(--dcl-space-4);
+    padding: 0 var(--dcl-space-8);
     border-radius: var(--dcl-radius-sm);
     background: var(--dcl-neutrals-shadow);
   }
 
+  /* The design's online green, which has no token. */
   .root[data-variant='streaming'] > .icon {
-    color: var(--dcl-feedback-success);
+    color: #30cd00;
   }
 
   .root[data-variant='listening'] {
@@ -168,6 +169,12 @@
     color: color-mix(in srgb, var(--dcl-neutrals-white) 70%, transparent);
     font-size: var(--dcl-font-size-label-tag);
     font-weight: 400;
+  }
+
+  .root[data-variant='public'][data-size='lg'],
+  .root[data-variant='private'][data-size='lg'] {
+    min-height: 24px;
+    font-size: var(--dcl-font-size-body-md);
   }
 
   .root[data-variant='role'] {
@@ -345,6 +352,21 @@
     }
   }
 
+  .root[data-variant='label'][data-size='xs'] {
+    min-height: 22px;
+    padding-block: 2px;
+    font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .root[data-variant='label'][data-size='xs'][data-container='none'] {
+    padding-inline: 0;
+  }
+
+  .root[data-variant='label'][data-size='xs'] .itemIcon {
+    width: 14px;
+    height: 14px;
+  }
+
   .root[data-container='light'] {
     background: var(--dcl-transparencies-white-10);
   }
@@ -356,6 +378,19 @@
   .root[data-variant='label'][data-emphasis='secondary'] {
     color: var(--dcl-text-secondary);
     font-weight: 400;
+  }
+
+  .root[data-variant='label'][data-emphasis='secondaryOnBrand'] {
+    color: var(--dcl-text-secondary-on-brand);
+    font-weight: 400;
+  }
+
+  /* Figma's `tag` at size=sm: 24px at every width, radius/xs, 2px over and under a 20px line. */
+  .root[data-variant='label'][data-size='sm'] {
+    min-height: var(--dcl-space-24);
+    padding-block: 2px;
+    border-radius: var(--dcl-radius-xs);
+    line-height: 20px;
   }
 
   .root[data-tone='updates'] {
@@ -403,6 +438,7 @@
     .root[data-variant='item'],
     .root[data-variant='label'],
     .root[data-variant='label'][data-emphasis='secondary'],
+    .root[data-variant='label'][data-emphasis='secondaryOnBrand'],
     .root[data-appearance='overlay'] {
       background: Canvas;
       color: CanvasText;

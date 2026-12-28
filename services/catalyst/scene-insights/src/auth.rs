@@ -97,6 +97,9 @@ pub fn auth_error(error: RequestAuthError) -> ApiError {
             ApiError::unavailable("Contract-wallet signature verification unavailable", 5)
         }
         RequestAuthError::RateLimited => {
+            crate::metrics::REJECTED
+                .handle(["signature_validation"])
+                .increment(1);
             ApiError::too_many("Too many contract-wallet signature checks; retry later", 30)
         }
     }
@@ -110,10 +113,13 @@ pub async fn verify(
     headers: &HeaderMap,
 ) -> Result<Caller, ApiError> {
     let parts = RequestParts::from_headers("GET", SignedPath::local(uri.path()), headers);
-    let verified: VerifiedRequest = verify_request(&parts, verifiers.options(operation))
-        .await
-        .map_err(auth_error)?
-        .ok_or_else(|| ApiError::unauthorized("Invalid Auth Chain"))?;
+    let verified: VerifiedRequest = dcl_auth::rpc_validator::with_call_observer(
+        crate::metrics::rpc,
+        verify_request(&parts, verifiers.options(operation)),
+    )
+    .await
+    .map_err(auth_error)?
+    .ok_or_else(|| ApiError::unauthorized("Invalid Auth Chain"))?;
     let scope = verified.scope.ok_or_else(|| {
         ApiError::unauthorized("Sign in with the insights scoped login; a full login is refused")
     })?;

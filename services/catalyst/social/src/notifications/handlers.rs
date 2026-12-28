@@ -18,7 +18,7 @@ use serde_json::{Value as JsonValue, json};
 use uuid::Uuid;
 
 use super::admin::RequireAdmin;
-use super::email::{self, CODE_LEN};
+use super::email::{self, CODE_LEN, SendFailure};
 use super::errors::{ApiError, NotificationsError, parse_json};
 use super::store::SetEmailOutcome;
 use super::types::{
@@ -28,6 +28,7 @@ use super::types::{
 use crate::auth::request::{RequestParts, VerifyOptions};
 use crate::identity::Address;
 use crate::request_auth;
+use crate::shared::query_params::parse_int_js;
 use crate::shared::signed_fetch;
 
 type AppState = Arc<super::State>;
@@ -85,24 +86,6 @@ pub async fn get_status(State(state): State<AppState>) -> Json<JsonValue> {
     }))
 }
 
-/// JS `parseInt(s, 10)`: leading whitespace, a sign, then the longest digit
-/// run (saturating); `None` is NaN.
-fn parse_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
-    let (negative, rest) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return None;
-    }
-    let n = rest.as_bytes()[..digits].iter().fold(0i64, |n, d| {
-        n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
-    });
-    Some(if negative { -n } else { n })
-}
-
 /// Upstream's reading of the query: `onlyUnread` by presence (`?onlyUnread`
 /// and `onlyUnread=false` both filter), `limit` 1-50 else 20, `from` (epoch
 /// ms, inclusive) only when positive; nothing here refuses a request.
@@ -117,10 +100,10 @@ fn list_params(query: Option<&str>) -> (i64, Option<i64>, bool) {
             .map(|(_, v)| v.as_str())
     };
     let limit = get("limit")
-        .and_then(parse_int)
+        .and_then(parse_int_js)
         .filter(|n| (1..=MAX_LIMIT).contains(n))
         .unwrap_or(DEFAULT_LIMIT);
-    let from = get("from").and_then(parse_int).filter(|&n| n > 0);
+    let from = get("from").and_then(parse_int_js).filter(|&n| n > 0);
     (limit, from, get("onlyUnread").is_some())
 }
 
@@ -133,10 +116,16 @@ pub async fn get_notifications(
 ) -> Result<Json<NotificationsListResponse>, NotificationsError> {
     let signer = signer(&state, &headers, "get", &uri, &local).await?;
     let (limit, from, only_unread) = list_params(query.as_deref());
-    let items = state
+    let mut items = state
         .store
         .list_and_touch(&signer, limit, from, only_unread)
         .await?;
+    for item in &mut items {
+        super::assets::resolve_icon(
+            &mut item.metadata,
+            &state.settings.email.notifications_cdn_url,
+        );
+    }
     Ok(Json(NotificationsListResponse {
         notifications: items,
     }))
@@ -222,22 +211,30 @@ pub async fn put_set_email(
         Some(e) if email::is_valid_email(e) => e,
         _ => return Err(ApiError::bad_request(email::INVALID_EMAIL).into()),
     };
-    let blacklisted = !email.is_empty() && state.email.is_domain_blacklisted(email);
+    let blacklisted = !email.is_empty() && state.email.check_domain(email).await?;
     match state
         .store
         .set_email(&signer, email, body.is_credits_workflow, blacklisted)
         .await?
     {
         SetEmailOutcome::NoEmailSent => {}
-        SetEmailOutcome::SendConfirmation { source, code } => {
-            let user_name = crate::rpc::profiles::Profiles::new(Some(state.store.pool().clone()))
-                .get_profile(signer.as_str())
-                .await
-                .map(|p| p.name);
-            state
+        SetEmailOutcome::SendConfirmation {
+            source,
+            code,
+            user_name,
+            spent,
+        } => {
+            let sent = state
                 .email
                 .send_confirmation(source, email, signer.as_str(), &code, user_name.as_deref())
-                .await?;
+                .await;
+            if let Err(failure) = sent {
+                // An unanswered mail may be on its way, so it stays counted.
+                if !matches!(failure, SendFailure::Unanswered(_)) {
+                    spent.refund(state.store.pool()).await;
+                }
+                return Err(email::confirmation_error(failure).into());
+            }
             state.track(
                 "email_validation_started",
                 serde_json::json!({
@@ -278,6 +275,8 @@ pub async fn put_confirm_email(
         .filter(|c| c.len() == CODE_LEN)
         .ok_or_else(|| ApiError::bad_request("Missing code"))?;
     let is_credits = body.source.as_deref() == Some("credits");
+    // Ensure a usable list before consuming a one-time challenge token.
+    state.email.ensure_domains().await?;
     let (verified, error_codes) = email::verify_turnstile(
         &state.http,
         state.email.turnstile_secret(),

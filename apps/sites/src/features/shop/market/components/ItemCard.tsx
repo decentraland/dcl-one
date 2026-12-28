@@ -1,10 +1,8 @@
 // from: shop@2d3bf62:app/src/components/AssetCard/AssetCard.tsx, app/src/components/AssetCard/AssetCard.styles.ts
 //       (the favorites grid's card: artwork on the rarity wash, name, "By {creator}", price, rarity and category chips, heart)
 
-import type { ReactNode } from "react";
-
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopThumbnailImage, useThumbnailPublicBase, ShopGlyph as Icon, ChromeLink } from "@dcl/one-ui";
+import { ShopCard, ShopCardFavorite, ShopFavoriteCardActions, ShopThumbnailImage, useThumbnailPublicBase, ShopGlyph as Icon, ChromeLink, type ShopFavoriteCardAction } from "@dcl/one-ui";
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { ShopCatalogueCreditsAmount as CreditsAmount } from "@dcl/one-ui";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
@@ -12,8 +10,12 @@ import { t } from "@shop/discovery/intl";
 import { categoryIcon } from "../../discovery/lib/itemIcons";
 import { shopPath } from "@shop/route-pages";
 import type { FavoriteItem } from "@shop/market/lib/catalog";
+import { shopCartDrawer } from "@shop/cart/drawer";
+import { cartLineId } from "@shop/cart/store";
+import { isPolygon } from "@shop/model/chain";
+import { shopCart, useCart } from "@dcl/one-ui/apps/shop/wallet-account";
+import { cartInputFor } from "../../discovery/components/AssetCard";
 import cardStyles from "../../discovery/components/AssetCard.module.css";
-import "../pages/shopfavorites.css";
 
 function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits">) {
   if (!item.isOnSale)
@@ -36,24 +38,52 @@ function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits">) {
   );
 }
 
+/**
+ * Add to cart, as the catalogue card offers it: a Polygon item the creator lists for sale in Credits. Ethereum items
+ * and items saved before their listing was kept are bought from their page.
+ */
+function useCardCart(item: FavoriteItem) {
+  const lines = useCart((s) => s.lines);
+  const input =
+    item.isOnSale && item.priceCredits !== null && item.tradeId && isPolygon(item.chainId)
+      ? cartInputFor({ ...item, tradeId: item.tradeId, priceCredits: item.priceCredits }, "favorites")
+      : null;
+  if (!input) return undefined;
+  const line = lines.find((l) => l.id === cartLineId(input.asset, input.listing));
+  const full = !!line && line.quantity >= item.available;
+  return {
+    label: t("itemDetail.addToCart"),
+    fullLabel: t("itemDetail.inCart"),
+    full,
+    itemName: item.name,
+    onClick: () => {
+      if (full) return;
+      const before = line?.quantity ?? 0;
+      if (shopCart.add(input).quantity > before) shopCartDrawer.added();
+      else shopCartDrawer.open();
+    },
+  };
+}
+
 export default function ItemCard({
   item,
   saved,
   onToggleSave,
-  actions,
+  action,
 }: {
   item: FavoriteItem;
   saved?: boolean;
   onToggleSave?: () => void;
-  actions?: ReactNode;
+  /** The card's own action (Add to list, Remove from list), in its actions row: on hover or focus, always on touch. */
+  action?: ShopFavoriteCardAction;
 }) {
+  const cart = useCardCart(item);
   const thumbnailBase = useThumbnailPublicBase();
   const href = shopPath("itemDetail", { contractAddress: item.contractAddress, itemId: item.itemId });
   const author = useCreatorName(item.creator);
   const catIco = categoryIcon({ category: item.category });
   return (
-    <div className="shop-favcard">
-      <ShopCard
+    <ShopCard
         variant="catalogue"
         name={item.name}
         aria-label={item.name}
@@ -66,6 +96,7 @@ export default function ItemCard({
         subtitle={author ? t("search.byCreator", { name: author }) : undefined}
         categoryIcon={catIco ? <Icon name={catIco} size={15} /> : undefined}
         price={<span data-testid="shop-item-price">{itemPrice(item)}</span>}
+        actions={action || cart ? <ShopFavoriteCardActions action={action} cart={cart} /> : undefined}
         favorite={
           onToggleSave ? (
             <ShopCardFavorite saved={!!saved} label={saved ? `Remove ${item.name} from favorites` : `Save ${item.name}`} onClick={onToggleSave} />
@@ -86,7 +117,5 @@ export default function ItemCard({
           ) : null
         }
       />
-      {actions ? <div className="shop-favcard__actions">{actions}</div> : null}
-    </div>
   );
 }

@@ -6,8 +6,16 @@
 
 import { decodeFunctionResult, encodeFunctionData, type Abi, type Hex } from "viem";
 
-/** Something that answers `eth_call`: the node's relay, or a connected wallet. */
-export type ChainReader = { chainId: number; call(to: string, data: Hex, signal?: AbortSignal): Promise<Hex> };
+/**
+ * Something that answers `eth_call`: the node's relay, or a connected wallet. Where it has them, `blockNumber` reads the
+ * newest block it knows, and `callAt` calls as of one block, which a node that hasn't got that block fails.
+ */
+export type ChainReader = {
+  chainId: number;
+  call(to: string, data: Hex, signal?: AbortSignal): Promise<Hex>;
+  blockNumber?(signal?: AbortSignal): Promise<bigint>;
+  callAt?(to: string, data: Hex, block: bigint, signal?: AbortSignal): Promise<Hex>;
+};
 
 /** One `view` call, ABI-encoded and decoded by viem; `T` is what the function returns. */
 export async function readContract<T>(
@@ -20,5 +28,13 @@ export async function readContract<T>(
 ): Promise<T> {
   const data = encodeFunctionData({ abi, functionName, args } as never);
   const raw = await reader.call(address, data, signal);
+  return decodeFunctionResult({ abi, functionName, data: raw } as never) as T;
+}
+
+/** `readContract` as of block `block` (the reader's `callAt`): a reader that can't pin a call fails the read. */
+export async function readContractAt<T>(reader: ChainReader, block: bigint, address: string, abi: Abi, functionName: string, args: readonly unknown[], signal?: AbortSignal): Promise<T> {
+  if (!reader.callAt) throw new Error("This reader can't read as of a block");
+  const data = encodeFunctionData({ abi, functionName, args } as never);
+  const raw = await reader.callAt(address, data, block, signal);
   return decodeFunctionResult({ abi, functionName, data: raw } as never) as T;
 }
