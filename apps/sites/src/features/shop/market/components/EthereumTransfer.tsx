@@ -218,9 +218,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
   // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
   const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
-  // Refused because another transaction goes first: the link is that one's, or none while its hash isn't known. Not this
-  // try's, a NAME's record, which went.
-  const behindAnother = failed?.reason === "rejected" && failed.cause === "another-pending";
+  // Refused because another transaction goes first, or a new fee behind one: the link is that one's, or none while its hash
+  // isn't known. Not this try's, a NAME's record, which went.
+  const behindAnother = (failed?.reason === "rejected" && failed.cause === "another-pending") || (view.send?.kind === "fee-moved" && waiting);
   if (view.send && !feeHeld)
     return (
       <ShopEthereumSend
@@ -241,7 +241,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         onTryAgain={view.tryAgain ? retry : undefined}
         onRetry={retryable ? retry : undefined}
         retryNote={retryable && estateWhy ? estateWhy : undefined}
-        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) || feeUnread ? () => void view.refresh() : undefined}
+        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || ((failed !== null || view.send.kind === "fee-moved") && waiting) || feeUnread ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

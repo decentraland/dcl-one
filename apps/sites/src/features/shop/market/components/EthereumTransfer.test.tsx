@@ -672,17 +672,30 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
     });
 
-    it("should keep the new fee's screen, never saying that nothing was sent, once a NAME's record went before its fee rose behind another send", async () => {
+    it.each([
+      ["with the ETH it needs", 10n ** 18n, FUNDS],
+      // The read behind it couldn't tell the balance, which was short before: it isn't said to be unread.
+      ["with the ETH short and its balance unread", 0n, { mana: { needed: 0n, balance: null }, eth: null }],
+    ] as const)("should keep the new fee's screen, say that another transaction goes first with its link, and read again, once a NAME's record went before its fee rose behind another send, %s", async (_, ethBalance, funds) => {
       show({
         review: null,
-        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n },
+        funds,
+        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance },
         waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false },
+        txUrl: "https://etherscan.io/tx/0x4ec0",
       });
       open();
       await toAddress();
-      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      const wait = await screen.findByText("Another transaction from your account is on its way, so the rest can't be sent yet. Check again once it ends.");
+      expect(wait).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xd");
+      expect(screen.queryByText(/couldn't read your balance/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
       expect(screen.queryByText(/Nothing was sent for this one/)).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
     });
 
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {

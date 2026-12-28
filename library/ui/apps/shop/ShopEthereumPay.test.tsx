@@ -650,6 +650,30 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
   })
 
+  it('should say over a new fee that another send of the account goes first, link it and read again, only when it can read again', () => {
+    const onCheckAgain = vi.fn()
+    const state = {
+      kind: 'fee-moved',
+      steps: [{ step: 'transfer', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(21000)
+    } as const
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={state} waits txUrl="https://etherscan.io/tx/0xd" onConfirmFee={noop} onCheckAgain={onCheckAgain} onClose={noop} />
+    )
+    expect(screen.getByText("Another transaction from your account is on its way, so your transfer can't be sent yet. Check again once it ends.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xd')
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    // With no way to read again, the new fee stays to confirm, and nothing is linked.
+    rerender(<ShopEthereumSend purpose="transfer" state={state} waits txUrl="https://etherscan.io/tx/0xd" onConfirmFee={noop} onClose={noop} />)
+    expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
+    expect(screen.queryByRole('link', { name: 'View on Etherscan' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).toBeInTheDocument()
+  })
+
   it('should show the exact price on the purchase complete, as the confirmation does', () => {
     render(
       <ShopEthereumSend

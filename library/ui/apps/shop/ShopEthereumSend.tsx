@@ -129,7 +129,10 @@ export type ShopEthereumSendProps = {
   stillGiven?: boolean | null
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
-  /** The store holds this behind another send of the account: a new try would wait for it too, so none is offered. */
+  /**
+   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. Over a
+   * new fee, with `onCheckAgain`, the screen says so, links that send (`txUrl`) and reads again in place of the fee.
+   */
   waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
@@ -163,7 +166,8 @@ export type ShopEthereumSendProps = {
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
    * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
-   * tell the balance (as after Buy ETH): read the balance and the fee again. Short of ETH, it takes the new fee's place.
+   * tell the balance (as after Buy ETH), or behind another send (`waits`): read the balance and the fee again. Short of ETH,
+   * or behind another send, it takes the new fee's place.
    */
   onCheckAgain?: () => void
   /**
@@ -567,8 +571,10 @@ function Body({
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
+    // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
+    const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null
     // Short of ETH as last read, with the balance unread since (Buy ETH may have brought more): read it again before anything.
-    const recheck = short && !reported && !changed && onCheckAgain ? onCheckAgain : null
+    const recheck = waitFirst ?? (short && !reported && !changed && onCheckAgain ? onCheckAgain : null)
     return (
       <>
         <Status>
@@ -602,6 +608,10 @@ function Body({
           <Alert tone="warning" role="alert" title={BLOCKED[reported ? 'reported' : 'changed'].title}>
             {BLOCKED[reported ? 'reported' : 'changed'].text}
           </Alert>
+        ) : waitFirst ? (
+          <Alert tone="warning" role="status">
+            {`Another transaction from your account is on its way, so ${sentSome ? 'the rest' : thing} can't be sent yet. Check again once it ends.`}
+          </Alert>
         ) : short ? (
           <Alert
             tone="warning"
@@ -619,6 +629,7 @@ function Body({
         ) : null}
         {warning}
         <div className={dialog.action}>
+          {waitFirst ? <ShopEthereumExplorer txUrl={txUrl} /> : null}
           {recheck ? (
             <Button size="lg" className={dialog.wide} onClick={recheck} loading={busy}>
               Check again
