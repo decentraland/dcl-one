@@ -1216,8 +1216,9 @@ fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<()
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
 /// Accepted trades of a shape it cannot price are refused whatever the floor
 /// (`abi::SalePrice::Unpriceable`). A price in dollars is compared as the MANA it
-/// settles for at `rate`; without one, as that many MANA. The purchase quote offers
-/// no relayed MANA below the same minimum (`policy::Authoritative::with_relay_minimum`).
+/// settles for at `rate`; without one, as that many MANA, and one under the minimum is
+/// refused as unavailable: with a rate it may pass. The purchase quote offers no relayed
+/// MANA below the same minimum (`policy::Authoritative::with_relay_minimum`).
 fn check_sale_price(
     settings: &Settings,
     tx: &TransactionData,
@@ -1239,6 +1240,13 @@ fn check_sale_price(
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
     if sale_price < min {
+        if rate.is_none() && abi::is_priced_in_dollars(&full_data) {
+            return Err(ApiError::RelayerUnavailable(
+                "The price of MANA isn't known right now, so this sale's price in dollars can't be compared with the \
+                 allowed minimum. Try again in a few minutes."
+                    .into(),
+            ));
+        }
         return Err(ApiError::InvalidSalePrice(format!(
             "The transaction data contains a sale price that's lower than the allowed minimum. Sale price: {sale_price} - \
              Minimum price: {min}"

@@ -737,8 +737,8 @@ fn web_bid_accept() -> (String, String) {
     (field("seller"), field("calldata"))
 }
 
-/// A price in dollars is held to the minimum as the MANA it settles for at the purchase quote's rate, and as that many
-/// MANA while there is no rate.
+/// A price in dollars is held to the minimum as the MANA it settles for at the purchase quote's rate. While there is no
+/// rate, one that may be under it is refused for now, not as too low.
 #[tokio::test]
 async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
     use crate::evm::abi::trade_fixtures::{accept_by, leg, trade_of};
@@ -767,13 +767,14 @@ async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
         let market = OFF_CHAIN_MARKETPLACES[0];
         post_transaction(&app, &format!("{buyer:#x}"), market, &calldata).await
     };
-    // With no rate, $0.60 is read as 0.6 MANA.
     let (status, body) = buy(60).await;
     assert_eq!(
-        (status, &body["code"]),
-        (400, &json!("sale_price_too_low")),
-        "{body}"
+        (status, &body["code"], &body["not_sent"]),
+        (503, &json!("unknown"), &json!(true)),
+        "no rate: {body}"
     );
+    let (status, body) = buy(100).await;
+    assert_eq!((status, &body["ok"]), (200, &json!(true)), "{body}");
     // At $0.50 per MANA it is 1.2 MANA, and $0.40 is 0.8.
     sqlx::query("INSERT INTO economy.price_snapshots (mana_usd) VALUES (0.5)")
         .execute(&pool)
@@ -787,7 +788,7 @@ async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
         (400, &json!("sale_price_too_low")),
         "{body}"
     );
-    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 /// Polygon's off-chain marketplaces a bid may name, as the web knows them
