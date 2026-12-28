@@ -194,7 +194,7 @@ describe("AcceptOfferDialog", () => {
     // The amount is what the bidder pays; fees and royalties come out of it.
     const summary = screen.getByTestId("shop-accept-summary");
     for (const label of ["You send", "Offer amount", "To", "Collection", "Marketplace"]) expect(within(summary).getByText(label)).toBeInTheDocument();
-    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your wallet.")).toBeInTheDocument();
+    expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount.")).toBeInTheDocument();
     // The collection the permission covers, as the item page links it, apart from the marketplace that takes the token:
     // each opens in a new tab, so the review stays as it is.
     expect(within(screen.getByTestId("shop-accept-collection")).getByRole("link")).toMatchObject({ target: "_blank", pathname: `/shop/collection/${BOOK.collection}` });

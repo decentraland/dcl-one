@@ -53,6 +53,11 @@ describe('when a permission is still missing', () => {
     expect(screen.getByRole('group')).not.toHaveTextContent('collection')
   })
 
+  it("should name the item that isn't sold yet, when no screen before it did", () => {
+    render(<ShopAuthorizeSteps {...authorize({ ...collection, item: <strong>Neon Visor</strong>, chain: 'Ethereum', networkFee: true })} />)
+    expect(screen.getByRole('group')).toHaveTextContent("when you sell them. Neon Visor isn't sold yet: you only pay the network fee.")
+  })
+
   it("should say that a collection's has a network fee where it has one, and that nothing is sold yet", () => {
     render(<ShopAuthorizeSteps {...authorize({ ...collection, chain: 'Ethereum', networkFee: true })} />)
     expect(screen.getByRole('group', { name: 'Authorize the sale' })).toHaveTextContent(

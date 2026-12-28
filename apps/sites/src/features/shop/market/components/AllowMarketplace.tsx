@@ -11,7 +11,7 @@ import { ethereumWalletNow } from "../ethereum/capability";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { useFeeUpdated } from "./feeUpdated";
 import { rentalPermission, salePermission } from "./saleAuthorization";
-import { DialogHint, tokenName } from "./tokenDialog";
+import { DialogHint, tokenName, TokenNameText } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
 type Token = Parameters<typeof tokenName>[0] & { category: string };
@@ -80,13 +80,12 @@ export function AllowMarketplace({ token, reviewed, title, action = "Sign", bloc
   if (done)
     return (
       <DialogShell {...shell} busy={false}>
-        <ProcessingBody text={`The ${rents ? "Rentals contract" : "Marketplace"} is allowed. Getting the next step ready…`} />
+        <ProcessingBody text={`The ${rents ? "Rentals contract" : "Marketplace"} is authorized. Getting the next step ready…`} />
       </DialogShell>
     );
   if (blocked) return blocked;
   return (
     <DialogShell {...shell} busy={view.busy} titled>
-      {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
       {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
       <ShopAuthorizeSteps
         label={rents ? "The rental's steps" : "The sale's steps"}
@@ -95,7 +94,7 @@ export function AllowMarketplace({ token, reviewed, title, action = "Sign", bloc
         at="authorize"
         permission={
           asked.name === "allowSales"
-            ? salePermission({ category: token.category, chainId }, { name: "Decentraland Marketplace", address: asked.args.marketplace })
+            ? salePermission({ category: token.category, chainId }, { name: "Decentraland Marketplace", address: asked.args.marketplace }, action === "Accept" ? <TokenNameText token={token} /> : undefined)
             : rentalPermission({ category: token.category, chainId })
         }
       />

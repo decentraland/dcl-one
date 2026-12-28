@@ -106,10 +106,10 @@ export function useOwnListing(token: TokenRecord, seller: string | null): { bloc
   };
 }
 
-type Props = { token: TokenRecord; bid: Bid; price: ManaWei; collectionName: string | null; contract: { name: string; address: string } | null; /** An email account accepts it. */ managed: boolean };
+type Props = { token: TokenRecord; bid: Bid; price: ManaWei; collectionName: string | null; contract: { name: string; address: string } | null };
 
 /** The offer, a row each, and what a sale takes along with it. */
-export function OfferReview({ token, bid, price, collectionName, contract, managed }: Props) {
+export function OfferReview({ token, bid, price, collectionName, contract }: Props) {
   return (
     <>
       <SummaryRows
@@ -129,7 +129,7 @@ export function OfferReview({ token, bid, price, collectionName, contract, manag
           ...(contract ? [{ label: "Marketplace", value: <ShopContractLink name={contract.name} href={explorerAddressUrl(bid.chainId, contract.address)} />, testId: "shop-accept-contract" }] : []),
         ]}
       />
-      <DialogHint>Fees and royalties, if any, are taken from the offer amount before it reaches your {managed ? "account" : "wallet"}.</DialogHint>
+      <DialogHint>Fees and royalties, if any, are taken from the offer amount.</DialogHint>
       {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
     </>
   );
