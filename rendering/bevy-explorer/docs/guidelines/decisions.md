@@ -1625,6 +1625,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   date only, in the calendar and in the day view. Here each date has its card, as on the website,
   and the detail opens on the date pressed. The reminder is the event's, so it shows on
   every one. A day view of today also lists the events live since an earlier day, as its column.
+  The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
+  weekly rule; an event with another rule keeps its ten.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and

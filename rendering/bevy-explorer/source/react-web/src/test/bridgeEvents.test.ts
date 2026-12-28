@@ -44,63 +44,43 @@ describe('bridge events', () => {
   })
 
   describe('a repeating event whose next ten dates end inside the range', () => {
-    const to = '2026-10-03T21:59:59Z'
-    const daily = (count: number): string[] => Array.from({ length: count }, (_, i) => new Date(Date.UTC(2026, 8, 8 + i, 18)).toISOString())
-    const every = (offset: number): string => `https://events.example.org/api/events?recurrent=true&with_recurrent_dates=true&limit=25&offset=${offset}&to=2026-10-03T21%3A59%3A59Z`
-    const answered = (h: ReturnType<typeof fakeCtx>): Array<[string, number]> => {
+    const DAY = 24 * 60 * 60 * 1000
+    // 8 September 2026 is a Tuesday
+    const dates = (count: number, step = DAY): string[] => Array.from({ length: count }, (_, i) => new Date(Date.parse('2026-09-08T18:00:00.000Z') + i * step).toISOString())
+    const september = (...days: number[]): string[] => days.map((day) => new Date(Date.UTC(2026, 8, day, 18)).toISOString())
+    const daily = { id: 'a', recurrent: true, start_at: '2026-09-08T18:00:00.000Z', recurrent_dates: dates(10), recurrent_frequency: 'DAILY', recurrent_interval: 1, recurrent_weekday_mask: 0, recurrent_until: '2027-01-01T00:00:00.000Z' }
+    const weekly = { ...daily, recurrent_frequency: 'WEEKLY' }
+    const read = async (row: object, request: object = { to: '2026-10-03T21:59:59Z' }): Promise<string[]> => {
+      const h = fakeCtx()
+      signed.mockResolvedValueOnce([row])
+      await h.req({ kind: 'getEvents', request: 1, ...request })
       const answer = h.sent[0]
       if (answer.kind !== 'events' || answer.failed) throw new Error('expected an events answer')
-      return answer.events.map((e) => [e.id, e.recurrent_dates.length])
+      expect(signed).toHaveBeenCalledTimes(1)
+      return answer.events[0].recurrent_dates
     }
 
-    it('comes with each of its dates before the end of the range', async () => {
-      const h = fakeCtx()
-      signed.mockResolvedValueOnce([{ id: 'daily', recurrent: true, recurrent_dates: daily(10), connected_addresses: ['0x1'] }, { id: 'weekly', recurrent: true, recurrent_dates: ['2026-09-09T10:00:00Z', '2026-09-16T10:00:00Z'] }])
-      signed.mockResolvedValueOnce([{ id: 'weekly', recurrent: true, recurrent_dates: ['2026-09-09T10:00:00Z'] }, { id: 'daily', recurrent: true, recurrent_dates: daily(200) }])
-      await h.req({ kind: 'getEvents', request: 1, to })
-      expect(signed.mock.calls.map((c) => c[0])).toEqual([`https://events.example.org/api/events?to=2026-10-03T21%3A59%3A59Z&with_connected_users=true`, every(0)])
-      expect(answered(h)).toEqual([['daily', 26], ['weekly', 2]])
-      const answer = h.sent[0]
-      expect(answer.kind === 'events' && answer.events[0].connected_addresses).toEqual(['0x1'])
+    // 62: Monday to Friday; 65: Saturday and Sunday
+    it.each<[string, object, string[]]>([
+      ['every day', daily, dates(26)],
+      ['every other day', { ...daily, recurrent_interval: 2, recurrent_dates: dates(10, 2 * DAY) }, dates(13, 2 * DAY)],
+      ['daily, not on weekends', { ...daily, recurrent_weekday_mask: 62, recurrent_dates: september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21) }, september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32)],
+      ['weekly, from Monday to Friday', { ...weekly, recurrent_weekday_mask: 62, recurrent_dates: september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21) }, september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32)],
+      ['every day of every other week', { ...weekly, recurrent_interval: 2, recurrent_weekday_mask: 127, recurrent_dates: september(8, 9, 10, 11, 12, 13, 21, 22, 23, 24) }, september(8, 9, 10, 11, 12, 13, 21, 22, 23, 24, 25, 26, 27)],
+      ['a number of times', { ...daily, recurrent_until: null, recurrent_count: 12 }, dates(12)],
+      ['until a date of its own', { ...daily, recurrent_until: '2026-09-19T18:00:00.000Z' }, dates(12)],
+      ['after a first start long before', { ...daily, start_at: '2025-01-01T18:00:00.000Z', recurrent_dates: ['2025-01-01T18:00:00.000Z', ...dates(10)] }, ['2025-01-01T18:00:00.000Z', ...dates(26)]]
+    ])('comes with each date its rule gives before the end: %s', async (_, row, all) => {
+      expect(await read(row)).toEqual(all)
     })
 
-    it('is looked for a page at a time, until it is found', async () => {
-      const h = fakeCtx()
-      const weekly = Array.from({ length: 60 }, (_, i) => ({ id: `w${i}`, recurrent: true, recurrent_dates: ['2026-09-09T10:00:00Z'] }))
-      const listed = (dates: string[]): object[] => [...weekly.slice(0, 30), { id: 'daily', recurrent: true, recurrent_dates: dates }, ...weekly.slice(30)]
-      signed.mockResolvedValueOnce(listed(daily(10)))
-      signed.mockImplementation(async (url: string) => {
-        const offset = Number(new URL(url).searchParams.get('offset'))
-        return listed(daily(200)).slice(offset, offset + 25)
-      })
-      await h.req({ kind: 'getEvents', request: 1, to })
-      expect(signed.mock.calls.slice(1).map((c) => c[0])).toEqual([every(0), every(25)])
-      expect(answered(h).find(([id]) => id === 'daily')).toEqual(['daily', 26])
-    })
-
-    it('keeps its ten dates when the service lists it no more', async () => {
-      const h = fakeCtx()
-      signed.mockResolvedValueOnce([{ id: 'daily', recurrent: true, recurrent_dates: daily(10) }])
-      signed.mockResolvedValue([])
-      await h.req({ kind: 'getEvents', request: 1, to })
-      expect(signed).toHaveBeenCalledTimes(2)
-      expect(answered(h)).toEqual([['daily', 10]])
-    })
-
-    it('fails the read when its dates cannot be read, so no day looks empty', async () => {
-      const h = fakeCtx()
-      signed.mockResolvedValueOnce([{ id: 'daily', recurrent: true, recurrent_dates: daily(10) }])
-      signed.mockRejectedValueOnce(new Error('HTTP 503'))
-      await h.req({ kind: 'getEvents', request: 1, to })
-      expect(h.sent).toEqual([{ kind: 'events', request: 1, events: [], failed: true }])
-    })
-
-    it('is not asked for when the ten reach the end, the series has fewer, or the read has no end', async () => {
-      const h = fakeCtx()
-      signed.mockResolvedValue([{ id: 'daily', recurrent: true, recurrent_dates: daily(10) }, { id: 'short', recurrent: true, recurrent_dates: daily(3) }])
-      await h.req({ kind: 'getEvents', request: 1, to: '2026-09-17T18:00:00Z' })
-      await h.req({ kind: 'getEvents', request: 2, list: 'live' })
-      expect(signed).toHaveBeenCalledTimes(2)
+    it.each<[string, object, object?]>([
+      ['the service gave fewer than ten', { ...daily, recurrent_dates: dates(2) }],
+      ['the ten reach the end', { ...daily, recurrent_interval: 3, recurrent_dates: dates(10, 3 * DAY) }],
+      ['its rule is another', { ...daily, recurrent_frequency: 'HOURLY' }],
+      ['the read has no end', daily, { list: 'live' }]
+    ])('keeps the dates it came with when %s', async (_, row, request) => {
+      expect(await read(row, request)).toEqual((row as typeof daily).recurrent_dates)
     })
   })
 
