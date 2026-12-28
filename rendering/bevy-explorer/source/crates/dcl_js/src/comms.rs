@@ -17,6 +17,9 @@ use dcl_types::MAX_BINARY_MESSAGE_BYTES;
 use dcl_types::MAX_COMMS_MESSAGE_BYTES;
 use dcl_types::MAX_RPC_CALLS_PER_TICK;
 const MAX_NETWORK_MESSAGE_QUEUE: usize = 1024;
+/// How much of its queue a scene is given in one read; the rest waits for the next. The scene's
+/// runtime needs about twice this to take it in, and keeps that room for as long as it runs.
+const MAX_BINARY_READ_BYTES: u64 = 512 * 1024;
 pub const MAX_SEND_MESSAGES_PER_TICK: usize = 512;
 
 // Outbound message budget, reset each tick by `crdt_send_to_renderer`. Enforced in the op (not
@@ -193,7 +196,10 @@ pub async fn op_comms_recv_binary(
 
     let mut bytes_in = 0u64;
     let rx = state.borrow_mut::<BinaryBusReceiver>();
-    while let Ok(PeerMessage { sender, data }) = rx.0.try_recv() {
+    while bytes_in < MAX_BINARY_READ_BYTES {
+        let Ok(PeerMessage { sender, data }) = rx.0.try_recv() else {
+            break;
+        };
         bytes_in += data.len() as u64;
         let sender = sender.into_bytes();
         let mut response = vec![sender.len() as u8];
@@ -343,6 +349,50 @@ mod tests {
         let logs = state.borrow::<Vec<SceneLogMessage>>();
         assert_eq!(logs.len(), 1);
         assert!(logs[0].message.contains("subscribe deferred"));
+    }
+
+    // A scene that stalled finds a full queue. Read at once, it would grow the scene's runtime by
+    // twice the queue for good.
+    #[test]
+    fn a_full_queue_is_read_over_several_reads_in_order() {
+        const SIZE: usize = 12_000;
+        let (sx, rx) = RpcStreamSender::channel_with_capacity(MAX_NETWORK_MESSAGE_QUEUE);
+        for index in 0..MAX_NETWORK_MESSAGE_QUEUE {
+            let mut data = vec![0; SIZE];
+            data[..8].copy_from_slice(&index.to_le_bytes());
+            let sender = "0x1".to_owned();
+            assert!(sx.send(PeerMessage { sender, data }).is_ok());
+        }
+        let mut state = TestState::default();
+        state.put(SceneResourceCounters::default());
+        state.put(BinaryBusReceiver(rx));
+        let state = Rc::new(RefCell::new(state));
+        let read = || futures_lite::future::block_on(op_comms_recv_binary(state.clone())).unwrap();
+
+        // the read that passes the limit still ends with a whole message
+        let whole = (MAX_BINARY_READ_BYTES as usize).div_ceil(SIZE);
+        let mut received = Vec::new();
+        loop {
+            let messages = read();
+            if messages.is_empty() {
+                break;
+            }
+            let left = MAX_NETWORK_MESSAGE_QUEUE - received.len();
+            assert_eq!(messages.len(), whole.min(left));
+            received.extend(messages);
+        }
+        // a message is its sender's length, the sender, then the data
+        let indices = received
+            .iter()
+            .map(|message| usize::from_le_bytes(message[4..12].try_into().unwrap()));
+        assert!(indices.eq(0..MAX_NETWORK_MESSAGE_QUEUE));
+        let state = state.borrow();
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(counters.comms_msgs_in, MAX_NETWORK_MESSAGE_QUEUE as u64);
+        assert_eq!(
+            counters.comms_bytes_in,
+            (MAX_NETWORK_MESSAGE_QUEUE * SIZE) as u64
+        );
     }
 
     #[test]
