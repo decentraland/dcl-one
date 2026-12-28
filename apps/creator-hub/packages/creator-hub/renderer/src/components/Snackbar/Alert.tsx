@@ -65,6 +65,8 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role'> & {
    */
   tone?: SnackbarTone;
   title?: ReactNode;
+  /** A quiet second line under the message, such as the versions an update installs. */
+  note?: string;
   /** One or two `SnackbarAction` buttons, before the close button. */
   action?: ReactNode;
   /** Shows the close button. */
@@ -77,6 +79,7 @@ export function SnackbarAlert({
   icon,
   tone = severity ?? 'neutral',
   title,
+  note,
   action,
   onClose,
   className,
@@ -102,6 +105,7 @@ export function SnackbarAlert({
       <div className={styles.message}>
         {title !== undefined ? <div className={styles.title}>{title}</div> : null}
         {children}
+        {note ? <div className={styles.note}>{note}</div> : null}
       </div>
       {rich ? (
         <div className={styles.actions}>

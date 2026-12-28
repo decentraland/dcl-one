@@ -12,6 +12,7 @@ import { type CartStore } from "@shop/cart/store";
 import { DetailCreator } from "../../detail/components/DetailBadges";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
 import { categoryIcon } from "../../discovery/lib/itemIcons";
+import { isEthereumItemLine } from "@shop/market/access-rule";
 import { creditsCeil } from "@shop/model/money";
 import { offerQuote, type CartLine } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -47,7 +48,9 @@ export default function CartDrawer({ cart = shopCart, drawer = shopCartDrawer }:
   const getContents = () => {
     const viewLines: ShopCartDrawerLine[] = lines.map((line) => {
       const stock = lineStock(line);
-      const unit = drawerUnitCredits(line);
+      // Saved before for an item on Ethereum: the cart doesn't sell it, so it has no price and no copies to choose.
+      const unsold = isEthereumItemLine(line);
+      const unit = unsold ? null : drawerUnitCredits(line);
       const { name, thumbnail, creator, category, wearableCategory, rarity } = line.display;
       const flapItem = category ? { category, wearableCategory, rarity: rarity ?? "" } : null;
       return {
@@ -60,7 +63,7 @@ export default function CartDrawer({ cart = shopCart, drawer = shopCartDrawer }:
         creator: creator ? (className) => <DetailCreator address={creator} size="sm" className={className} /> : undefined,
         price: unit === null ? null : unit * line.quantity,
         stepper:
-          line.asset.token.kind === "item"
+          line.asset.token.kind === "item" && !unsold
             ? {
                 atStockCap: typeof stock === "number" && line.quantity >= stock,
                 increase: () => cart.increment(line.id, stock),
