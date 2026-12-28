@@ -10,7 +10,6 @@ workspace = true
 common = { workspace = true }
 dcl_component = { workspace = true }
 ipfs = { workspace = true }
-platform = { workspace = true }
 
 bevy = { workspace = true }
 tokio = { workspace = true }
@@ -27,6 +26,7 @@ bevy_kira_audio = { workspace = true }
 ffmpeg-next = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+platform = { workspace = true }
 futures-channel = { workspace = true }
 futures-lite = { workspace = true }
 once_cell = { workspace = true }

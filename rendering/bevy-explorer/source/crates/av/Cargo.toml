@@ -26,7 +26,6 @@ comms = { workspace = true }
 system_bridge = { workspace = true }
 livestream_manager = { workspace = true }
 media-player = { workspace = true, optional = true }
-platform = { workspace = true }
 
 bevy = { workspace = true }
 disqualified = { workspace = true }
@@ -40,6 +39,7 @@ alloy-core = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+platform = { workspace = true }
 web-sys = { workspace = true, features = [
   "HtmlMediaElement",
   "HtmlVideoElement",
@@ -56,7 +56,6 @@ web-sys = { workspace = true, features = [
   "AudioParam",
   "VideoFrame",
 ] }
-wasm-bindgen = { workspace = true }
 futures-channel = { workspace = true }
 futures-lite = { workspace = true }
 once_cell = { workspace = true }

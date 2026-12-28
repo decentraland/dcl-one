@@ -371,18 +371,14 @@ fn av_player_should_be_playing_on_remove<T: AVPlayer>(
     sinks.send_command(AVCommand::Pause).report();
 }
 
-/// A software-rendered capture can take several video frames to become ready: while one is in
-/// progress, the requested frame stays shown and the players' bounded queues hold the rest.
-fn holds_media_frames(snapshot: Option<&SnapshotInProgress>) -> bool {
-    snapshot.is_some_and(|snapshot| snapshot.0)
-}
-
-fn play_videos(
+pub(crate) fn play_videos(
     mut images: ResMut<Assets<Image>>,
     mut q: Query<(&mut AVSinks<VideoPlayer>, &mut VideoTextureOutput)>,
     snapshot: Option<Res<SnapshotInProgress>>,
 ) {
-    if holds_media_frames(snapshot.as_deref()) {
+    // A software-rendered capture can take several video frames to become ready: while one is in
+    // progress, the requested frame stays shown and the players' bounded queues hold the rest.
+    if snapshot.is_some_and(|snapshot| snapshot.0) {
         return;
     }
 
@@ -611,12 +607,5 @@ mod snapshot_tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn video_frames_stay_queued_only_while_a_snapshot_is_in_progress() {
-        assert!(!holds_media_frames(None));
-        assert!(holds_media_frames(Some(&SnapshotInProgress(true))));
-        assert!(!holds_media_frames(Some(&SnapshotInProgress(false))));
     }
 }

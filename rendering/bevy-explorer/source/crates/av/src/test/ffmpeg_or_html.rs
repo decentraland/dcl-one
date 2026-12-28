@@ -1238,6 +1238,45 @@ fn selected_cast_source_switches_back_to_automatic_and_clears() {
     assert!(is_black(&app, &video_texture_output(&app, screen)));
 }
 
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn a_capture_leaves_the_players_untouched_until_it_ends() {
+    use bevy::ecs::system::RunSystemOnce;
+    use scene_runner::automatic_testing::SnapshotInProgress;
+
+    let mut app = min_test_app();
+    let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
+    let sinks = crate::video_stream::noop_sinks::<VideoPlayer>(
+        app.world().resource::<media_player::MediaPlayerSpawner>(),
+        &ipfs,
+        Some(Handle::default()),
+    );
+    let screen = app
+        .world_mut()
+        .spawn((sinks, VideoTextureOutput(Handle::default())))
+        .id();
+    // draining a player's frames marks its sinks changed
+    let drained = |app: &mut App| {
+        let ticks = |app: &App| {
+            app.world()
+                .entity(screen)
+                .get_change_ticks::<AVSinks<VideoPlayer>>()
+                .unwrap()
+                .changed
+        };
+        let before = ticks(app);
+        app.world_mut()
+            .run_system_once(crate::video_player::play_videos)
+            .unwrap();
+        ticks(app) != before
+    };
+
+    app.insert_resource(SnapshotInProgress(true));
+    assert!(!drained(&mut app));
+    app.insert_resource(SnapshotInProgress(false));
+    assert!(drained(&mut app));
+}
+
 #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub(super) fn test_stalled_source_shutdown() {
     use std::{
