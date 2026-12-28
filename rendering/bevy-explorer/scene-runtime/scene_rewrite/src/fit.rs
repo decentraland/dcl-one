@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use oxc::allocator::Allocator;
 
 use crate::{
-    read::{read, Bound},
+    read::{read, Bound, Read, Scopes},
     seams::{find, is, Script},
 };
 
@@ -28,16 +28,16 @@ pub struct Fitted {
 }
 
 /// The text of the reference's function `from` for the place of the bundle's function `to`,
-/// with `inserts` added at places in the reference's text.
-pub fn fit(
+/// with `inserts` added at places in the reference's text. `read` and `scopes` are the
+/// reference's, read again: a `Script` does not keep where its symbols are declared.
+fn fit(
     reference: &Script,
+    (read, scopes): (&Read, &Scopes),
     from: usize,
     bundle: &Script,
     to: usize,
     inserts: &[(u32, String)],
 ) -> Result<Fitted, String> {
-    // a `Script` does not keep where its symbols are declared
-    let (read, scopes, _) = read(&mut Allocator::default(), &reference.text, false)?;
     let function = &read.functions[from];
     let (theirs, ours) = (&reference.prints[from], &bundle.prints[to]);
     let names: HashMap<&str, &str> = theirs
@@ -160,6 +160,7 @@ const COUNTED: &[(&str, &str, &[&str])] = &[
 pub fn counted(bundle: &str, reference: &str, out: &str) -> Result<(), String> {
     let bundle = Script::open(bundle)?;
     let reference = Script::open(reference)?;
+    let (read, scopes, _) = read(&mut Allocator::default(), &reference.text, false)?;
     let mut splices = Vec::new();
     for (file, path, counters) in COUNTED {
         let module = format!("{ECS}{file}");
@@ -187,7 +188,7 @@ pub fn counted(bundle: &str, reference: &str, out: &str) -> Result<(), String> {
                 format!("globalThis.{name} = (globalThis.{name} | 0) + 1;"),
             ));
         }
-        let fitted = fit(&reference, from, &bundle, to, &inserts)
+        let fitted = fit(&reference, (&read, &scopes), from, &bundle, to, &inserts)
             .map_err(|error| format!("{path}: {error}"))?;
         println!(
             "{path}: bundle {}..{} ({} bytes) replaced by {} bytes; {} free variables remapped; {} local references renamed to avoid capture; counters: {}",
@@ -221,7 +222,8 @@ mod tests {
         let reference =
             script("var count = 0; function add(e) { var by = e; return count += by; }");
         let bundle = script("var e=0;function n(t){var r=t;return e+=r}");
-        let fitted = fit(&reference, 0, &bundle, 0, &[]).unwrap();
+        let (read, scopes, _) = read(&mut Allocator::default(), &reference.text, false).unwrap();
+        let fitted = fit(&reference, (&read, &scopes), 0, &bundle, 0, &[]).unwrap();
         assert_eq!(
             fitted.text,
             "function n(e$L) { var by = e$L; return e += by; }"

@@ -87,8 +87,8 @@ pub struct Read {
     pub comments: Vec<(u32, String)>,
 }
 
-/// Where the symbols of a script are declared. It is large and only a print needs it, so it is
-/// not part of `Read`, which is kept.
+/// Where the symbols of a script are declared. It is large and needed only to print or fit a
+/// function, so it is not part of `Read`, which is kept.
 pub struct Scopes(Scoping);
 
 impl Scopes {

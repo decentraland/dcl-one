@@ -1,6 +1,7 @@
-//! The rewrite as a module for a page: what `deploy/web/engine/scene_rewrite.js` calls. Text
-//! goes in and comes out through the module's memory, at the places `alloc` gives. What goes in is
-//! the module's from then on: its memory never shrinks, so a copy would stay for good.
+//! The rewrite as a wasm module: what `deploy/web/engine/scene_rewrite.js` and the native host
+//! (`dcl_wasmtime/src/wasm_guest.rs`) call. Text goes in and comes out through the module's
+//! memory, at the places `alloc` gives. What goes in is the module's from then on: its memory
+//! never shrinks, so a copy would add to it for good.
 
 use std::cell::RefCell;
 
