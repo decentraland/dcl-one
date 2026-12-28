@@ -319,6 +319,9 @@ async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity(
             .unwrap()
         }
     });
+    // However slow the database, no delivery's wait for one of the four connections reaches its limit.
+    tokio::time::pause();
+    let _clock = crate::shared::test_wait::hold_paused_clock();
     futures::future::join_all(burst).await;
     assert_eq!(
         *scenes.calls.lock(),
@@ -789,7 +792,12 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 .unwrap()
             }
         });
+        // As above: no delivery's wait for a connection reaches its limit.
+        tokio::time::pause();
+        let clock = crate::shared::test_wait::hold_paused_clock();
         futures::future::join_all(burst).await;
+        drop(clock);
+        tokio::time::resume();
         assert_eq!(
             api.requests.lock().len(),
             before,
