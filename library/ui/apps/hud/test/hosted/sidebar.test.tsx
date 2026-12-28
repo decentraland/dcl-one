@@ -247,7 +247,14 @@ describe('sidebar panels', () => {
     expect(panel('System')).toBeNull()
   })
 
-  it.each(['Me', 'Discover', 'System', 'Volume', 'Camera', 'Scene permissions', 'Nearby Voice', 'Sidebar settings'])(
+  it('shows no Scene permissions button while its list awaits its design', async () => {
+    const s = fakeSession()
+    s.permissions = { ...s.permissions, unseenDenied: 2 }
+    await renderSettled(<Sidebar session={s} />)
+    expect(screen.queryByRole('button', { name: 'Scene permissions' })).toBeNull()
+  })
+
+  it.each(['Me', 'Discover', 'System', 'Volume', 'Camera', 'Nearby Voice', 'Sidebar settings'])(
     'opening %s closes the notifications, as any panel of the bar takes their place',
     async (name) => {
       const s = fakeSession()

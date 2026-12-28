@@ -21,11 +21,6 @@
 # section says so and links it; when one has ended, that run wrote the tests section and this run
 # writes none.
 #
-# The early report of the tests (the test jobs ended and the run goes on) uses only tests.md: its
-# caller gives an empty RUN_FILE (`{}`) and an ARTIFACTS_FILE without artifacts, so the build
-# section it also writes makes no lookup. The early report of the build (the products ended and
-# the run goes on, often for the preview publication) uses only build.md.
-#
 # Usage: REPO=o/r PR_NUMBER=10 RUN_ID=1 RUN_URL=... HEAD_SHA=... RUN_FILE=run.json \
 #          JOBS_FILE=jobs.json ARTIFACTS_FILE=artifacts.json bash explorer-ci-sections.sh
 # Optional: PREVIEW_QUERY, the preview link's query.
@@ -208,9 +203,7 @@ if [ -n "${url:-}${conclusion:-}" ]; then
   fi
   rows="$rows| $(job_cell 'Web build' "$url") | $result | $time_cell | ${downloads:-—} |"$'\n'
 fi
-# The publication follows the package, a row only when the run selected it. Its result is not
-# the build's: a pull request's preview never fails the run. The early report writes it while
-# the job runs; the completed run links the preview.
+# Preview publication can fail independently of the build.
 publishing=false
 IFS="$US" read -r conclusion url secs <<< "$(job_fields "$PUBLISH_JOB")" || true
 if [ -n "${url:-}${conclusion:-}" ] && [ "$conclusion" != skipped ]; then

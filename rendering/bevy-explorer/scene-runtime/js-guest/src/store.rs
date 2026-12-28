@@ -1118,8 +1118,9 @@ unsafe fn handle(ctx: Context, table: usize, written: bool) -> Raw {
 /// `take(id, kind, data, dirty, definition, copy)`: take a component's store over.
 ///
 /// `data` and `dirty` are the component's `Map` and `Set` as they are, whose entries are the
-/// tables' from now on, in their order. `kind` is `'transform'` or the name of the
-/// component's protobuf message, when the core may also be the one to write it. `definition`
+/// tables' from now on, in their order. `kind` is `'transform'`, or the name of the
+/// component's protobuf message and its shape (`ecs::Sent::of`), when the core may also be the
+/// one to write it; the name alone leaves that to the SDK's own encoder. `definition`
 /// has the component's own `iterator`, `has` and `get`, which is how a query knows the
 /// component again, and `copy` is the SDK's copy of a value, which `get` answers with.
 ///

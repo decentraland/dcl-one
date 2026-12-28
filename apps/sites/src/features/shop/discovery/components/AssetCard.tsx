@@ -176,7 +176,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const line = lineId ? lines.find((l) => l.id === lineId) : undefined;
   const stockCap = item.tokenId ? 1 : typeof item.available === "number" ? item.available : Infinity;
   const cartFull = !!line && line.quantity >= stockCap;
-  const buyable = mode === "shop" && !!input && isListingForSale(item) && price.kind !== "notForSale";
+  // A resale is bought on its own page: it is paid in MANA, and the cart doesn't take it.
+  const buyable = mode === "shop" && !!input && !resale && isListingForSale(item) && price.kind !== "notForSale";
   // Nothing to buy, a view card included: as upstream's, VIEW stands where Add to cart would (revealed the same
   // way, with Add to cart's hover) and the compact card shows a dark round arrow for the + button. As upstream's
   // ViewCtaLink and ViewRoundLink, both are links to the detail page above the card's overlay link, hidden from

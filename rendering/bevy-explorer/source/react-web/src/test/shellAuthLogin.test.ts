@@ -1,7 +1,8 @@
 // The shell's answer to the app's sign-in request on an origin with no sign-in page (a build on the
 // package CDN, as a pull request's preview is): the browser wallet signs in on the shell page.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getStoredLogin } from '@explorer-core/features/auth/sso'
+import { request } from '../shell/login'
+import { getStoredLogin, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { personalSign } from '@explorer-core/shell/sign'
 import { WALLET_ANSWER_TIMEOUT_MS } from '@explorer-core/shell/walletLogin'
 import { recoverSigner } from './recoverSigner'
@@ -38,13 +39,21 @@ function signInPage(status: number): void {
 beforeAll(async () => {
   history.replaceState(null, '', ENTRY)
   Object.defineProperty(globalThis, 'crossOriginIsolated', { value: false, configurable: true })
+  sessionStorage.setItem('dcl-tab-sign-in', 'legacy')
   await import('../shell/main')
+  expect(sessionStorage.getItem('dcl-tab-sign-in')).toBeNull()
   await vi.waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
-  app = document.querySelector('iframe')!.contentWindow!
-  app.postMessage = ((message: unknown) => heard.push(message)) as typeof app.postMessage
 })
 
-beforeEach(() => {
+async function remounted(): Promise<void> {
+  await vi.waitFor(() => expect(document.querySelector('iframe')!.contentWindow !== app).toBe(true))
+  expect(reloadPage).not.toHaveBeenCalled()
+}
+
+beforeEach(async () => {
+  await request('logout', undefined)
+  app = document.querySelector('iframe')!.contentWindow!
+  app.postMessage = ((message: unknown) => heard.push(message)) as typeof app.postMessage
   heard = []
   reloadPage.mockClear()
   openPage.mockClear()
@@ -64,12 +73,15 @@ afterEach(() => {
 
 // DOMAIN: the standalone web page around the app.
 describe("the web shell's sign-in where its origin has no sign-in page", () => {
-  it('signs in with the browser wallet, keeps the account for this tab and loads again as a return from sign-in', async () => {
+  it('signs in with the browser wallet, keeps the key in the shell and remounts only the app', async () => {
     signInPage(404)
     signIn('metamask')
-    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
+    await remounted()
 
-    const login = getStoredLogin()
+    const login = (await request('identity', undefined)) as StoredLogin
+    expect(getStoredLogin()).toBeNull()
+    expect(login.identity.ephemeralIdentity.privateKey).toBeUndefined()
+    expect(sessionStorage.length).toBe(0)
     expect(login?.address).toBe(ACCOUNT)
     // the origin is shared with other pages: nothing of the account goes where they read
     expect(localStorage.length).toBe(0)
@@ -79,12 +91,27 @@ describe("the web shell's sign-in where its origin has no sign-in page", () => {
     expect(delegate?.payload).toContain(`Ephemeral address: ${login?.identity.ephemeralIdentity.address}`)
     expect(recoverSigner(delegate?.payload ?? '', delegate?.signature ?? '')).toBe(ACCOUNT)
     // the page as it was entered, marked as the sign-in's return, on the analytics session it left with
-    expect(location.search).toBe('?realm=main&position=10%2C20&signedIn=1')
-    expect(sessionStorage.getItem('dcl-analytics-session')).toBe('session-1')
-    expect(heard).toEqual([])
-    // the app still runs until the page loads again: its url sync must not take the mark off
-    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:url', search: '?realm=main' }, origin: location.origin, source: app }))
-    expect(location.search).toBe('?realm=main&position=10%2C20&signedIn=1')
+    const url = new URL(document.querySelector('iframe')!.src)
+    expect(url.searchParams.get('position')).toBe('10,20')
+    expect(url.searchParams.get('signedIn')).toBe('1')
+    expect(url.searchParams.get('analyticsSession')).toBe('session-1')
+    const current = location.href
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:url', search: '?stale' }, origin: location.origin, source: app }))
+    expect(location.href).toBe(current)
+    const signer = login.identity.ephemeralIdentity.address
+    const signature = await request('sign', { signer, message: 'hello' })
+    expect(recoverSigner('hello', String(signature))).toBe(signer.toLowerCase())
+    await request('logout', undefined)
+    expect(await request('identity', undefined)).toBeNull()
+  })
+
+  it('forgets the wallet when its delegation expires', async () => {
+    signInPage(404)
+    signIn('metamask')
+    await remounted()
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 86400001)
+    expect(await request('identity', undefined)).toBeNull()
   })
 
   it('tells the app why a sign-in came to nothing, and the next one can start', async () => {
@@ -102,8 +129,8 @@ describe("the web shell's sign-in where its origin has no sign-in page", () => {
     expect(heard[1]).toEqual({ type: 'bevy-shell:auth-login-failed', code: 'unsupported' })
 
     signIn('metamask')
-    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
-    expect(getStoredLogin()?.address).toBe(ACCOUNT)
+    await remounted()
+    expect(await request('identity', undefined)).toMatchObject({ address: ACCOUNT })
   })
 
   it('one sign-in at a time: a second request while the wallet is open asks nothing more', async () => {
@@ -116,7 +143,7 @@ describe("the web shell's sign-in where its origin has no sign-in page", () => {
     await Promise.resolve()
     expect(wallet).toHaveBeenCalledTimes(1)
     connect([ACCOUNT])
-    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
+    await remounted()
   })
 })
 
@@ -132,8 +159,8 @@ describe("the web shell's sign-in where the wallet never answers", () => {
     vi.useRealTimers()
 
     signIn('metamask')
-    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
-    expect(getStoredLogin()?.address).toBe(ACCOUNT)
+    await remounted()
+    expect(await request('identity', undefined)).toMatchObject({ address: ACCOUNT })
   })
 })
 

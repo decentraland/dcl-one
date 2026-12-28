@@ -3,6 +3,8 @@ import "../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bid } from "../market/fixtures";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -19,11 +21,15 @@ import { ItemDetailRoute } from "./ItemDetail";
 import { serverOffer } from "@shop/payment/fixtures";
 import { tokenAsset } from "@shop/model/asset";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { soldCollections } from "@shop/market/lib/sendable";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bindBuyNowTopUp, stashBuyNowTopUp, takeBuyNowReturn } from "../credits/returns";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
 import type { EvmAddress } from "@shop/model/address";
@@ -31,11 +37,13 @@ import { itemAsset, type AssetId } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
-import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { createFakeChain, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { createDemo } from "../checkout/demo";
+import { ShopServicesProvider } from "../checkout/services";
 // The purchase's network (the item and token routes at an address Ethereum and Polygon share).
 import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
-import { storeMint, web3 } from "@shop/payment/fixtures";
+import { storeMint, wearableResale, web3 } from "@shop/payment/fixtures";
 import { purchaseKey } from "../market/ethereum/venue";
 import TokenBid from "../market/pages/TokenBid";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -70,7 +78,7 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
@@ -80,6 +88,7 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
       host={opts.host}
       client={opts.client}
       overrides={opts.overrides}
+      remoteFlags={opts.remoteFlags}
     >
       <ItemDetailRoute />
     </ShopHarness>,
@@ -94,7 +103,7 @@ vi.mock("./components/EthereumPay", () => ({
     return props.open ? <div data-testid="ethereum-pay" /> : <span data-testid="ethereum-following" />;
   },
 }));
-vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 
 describe("the item route (a collection item, sold by its creator)", () => {
   it("loading: the preview and the info column hold skeletons", async () => {
@@ -194,7 +203,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const overrides: CatalogAnswers = {
       // No resale, and the classic order book down until the retry.
       "/v3/catalog/unified": async (url: URL) => {
-        if (url.searchParams.get("first") === "100") resaleReads++;
+        if (url.searchParams.get("listingType") === "secondary") resaleReads++;
         const answer = (await unified(url)) as { data: Array<{ tokenId?: unknown }>; total: number };
         const data = answer.data.filter((row) => !row.tokenId);
         return { ...answer, data, total: data.length };
@@ -264,6 +273,8 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
     expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
     expect(screen.getByTestId("resale-mana")).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    // The item's offer here is one owner's copy: no cart, as on that copy's own page.
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     expect(screen.getByTestId("view-resellers").textContent).toBe("View all resellers");
     expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     // View all resellers scrolls to the resellers' list, under the Shop's pinned bars rather than behind them.
@@ -680,6 +691,170 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(await screen.findByTestId("buy-resale")).toBeTruthy();
   });
 
+  describe("the network an item's sales are read on", () => {
+    const ON = { MATIC: { chainId: 137, network: "MATIC" }, ETHEREUM: { chainId: 1, network: "ETHEREUM" } };
+    const other = (n: keyof typeof ON) => (n === "MATIC" ? ON.ETHEREUM : ON.MATIC);
+    const recorded = (rows: unknown[]) => {
+      const asked = { resales: new Set<string | null>(), orders: new Set<string | null>() };
+      const overrides: CatalogAnswers = {
+        "/v3/catalog/unified": (url: URL) => {
+          if (url.searchParams.get("listingType") !== "secondary") return { data: rows, total: rows.length };
+          asked.resales.add(url.searchParams.get("network"));
+          return { data: [], total: 0 };
+        },
+        "/v1/orders": (url: URL) => {
+          asked.orders.add(url.searchParams.get("network"));
+          return { data: [], total: "0" };
+        },
+      };
+      return { asked, overrides };
+    };
+    const only = (network: string) => ({ resales: new Set([network]), orders: new Set([network]) });
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the shown listing's on an item page (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([{ ...catalogFixtures.PRIMARY_WEARABLE, ...ON[network], available: 0 }]);
+      // The metadata read names no network: here it answers with the other network's twin.
+      itemPage({ session: "web3", overrides: { ...overrides, "/v1/items": { data: [{ ...ITEM_META, ...other(network) }], total: 1 } } });
+      await waitFor(() => expect(asked).toEqual(only(network)));
+    });
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the item's own with nothing listed (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([]);
+      itemPage({ session: "web3", overrides: { ...overrides, "/v1/items": { data: [{ ...ITEM_META, ...ON[network] }], total: 1 } } });
+      await waitFor(() => expect(asked).toEqual(only(network)));
+    });
+
+    it("should wait for the item's own row when nothing is listed and that row couldn't be read, with a retry", async () => {
+      onTestFinished(marketplaceOn());
+      const { asked, overrides } = recorded([]);
+      let down = true;
+      itemPage({
+        session: "web3",
+        overrides: {
+          ...overrides,
+          "/v1/items": () => {
+            if (down) throw new Error("down");
+            return { data: [{ ...ITEM_META, ...ON.ETHEREUM }], total: 1 };
+          },
+        },
+      });
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      asked.resales.clear();
+      asked.orders.clear();
+      down = false;
+      fireEvent.click(retry);
+      await waitFor(() => expect(asked).toEqual(only("ETHEREUM")));
+    });
+
+    it("should keep loading, with no error, while the listing is still being read and the item's own row couldn't be", async () => {
+      onTestFinished(marketplaceOn());
+      let answer: (listing: unknown) => void = () => {};
+      let failed = false;
+      itemPage({
+        session: "web3",
+        overrides: {
+          "/v3/catalog/unified": (url: URL) => (url.searchParams.get("listingType") === "secondary" ? { data: [], total: 0 } : new Promise((resolve) => (answer = resolve))),
+          "/v1/items": () => {
+            failed = true;
+            throw new Error("down");
+          },
+        },
+      });
+      await waitFor(() => expect(failed).toBe(true));
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      expect(screen.queryByTestId("item-error")).toBeNull();
+      await act(async () => answer({ data: [catalogFixtures.PRIMARY_WEARABLE], total: 1 }));
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.PRIMARY_WEARABLE.name);
+    });
+
+    it("should show a token with no row of its own from its resale, past the item's thousand cheapest", async () => {
+      onTestFinished(marketplaceOn());
+      const mine = 1000;
+      tokenPage({
+        session: "web3",
+        overrides: {
+          "/v1/nfts": { data: [], total: 0 },
+          "/v1/items": { data: [], total: 0 },
+          "/v3/catalog/unified": (url: URL) => {
+            if (url.searchParams.get("listingType") !== "secondary") return { data: [], total: 0 };
+            const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+            const data = Array.from({ length: Math.min(first!, mine + 1 - skip!) }, (_, i) => ({ ...catalogFixtures.RESALE_WEARABLE, tokenId: skip! + i === mine ? TOKEN_ID : `9${skip! + i}`, tradeId: `trade-${skip! + i}` }));
+            return { data, total: mine + 1 };
+          },
+        },
+      });
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+    });
+
+    it("should not say a token with no row isn't available while listings past the ones read are left", async () => {
+      onTestFinished(marketplaceOn());
+      const resales = vi.fn((url: URL) => {
+        if (url.searchParams.get("listingType") !== "secondary") return { data: [], total: 0 };
+        const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
+        return { data: Array.from({ length: first! }, (_, i) => ({ ...catalogFixtures.RESALE_WEARABLE, tokenId: `9${skip! + i}`, tradeId: `trade-${skip! + i}` })), total: 5000 };
+      });
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": resales } });
+      expect(within(await screen.findByTestId("item-error")).getByRole("button", { name: "Try again" })).toBeEnabled();
+      expect(resales.mock.calls.filter(([url]) => Number(url.searchParams.get("skip") ?? 0) >= 1000)).toHaveLength(1);
+    });
+
+    it.each(["item's", "token's own"] as const)("should wait for the %s resale read before it says a token with no row isn't available, and read it again if it fails", async (which) => {
+      onTestFinished(marketplaceOn());
+      const shop = catalogTransport("ok", {
+        "/v1/nfts": { data: [], total: 0 },
+        "/v1/items": { data: [], total: 0 },
+        "/v3/catalog/unified": { data: [], total: 0 },
+      });
+      let fail = () => {};
+      const failing = new Promise<void>((r) => (fail = r));
+      let down = true;
+      let asked = 0;
+      let tokenReads = 0;
+      const transport = async (req: TransportRequest) => {
+        const url = new URL(req.url, "http://shop.test");
+        const resale = url.pathname.endsWith("/v3/catalog/unified") && url.searchParams.get("listingType") === "secondary";
+        if (url.pathname.endsWith("/v1/nfts") && url.searchParams.get("tokenId")) tokenReads++;
+        if (!resale) return shop(req);
+        const own = Number(url.searchParams.get("skip") ?? 0) >= 1000;
+        if (own !== (which === "token's own")) return shop(req);
+        asked++;
+        if (down) {
+          await failing;
+          return { status: 500, body: "{}" };
+        }
+        return { status: 200, body: JSON.stringify({ data: [{ ...catalogFixtures.RESALE_WEARABLE, tokenId: TOKEN_ID, tradeId: "trade-mine" }], total: 1 }) };
+      };
+      tokenPage({ session: "web3", client: createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null }) });
+      await waitFor(() => expect(asked).toBeGreaterThan(0));
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      fail();
+      const failed = await screen.findByTestId("item-error");
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      down = false;
+      const before = tokenReads;
+      fireEvent.click(within(failed).getByRole("button"));
+      expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+      expect(tokenReads).toBe(before);
+    });
+
+    it.each(["MATIC", "ETHEREUM"] as const)("should be the token's on its page (%s)", async (network) => {
+      onTestFinished(marketplaceOn());
+      const row = catalogFixtures.tokenNft();
+      const { asked, overrides } = recorded([]);
+      tokenPage({
+        session: "web3",
+        overrides: {
+          ...overrides,
+          "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...ON[network], itemId: ITEM_ID }, order: null }], total: 1 } : { data: [], total: 0 }),
+        },
+      });
+      await waitFor(() => expect(asked).toEqual(only(network)));
+    });
+  });
+
   it("should show up to three related items on sale, each linking to its page, with View all", async () => {
     itemPage({ overrides: soldOut(), host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) });
     const similar = await screen.findByTestId("detail-similar");
@@ -855,11 +1030,11 @@ describe("the token route (one existing copy)", () => {
     polygon.unmount();
     invalidateShopQueries();
     page({ chainId: 1, network: "ETHEREUM" });
-    // On sale on Ethereum, never "Not for Sale": the price, Buy opening what it takes, and no cart (that needs a web3 wallet).
+    // On sale on Ethereum, never "Not for Sale": the price, Buy opening what it takes, and no cart (a resale is bought from its page).
     const buy = await screen.findByTestId("cta-buy-guide");
     expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     expect(screen.queryByTestId("cta-buy")).toBeNull();
-    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     fireEvent.click(buy);
     expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
   });
@@ -949,12 +1124,30 @@ describe("the token route (one existing copy)", () => {
       await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, listing: null, kept: { key: purchase } }));
     });
 
+    it.each([true, false])("takes an offer from the buy section, the token on sale or not (%s)", async (onSale) => {
+      await visit({ onSale });
+      fireEvent.click(await screen.findByTestId("cta-make-offer"));
+      await screen.findByLabelText("Offer amount");
+      expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
+    });
+
+    it("isn't shown the offer where it can't send there, though it holds MANA on Polygon: only on that network", async () => {
+      const { view } = await visit({ holds: true, sends: false });
+      fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+      view.unmount();
+      await visit({ holds: true, sends: false, chain: { chainId: 137, network: "MATIC" } });
+      expect(await screen.findByTestId("cta-make-offer")).toBeInTheDocument();
+    });
+
     it("takes an offer on a token on Ethereum, for 7 days unless another date is picked", async () => {
       await visit();
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
       fireEvent.click(await screen.findByTestId("activity-make-offer"));
       // The dialog that says it is loading gives way to the one with the form.
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
       expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
     });
@@ -975,10 +1168,105 @@ describe("the token route (one existing copy)", () => {
     expect(screen.queryByTestId("cta-buy")).toBeNull();
   });
 
+  it("signed out, a resale shows its MANA price, and Buy asks to sign in", async () => {
+    onTestFinished(marketplaceOn());
+    const onSignIn = vi.fn();
+    tokenPage({ offers: { kind: "resale" }, host: fixtureHost("signedOut", undefined, { onSignIn }) });
+    const buy = await screen.findByTestId("cta-sign-in");
+    expect(buy).toHaveTextContent("Buy with MANA");
+    expect(screen.getByTestId("item-price")).toHaveTextContent("MANA");
+    expect(screen.queryByTestId("pay-credits")).toBeNull();
+    // A single copy, which can sell while it waits: it is bought or offered on here, never kept in a cart.
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
+    expect(screen.queryByTestId("bar-add-to-cart")).toBeNull();
+    // What the buyer needs is told once the account is known, never for a wallet that isn't there.
+    expect(screen.queryByText("This purchase is paid in MANA")).toBeNull();
+    fireEvent.click(buy);
+    expect(onSignIn).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("cta-make-offer"));
+    expect(onSignIn).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("web3 resale: MANA is the only choice", async () => {
     tokenPage({ session: "web3", offers: { kind: "resale" } });
     expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
     expect(screen.queryByTestId("pay-credits")).toBeNull();
+    expect(screen.getByTestId("cta-make-offer")).toBeTruthy();
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
+    expect(screen.queryByTestId("bar-add-to-cart")).toBeNull();
+  });
+
+  it.each(["web3", "web2"] as const)("Buy with MANA buys the resale over the page, and the cart holds none of it (%s)", async (session) => {
+    onTestFinished(marketplaceOn());
+    render(
+      <ShopManaHeldContext.Provider value={true}>
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session={session} offers={fixtureOfferSource({ kind: "resale" })}>
+          <ItemDetailRoute />
+        </ShopHarness>
+      </ShopManaHeldContext.Provider>,
+    );
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    const dialog = await screen.findByTestId("buy-modal");
+    expect(dialog).toHaveAccessibleName(/^Buy Item — /);
+    await waitFor(() => expect(dialog).toHaveTextContent("Paid with MANA on Polygon."));
+    expect(dialog).not.toHaveTextContent(/credit/i);
+    expect(shopCart.getSnapshot().lines).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("buy-modal")).toBeNull();
+    expect(screen.getByTestId("cta-buy")).toBeTruthy();
+  });
+
+  it("a resale bought from the page keeps its success up, and the page stops offering it once the dialog closes", async () => {
+    onTestFinished(marketplaceOn());
+    const demo = createDemo({
+      session: "web3",
+      lines: [{ offer: (x) => wearableResale(x), listing: { tradeId: RESALE_WEARABLE.tradeId! }, name: "Nacho Hat" }],
+      resolvers: { trade: async () => resaleTrade({ id: RESALE_WEARABLE.tradeId! }) },
+    });
+    demo.cart.clear();
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    let sold = false;
+    const answers = defaultAnswers();
+    const unified = answers["/v3/catalog/unified"];
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => {
+        const owner = sold ? BOOK.buyer : RESELLER;
+        const asked = url.searchParams.get("owner");
+        return asked && asked.toLowerCase() !== owner.toLowerCase() ? { data: [], total: 0 } : { data: [tokenNft(owner, !sold)], total: 1 };
+      },
+      "/v3/catalog/unified": (url: URL) => (sold ? { data: [], total: 0 } : typeof unified === "function" ? (unified as (u: URL) => unknown)(url) : unified),
+    });
+    const offerSource = fixtureOfferSource({ kind: "resale" });
+    render(
+      <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={demo.host} client={client} offers={offerSource}>
+        <ShopServicesProvider value={{ ...demo.services, offerSource }}>
+          <ItemDetailRoute />
+        </ShopServicesProvider>
+      </ShopHarness>,
+    );
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    const pay = await screen.findByTestId("buy-modal-buy");
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    await act(async () => fireEvent.click(approve));
+    sold = true;
+    const done = await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 });
+    const reads = () => client.calls.filter((c) => c.url.includes("/v1/nfts")).length;
+    const before = reads();
+    // The success stays: nothing is read under it.
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(reads()).toBe(before);
+    expect(screen.getByTestId("buy-modal")).toContainElement(done);
+    fireEvent.click(within(screen.getByTestId("buy-modal")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByTestId("cta-buy")).toBeNull());
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
   });
 
   it("with the NFT index down, the token page shows the failed read with its retry, and sells the resale once the index answers", async () => {
@@ -1158,21 +1446,138 @@ describe("the token route (one existing copy)", () => {
     expect(within(manage).getByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
     expect(within(manage).getByTestId("owner-resell").textContent).toBe("Resell item");
     expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+    expect(within(manage).queryAllByRole("link")).toHaveLength(2);
+    expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+  });
+
+  describe("a copy reported as stolen", () => {
+    const REPORT = `/v1/reported-tokens/137/${COLLECTION}/${TOKEN_ID}`;
+    const answer = (reported: boolean | null) => ({ [REPORT]: { ok: true, data: { reported } } });
+
+    it("says so, and offers no way to buy it or make an offer", async () => {
+      tokenPage({ overrides: answer(true) });
+      expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+    });
+
+    it("its owner may still take it off sale, but not reprice it", async () => {
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: answer(true) });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByTestId("token-reported");
+      expect(within(manage).getByTestId("owner-remove")).toBeInTheDocument();
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
+    it("leaves its offers to be read, with no way to make one", async () => {
+      tokenPage({ overrides: { ...answer(true), "/v1/bids": { results: [], total: 0 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+    });
+
+    it("says so in a purchase opened before the report was read, and buys nothing", async () => {
+      const wallet = fakeWallet({ chainId: 1 });
+      const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      try {
+        const row = catalogFixtures.tokenNft();
+        const order = { id: "order-42", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, price: "4000000000000000000000", chainId: 1, tradeId: null, owner: RESELLER, status: "open" };
+        tokenPage({
+          host: fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet }),
+          offers: { kind: "parcel" },
+          overrides: {
+            "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM", activeOrderId: order.id }, order }], total: 1 } : { data: [], total: 0 }),
+            "/v3/catalog/unified": { data: [], total: 0 },
+            [`/v1/reported-tokens/1/${COLLECTION}/${TOKEN_ID}`]: async () => (await held, { ok: true, data: { reported: true } }),
+          },
+        });
+        const buy = await screen.findByTestId("cta-buy");
+        await waitFor(() => expect(buy).toBeEnabled());
+        fireEvent.click(buy);
+        const dialog = await screen.findByTestId("legacy-order-buy");
+        await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+        await act(async () => release());
+        expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+        expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+        await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+        expect(wallet.sent).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
+    it.each([
+      ["leaves its owner the way to an acceptance under way", true],
+      ["takes its owner to no offers", false],
+    ])("%s", async (_, under) => {
+      if (under) reserveOfferAccept(tokenKey({ chainId: 137, contractAddress: COLLECTION, tokenId: TOKEN_ID }), { offer: "t-1" });
+      onTestFinished(resetCancelledOffersForTests);
+      tokenPage({ host: fixtureHost("web3", RESELLER), overrides: { ...answer(true), "/v1/bids": { results: [bid({ id: "b-1", tradeId: "t-1", seller: RESELLER, tokenId: TOKEN_ID })], total: 1 } } });
+      await screen.findByTestId("token-reported");
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      await screen.findByTestId("activity-offer");
+      expect(screen.queryAllByTestId("activity-review-offers")).toHaveLength(under ? 1 : 0);
+    });
+
+    it("shows no warning while the node can't tell", async () => {
+      tokenPage({ overrides: answer(null) });
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-reported")).toBeNull();
+    });
+  });
+
+  it("names who holds the copy, linked to their account (Figma pdp-info, DesktopToken)", async () => {
+    tokenPage();
+    const link = await within(await screen.findByTestId("detail-meta")).findByRole("link", { name: /^Owner / });
+    expect(link).toHaveAttribute("href", expect.stringMatching(new RegExp(`/${RESELLER}$`, "i")));
+  });
+
+  it("a copy not on sale offers no alert: the alert is the item's", async () => {
+    const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+    tokenPage({
+      host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }),
+      overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [catalogFixtures.tokenNft(RESELLER, false)], total: 1 } : nfts(url)) },
+    });
+    await screen.findByTestId("detail-not-for-sale");
+    expect(screen.queryByText("Notify me when available")).toBeNull();
+    expect(screen.queryByTestId("notify-signin")).toBeNull();
+  });
+
+  it("an item's page names its creator, never an owner", async () => {
+    itemPage({ offers: { kind: "storeMint" } });
+    expect(await within(await screen.findByTestId("detail-meta")).findByRole("link", { name: /^By / })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^Owner / })).toBeNull();
+  });
+
+  it("the owner of a copy with offers reviews them from the Offers tab, and anyone else makes one there", async () => {
+    const bid = { id: "b1", bidder: BOOK.buyer, price: "5000000000000000000", expiresAt: Date.now() + 864e5 };
+    const view = tokenPage({ host: fixtureHost("web3", RESELLER), overrides: { "/v1/bids": () => ({ results: [bid], total: 1 }) } });
+    await screen.findByTestId("manage-actions");
+    fireEvent.click(await screen.findByRole("tab", { name: "Offers" }));
+    expect(await screen.findByTestId("activity-review-offers")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/bids`);
+    expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+    view.unmount();
+    invalidateShopQueries();
+    tokenPage({ overrides: { "/v1/bids": () => ({ results: [bid], total: 1 }) } });
+    fireEvent.click(await screen.findByRole("tab", { name: "Offers" }));
+    expect(await screen.findByTestId("activity-make-offer")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/bid`);
   });
 
   describe("a web2 owner (an email account), holding no MANA", () => {
-    const owned = (onSale: boolean, chain: { chainId: number; network: string; category?: string } = { chainId: 137, network: "MATIC" }) => {
+    const owned = (onSale: boolean, chain: { chainId: number; network: string; category?: string; contractAddress?: string } = { chainId: 137, network: "MATIC" }) => {
       const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
       const row = catalogFixtures.tokenNft(RESELLER, onSale);
       return { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : nfts(url)) };
     };
 
-    it("transfers a Polygon copy through the relay, but neither resells it nor manages its bids: selling stays web3", async () => {
+    it("transfers a Polygon copy through the relay, but doesn't resell it: selling stays web3", async () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false) });
       const manage = await screen.findByTestId("manage-actions");
       expect(within(manage).getByTestId("owner-transfer")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
       expect(within(manage).queryByTestId("owner-resell")).toBeNull();
-      expect(within(manage).queryByText("Bids")).toBeNull();
       expect(screen.queryByTestId("payment-panel")).toBeNull();
     });
 
@@ -1197,6 +1602,91 @@ describe("the token route (one existing copy)", () => {
       await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
       expect(within(manage).queryByTestId("owner-resell")).toBeNull();
       expect(manage.textContent).toContain("You own this");
+    });
+
+    it("takes what it listed on Ethereum off sale where it can send there, without editing its price", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true, { chainId: 1, network: "ETHEREUM" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
+    it("leaves an older kind of listing on Ethereum to a web3 wallet", async () => {
+      capability.on = true;
+      onTestFinished(() => void (capability.on = false));
+      const row = catalogFixtures.tokenNft(RESELLER, true);
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      const legacy = { ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM" }, order: { ...row.order!, tradeId: null } };
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [legacy], total: 1 } : nfts(url)) } });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(within(manage).getByTestId("owner-price")).toBeInTheDocument();
+      expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+    });
+
+    describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {
+      const trading = { "dapps-shop-email-trading": true };
+      beforeEach(() => {
+        setThirdwebSession({ token: "example-session-1", address: RESELLER });
+        return () => {
+          primeRemoteFlags(null);
+          setThirdwebSession(null);
+        };
+      });
+
+      it("resells a Polygon wearable it signed in with here", async () => {
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+        expect(within(manage).getByTestId("owner-transfer")).toBeInTheDocument();
+      });
+
+      it("resells its copy on Ethereum while it can send there", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM", contractAddress: soldCollections(1)[2]! }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByTestId("owner-resell")).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
+      });
+
+      it("neither sells nor takes offers on a copy of an Ethereum collection it doesn't sell from", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(manage).toHaveTextContent("You own this");
+        expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+      });
+
+      it("takes a listed copy on Ethereum off sale while it can send there, and has no new price for it", async () => {
+        capability.on = true;
+        onTestFinished(() => void (capability.on = false));
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true, { chainId: 1, network: "ETHEREUM", contractAddress: soldCollections(1)[2]! }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        await within(manage).findByTestId("owner-remove");
+        expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+      });
+
+      it("edits a listed copy's price or takes it off sale", async () => {
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        expect(await within(manage).findByTestId("owner-edit-price")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+        expect(within(manage).getByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      });
+
+      it("offers neither without the account's in-app sign-in on this page, nor for an Ethereum copy", async () => {
+        setThirdwebSession(null);
+        const view = tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true), remoteFlags: trading });
+        await screen.findByTestId("owner-price");
+        expect(screen.queryByTestId("owner-edit-price")).toBeNull();
+        view.unmount();
+        setThirdwebSession({ token: "example-session-1", address: RESELLER });
+        tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }), remoteFlags: trading });
+        const manage = await screen.findByTestId("manage-actions");
+        await waitFor(() => expect(manage.textContent).toContain("You own this"));
+        expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+      });
     });
   });
 });
@@ -1382,6 +1872,76 @@ describe("a LAND legacy order, bought from its token page", () => {
     }
   });
 
+  describe("a signed resale on Ethereum, bought from its page", () => {
+    const PRICE = 12n * 10n ** 18n;
+    const listing = (tokenId: string) =>
+      resaleTrade({
+        id: "trade-eth-42",
+        chainId: CHAIN.ETHEREUM,
+        network: "ETHEREUM",
+        contract: BOOK.ethMarketplace.contract,
+        sent: [{ assetType: TRADE_ASSET.ERC721, contractAddress: COLLECTION, tokenId, extra: "0x" }],
+        received: [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.ETHEREUM).address, amount: PRICE.toString(), extra: "0x", beneficiary: RESELLER as EvmAddress }],
+      });
+
+    /** The token's page with the purchase open on its trade. `sells` is the token that trade gives; `later` answers once released. */
+    const openPurchase = async ({ sells = TOKEN_ID, later = {} }: { sells?: string; later?: CatalogAnswers } = {}) => {
+      const wallet = fakeWallet({ chainId: 1 });
+      onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+      let release = (): void => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      const row = catalogFixtures.tokenNft();
+      const order = { id: "order-eth", marketplaceAddress: BOOK.ethMarketplace.contract, price: PRICE.toString(), chainId: 1, tradeId: "trade-eth-42", owner: RESELLER, status: "open" };
+      const offers: OfferSource = async (queries, session) => {
+        const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { manaWei: PRICE as ManaWei }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, session);
+        return Object.fromEntries(queries.map((q) => [q.key, offer]));
+      };
+      const client = catalogClient("ok", {
+        "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM", activeOrderId: order.id }, order }], total: 1 } : { data: [], total: 0 }),
+        "/v1/trades/trade-eth-42": { ok: true, data: { ...listing(sells), createdAt: Date.now() } },
+        "/v3/catalog/unified": { data: [], total: 0 },
+        ...Object.fromEntries(Object.entries(later).map(([route, answer]) => [route, async () => (await held, answer)])),
+      });
+      render(
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web3" host={fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet })} client={client} offers={offers}>
+          <ItemDetailRoute />
+        </ShopHarness>,
+      );
+      const buy = await screen.findByTestId("cta-buy");
+      await waitFor(() => expect(buy).toBeEnabled());
+      fireEvent.click(buy);
+      return { wallet, dialog: await screen.findByRole("dialog", { name: /^Buy Item/ }), release };
+    };
+    const pressesNothing = async (dialog: HTMLElement, wallet: ReturnType<typeof fakeWallet>) => {
+      expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+      await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+      expect(wallet.sent).toEqual([]);
+    };
+
+    it("refuses a trade that sells another token, and asks the wallet nothing", async () => {
+      const { wallet, dialog } = await openPurchase({ sells: "43" });
+      expect(await within(dialog).findByText("This listing is for another item and cannot be bought here.")).toBeInTheDocument();
+      await pressesNothing(dialog, wallet);
+    });
+
+    it("turns Buy off once the page moves to another listing", async () => {
+      const resale = { ...RESALE_WEARABLE, tokenId: TOKEN_ID, chainId: 1, network: "ETHEREUM", tradeId: "trade-new" };
+      const { wallet, dialog, release } = await openPurchase({ later: { "/v3/catalog/unified": { data: [resale], total: 1 } } });
+      await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+      await act(async () => release());
+      expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+      await pressesNothing(dialog, wallet);
+    });
+
+    it("turns Buy off once the token turns out to be reported", async () => {
+      const { wallet, dialog, release } = await openPurchase({ later: { [`/v1/reported-tokens/1/${COLLECTION}/${TOKEN_ID}`]: { ok: true, data: { reported: true } } } });
+      await waitFor(() => expect(within(dialog).getByTestId("order-buy")).toBeEnabled());
+      await act(async () => release());
+      expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+      await pressesNothing(dialog, wallet);
+    });
+  });
+
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
@@ -1492,25 +2052,40 @@ describe("latest sales and owners", () => {
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
   });
 
-  it("a web2 account holding no MANA, or a signed-out visitor, sees the owners and the sales, but no listings or offers to act on", async () => {
-    for (const session of ["web2", "signedOut"] as const) {
-      const seen = { sales: [] as URL[], owners: [] as URL[] };
-      const view = itemPage({ session, overrides: answers(seen) });
-      const activity = await screen.findByTestId("item-activity");
-      expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Owners"]);
-      expect(within(activity).getByRole("tab", { name: "Owners" })).toHaveAttribute("aria-selected", "true");
-      expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
-      expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
-      view.unmount();
-      invalidateShopQueries();
-    }
+  it("a web2 account holding no MANA sees the owners and the sales, but no listings or offers to act on", async () => {
+    itemPage({ session: "web2", overrides: answers({ sales: [], owners: [] }) });
+    const activity = await screen.findByTestId("item-activity");
+    expect(within(activity).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
+    expect(within(activity).queryByRole("tab")).toBeNull();
+    expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
+    expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
   });
 
-  it("a session that can trade sees Listings, Owners and Offers", async () => {
-    const seen = { sales: [] as URL[], owners: [] as URL[] };
-    itemPage({ overrides: answers(seen) });
+  it.each(["web3", "signedOut"] as const)("a %s visitor sees Listings, Owners and Offers", async (session) => {
+    itemPage({ session, overrides: answers({ sales: [], owners: [] }) });
     const activity = await screen.findByTestId("item-activity");
     expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
+  });
+
+  it("signed out, Make an offer on an item on Ethereum leads to its owners, from the button and from the Offers tab", async () => {
+    onTestFinished(marketplaceOn());
+    itemPage({
+      session: "signedOut",
+      overrides: { ...answers({ sales: [], owners: [] }), "/v3/catalog/unified": { data: [], total: 0 }, "/v3/catalog/items": { data: [{ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/items": { data: [{ ...ITEM_META, chainId: 1, network: "ETHEREUM" }], total: 1 }, "/v1/bids": () => ({ results: [], total: 0 }) },
+      host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }),
+    });
+    const tab = (name: string) => within(screen.getByTestId("item-activity")).getByRole("tab", { name });
+    const offers = async () => {
+      fireEvent.click(tab("Offers"));
+      await waitFor(() => expect(tab("Offers")).toHaveAttribute("aria-selected", "true"));
+    };
+    const button = await screen.findByTestId("cta-make-offer");
+    await offers();
+    fireEvent.click(button);
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
+    await offers();
+    fireEvent.click(await screen.findByTestId("activity-make-offer"));
+    await waitFor(() => expect(tab("Owners")).toHaveAttribute("aria-selected", "true"));
   });
 
   describe("for an email account with no MANA on Polygon", () => {
@@ -1520,7 +2095,7 @@ describe("latest sales and owners", () => {
       capability.on = sends;
       onTestFinished(() => void (capability.on = false));
       itemPage({ session: "web2", overrides: { ...answers({ sales: [], owners: [] }), ...item(chainId) } });
-      return () => within(screen.getByTestId("item-activity")).getAllByRole("tab").map((tab) => tab.textContent);
+      return () => within(screen.getByTestId("item-activity")).queryAllByRole("tab").map((tab) => tab.textContent);
     };
 
     it("shows the copies on sale of an item on Ethereum where it can pay for one there", async () => {
@@ -1560,6 +2135,14 @@ describe("latest sales and owners", () => {
       expect(await screen.findByTestId("shop-item-bid-unsupported")).toBeInTheDocument();
     });
 
+    it("leads from Make offer to the owners of an item on Ethereum: its offers are made on one copy", async () => {
+      offerPages(1);
+      fireEvent.click(await screen.findByTestId("cta-make-offer"));
+      expect(screen.getByRole("tab", { name: "Owners" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByText(/made on one copy/)).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it.each([
       ["of an item on Polygon", 137, true],
       ["where it can't pay on Ethereum", 1, false],
@@ -1567,7 +2150,8 @@ describe("latest sales and owners", () => {
       const shown = await tabs(chainId, sends);
       await screen.findByTestId("item-activity");
       await act(async () => {});
-      expect(shown()).toEqual(["Owners"]);
+      expect(shown()).toEqual([]);
+      expect(within(screen.getByTestId("item-activity")).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
     });
   });
 
@@ -1792,7 +2376,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(outcome).toEqual({ status: "stale", lineId: line.id, detail: "settles elsewhere" });
   });
 
-  it("a token whose NFT row is on Ethereum and whose card from the navigation is Polygon's same token: the heading, the preview's URN, the cart label and the quote are all the Ethereum token's", async () => {
+  it("a token whose NFT row is on Ethereum and whose card from the navigation is Polygon's same token: the heading, the preview's URN, the purchase's label and the quote are all the Ethereum token's", async () => {
     onTestFinished(marketplaceOn());
     const row = catalogFixtures.tokenNft();
     const ethereumUrn = `urn:decentraland:ethereum:collections-v1:${COLLECTION}:resolved-boots`;
@@ -1810,14 +2394,16 @@ describe("the purchase is bound to the displayed listing's network", () => {
     purchasePage({ pathname: `/shop/token/${COLLECTION}/${TOKEN_ID}`, state: { item: polygonCard } }, client, source);
     expect(await screen.findByRole("heading", { level: 1, name: /Resolved Ethereum Boots/ })).toBeTruthy();
     expect(screen.queryByText(/Other Polygon Hat/)).toBeNull();
-    fireEvent.click(await screen.findByTestId("cta-add-to-cart"));
-    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
-    const line = shopCart.getSnapshot().lines[0]!;
-    expect(line.display.name).toBe("Resolved Ethereum Boots");
-    expect(line.display.urn).toBe(ethereumUrn);
-    expect(line.display.thumbnail).toBe("https://example.com/resolved.png");
+    const buy = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(buy).toBeEnabled());
+    fireEvent.click(buy);
+    // Bought over the page, from the wallet: the cart takes no resale.
+    const dialog = await screen.findByTestId("land-trade-buy");
+    expect(dialog).toHaveAccessibleName("Buy Item — Resolved Ethereum Boots");
+    expect(dialog.querySelector('img[src="https://example.com/resolved.png"]')).toBeTruthy();
+    expect(shopCart.getSnapshot().lines).toEqual([]);
+    expect(screen.queryByTestId("cart-page")).toBeNull();
     const asset = { chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } };
-    expect(line.asset).toEqual(asset);
     expect(quoted).toEqual(quoted.map(() => asset));
   });
 

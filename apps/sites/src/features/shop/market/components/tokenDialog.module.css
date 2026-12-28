@@ -73,3 +73,99 @@
   line-height: 1.5;
   text-align: center;
 }
+
+/* Figma web-modal content: the lead in body/md, the hints in body/sm. */
+.lead {
+  margin: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+
+.hint {
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.43;
+}
+
+/* "You send / You receive / Contract": 16px rows on a darker field. */
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  margin: 0;
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-20);
+  container: summary / inline-size;
+}
+
+.summaryRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--dcl-space-16);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+
+.summaryRowCentered {
+  align-items: center;
+}
+
+.summaryRow dt {
+  flex: none;
+  color: var(--dcl-text-secondary);
+}
+
+.summaryRow dd {
+  margin: 0;
+  color: var(--dcl-text-primary);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.feeRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--dcl-space-12);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+
+.feeLabel {
+  flex: none;
+  color: var(--dcl-text-secondary-on-brand);
+}
+
+.feeValue {
+  display: flex;
+  justify-content: flex-end;
+  color: var(--dcl-text-primary);
+  text-align: end;
+}
+
+.feeValue b {
+  font-weight: 600;
+}
+
+.addressLines {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--dcl-space-4);
+}
+
+.addressName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.addressWhole {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}

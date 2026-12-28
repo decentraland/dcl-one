@@ -16,9 +16,9 @@ use crate::SharedState;
 use crate::access::{self, FileRead};
 use crate::auth::{MaybeSigned, Signed};
 use crate::content::formatters::{ParsedRange, parse_range_header};
+use crate::drafts::OpenedFile;
 use crate::http::ApiError;
 use crate::preview_grant;
-use crate::storage::OpenedContent;
 
 const PUBLIC: &str = "public,max-age=31536000,immutable";
 const PRIVATE: &str = "private, no-store";
@@ -198,14 +198,15 @@ pub async fn granted_headers(request: Request, next: Next) -> Response {
 
 async fn serve(
     state: &crate::State,
-    mut opened: OpenedContent,
+    mut opened: OpenedFile,
     read: &FileRead,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let total = opened.size;
+    let total = opened.content.size;
     let internal = |e: crate::storage::StorageError| ApiError::internal(e.to_string());
     let head = opened
+        .content
         .read_range(0, SNIFF_BYTES - 1)
         .await
         .map_err(internal)?;

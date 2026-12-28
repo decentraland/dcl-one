@@ -1,6 +1,7 @@
 # ADR: A preview grant reads an unpublished collection's files for its signer
 
 - Status: Accepted; amended by [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
+  and [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 - Date: 2026-12-08
 - Amends: [Builder item files and documents](2026-11-19-builder-item-files-and-documents.md),
   "Files are private until published"
@@ -79,7 +80,7 @@ every asset read would spread identity handling across the asset pipeline.
   of the granted collection names the hash, in its contents or as its video,
   in a name that counts. A signer with a role on the collection (its owner or
   a manager) reads every such file; another signer, a curator or the file's
-  uploader included, reads a published item's alone
+  uploader included, reads a published item's public ones alone
   (`access::read_granted_file`). The decision is made on every read against
   current rows and the current registry.
 - **Answers.** A grant that doesn't verify answers 401 `Invalid grant`, and a
@@ -87,7 +88,7 @@ every asset read would spread identity handling across the asset pipeline.
   hash is read. A delegation that has expired makes the grant invalid, not
   expired, since a new grant from the same delegation would fail too. While the
   chain copy or the registry can't tell the signer's role, a published item's
-  file still opens and any other hash answers 503. A grant
+  public file still opens and any other hash answers 503. A grant
   or hash segment that doesn't percent-decode answers 400, as on the file
   routes; every other refusal is the file routes' one 404. Every answer on the granted route
   is `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`,

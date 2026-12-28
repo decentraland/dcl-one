@@ -291,8 +291,8 @@ impl From<crate::storage::StorageError> for ApiError {
                 tracing::warn!(%error, "builder blob authority unavailable");
                 Self::service_unavailable("content authority temporarily unavailable")
             }
-            crate::storage::StorageError::NotRefreshed(error) => {
-                tracing::warn!(%error, "a stored builder blob could not be kept");
+            error if error.retryable_write() => {
+                tracing::warn!(%error, "a stored builder blob could not be published");
                 Self::RetryLater {
                     error: "The content store is busy; retry shortly".into(),
                     after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,

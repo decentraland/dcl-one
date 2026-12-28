@@ -4,14 +4,16 @@
 
 use std::cell::RefCell;
 
-use crate::Rewriter;
+use crate::{core, Rewriter};
 
 thread_local! {
     static REWRITER: RefCell<Option<Rewriter>> = const { RefCell::new(None) };
     // what the last call has to say: the rewritten bundle, or why there is none
     static SAID: RefCell<String> = const { RefCell::new(String::new()) };
-    // the SDKs the last bundle rewritten was found to be of
+    // the SDKs the last bundle rewritten was found to be of: none for one that keeps its engine
     static VERSIONS: RefCell<String> = const { RefCell::new(String::new()) };
+    // what of the last bundle's components the engine cannot read: empty for none
+    static UNSUPPORTED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 const DONE: i32 = 0;
@@ -56,16 +58,22 @@ pub unsafe extern "C" fn open(
     }
 }
 
-/// Rewrite a bundle: `said` is then the bundle rewritten, or why it is left as it is.
+/// Rewrite a bundle: `said` is then the bundle rewritten, or why it is left as it is, and
+/// `unsupported` what of its components the engine cannot read, which does not stop it running.
 ///
 /// # Safety
 /// The pointer is to that many bytes this module gave room for.
 #[no_mangle]
 pub unsafe extern "C" fn rewrite(bundle: *const u8, len: usize) -> i32 {
-    let done = REWRITER.with(|rewriter| match rewriter.borrow().as_ref() {
-        Some(rewriter) => rewriter.rewrite(text(bundle, len)),
-        None => Err("nothing was opened".to_owned()),
-    });
+    let crate::Rewrite { done, unsupported } =
+        REWRITER.with(|rewriter| match rewriter.borrow().as_ref() {
+            Some(rewriter) => rewriter.rewrite(text(bundle, len)),
+            None => crate::Rewrite {
+                done: Err("nothing was opened".to_owned()),
+                unsupported: None,
+            },
+        });
+    UNSUPPORTED.with(|said| *said.borrow_mut() = unsupported.unwrap_or_default());
     match done {
         Ok(rewritten) => {
             let mut found = rewritten.versions;
@@ -75,7 +83,7 @@ pub unsafe extern "C" fn rewrite(bundle: *const u8, len: usize) -> i32 {
             DONE
         }
         Err(error) => {
-            let status = if error.starts_with("not rewritten") {
+            let status = if error.starts_with(core::LEFT) {
                 LEFT
             } else {
                 FAILED
@@ -104,4 +112,14 @@ pub extern "C" fn versions_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn versions_len() -> usize {
     VERSIONS.with(|versions| versions.borrow().len())
+}
+
+#[no_mangle]
+pub extern "C" fn unsupported_ptr() -> *const u8 {
+    UNSUPPORTED.with(|said| said.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn unsupported_len() -> usize {
+    UNSUPPORTED.with(|said| said.borrow().len())
 }

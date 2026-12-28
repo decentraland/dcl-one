@@ -8,13 +8,18 @@ use scene_runner::update_scene::raycast_result::SuperUserRaycastScene;
 mod active_scene;
 mod asset_commands;
 mod capture;
+mod editor_instances;
+mod editor_mesh;
+mod editor_wire;
 mod manual_registry;
 mod mobile_ui;
+mod model_ready;
 mod panel;
 mod profile;
 mod read_commands;
 mod screen_position;
 pub mod snapshot;
+mod waits;
 mod write_commands;
 
 pub use active_scene::{ActiveInspectionScene, SceneResolver};
@@ -40,6 +45,9 @@ impl Plugin for SceneInspectorPlugin {
         app.add_plugins(write_commands::WriteCommandsPlugin);
         app.add_plugins(asset_commands::AssetCommandsPlugin);
         app.add_plugins(mobile_ui::MobileUiCommandPlugin);
+        app.add_plugins(editor_mesh::EditorMeshPlugin);
+        app.add_plugins(editor_instances::EditorInstancesPlugin);
+        app.add_plugins(model_ready::ModelReadyPlugin);
 
         // after the scene loop so replies are handled the frame they arrive, and before pruning
         // so a reply that raced a scene breaking is still delivered

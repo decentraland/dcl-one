@@ -161,9 +161,16 @@ export function notificationBody(n: Notification | null | undefined): string {
   return templateFor(n)?.body ?? "";
 }
 
+/**
+ * Where a notification leads: its own link, or, for a friend request, which carries none, the sender's
+ * profile, where the request is accepted or rejected.
+ */
 export function notificationLink(n: Notification | null | undefined): string | null {
   const l = n?.metadata?.link;
-  return typeof l === "string" && (/^https?:\/\//.test(l) || /^\/(?!\/)[a-zA-Z0-9/_?#=&.,%-]*$/.test(l)) ? l : null;
+  if (typeof l === "string" && (/^https?:\/\//.test(l) || /^\/(?!\/)[a-zA-Z0-9/_?#=&.,%-]*$/.test(l))) return l;
+  if (n?.type !== "social_service_friendship_request") return null;
+  const sender = (n.metadata?.sender as { address?: unknown } | null | undefined)?.address;
+  return typeof sender === "string" && /^0x[0-9a-fA-F]{40}$/.test(sender) ? `/profile/${sender.toLowerCase()}` : null;
 }
 
 export function notificationImage(n: Notification | null | undefined): string | null {

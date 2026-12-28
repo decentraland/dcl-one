@@ -144,8 +144,8 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       expect(recover).not.toHaveBeenCalled();
     });
 
-    it("should show the link's two days", () => {
-      expect(shownDays()).toHaveLength(2);
+    it("should show a full row", () => {
+      expect(shownDays()).toHaveLength(4);
     });
 
     it("should move the event to the viewer's local time after hydration", () => {
@@ -158,9 +158,9 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       await open("/events?from=2026-12-11&to=2026-12-12", { browser: "safari", locale: "es" });
     });
 
-    it("should hydrate without a mismatch and keep the link's two days", () => {
+    it("should hydrate without a mismatch and keep a full row", () => {
       expect(recover).not.toHaveBeenCalled();
-      expect(shownDays()).toHaveLength(2);
+      expect(shownDays()).toHaveLength(4);
     });
   });
 
@@ -169,14 +169,14 @@ describe("when a /events link is rendered on a UTC server and hydrated in anothe
       await open("/events?from=2026-12-11&to=2026-12-11");
     });
 
-    it("should hydrate without a mismatch and show the one day", () => {
+    it("should hydrate without a mismatch and fill the row from that day", () => {
       expect(recover).not.toHaveBeenCalled();
-      expect(shownDays()).toHaveLength(1);
+      expect(shownDays()).toHaveLength(4);
     });
   });
 
-  describe.each(["/events?from=2026-12-11", "/events?from=2026-02-30&to=2026-12-12", "/events?from=2026-12-12&to=2026-12-11"])(
-    "and the range in %s is missing, invalid or reversed",
+  describe.each(["/events?to=2026-12-11", "/events?from=2026-02-30&to=2026-12-12"])(
+    "and the start in %s is missing or invalid",
     (path) => {
       beforeEach(async () => {
         await open(path);

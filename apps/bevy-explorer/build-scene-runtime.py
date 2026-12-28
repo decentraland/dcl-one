@@ -156,6 +156,9 @@ def build(output, with_sdk):
     run('cargo', 'run', '--release', '--locked', '--', 'pack', rewrite / 'tables', output / 'tables.txt',
         cwd=rewrite, env=env)
     run('node', RUNTIME / 'rewrite-library/build.js', cwd=RUNTIME, env=env)
+    # A scene built with this repository's SDK has to be one the engine built with it runs.
+    run('cargo', 'run', '--release', '--locked', '--', 'supported',
+        RUNTIME / 'rewrite-library/out/components.js', cwd=rewrite, env=env)
     shutil.copy2(RUNTIME / 'rewrite-library/out/library.js', output / 'library.js')
     # Built from its own folder: built from the engine's it would take the engine's wasm flags
     # (threads, a memory handed in).

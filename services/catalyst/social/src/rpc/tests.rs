@@ -19,7 +19,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
 use super::context::{Context, VoiceSettings};
-use super::db::Db;
+use super::db::{
+    Db, FEW_COMMUNITIES, FEW_LISTED, VoiceCommunity, VoiceGate, VoiceParty, VoicePlace,
+};
 use super::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use super::drpc::service_module_definition::ProcedureContext;
 use super::drpc::stream_protocol::Generator;
@@ -545,7 +547,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
                 .unwrap()
         );
         assert_eq!(
-            db.connectivity_friends_page(&recipient, "", true)
+            db.connectivity_friends_page(&recipient, "", true, None)
                 .await
                 .unwrap(),
             vec![actor.clone()]
@@ -573,7 +575,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
                 .unwrap()
         );
         assert!(
-            db.connectivity_friends_page(&recipient, "", true)
+            db.connectivity_friends_page(&recipient, "", true, None)
                 .await
                 .unwrap()
                 .is_empty()
@@ -640,7 +642,9 @@ async fn private_messages_settings_keeps_input_order_and_schema_defaults() {
             .is_empty()
     );
     assert_eq!(
-        db.connectivity_friends_page(&me, "", true).await.unwrap(),
+        db.connectivity_friends_page(&me, "", true, None)
+            .await
+            .unwrap(),
         vec![friend.clone()],
         "a block in either direction hides the friend"
     );
@@ -720,14 +724,6 @@ async fn expired_pending_call_stays_busy_until_the_sweep() {
         .await
         .unwrap();
     backdate(&db, stale_id, EXPIRATION_MS + 3_600_000).await;
-    assert!(
-        db.are_users_being_called_or_calling_someone(
-            &[caller.clone(), callee.clone()],
-            EXPIRATION_MS
-        )
-        .await
-        .unwrap()
-    );
     let preflight = db
         .private_voice_preflight(&caller, &callee, EXPIRATION_MS, Default::default())
         .await
@@ -777,18 +773,17 @@ async fn live_call_still_blocks_symmetrically() {
         .seed_pending_private_call(&caller, &callee)
         .await
         .unwrap();
-    for probe in [
-        vec![caller.clone()],
-        vec![callee.clone()],
-        vec![other.clone(), caller.clone()],
-        vec![callee.clone(), other.clone()],
+    for (from, to) in [
+        (&caller, &callee),
+        (&callee, &caller),
+        (&other, &caller),
+        (&callee, &other),
     ] {
-        assert!(
-            db.are_users_being_called_or_calling_someone(&probe, EXPIRATION_MS)
-                .await
-                .unwrap(),
-            "a live call must block (probe={probe:?})"
-        );
+        let preflight = db
+            .private_voice_preflight(from, to, EXPIRATION_MS, Default::default())
+            .await
+            .unwrap();
+        assert!(preflight.busy, "a live call must block ({from} to {to})");
     }
     let outcome = VoiceDb::new(db.pool().clone(), Default::default())
         .create_pending_private_call(&other, &callee, EXPIRATION_MS)
@@ -826,6 +821,42 @@ async fn sweep_releases_expired_pending_calls() {
 }
 
 #[tokio::test]
+async fn private_voice_sweep_rearms_on_cancellation_and_keeps_earlier_starts() {
+    let db = Db::new(closed_pool());
+    let claim = db.claim_private_voice_sweep();
+    assert!(!db.private_voice_sweep_due(1));
+    drop(claim);
+    assert!(db.private_voice_sweep_due(1));
+
+    let claim = db.claim_private_voice_sweep();
+    db.note_private_voice_due(5);
+    claim.finish(30);
+    assert!(!db.private_voice_sweep_due(4));
+    assert!(db.private_voice_sweep_due(5));
+}
+
+#[tokio::test]
+async fn private_voice_sweep_retries_delete_failure_on_the_dispatcher_interval() {
+    let pool = closed_pool();
+    pool.close().await;
+    let db = Db::new(pool.clone());
+    let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool)));
+    assert!(
+        ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
+            .await
+            .is_err()
+    );
+    assert!(db.private_voice_sweep_due(chrono::Utc::now().timestamp_millis()));
+    let tick = std::time::Duration::from_secs(1);
+    assert_eq!(super::private_voice_delay(0, 20, true, tick), tick);
+    assert_eq!(
+        super::private_voice_delay(1, 20, true, tick),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(super::private_voice_delay(1, 20, false, tick), tick);
+}
+
+#[tokio::test]
 async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     let Some(pool) = scratch_pool().await else {
         return;
@@ -837,7 +868,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
 
     // A fresh process sweeps on its first tick; then the idle cadence arms.
     ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-        .await;
+        .await
+        .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     assert!(
         !db.private_voice_sweep_due(now + 1_000),
@@ -864,7 +896,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     backdate(&db, id, EXPIRATION_MS + 5_000).await;
     assert_eq!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-            .await,
+            .await
+            .unwrap(),
         0,
         "a tick before the noted due instant issues no DELETE"
     );
@@ -873,6 +906,7 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     assert!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
             .await
+            .unwrap()
             >= 1
     );
     assert!(!call_exists(&db, id).await);
@@ -1184,6 +1218,65 @@ async fn drop_community(pool: &PgPool, id: Uuid) {
         .await;
 }
 
+#[test]
+fn a_voice_gate_places_a_wallet_by_the_community_its_ban_and_its_role() {
+    let community = |private, suspended| {
+        Some(VoiceCommunity {
+            name: "c".into(),
+            private,
+            unlisted: false,
+            suspended,
+        })
+    };
+    let within = |role: &str| VoicePlace::In(role.into());
+    for (community, role, banned, expected) in [
+        (None, Some("owner"), false, VoicePlace::Closed),
+        (
+            community(false, true),
+            Some("owner"),
+            false,
+            VoicePlace::Closed,
+        ),
+        (community(false, false), None, true, VoicePlace::Out),
+        (community(true, false), Some("owner"), true, VoicePlace::Out),
+        (community(true, false), None, false, VoicePlace::Out),
+        (
+            community(true, false),
+            Some("unknown"),
+            false,
+            VoicePlace::Out,
+        ),
+        (
+            community(true, false),
+            Some("member"),
+            false,
+            within("member"),
+        ),
+        (
+            community(false, false),
+            Some("moderator"),
+            false,
+            within("moderator"),
+        ),
+        (
+            community(false, false),
+            Some("unknown"),
+            false,
+            within("none"),
+        ),
+        (community(false, false), None, false, within("none")),
+    ] {
+        let case = format!("{community:?} {role:?} {banned}");
+        let role = role.map(str::to_owned);
+        let gate = VoiceGate {
+            community,
+            a: VoiceParty { role, banned },
+            b: VoiceParty::default(),
+        };
+        assert_eq!(gate.place(), expected, "{case}");
+    }
+}
+
 #[tokio::test]
 async fn community_voice_gate_ignores_members_of_a_soft_deleted_community() {
     let Some(pool) = scratch_pool().await else {
@@ -1228,38 +1321,58 @@ async fn connectivity_replay_members_pages_exclude_self_and_cover_multiple_commu
         return;
     };
     let db = Db::new(pool.clone());
-    let me = addr("rp0");
-    let first = seed_community(&pool, true, &me, "member").await;
-    let second = seed_community(&pool, true, &me, "member").await;
-    let mut expected = std::collections::BTreeSet::new();
-    for index in 0..300 {
-        let member = addr(&format!("rp{index}"));
-        let community = if index % 2 == 0 { first } else { second };
-        sqlx::query("INSERT INTO social.community_members (community_id,member_address,role) VALUES ($1,$2,'member')")
-            .bind(community).bind(&member).execute(&pool).await.unwrap();
-        expected.insert((community, member));
-    }
-    let mut cursor = None;
-    let mut actual = std::collections::BTreeSet::new();
-    let mut sizes = Vec::new();
-    loop {
-        let page = db
-            .connectivity_members_page(&me, cursor.take())
-            .await
-            .unwrap();
-        if page.is_empty() {
-            break;
+    // A short list is looked up in each of a few communities; for more, from the list.
+    for communities in [2, FEW_COMMUNITIES + 1] {
+        let me = addr("rp0");
+        let mut own = Vec::new();
+        for _ in 0..communities {
+            own.push(seed_community(&pool, true, &me, "member").await);
         }
-        assert!(page.iter().all(|(_, member)| member != &me));
-        assert!(page.len() <= 256);
-        cursor = page.last().cloned();
-        sizes.push(page.len());
-        actual.extend(page);
+        let inactive = seed_community(&pool, false, &me, "member").await;
+        let elsewhere = seed_community(&pool, true, &addr("rpx"), "member").await;
+        let mut expected = std::collections::BTreeSet::new();
+        for index in 0..300 {
+            let member = addr(&format!("rp{index}"));
+            let community = own[index % communities];
+            for id in [community, inactive, elsewhere] {
+                sqlx::query("INSERT INTO social.community_members (community_id,member_address,role) VALUES ($1,$2,'member')")
+                    .bind(id).bind(&member).execute(&pool).await.unwrap();
+            }
+            if index % 10 != 0 {
+                expected.insert((community, member));
+            }
+        }
+        // Listed alone, and beside so many others that the list is hashed.
+        let listed = expected.iter().map(|(_, member)| member.clone());
+        let others = (0..FEW_LISTED).map(|index| addr(&format!("ot{index}")));
+        // A wallet listed twice is one co-member.
+        let twice = listed.clone().take(20);
+        let few: Vec<_> = listed.chain(twice).chain([me.clone()]).collect();
+        let many: Vec<_> = few.iter().cloned().chain(others).collect();
+        for among in [few, many] {
+            let mut cursor = None;
+            let mut actual = std::collections::BTreeSet::new();
+            let mut sizes = Vec::new();
+            loop {
+                let page = db
+                    .connectivity_members_page(&me, cursor.take(), Some(&among))
+                    .await
+                    .unwrap();
+                if page.is_empty() {
+                    break;
+                }
+                assert!(page.is_sorted() && page.iter().all(|(_, member)| member != &me));
+                cursor = page.last().cloned();
+                sizes.push(page.len());
+                actual.extend(page);
+            }
+            assert_eq!(sizes, [256, 14], "{communities} communities");
+            assert_eq!(actual, expected, "{communities} communities");
+        }
+        for id in own.into_iter().chain([inactive, elsewhere]) {
+            drop_community(&pool, id).await;
+        }
     }
-    assert_eq!(sizes, vec![256, 44]);
-    assert_eq!(actual, expected);
-    drop_community(&pool, first).await;
-    drop_community(&pool, second).await;
 }
 
 /// A deactivated mirrored community keeps its local members, inert: none of
@@ -1287,8 +1400,8 @@ async fn an_inactive_community_fans_out_to_no_co_member() {
             .unwrap();
     }
     assert_eq!(
-        db.community_co_members(&me).await.unwrap(),
-        [(live.to_string(), here.clone())],
+        db.connectivity_members_page(&me, None, None).await.unwrap(),
+        [(live, here.clone())],
         "only the active community fans out"
     );
     drop_community(&pool, live).await;
@@ -1546,11 +1659,14 @@ async fn spawn_server_with(
     settings: Settings,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
 ) -> Server {
-    let pool = pool.unwrap_or_else(closed_pool);
-    let ctx = test_ctx(
-        Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
-    );
+    // Transport-only fixtures have no database for voice membership.
+    let ctx = match pool {
+        Some(pool) => test_ctx(Db::new(pool.clone()), Arc::new(FakeVoiceRooms::new(pool))),
+        None => test_ctx(
+            Db::new(closed_pool()),
+            Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
+        ),
+    };
     spawn_server_with_context(settings, ctx, eip1654).await
 }
 
@@ -1563,6 +1679,7 @@ async fn spawn_server_with_context(
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = super::router(state.clone());

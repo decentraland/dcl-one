@@ -6,14 +6,14 @@
 // that went out, or may have, is never sent again from here.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified, InputWebCreatorTools, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -33,18 +33,20 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
+import { otherChain, readRecipient } from "../purchase/recipient";
+import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDialog, tokenKind, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
 import styles from "./tokenDialog.module.css";
 
 const PROBLEM_TEXT: Record<TransferProblem, string> = {
   invalidAddress: "That's not a valid address.",
-  zeroAddress: "That address can't receive items.",
+  lost: "That address can't receive items.",
   sameAddress: "That's your own address. Enter a different one.",
+  mistyped: "Check this address: one of its characters looks mistyped.",
 };
 
 type Phase =
@@ -52,14 +54,16 @@ type Phase =
   | { kind: "review" }
   /** `sent`: the wallet answered, and the network has it. */
   | { kind: "working"; sent: boolean }
+  /** The relay sent nothing: the owner's wallet may send it and pay the fee. */
+  | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode }
   | { kind: "done"; txHash: string };
 
-/** How a transfer that threw ended. `sent`, its hash once it went out: unless it reverted it may still complete. */
-function transferFailure(error: unknown, sent: string | null, token: TokenRecord): Phase {
+/** How a transfer that threw ended. `sent`, its hash once it went out: unless it reverted it may still complete. `web3`: the wallet can send it itself. */
+function transferFailure(error: unknown, sent: string | null, token: TokenRecord, web3: boolean): Phase {
   const txHash = sent ?? (isTxPending(error) ? error.txHash : null);
   if (isTxReverted(error))
     return {
@@ -71,21 +75,42 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   if (txHash) return { kind: "pending", txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  if (error instanceof WalletAccountChangedError)
+    return {
+      kind: "error",
+      message: (
+        <>
+          Your wallet switched to another account, so nothing was sent. Switch back to the account that owns <TokenNameText token={token} /> and try again.
+        </>
+      ),
+    };
+  if (error instanceof RecipientRefusesError)
+    return {
+      kind: "error",
+      message: (
+        <>
+          That address can&apos;t receive <TokenNameText token={token} />. Nothing was sent.
+        </>
+      ),
+    };
   // The relay's own refusal, before any reading of its words: the owner did sign.
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", message: throttle };
+  if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };
   return { kind: "error", message: friendlyError(error, "Nothing was sent. Try again in a moment.") };
 }
 
-/** Why this account can't send the token now; null when it can. */
-function useTransferBlock(token: TokenRecord, relayed: boolean): Block | null {
+/** Why this account can't send the token now; null when it can. `sendsItself`: its wallet sends it, so it needs the network. */
+function useTransferBlock(token: TokenRecord, relayed: boolean, sendsItself: boolean): Block | null {
   const navigate = useNavigate();
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
-  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed: relayed, sendsOn: relayed ? null : token.chainId });
+  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed: relayed, sendsOn: sendsItself ? token.chainId : null });
   if (!account) return signer;
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t transfer it.</> };
   if (token.isOnSale)
@@ -100,7 +125,7 @@ function useTransferBlock(token: TokenRecord, relayed: boolean): Block | null {
   return signer;
 }
 
-function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () => void; wait?: WaitOptions }) {
+function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account, session, host } = useShopWallet();
@@ -111,8 +136,10 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
   const web3 = marketplaceSession(session, host?.web3Usable !== false).kind === "web3";
   const [to, setTo] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "address" });
-  const attempts = useReviewAttempts();
-  const block = useTransferBlock(token, relayed);
+  const pays = phase.kind === "pays";
+  const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && !pays);
+  const attempts = useReviewAttempts(moved);
+  const block = useTransferBlock(token, relayed, !relayed || pays);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
@@ -120,25 +147,32 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
   const problem = recipient ? transferProblem(recipient, account) : null;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  // Read for the review, which waits for it: what it says has to be seen before confirming. Without an answer it goes on.
+  const terms = { chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, from: account ?? "", to: recipient.toLowerCase() };
+  const at = useQuery({ queryKey: ["transfer-recipient", terms], queryFn: () => readRecipient(terms), enabled: phase.kind === "review" && !!account && !problem, retry: false, staleTime: 0, refetchOnWindowFocus: false });
+  const refuses = at.data?.refuses === true;
 
-  async function send() {
+  /** `paid`: the wallet sends it, for its fee. */
+  async function send({ paid = false }: { paid?: boolean } = {}) {
     if (!provider || block || problem || !recipient || busy) return;
     setPhase({ kind: "working", sent: false });
     const review = attempts.begin();
     let sent: string | null = null;
     try {
       // The wallet signs this transfer and no other: this token, to the address confirmed here.
-      const confirmed = confirmIntent({ kind: "transfer", account: account ?? "", chainId: token.chainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), to: recipient.toLowerCase() });
+      const confirmed = confirmIntent({ kind: "transfer", account: account ?? "", chainId: token.chainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), to: recipient.toLowerCase(), call: "safeTransferFrom" });
       const bound = intentProvider(provider, confirmed, () => review.live());
       const txHash = await transferItem({
         provider: bound,
         review,
+        account: account ?? "",
         contractAddress: token.contractAddress,
         chainId: token.chainId,
         tokenId: token.tokenId,
         to: recipient,
         collection: relayed,
-        relayOnly: !web3,
+        gasless: !paid,
+        relayOnly: true,
         wait,
         onSubmitted: (hash) => {
           sent = hash;
@@ -151,7 +185,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(transferFailure(error, sent, token));
+      setPhase(transferFailure(error, sent, token, web3));
     }
   }
 
@@ -159,7 +193,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
   const fee = !relayed
     ? `Your wallet pays the network fee on ${network}.`
     : web3
-      ? `We'll try it with no network fee first. If that isn't available, your wallet may ask you to pay one on ${network}.`
+      ? `We'll try it with no network fee first. If that isn't available, you can choose to pay one on ${network}.`
       : "There is no network fee.";
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(token.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
@@ -171,6 +205,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
     address: `Transfer ${tokenKind(token)}`,
     review: "Check the address",
     working: `Transfer ${tokenKind(token)}`,
+    pays: "Check the address",
     pending: "Still confirming",
     unknown: web3 ? "Check your wallet" : "Check your items",
     error: "Oops! Something went wrong",
@@ -195,7 +230,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
       phase={phase.kind}
       status={status[phase.kind] ?? ""}
     >
-      {phase.kind === "address" && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" /> : null}
+      {(phase.kind === "address" || phase.kind === "review" || pays) && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" /> : null}
 
       {phase.kind === "address" && !block ? (
         <DialogBody>
@@ -228,18 +263,39 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
         </DialogBody>
       ) : null}
 
-      {phase.kind === "review" ? (
+      {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-transfer-confirm">
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
-          <DialogWarning testId="shop-transfer-warning">
-            A transfer can&apos;t be undone, so check every character of the address. {fee} It can take a few minutes to show up in their items.
-          </DialogWarning>
+          {refuses ? (
+            <DialogWarning testId="shop-transfer-refuses" alert>
+              This address can&apos;t receive {named}. Go back and enter another one.
+            </DialogWarning>
+          ) : (
+            <>
+              {at.data?.contract ? (
+                <DialogWarning testId="shop-transfer-contract" alert>
+                  This address is a smart contract. Only send it if you know who controls it.
+                </DialogWarning>
+              ) : at.data?.onOtherChain ? (
+                <DialogWarning testId="shop-transfer-other-chain" alert>
+                  This address is a contract on {chainLabel(otherChain(token.chainId))}, but not on {network}. What you send to it on {network} can be lost.
+                </DialogWarning>
+              ) : at.data?.onOtherChain === null ? (
+                <DialogWarning testId="shop-transfer-other-chain-unread">
+                  We couldn&apos;t check whether this address is a contract on {chainLabel(otherChain(token.chainId))}. If it is, what you send to it on {network} can be lost.
+                </DialogWarning>
+              ) : null}
+              <DialogWarning testId="shop-transfer-warning">
+                A transfer can&apos;t be undone, so check every character of the address. {fee} It can take a few minutes to show up in their items.
+              </DialogWarning>
+            </>
+          )}
           <DialogCtas>
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "address" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void send()} disabled={!!block}>
+            <DialogButton variant="primary" onClick={() => void send()} disabled={refuses || at.isFetching}>
               Transfer
             </DialogButton>
           </DialogCtas>
@@ -247,6 +303,22 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
       ) : null}
 
       {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
+
+      {pays && !block ? (
+        <DialogBody testId="shop-transfer-pays">
+          <TokenAsset token={token} />
+          <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
+          <DialogWarning alert>A transfer with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}. A transfer can&apos;t be undone.</DialogWarning>
+          <DialogCtas stack>
+            <DialogButton variant="secondary" onClick={onClose}>
+              Cancel
+            </DialogButton>
+            <DialogButton variant="primary" onClick={() => void send({ paid: true })}>
+              Pay the fee and transfer
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      ) : null}
 
       {phase.kind === "pending" ? (
         <PendingBody
@@ -268,6 +340,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-transfer-unknown"
           text={
             <>
@@ -289,20 +362,21 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
       {phase.kind === "error" ? <ErrorBody headline="The transfer didn't go through." message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "done" ? (
-        <DialogBody testId="shop-transfer-done">
-          <div className={styles.done}>
-            <img className={styles.illustration} src={shopModalIllustrationSuccessUrl} alt="" width={64} height={64} />
-            <p className={styles.doneText}>
+        <TokenDoneBody
+          testId="shop-transfer-done"
+          text={
+            <>
               {named} is on its way to <AddressName address={recipient} />. It can take a few minutes to show up in their items.
-            </p>
-          </div>
+            </>
+          }
+        >
           <DialogCtas stack>
             {viewTransaction}
             <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               Go to my items
             </DialogButton>
           </DialogCtas>
-        </DialogBody>
+        </TokenDoneBody>
       ) : null}
     </DialogShell>
   );
@@ -312,7 +386,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
 export function TransferDialog({ contractAddress, tokenId, onClose, wait }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions }) {
   return (
     <TokenDialog contractAddress={contractAddress} tokenId={tokenId} title="Transfer" testId="shop-transfer" onClose={onClose}>
-      {(token, key) => <Transfer key={key} token={token} onClose={onClose} wait={wait} />}
+      {(token, { key, keep }) => <Transfer key={key} token={token} keep={keep} onClose={onClose} wait={wait} />}
     </TokenDialog>
   );
 }

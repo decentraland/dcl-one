@@ -701,6 +701,10 @@ class PlayImportTests(unittest.TestCase):
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
+        for filename in ('whitepaper.pdf', 'whitepaper2.pdf'):
+            paper = b'%PDF-' + filename.encode()
+            self.write('apps/sites/public/' + filename, paper)
+            responses['http://sites:5212/' + filename] = paper
         error_page = b'<!doctype html><title>Page not found</title>'
         missing = 'http://api:5210/image-smoke-missing-page'
         document = {'status': 404, 'headers': {'content-type': 'text/html; charset=utf-8'},
@@ -730,7 +734,8 @@ class PlayImportTests(unittest.TestCase):
             status, stdout = 0, ''
             if args[:2] == ('image', 'inspect'):
                 stdout = json.dumps([{'Config': {'User': '1000:1000',
-                                                 'Env': ['CAST_BOT_BIN=/nix/store/fixture-cast-bot/bin/cast-bot']}}])
+                                                 'Env': ['CAST_BOT_BIN=/nix/store/fixture-cast-bot/bin/cast-bot',
+                                                         'CAST_RELAY_BIN=/nix/store/fixture-cast-relay/bin/cast-relay']}}])
             elif args[0] == 'run' and '--entrypoint' in args:
                 requested.append(args[args.index('--entrypoint') + 1])
             elif args[0] == 'exec' and args[2] == 'node' and args[-1] == missing:
@@ -805,6 +810,7 @@ class PlayImportTests(unittest.TestCase):
         output = run()
         for url in [*gallery, missing, 'http://sites:5212/errors/404.html']:
             self.assertIn(url, requested)
+        self.assertIn('/nix/store/fixture-cast-relay/bin/cast-relay', requested)
         self.assertIn('/nix/store/fixture-cast-bot/bin/cast-bot', requested)
         self.assertIn('http://sites:5212/play/bridge/about', requested)
         self.assertIn(f'http://sites:5212/play/bridge-scene/static/{entity}', requested)

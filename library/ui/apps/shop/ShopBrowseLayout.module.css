@@ -15,8 +15,10 @@
 
   @media (min-width: 901px) {
     .col {
-      top: calc(var(--site-header-h, 92px) + 66px);
-      max-height: calc(100vh - var(--site-header-h, 92px) - 66px - 24px);
+      /* Under both pinned bars. ShopChrome gives the Shop's height: its tabs can take a row of their own. */
+      --shop-browse-top: calc(var(--site-header-h, 92px) + max(66px, var(--shop-tools-h, 66px)));
+      top: var(--shop-browse-top);
+      max-height: calc(100vh - var(--shop-browse-top) - 24px);
     }
     .sidebar {
       min-height: 0;

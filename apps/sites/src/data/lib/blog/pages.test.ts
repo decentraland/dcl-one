@@ -389,7 +389,7 @@ describe("reserved category slugs", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       fetchMock = installFakeCms(undefined, {
-        categories: () => [...CMS_CATEGORIES, category("cat-search", "search", "Search"), category("cat-author", "author", "Author"), category("cat-preview", "preview", "Preview")],
+        categories: () => [...CMS_CATEGORIES, category("cat-search", "search", "Search"), category("cat-author", "author", "Author"), category("cat-preview", "preview", "Preview"), category("cat-sign-in", "sign-in", "Sign In")],
       });
       data = await list(loadBlogHome(req("/blog")));
     });
@@ -411,6 +411,7 @@ describe("reserved category slugs", () => {
         expect.stringContaining('"search"'),
         expect.stringContaining('"author"'),
         expect.stringContaining('"preview"'),
+        expect.stringContaining('"sign-in"'),
       ]);
     });
   });

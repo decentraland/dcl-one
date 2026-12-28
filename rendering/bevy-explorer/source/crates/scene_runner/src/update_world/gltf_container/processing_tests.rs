@@ -26,6 +26,7 @@ fn app() -> App {
         .init_asset::<AnimationGraph>()
         .init_asset::<AnimationClip>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
@@ -80,6 +81,41 @@ fn give_context(app: &mut App, root: Entity) {
 /// A glTF container in `root` whose model is a node named `nodes[0]` with the other names as
 /// its children, spawned the way `update_gltf` spawns it.
 fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, InstanceId) {
+    let (h_scene, gltf) = model(app, nodes);
+    let world = app.world_mut();
+    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+
+    let container = world
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(h_gltf),
+        ))
+        .id();
+    let instance = world
+        .resource_mut::<SceneSpawner>()
+        .spawn_as_child_hidden(h_scene, container);
+    world
+        .entity_mut(container)
+        .insert(GltfLoaded::start(Some(instance)));
+    (container, instance)
+}
+
+/// The scene entity of a glTF container in `root`.
+fn scene_entity(root: Entity) -> SceneEntity {
+    SceneEntity {
+        root,
+        scene_id: SceneId(root),
+        id: SceneEntityId {
+            id: 512,
+            generation: 0,
+        },
+    }
+}
+
+/// A glTF whose scene is a node named `nodes[0]` with the other names as its children, and that
+/// scene.
+fn model(app: &mut App, nodes: &[&str]) -> (Handle<Scene>, Gltf) {
     let world = app.world_mut();
 
     let mut model = World::new();
@@ -99,7 +135,7 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         ));
     }
     let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
-    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+    let gltf = Gltf {
         scenes: vec![h_scene.clone()],
         named_scenes: HashMap::default(),
         meshes: Vec::new(),
@@ -114,29 +150,8 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         animations: Vec::new(),
         named_animations: HashMap::default(),
         source: None,
-    });
-
-    let container = world
-        .spawn((
-            SceneEntity {
-                root,
-                scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 512,
-                    generation: 0,
-                },
-            },
-            GltfDefinition(PbGltfContainer::default()),
-            GltfHandle(h_gltf),
-        ))
-        .id();
-    let instance = world
-        .resource_mut::<SceneSpawner>()
-        .spawn_as_child_hidden(h_scene, container);
-    world
-        .entity_mut(container)
-        .insert(GltfLoaded::start(Some(instance)));
-    (container, instance)
+    };
+    (h_scene, gltf)
 }
 
 /// From now on processing starts past its deadline each frame, so it processes one node.
@@ -349,6 +364,12 @@ fn collider_triangles_ignore_incomplete_nonindexed_faces() {
     );
     let shape = mesh_to_parry_shape(&mesh).unwrap();
     assert_eq!(shape.as_trimesh().unwrap().num_triangles(), 2);
+}
+
+#[test]
+fn a_gltf_collider_carries_no_pseudo_normals() {
+    let shape = mesh_to_parry_shape(&triangle()).unwrap();
+    assert!(shape.as_trimesh().unwrap().pseudo_normals().is_none());
 }
 
 #[test]
@@ -907,6 +928,75 @@ fn a_shared_mesh_that_loads_again_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
+/// A triangle with one morph target, mesh and target image in main-world memory only, as the
+/// scene loader loads them.
+fn loaded_morph_triangle(app: &mut App) -> (Mesh, AssetId<Image>) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+    let target = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::MAIN_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .expect("a morph target image");
+    let target = app.world().resource::<AssetServer>().add(target.0);
+    let mut mesh = triangle();
+    mesh.set_morph_targets(target.clone());
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    (mesh, target.id())
+}
+
+#[test]
+fn a_drawn_morph_mesh_uploads_its_targets_once() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (mesh, target) = loaded_morph_triangle(&mut app);
+    let (_, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "morph"), mesh.id());
+    let image = app.world().resource::<Assets<Image>>().get(target).unwrap();
+    assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+    // morph meshes are converted for each use: another use leaves the uploaded image alone,
+    // whose data the renderer has taken
+    let mut cursor = app
+        .world()
+        .resource::<Events<AssetEvent<Image>>>()
+        .get_cursor_current();
+    let drawn = renderer_mesh(&mut app, root, &mesh).expect("a mesh");
+    assert_eq!(drawn.handle().id(), mesh.id());
+    app.update();
+    let events = app.world().resource::<Events<AssetEvent<Image>>>();
+    assert!(!cursor
+        .read(events)
+        .any(|event| *event == AssetEvent::Modified { id: target }));
+}
+
+/// As the loader leaves a mesh whose targets it could not read.
+#[test]
+fn morph_weights_without_targets_are_dropped() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (morphed, _) = loaded_morph_triangle(&mut app);
+    spawn_drawn_mesh(&mut app, root, "morphed", morphed);
+    spawn_drawn_mesh(&mut app, root, "targetless", triangle());
+    let nodes = ["morphed", "targetless"].map(|name| node(&mut app, name));
+    for node in nodes {
+        app.world_mut().entity_mut(node).insert(morph_weights(0.5));
+    }
+    give_context(&mut app, root);
+    app.update();
+
+    assert_eq!(
+        nodes.map(|node| drawn_weights(&app, node)),
+        [Some(vec![0.5]), None]
+    );
+}
+
 /// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
 fn loaded_jointed_triangle() -> Mesh {
     let mut mesh = triangle()
@@ -1000,21 +1090,24 @@ fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<Pro
     let world = app.world_mut();
     world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            let asset_server = world.resource::<AssetServer>().clone();
-            let mut lookup = world
-                .get_mut::<SceneResourceLookup>(root)
-                .expect("a lookup");
-            shared
-                .get_or_convert(
-                    mesh,
-                    false,
-                    true,
-                    &mut lookup,
-                    false,
-                    &mut meshes,
-                    &asset_server,
-                )
-                .map(|(mesh, ..)| mesh)
+            world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                let asset_server = world.resource::<AssetServer>().clone();
+                let mut lookup = world
+                    .get_mut::<SceneResourceLookup>(root)
+                    .expect("a lookup");
+                shared
+                    .get_or_convert(
+                        mesh,
+                        false,
+                        true,
+                        &mut lookup,
+                        false,
+                        &mut meshes,
+                        &mut images,
+                        &asset_server,
+                    )
+                    .map(|(mesh, ..)| mesh)
+            })
         })
     })
 }
@@ -1265,7 +1358,6 @@ fn written_app() -> App {
 
     let mut app = app();
     app.init_asset::<EntityDefinition>()
-        .init_asset::<Image>()
         .init_resource::<ScenePointers>()
         .init_resource::<LiveScenes>()
         .init_resource::<PortableScenes>()
@@ -1285,15 +1377,8 @@ fn written_app() -> App {
     app
 }
 
-/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
-fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
-    spawn_written_nodes(app, &[name, PRIMITIVE])
-}
-
-/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
-/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
-/// is the node `nodes[0]` with a primitive for each other name.
-fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+/// A scene root of [`written_app`], whose definition `update_gltf` resolves a file in.
+fn written_root(app: &mut App) -> Entity {
     let root = scene_root(app);
     let definition = app
         .world_mut()
@@ -1305,6 +1390,19 @@ fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
     app.world_mut()
         .entity_mut(root)
         .insert(SceneEntityDefinitionHandle(definition));
+    root
+}
+
+/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
+fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
+    spawn_written_nodes(app, &[name, PRIMITIVE])
+}
+
+/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
+/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
+/// is the node `nodes[0]` with a primitive for each other name.
+fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+    let root = written_root(app);
     let (container, _) = spawn_container(app, root, nodes);
     app.world_mut()
         .entity_mut(container)
@@ -1585,6 +1683,161 @@ fn a_node_linked_in_the_tick_its_masks_change_is_linked_with_its_new_collider() 
     );
 }
 
+fn morph_weights(value: f32) -> MeshMorphWeights {
+    MeshMorphWeights::new(vec![value]).unwrap()
+}
+
+/// A scene entity linked to a node whose mesh has a skin and morph weights of 0.5: the node and
+/// the entity.
+fn linked_morph_node(app: &mut App) -> (Entity, Entity) {
+    app.add_systems(PostUpdate, update_gltf_linked_morph_weights);
+    let (root, container) = spawn_written_nodes(app, &["door", "leaf", "frame"]);
+    process_loaded(app, root, container);
+    let leaf = node(app, "leaf");
+    app.world_mut()
+        .entity_mut(leaf)
+        .insert((SkinnedMesh::default(), morph_weights(0.5)));
+    // the weights are not new when the entity is linked: the link itself copies them
+    app.update();
+
+    let linked = app
+        .world_mut()
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 513,
+                    generation: 0,
+                },
+            },
+            GltfNodeRequest("door/leaf".to_owned()),
+            ChildOf(container),
+        ))
+        .id();
+    app.update();
+    (leaf, linked)
+}
+
+fn drawn_weights(app: &App, entity: Entity) -> Option<Vec<f32>> {
+    app.world()
+        .get::<MeshMorphWeights>(entity)
+        .map(|weights| weights.weights().to_vec())
+}
+
+#[test]
+fn a_linked_node_keeps_the_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(leaf)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.5]));
+
+    // an animation changes the node's weights
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
+
+#[test]
+fn a_node_linked_again_leaves_the_first_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(GltfNodeRequest("door/frame".to_owned()));
+    app.update();
+    let frame = node(&mut app, "frame");
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(frame)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the first node's animation goes on
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+}
+
+#[test]
+fn a_linked_entity_with_its_own_mesh_does_not_get_the_nodes_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
+    let own = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(triangle());
+    set_mesh(
+        &mut app.world_mut().commands().entity(linked),
+        Mesh3d(own),
+        None,
+        None,
+    );
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+}
+
+/// The scene changes a linked entity's `MeshRenderer` and then writes back the one the link gave
+/// it.
+#[test]
+fn a_linked_entity_given_its_nodes_mesh_back_draws_it_again() {
+    use crate::update_world::mesh_renderer::{
+        tests::{a_box, init_renderer_resources},
+        update_mesh,
+    };
+
+    let mut app = written_app();
+    init_renderer_resources(&mut app);
+    app.add_systems(Update, update_mesh.after(update_gltf_linked_visibility));
+    let (leaf, linked) = linked_morph_node(&mut app);
+    let node_mesh = app.world().get::<Mesh3d>(leaf).cloned();
+    assert!(node_mesh.is_some());
+
+    app.world_mut().entity_mut(linked).insert(a_box());
+    app.update();
+    let drawn = app.world().get::<Mesh3d>(linked);
+    assert!(drawn.is_some() && drawn != node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the node's animation goes on meanwhile
+    app.world_mut().entity_mut(leaf).insert(morph_weights(0.75));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    let src = app
+        .world_mut()
+        .query::<&GltfDefinition>()
+        .single(app.world())
+        .unwrap()
+        .0
+        .src
+        .clone();
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(MeshDefinition::Gltf {
+            src,
+            name: "leaf".to_owned(),
+        });
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(linked), node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.75]));
+
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
+
 /// The container's masks are written where the model cannot follow them: it is loaded again,
 /// and the model still shown keeps the collider it has.
 fn assert_loaded_again(
@@ -1680,6 +1933,218 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
 }
 
+#[test]
+fn a_scene_material_leaves_out_a_base_colour_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let image = |format| {
+        Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format_bytes(format)],
+            format,
+            RenderAssetUsages::default(),
+        )
+    };
+    fn format_bytes(format: TextureFormat) -> usize {
+        format.block_copy_size(None).unwrap() as usize
+    }
+    let mut images = Assets::<Image>::default();
+    let mut base_materials = Assets::<StandardMaterial>::default();
+    let mut materials = Assets::<SceneMaterial>::default();
+    let mut lookup = SceneResourceLookup::default();
+    let bounds = SceneBounds::default();
+    let mut texture_of = |format| {
+        let texture = images.add(image(format));
+        let material = base_materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let (made, _) = scene_gltf_material(
+            &mut lookup,
+            &base_materials,
+            &images,
+            &mut materials,
+            &material,
+            &bounds,
+            0.0,
+        )
+        .unwrap();
+        materials
+            .get(&made)
+            .unwrap()
+            .base
+            .base_color_texture
+            .clone()
+    };
+    assert!(texture_of(TextureFormat::Rgba8UnormSrgb).is_some());
+    assert!(texture_of(TextureFormat::R32Float).is_none());
+}
+
+/// A scene `Material` that takes a glTF material as its base and sets no texture of its own
+/// falls back on the base's texture through the same check as the model's own materials.
+#[test]
+fn a_gltf_base_for_a_scene_material_gives_no_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let mut images = Assets::<Image>::default();
+    let mut base_of = |format: TextureFormat| StandardMaterial {
+        base_color_texture: Some(images.add(Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format.block_copy_size(None).unwrap() as usize],
+            format,
+            RenderAssetUsages::default(),
+        ))),
+        ..Default::default()
+    };
+    let filterable = base_of(TextureFormat::Rgba8UnormSrgb);
+    let unfilterable = base_of(TextureFormat::R32Float);
+    assert_eq!(
+        filterable_base_color(&images, &filterable),
+        filterable.base_color_texture
+    );
+    assert_eq!(filterable_base_color(&images, &unfilterable), None);
+    assert_eq!(
+        filterable_base_color(&images, &StandardMaterial::default()),
+        None
+    );
+}
+
+/// A model the asset server loads: one node named `name`.
+fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
+    let (_, gltf) = model(app, &[name]);
+    app.world().resource::<AssetServer>().add(gltf)
+}
+
+/// A file nothing serves, once the asset server reports that its load failed.
+fn failed_file(app: &mut App) -> Handle<Gltf> {
+    let file = app.world().resource::<AssetServer>().load("old.glb");
+    for _ in 0..1000 {
+        app.update();
+        let state = app.world().resource::<AssetServer>().load_state(&file);
+        if matches!(state, LoadState::Failed(_)) {
+            return file;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the file is still loading");
+}
+
+fn model_file(src: &str) -> PbGltfContainer {
+    PbGltfContainer {
+        src: src.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// A scene of [`written_app`] that is told of its models, and its root.
+fn told_scene() -> (App, Entity) {
+    let mut app = written_app();
+    let root = written_root(&mut app);
+    give_context(&mut app, root);
+    (app, root)
+}
+
+/// A container in `root` that holds `file` and was loaded for `loaded_for`, its model not
+/// spawned.
+fn spawn_unspawned(
+    app: &mut App,
+    root: Entity,
+    definition: PbGltfContainer,
+    loaded_for: PbGltfContainer,
+    file: Handle<Gltf>,
+) -> Entity {
+    app.world_mut()
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(definition),
+            GltfSource(loaded_for),
+            GltfHandle(file),
+            ChildOf(root),
+        ))
+        .id()
+}
+
+/// The scene writes another src while `old`, the file of the src before, has spawned no model.
+/// The scene is told the new file loads, and the model it gets is that file's.
+fn assert_the_new_src_replaces(mut app: App, root: Entity, old: Handle<Gltf>) {
+    let new = loaded_model(&mut app, "new");
+    app.update();
+
+    let container = spawn_unspawned(
+        &mut app,
+        root,
+        model_file("new.glb"),
+        model_file("old.glb"),
+        old,
+    );
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Loading));
+    assert!(!has_node(&mut app, "old"));
+
+    // the new file loads
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfHandle(new));
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "new"));
+    assert!(!has_node(&mut app, "old"));
+}
+
+#[test]
+fn a_src_changed_before_the_loaded_model_spawns_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = loaded_model(&mut app, "old");
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_after_its_file_failed_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = failed_file(&mut app);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_on_a_file_without_a_scene_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let (_, mut gltf) = model(&mut app, &["old"]);
+    gltf.default_scene = None;
+    let old = app.world().resource::<AssetServer>().add(gltf);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
+    let (mut app, root) = told_scene();
+    let model = loaded_model(&mut app, "model");
+    let file = model_file("model.glb");
+    let container = spawn_unspawned(&mut app, root, file.clone(), file.clone(), model);
+
+    for _ in 0..3 {
+        app.world_mut()
+            .entity_mut(container)
+            .insert(GltfDefinition(file.clone()));
+        app.update();
+    }
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "model"));
+}
+
 /// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to
 /// `gem` as `GltfNode` links it.
 struct LinkedGem {
@@ -1749,6 +2214,7 @@ impl LinkedGem {
                     gltf_entity: node,
                     gltf_parent: container,
                     scene_parent: (container, SceneEntityId::ROOT),
+                    mesh_definition: None,
                 },
             ))
             .id();

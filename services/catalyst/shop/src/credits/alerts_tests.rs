@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockPayments, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -374,7 +374,6 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
         None,
     );
     super::usage_tests::index_folded_past_now(&pool).await;
@@ -401,7 +400,23 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    super::maintenance::run_once(&credits).await.unwrap();
+    let jobs = crate::jobs::Jobs::new();
+    super::maintenance::spawn(credits.clone(), &jobs, std::time::Duration::from_secs(60));
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert_eq!(auth_status(&pool, &slow_newest).await, "expired");
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await
@@ -1050,5 +1065,40 @@ async fn settled_purchases_share_a_message_and_its_outcome() {
     );
     assert_eq!(hook.bodies.lock().unwrap().len(), 3, "one post for both");
     drop(conn);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_committed_alert_survives_a_missing_maintenance_wake() {
+    use std::time::Duration;
+    let Some(db) = OwnDatabase::create("alerts_timer_recovery").await else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    alerts::spawn(
+        &jobs,
+        Credits::new(db.pool.clone()),
+        Delivery::new(None, SHOP, Outbound::for_tests()),
+        true,
+    );
+    jobs.start_notification_dispatcher();
+    let wait_for_pass = async |pass| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !jobs.delivery_reports().iter().any(|r| r.passes >= pass) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_pass(1).await;
+    // Simulate expiry committing just before cancellation, with no hint.
+    queue_one(&db.pool).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    wait_for_pass(2).await;
+    assert_eq!(alert_row(&db.pool).await.0, "skipped");
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
     db.drop().await;
 }

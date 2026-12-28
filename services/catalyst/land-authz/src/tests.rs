@@ -798,11 +798,6 @@ async fn a_cleared_leg_answers_the_zero_address_and_never_grants() {
         "the estate's update operator still reaches the parcel"
     );
     assert!(!rights.deploy_flags_for(ZERO_ADDR).grants_deploy());
-    let updatable = store.parcels_updatable_by(CARL).await.unwrap();
-    assert_eq!(
-        updatable.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
-        vec![(2, 2)]
-    );
     db.drop().await;
 }
 
@@ -1581,6 +1576,8 @@ async fn rights_batch_matches_the_per_leg_reading() {
         Some(DANA),
         "a per-parcel update operator wins over the estate's"
     );
+    assert!(p2.flags_for(CARL).update_operator, "the estate's");
+    assert!(!p3.flags_for(CARL).update_operator);
     let p4 = batch[4].as_ref().unwrap();
     assert_eq!(p4.subject.owner, "");
     assert_eq!(p4.subject.registry, LAND);
@@ -1629,24 +1626,6 @@ async fn rights_batch_matches_the_per_leg_reading() {
             .owns_land_at("not-an-address", &[(1, 1)])
             .await
             .unwrap()
-    );
-    let owned = store.parcels_owned_by(ALICE, 10).await.unwrap();
-    assert_eq!(
-        owned
-            .iter()
-            .map(|p| (p.x, p.y, p.via_estate))
-            .collect::<Vec<_>>(),
-        vec![(2, 2, true), (3, 3, true)]
-    );
-
-    let updatable = store.parcels_updatable_by(CARL).await.unwrap();
-    assert_eq!(
-        updatable
-            .iter()
-            .map(|p| (p.x, p.y, p.via_estate, p.owner.as_str()))
-            .collect::<Vec<_>>(),
-        vec![(2, 2, true, ALICE)],
-        "(3,3) has its own update operator, so the estate grant does not reach it"
     );
     db.drop().await;
 }
@@ -2098,6 +2077,8 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// holding more than `cap` logs with the public endpoints' hint (the range
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
+    chain_id: AtomicU64,
+    identity_calls: AtomicUsize,
     head: AtomicU64,
     head_step: AtomicU64,
     logs: Mutex<Vec<Value>>,
@@ -2140,6 +2121,8 @@ struct FakeChain {
 impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
+            chain_id: AtomicU64::new(1),
+            identity_calls: AtomicUsize::new(0),
             head: AtomicU64::new(head),
             head_step: AtomicU64::new(0),
             logs: Mutex::new(logs.iter().map(Log::json).collect()),
@@ -2272,6 +2255,13 @@ async fn rpc(
             })).into_response()
         }
 
+        Some("eth_chainId") => {
+            chain.identity_calls.fetch_add(1, Ordering::SeqCst);
+            match chain.chain_id.load(Ordering::SeqCst) {
+                0 => reply(Value::Null).into_response(),
+                id => reply(json!(format!("0x{id:x}"))).into_response(),
+            }
+        }
         Some("eth_blockNumber") => {
             let hold = {
                 let mut left = chain.block_number_hold.lock();
@@ -2463,6 +2453,79 @@ fn fixture_chain() -> (Arc<FakeChain>, usize) {
     }
     let n = logs.len();
     (FakeChain::new(s + 1_000, logs, 12, 1_000_000), n)
+}
+
+#[tokio::test]
+async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_publication_fails()
+{
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
+    let url = serve(chain.clone()).await;
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let observation = || async {
+        sqlx::query_as::<_, (i64, i64, chrono::NaiveDateTime)>(
+            "SELECT chain_id, height, observed_at FROM meta.index_head WHERE endpoint = $1",
+        )
+        .bind(crate::chain_index::observation::endpoint(&url))
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert!(observation().await.is_none());
+
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 0);
+    // Neither a malformed probe nor another network affects publication.
+    for id in [0, 11_155_111] {
+        chain.chain_id.store(id, Ordering::SeqCst);
+        let out = indexer::run_job_pass(&state, &ctx).await.unwrap();
+        assert!(out.published && out.requests == 0);
+        assert!(observation().await.is_none());
+    }
+    chain.chain_id.store(1, Ordering::SeqCst);
+    *chain.block_number_hold.lock() = Some(0);
+    let (result, held_at) = tokio::join!(indexer::run_job_pass(&state, &ctx), async {
+        chain.block_number_held.notified().await;
+        let held_at = Utc::now().naive_utc();
+        chain.block_number_release.notify_one();
+        held_at
+    });
+    let out = result.unwrap();
+    assert!(out.published && out.requests == 0);
+    let (id, height, observed_at) = observation().await.unwrap();
+    assert_eq!((id, height), (1, (START + 50) as i64));
+    assert!(observed_at <= held_at);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 3);
+
+    sqlx::raw_sql(
+        "DELETE FROM meta.index_head;
+        CREATE FUNCTION land_authz.fail_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'publication failed'; END $$;
+        CREATE TRIGGER fail_publication BEFORE UPDATE OF folded_at ON land_authz.index_cursor
+            FOR EACH STATEMENT EXECUTE FUNCTION land_authz.fail_publication()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    chain.head.store(START + 51, Ordering::SeqCst);
+    let error = indexer::run_job_pass(&state, &ctx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("publication failed"),
+        "{error:#}"
+    );
+    assert_eq!(observation().await.unwrap().1, (START + 51) as i64);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 4);
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -6826,6 +6889,46 @@ async fn a_registry_switch_ranks_the_new_registries() {
             0
         )
     );
+    db.drop().await;
+}
+
+/// The rights naming a wallet as operator, revoked ones too, are read by
+/// index: among 20,000 rights of other wallets, a few pages.
+#[tokio::test]
+async fn an_operators_rights_are_read_by_index() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::query(
+        "INSERT INTO land_authz.account_right (token_address, account, operator, kind, is_approved, updated_block, updated_log) \
+         SELECT $1, '0x' || lpad(to_hex(g), 40, '0'), \
+                CASE WHEN g <= 2 THEN $2 ELSE '0x' || lpad(to_hex(g % 9000), 40, 'f') END, \
+                'approved_for_all', g % 6 <> 1, g, 0 \
+         FROM generate_series(1, 20000) g",
+    )
+    .bind(LAND)
+    .bind(ALICE)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("VACUUM ANALYZE land_authz.account_right")
+        .execute(pool)
+        .await
+        .unwrap();
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        crate::lands_access::operator_authorizations_sql()
+    )))
+    .bind(ALICE)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let root = &plan[0]["Plan"];
+    let read = |name: &str| root[name].as_u64().unwrap();
+    assert_eq!(root["Actual Rows"].as_f64(), Some(2.0), "{plan}");
+    let pages = read("Shared Hit Blocks") + read("Shared Read Blocks");
+    assert!(pages <= 20, "{pages} pages: {plan}");
     db.drop().await;
 }
 

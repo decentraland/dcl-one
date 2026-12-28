@@ -112,8 +112,8 @@ async fn a_moderator_edits_info_but_not_privacy_or_visibility() {
 }
 
 /// `getCommunityRequests`/`getMemberRequests` list pending rows only; the
-/// member's page then drops inactive communities and those that ban them
-/// (`aggregateRequestsWithCommunities`), the total still counting them.
+/// member's page drops inactive communities and those that ban them
+/// (`aggregateRequestsWithCommunities`), and here so does its total.
 #[tokio::test]
 async fn request_listings_show_pending_rows_of_live_communities_that_admit_the_wallet() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
@@ -157,7 +157,7 @@ async fn request_listings_show_pending_rows_of_live_communities_that_admit_the_w
             vec![live.to_string()],
             "{path}: {v}"
         );
-        assert_eq!(v["data"]["total"], 3, "upstream's pending count: {v}");
+        assert_eq!(v["data"]["total"], 1, "the listed ones: {v}");
     }
     rig.finish();
 }

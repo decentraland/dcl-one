@@ -51,6 +51,47 @@ fn reader_exposes_only_complete_views_and_retains_them_across_outage() {
     assert!(reader.snapshot().members.is_empty());
 }
 
+#[tokio::test]
+async fn silent_stream_reclaims_abandoned_transfer_and_expires_known_count_without_scrapes() {
+    use crate::protocol::bus::statistics::TRANSFER_TIMEOUT;
+    use std::time::Duration;
+    let bus = InProcessBus::new();
+    let reader = Arc::new(Reader::default());
+    let subscription = reader.subscribe(&bus);
+    let mut wake = reader.deadline.get().unwrap().subscribe();
+    let producer = uuid::Uuid::new_v4();
+    let snapshot = Snapshot {
+        taken_at_ms: 1,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let known_since = now - crate::population::STALE_WITHIN + Duration::from_millis(500);
+    for packet in frames(&snapshot, producer, 1, 1024).unwrap() {
+        reader.receive(&packet, known_since);
+    }
+    assert!(reader.population.read().is_known());
+    let partial = frames(&snapshot, producer, 2, 50).unwrap();
+    assert!(partial.len() > 1);
+    reader.receive(
+        &partial[0],
+        now - TRANSFER_TIMEOUT + Duration::from_millis(100),
+    );
+    assert!(reader.transfer.lock().assembler.next_expiry().is_some());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while wake.borrow_and_update().is_some() {
+            wake.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(reader.transfer.lock().assembler.next_expiry().is_none());
+    assert!(!reader.population.read().is_known());
+    assert_eq!(*reader.snapshot(), snapshot);
+    drop(subscription);
+    drop(reader);
+    assert!(wake.changed().await.is_err());
+}
+
 #[path = "render_tests.rs"]
 mod render_tests;
 
@@ -158,6 +199,50 @@ mod members {
                 self.bus.inject(SNAPSHOTS_SUBJECT, &frame);
             }
         }
+    }
+
+    #[test]
+    fn public_island_count_changes_only_with_accepted_topology() {
+        use crate::protocol::pulse::decentraland::kernel::comms::v3::{
+            IslandData, IslandStatusMessage,
+        };
+        use prost::Message;
+        let mut stream = Stream::new();
+        let islands = IslandStatusMessage {
+            data: vec![
+                IslandData::default(),
+                IslandData {
+                    center: Some(Default::default()),
+                    ..Default::default()
+                },
+            ],
+        }
+        .encode_to_vec();
+        stream.send(&Update::Snapshot {
+            revision: 1,
+            state: Snapshot {
+                islands: islands.clone(),
+                ..Default::default()
+            },
+        });
+        assert_eq!(stream.reader.public_island_count(), 1);
+        stream.send(&change(2, 20, vec![], &[]));
+        assert_eq!(stream.reader.public_island_count(), 1);
+        stream.send(&Update::Change {
+            revision: 3,
+            change: Change::Islands(vec![255]),
+        });
+        assert_eq!(stream.reader.public_island_count(), 1);
+        stream.send(&Update::Change {
+            revision: 3,
+            change: Change::Islands(vec![]),
+        });
+        assert_eq!(stream.reader.public_island_count(), 0);
+        stream.send(&Update::Change {
+            revision: 5,
+            change: Change::Islands(islands),
+        });
+        assert_eq!(stream.reader.public_island_count(), 0);
     }
 
     #[test]

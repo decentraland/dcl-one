@@ -299,6 +299,7 @@ class WorkflowSetupTest(unittest.TestCase):
         self.assertIsNotNone(include)
         patterns = include.group(1).split(',')
         required = ('apps/sites/content/docs/fixture.webp',
+                    'apps/sites/public/whitepaper.pdf', 'apps/sites/public/whitepaper2.pdf',
                     'library/ui/apps/sites/assets/hero_desktop.webp',
                     'library/ui/apps/sites/assets/catch_the_vibe/alan.mp4',
                     'library/ui/apps/sites/assets/video_landing.webm',
@@ -363,12 +364,16 @@ class WorkflowSetupTest(unittest.TestCase):
             fonts = root / 'library/ui/foundations/typography/fonts'
             for path in (work, assets, shared, fonts):
                 path.mkdir(parents=True)
+            papers = [work / 'public' / name for name in ('whitepaper.pdf', 'whitepaper2.pdf')]
+            papers[0].parent.mkdir()
             media = assets / 'hero.webp'
             pattern = shared / 'logo-pattern.webp'
             font = fonts / 'inter.woff2'
             clip = assets / 'invite/referral.webm'
             clip.parent.mkdir()
             payload = b'actual\0binary'
+            for paper in papers:
+                paper.write_bytes(payload)
             media.write_bytes(payload)
             pattern.write_bytes(payload)
             font.write_bytes(payload)
@@ -376,7 +381,7 @@ class WorkflowSetupTest(unittest.TestCase):
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=work, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for path in (media, pattern, font, clip):
+            for path in (media, pattern, font, clip, *papers):
                 with self.subTest(path=path.name):
                     path.write_text('version https://git-lfs.github.com/spec/v1\n'
                                     'oid sha256:' + 'a' * 64 + '\nsize 12\n')

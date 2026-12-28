@@ -8,13 +8,15 @@ import { loginPath } from "@/features/auth/login/redirect";
 /** Account pages show one member's settings: no shared cache may keep them. */
 export const ACCOUNT_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
-export type AccountLoaderData = { sid: string };
+export type AccountLoaderData = {
+  sid: string;
+};
 
 /**
  * `/account/*`'s gate. Every account read is signed in the browser, which holds the session; the
  * server sees only the wallet cookie, so a reader without one signs in first and comes back here.
  */
-export function accountLoader(request: Request, context: Readonly<RouterContextProvider>) {
+export async function accountLoader(request: Request, context: Readonly<RouterContextProvider>) {
   const moved = accountHostRedirect(request);
   if (moved) throw redirect(moved);
   if (!readWallet(request)) {

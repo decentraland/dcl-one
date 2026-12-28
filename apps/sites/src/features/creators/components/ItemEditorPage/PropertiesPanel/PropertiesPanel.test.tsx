@@ -350,13 +350,17 @@ describe('PropertiesPanel', () => {
     expect(screen.queryByTestId('properties-panel-campaign-hint')).not.toBeInTheDocument()
   })
 
-  describe("when a draft smart wearable's panel shows its stored video", () => {
+  describe.each([
+    ['a draft', {}],
+    ['a published item with unsent changes', { isPublished: true, unsentChanges: 'visible' as const }]
+  ])('when the panel of %s, a smart wearable, shows its stored video', (_kind, published) => {
     let smartWithVideo: Item
     const videoReads = () => builder.fetchContent.mock.calls.filter(([hash]) => hash === 'bafyvideo')
 
     beforeEach(async () => {
       smartWithVideo = {
         ...item,
+        ...published,
         contents: { ...item.contents, 'bin/game.js': 'bafygame', [VIDEO_PATH]: 'bafyvideo' }
       }
       useWallet.setState({ session: { address: '0xabc' } as unknown as Session, restored: true })

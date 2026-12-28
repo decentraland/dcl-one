@@ -125,6 +125,8 @@
         "/services/catalyst/storage/",
         "/services/catalyst/price/",
         "/services/catalyst/chain-index/",
+        "/tooling/index-proof/",
+        "/.github/workflows/index-verification.yml",
         "/services/catalyst/land-authz/",
         "/services/catalyst/testing/"
       ]

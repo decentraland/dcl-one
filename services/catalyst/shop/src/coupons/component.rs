@@ -704,7 +704,7 @@ impl CouponsComponent {
             rows.iter().map(|r| r.id.as_str()).collect();
 
         for chunk in rows.chunks(REFRESH_CONCURRENCY) {
-            let readable: Vec<(&DbCouponWithState, Vec<String>)> = chunk
+            let mut readable: Vec<(&DbCouponWithState, Vec<String>)> = chunk
                 .iter()
                 .filter_map(|row| match state_keys_of(row) {
                     Some(keys) => Some((row, keys)),
@@ -745,6 +745,9 @@ impl CouponsComponent {
                 }
             }
 
+            // Failed signature reads stay in the retry set. Fetching usage
+            // and cancellation cannot produce a usable verdict without them.
+            readable.retain(|(row, _)| indexes.contains_key(&index_key(row)));
             let states = join_all(readable.iter().map(|(row, keys)| {
                 self.chain
                     .read_state(row.chain_id as i64, &row.coupon_manager, keys)

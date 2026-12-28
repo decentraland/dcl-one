@@ -18,14 +18,16 @@ use crate::sanitize::{
     ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
 };
 
-/// The 30-day visitors a row answers: the mirrored, network-wide figure when
-/// the row carries one, else this node's count from the presence archive
-/// (`explore.place_visits`, `places::visits`), else 0. A derived row has no
-/// mirrored figure, so the local count fills it, and a mirrored place never
-/// trades the network's count for this node's smaller sample. A PK probe per
-/// row without a mirrored figure; the `user_visits` order sorts on the same
-/// expression.
-pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, (SELECT pv.visits_30d FROM explore.place_visits pv WHERE pv.place_id = place_indexed.id), 0)";
+/// Prefer the mirrored count, then count current visitors only for a local
+/// Genesis place. Sorting and projection use the same statement clock.
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE \
+    WHEN place_indexed.world OR place_indexed.disabled OR v.place_id IS NULL THEN 0 \
+    WHEN timezone('UTC',statement_timestamp()) >= v.valid_from \
+    AND timezone('UTC',statement_timestamp()) < v.valid_until THEN v.visitors \
+    ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
+
+pub(super) const VISITS_JOIN: &str =
+    "LEFT JOIN explore.place_visit_totals v ON v.place_id = place_indexed.id";
 
 /// The lookup is outside the candidate/page sort and uses the world name primary key.
 pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \
@@ -381,13 +383,16 @@ pub struct PlaceListFilters {
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
     pub viewer_favorites_only: bool,
+    /// Lowercased names of Worlds to leave out
+    /// ([`super::world_names::WorldNames`]); `PlacesComponent` sets it.
+    pub refused_worlds: std::sync::Arc<Vec<String>>,
 }
 
 /// Viewer interaction columns; `idx` is the placeholder bound to the lowercased address.
 pub(super) fn viewer_columns(idx: usize) -> String {
     format!(
-        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND lower(uf."user") = ${idx}) AS viewer_favorite,
-    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND lower(ul."user") = ${idx} LIMIT 1) AS viewer_like"#
+        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND uf."user" = ${idx}) AS viewer_favorite,
+    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND ul."user" = ${idx} LIMIT 1) AS viewer_like"#
     )
 }
 

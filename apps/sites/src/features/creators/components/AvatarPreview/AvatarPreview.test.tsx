@@ -146,6 +146,14 @@ describe('AvatarPreview', () => {
     expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
   })
 
+  it('says why there is nothing to draw, without an error or a spinner', () => {
+    render(<AvatarPreview id="preview" source={source} avatar={avatar} isPending notice="Not sent yet" />)
+    expect(screen.getByTestId('avatar-preview-notice')).toHaveTextContent('Not sent yet')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
+    expect(screen.getByTestId('avatar-preview')).not.toHaveAttribute('data-loading')
+  })
+
   /** WearablePreview's report of a fatal error before the frame's first `load`: the failed start, then the error. */
   function frameDies(started: boolean, message = 'panicked at bevy_render: unreachable') {
     act(() => {

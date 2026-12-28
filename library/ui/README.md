@@ -41,7 +41,7 @@ Inter variable normal faces (weights 100–900) come from `@fontsource-variable/
 
 Monochrome icons inherit `currentColor`, and active-state pairs expose `active`. Icons preserve their captured intrinsic dimensions unless `size` is supplied. Give informative icons an accessible name with SVG attributes such as `role="img"` and `aria-label`; mark decorative icons `aria-hidden="true"`. Skipped source records are listed in `skippedIcons` rather than silently substituted.
 
-`GeneralPaste` is a hand-written library addition (`foundations/icon-additions.tsx`): it draws the current general/paste glyph in `currentColor`, while the pinned capture's drawing is older and paints in fixed white. The generated icon stays in `iconComponents` and the Review, which show the capture.
+`GeneralPaste` is a hand-written library addition (`foundations/icon-additions.tsx`): it draws the current general/paste glyph in `currentColor`, while the pinned capture's drawing is older and paints in fixed white. The generated icon stays in `iconComponents` and the Review, which show the capture. `GeneralStream` is another addition there: the generator skips general/stream because two masters share the name, so the 24px master is written by hand, in `currentColor`.
 
 ## Button
 

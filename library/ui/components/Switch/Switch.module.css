@@ -42,7 +42,13 @@
     min-width: 0;
   }
 
-  .root[data-disabled] .label {
+  /* The label of a title bar's filter (Figma selection-actions): button/md capitals. */
+  .capsLabel {
+    composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
+    min-width: 0;
+  }
+
+  .root[data-disabled] :is(.label, .capsLabel) {
     color: var(--dcl-text-disabled);
   }
 

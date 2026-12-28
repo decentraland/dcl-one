@@ -33,7 +33,7 @@ const REASONS: readonly Reason[] = [
   "creditsChainUnsupported",
   "unsupportedCombination",
 ];
-const MISSING: readonly MissingFact[] = ["contractRegistry", "collectionItem", "nameRegistry", "manaUsdRate"];
+const MISSING: readonly MissingFact[] = ["contractRegistry", "collectionItem", "nameRegistry", "manaUsdRate", "chainEndpoint"];
 
 function obj(value: unknown): Json | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;

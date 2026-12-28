@@ -23,6 +23,9 @@ export type SendRecord = {
   nonce: number;
   /** The most it could cost, ETH wei, as a decimal string. */
   maxFee: string;
+  /** The most and the tip it offered per gas, wei, as decimal strings: what takes its place has to offer more. */
+  feePerGas?: string;
+  tipPerGas?: string;
   sentAt: number;
   outcome?: RecordOutcome;
   /** The fee it cost once mined, ETH wei, as a decimal string. */
@@ -83,6 +86,8 @@ function isRecord(value: unknown): value is SendRecord {
     (r.nonce as number) >= 0 &&
     typeof r.maxFee === "string" &&
     DECIMAL.test(r.maxFee) &&
+    (r.feePerGas === undefined || (typeof r.feePerGas === "string" && DECIMAL.test(r.feePerGas))) &&
+    (r.tipPerGas === undefined || (typeof r.tipPerGas === "string" && DECIMAL.test(r.tipPerGas))) &&
     typeof r.sentAt === "number" &&
     (r.dismissed === undefined || typeof r.dismissed === "boolean") &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
@@ -170,6 +175,19 @@ export function recordsOf(records: readonly SendRecord[], purchase: string): Sen
 
 /** A record whose outcome isn't known yet: on its way, or unconfirmed. */
 export const unresolved = (record: SendRecord): boolean => record.outcome === undefined;
+
+/**
+ * The least a transaction may offer per gas to take the place of `lost` ones at their nonce: an eighth more than each, on
+ * both fees, or a node that still has one of them keeps that one. Null when none of them tells what it offered.
+ */
+export function feeFloor(lost: readonly SendRecord[]): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | null {
+  const more = (offered: string) => (BigInt(offered) * 9n + 7n) / 8n;
+  return lost.reduce<ReturnType<typeof feeFloor>>((floor, { feePerGas, tipPerGas }) => {
+    if (feePerGas === undefined || tipPerGas === undefined) return floor;
+    const [fee, tip] = [more(feePerGas), more(tipPerGas)];
+    return { maxFeePerGas: floor && floor.maxFeePerGas > fee ? floor.maxFeePerGas : fee, maxPriorityFeePerGas: floor && floor.maxPriorityFeePerGas > tip ? floor.maxPriorityFeePerGas : tip };
+  }, null);
+}
 
 /** A record of a purchase on `chainId`: nonces are the chain's, so only those count together. */
 export const onChain = (record: SendRecord, chainId: EthereumChainId): boolean => record.purchase.startsWith(`${chainId}:`);

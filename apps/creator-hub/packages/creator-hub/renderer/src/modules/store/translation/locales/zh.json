@@ -752,6 +752,14 @@
           "toggle": "使用开发环境资源 CDN",
           "help": "从开发环境 CDN（而非生产环境）加载智能物件，以便在合并前测试从 pull request 上传的资源。更改此项后请重启编辑器并重新添加物件。仅限开发版本。"
         },
+        "experimental_terrain": {
+          "toggle": "地形工具",
+          "help": "在场景编辑器工具栏中添加“地形”按钮，用于塑造场景的地面。地形保存为普通模型，因此在所有 Decentraland 客户端中都能显示。更改此项后，已打开的场景会重新加载。"
+        },
+        "dcl_dev_play": {
+          "toggle": "网页预览使用 dcl.dev/play",
+          "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
+        },
         "ai_assistant": {
           "label": "启用 AI 助手",
           "help": "使用你已安装的 Claude、Codex、Cursor 或 Gemini CLI 运行，拥有与终端相同的对你机器的完全访问权限。只有在你信任所要求的操作时才启用。"
@@ -1850,7 +1858,8 @@
       }
     },
     "terms": {
-      "updated_line": "最后更新：{date} · 版本 {version}",
+      "title": "Creator Fund 条款",
+      "updated_line": "最后更新：{date}",
       "region": "计划条款",
       "hint": "滚动到底部以查看完整条款。",
       "accept_checkbox": "我已阅读并接受 Creator Fund 计划条款",
@@ -1991,13 +2000,15 @@
         },
         "metrics": {
           "new_players": "可归因的新玩家",
-          "new_players_info": "过去 30 天内，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info": "本周期至今，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info_closed": "在本周期内首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
           "new_players_info_label": "关于可归因的新玩家",
           "d3_retention": "D3 留存率",
           "d3_retention_info_label": "关于 D3 留存率",
-          "playtime": "总游戏时长",
-          "playtime_info": "过去 30 天内玩家在你的地点停留的总时长。",
-          "playtime_info_label": "关于总游玩时长",
+          "playtime": "活跃游戏时长",
+          "playtime_info": "本周期至今玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_closed": "本周期内玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_label": "关于活跃游戏时长",
           "minutes": "{value} {minutes, plural, other {分钟}}",
           "no_data": "无数据"
         },
@@ -2049,6 +2060,8 @@
           "processing": "处理中",
           "not_eligible": "不符合条件",
           "not_eligible_tooltip": "本周期活跃度不足，无法获得奖励资格。",
+          "included": "已计入 World 奖励",
+          "included_tooltip": "每个 World 只获得一份奖励，此场景的活跃度已计入其中。",
           "usdc": "{amount} USDC",
           "view_transaction": "查看交易",
           "cycle_error": "无法加载此周期。"

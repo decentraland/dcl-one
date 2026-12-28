@@ -107,7 +107,7 @@ pub async fn put_content(
         Ok(cid) => cid,
         Err(_) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, "io error"),
     };
-    match register_upload(&state, &hash, &cid, body, &signer).await {
+    match register_upload(&state.pool, &state.storage, &hash, &cid, body, &signer).await {
         Ok(None) => Json(json!({ "ok": true, "content_hash": hash, "size": size })).into_response(),
         Ok(Some(refused)) => refused,
         Err(e) => match e.downcast::<sqlx::Error>() {
@@ -145,20 +145,12 @@ pub(super) async fn lock_uploads(conn: &mut PgConnection) -> sqlx::Result<()> {
     .map(|_| ())
 }
 
-/// Stores and registers the body and binds it to its uploader under the
-/// collector's lock, within the per-uploader and global budgets of unposted
-/// bodies. A repeated upload re-stores a lost blob and refreshes both rows;
-/// a body whose post by this uploader arrived first is bound as posted.
-async fn register_upload(
-    state: &CommunitiesState,
-    hash: &str,
-    cid: &str,
-    body: Bytes,
+async fn within_upload_budget(
+    conn: &mut PgConnection,
     uploader: &Address,
-) -> anyhow::Result<Option<Response>> {
-    let size = i32::try_from(body.len())?;
-    let mut tx = state.pool.begin().await?;
-    lock_uploads(&mut tx).await?;
+    hash: &str,
+    size: i32,
+) -> sqlx::Result<bool> {
     let (mine, all): (i64, i64) = sqlx::query_as(
         "SELECT COALESCE(sum(size) FILTER (WHERE uploader = $1), 0)::bigint, COALESCE(sum(size), 0)::bigint \
          FROM social.community_content_uploads \
@@ -166,27 +158,71 @@ async fn register_upload(
     )
     .bind(uploader)
     .bind(hash)
-    .fetch_one(&mut *tx)
+    .fetch_one(conn)
     .await?;
-    let size_i64 = i64::from(size);
-    if mine + size_i64 > MAX_UPLOADER_UNPOSTED_BYTES || all + size_i64 > MAX_UNPOSTED_CONTENT_BYTES
-    {
-        return Ok(Some(err_json(
+    let size = i64::from(size);
+    Ok(mine + size <= MAX_UPLOADER_UNPOSTED_BYTES && all + size <= MAX_UNPOSTED_CONTENT_BYTES)
+}
+
+/// Bind the verified body to its uploader. An upload arriving after its
+/// post is bound as posted. The collector takes the uploads lock first
+/// and then the GC lock, so writers always take them in that order too.
+async fn register_upload(
+    pool: &PgPool,
+    storage: &crate::storage::Storage,
+    hash: &str,
+    cid: &str,
+    body: Bytes,
+    uploader: &Address,
+) -> anyhow::Result<Option<Response>> {
+    use crate::storage::gc;
+    let exhausted = || {
+        err_json(
             StatusCode::TOO_MANY_REQUESTS,
             "content upload budget exhausted; retry later",
-        )));
-    }
-    // Under the store lock's shared side until the rows commit: an unlink
-    // batch either ran before the existence check or sees the rows.
-    match crate::storage::gc::store_for_row(&mut tx, &state.storage, cid, body).await {
-        Ok(_) => {}
-        Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Ok(Some(err_json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the content store is being collected; retry shortly",
-            )));
+        )
+    };
+    let busy = || {
+        crate::storage::retry_later(err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the content store is busy, retry shortly",
+        ))
+    };
+    let size = i32::try_from(body.len())?;
+    let views = storage.has_read_views();
+    if views {
+        // Reject exhausted uploaders before staging bytes. The per-signer
+        // limiter bounds races, and the locked check below remains authoritative.
+        {
+            let mut conn = pool.acquire().await?;
+            if !within_upload_budget(&mut conn, uploader, hash, size).await? {
+                return Ok(Some(exhausted()));
+            }
         }
-        Err(e) => return Err(e.into()),
+        if let Err(error) = storage.store(cid, body.clone()).await {
+            if error.retryable_write() {
+                return Ok(Some(busy()));
+            }
+            return Err(error.into());
+        }
+    }
+    let mut tx = pool.begin().await?;
+    lock_uploads(&mut tx).await?;
+    if !within_upload_budget(&mut tx, uploader, hash, size).await? {
+        return Ok(Some(exhausted()));
+    }
+    let stored = if views {
+        gc::lock_and_recheck(&mut tx, storage, &[cid]).await
+    } else {
+        gc::store_for_row(&mut tx, storage, cid, body)
+            .await
+            .map(|_| ())
+    };
+    if let Err(error) = stored {
+        if error.retryable_write() {
+            return Ok(Some(busy()));
+        }
+        return Err(error.into());
     }
     sqlx::query(
         "INSERT INTO social.community_contents (content_hash, cid, size) VALUES ($1, $2, $3) \
@@ -332,6 +368,7 @@ pub(super) async fn collect_within(
             break;
         }
         let scan = gc::scan_scenes(&state.pool, &candidates).await?;
+        let batch = gc::Pins::new(&state.storage, &[]).admit_unlink().await?;
         let mut tx = state.pool.begin().await?;
         lock_uploads(&mut tx).await?;
         match gc::lock_store_exclusive_on(&mut tx, wait).await {
@@ -358,9 +395,7 @@ pub(super) async fn collect_within(
             break;
         }
         // Re-reads every reference (the rows left in this table included) and the pins.
-        let unlinked =
-            gc::unlink_orphans_on(&mut tx, gc::Pins::new(&state.storage, &[]), &dropped, &scan)
-                .await?;
+        let unlinked = gc::unlink_orphans_on(&mut tx, batch, &dropped, &scan).await?;
         let settled: Vec<String> = dropped
             .iter()
             .filter(|cid| !unlinked.unsettled.contains(cid))
@@ -385,31 +420,109 @@ pub(super) async fn collect_within(
     )
 }
 
-/// `community-nonce-sweep`: drops the nonces whose replay window closed;
-/// `community-content-gc`: drops bodies no post names (see [`collect`]).
+/// Register content collection before file maintenance starts and nonce
+/// cleanup before the expiry dispatcher starts. Collection drops bodies no
+/// post names (see [`collect`]). Nonce cleanup drops expired replay records.
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let content = state.clone();
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
         .with_jitter(Duration::from_secs(60))
         .with_error_backoff(Duration::from_secs(1800));
-    jobs.spawn_periodic_leased("community-content-gc", cfg, move |_ctx| {
+    jobs.register_file_sweep("community-content-gc", cfg, move |_ctx| {
         let state = content.clone();
         async move {
             collect(&state).await?;
             Ok(())
         }
     });
-    let pool = state.pool.clone();
-    let cfg = PeriodicCfg::every(Duration::from_secs(300))
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(900));
-    jobs.register_expiry("community-nonce-sweep", cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let deleted =
-                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
-            ctx.progress(format!("{deleted} expired nonces deleted"));
-            Ok(())
+    register_nonce_cleanup(jobs, &state.pool);
+}
+
+fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    crate::fed::register_nonce_sweep(jobs, pool, "community-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_social_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    crate::fed::test_support::assert_nonce_sweep(
+        &pool,
+        "social.community_seen_nonces",
+        "community-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{Storage, StorageLayout};
+
+    #[tokio::test]
+    async fn community_upload_checks_views_outside_the_lock_and_rechecks_the_budget() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("community-uploads-{}", Uuid::new_v4()));
+        let mirror = Storage::from_config(&dir.join("mirror")).await.unwrap();
+        let layout = StorageLayout::legacy(&dir)
+            .with_read_views(vec![mirror.root().to_owned()], vec![], vec![])
+            .unwrap();
+        let storage = Storage::from_layout(layout).await.unwrap();
+        let uploader = Address::parse("0x1111111111111111111111111111111111111111").unwrap();
+        let body = Bytes::from_static(b"community post");
+        let hash = content_hash(&body);
+        let cid = crate::auth::hash::hash_bytes_v1(&body);
+
+        let mut other = pool.begin().await.unwrap();
+        lock_uploads(&mut other).await.unwrap();
+        // Even while another writer holds the global lock, this request
+        // can publish locally and report the missing copy.
+        let response = register_upload(&pool, &storage, &hash, &cid, body.clone(), &uploader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        assert!(storage.exist(&cid).await.unwrap());
+
+        // The competing writer fills the budget after preflight. Its
+        // uncommitted row is invisible until the uploads lock is released.
+        storage.delete(&cid).await.unwrap();
+        mirror.store(&cid, body.clone()).await.unwrap();
+        sqlx::query("INSERT INTO social.community_content_uploads (content_hash, uploader, size) VALUES ($1, $2, $3)")
+            .bind(content_hash(b"other"))
+            .bind(&uploader)
+            .bind(i32::try_from(MAX_UPLOADER_UNPOSTED_BYTES).unwrap())
+            .execute(&mut *other).await.unwrap();
+        let upload = register_upload(&pool, &storage, &hash, &cid, body.clone(), &uploader);
+        tokio::pin!(upload);
+        tokio::select! {
+            _ = &mut upload => panic!("the final budget check must wait for the lock"),
+            _ = async {
+                while !storage.exist(&cid).await.unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("the local store waited for the uploads lock"),
         }
-    });
+        other.commit().await.unwrap();
+        assert_eq!(
+            upload.await.unwrap().unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // Once the budget is spent a retry cannot leave another orphan.
+        storage.delete(&cid).await.unwrap();
+        let response = register_upload(&pool, &storage, &hash, &cid, body, &uploader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(!storage.exist(&cid).await.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

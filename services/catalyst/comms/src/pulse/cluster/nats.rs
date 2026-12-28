@@ -31,6 +31,7 @@ use crate::pulse::cluster::feed::{
     topology_message,
 };
 use crate::pulse::cluster::{ClusterPass, ClusterSession};
+use crate::pulse::metrics::capacity::LookupRefusal;
 
 /// Distinct peers that may hold a pending change at once. Capacity eviction is counted, but core
 /// NATS delivery can also be lost after a successful local enqueue.
@@ -636,8 +637,7 @@ async fn serve_completions(shared: &Shared, client: &async_nats::Client) {
     let Ok(mut completions) = client.subscribe(Completion::SUBJECTS).await else {
         return;
     };
-    let mut retry = tokio::time::interval(Duration::from_millis(1000));
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retries = std::pin::pin!(retry_takeovers(shared));
     loop {
         tokio::select! {
             message = completions.next() => {
@@ -647,17 +647,34 @@ async fn serve_completions(shared: &Shared, client: &async_nats::Client) {
                     queue_snapshot(shared, snapshot);
                 }
             }
-            _ = retry.tick() => {
-                let budget = shared.outbox.lock().capacity();
-                for snapshot in shared.current.retained_hints_checked(budget, Some(&shared.control)) {
-                    let change = snapshot_change(snapshot);
-                    let admitted = shared.outbox.lock()
-                        .try_queue_retry(change.subject(), change.encode());
-                    if let Some(outcome) = admitted {
-                        record(outcome);
-                        shared.pending.notify_one();
-                    }
-                }
+            _ = &mut retries => return,
+        }
+    }
+}
+
+/// Reconnect immediately recovers outstanding work. A live feed already
+/// queued the first hint, so throttle retries even during a burst of changes.
+async fn retry_takeovers(shared: &Shared) {
+    let mut retry = shared.current.retry_signal();
+    let mut reconnect = *retry.borrow();
+    while retry.wait_for(|armed| *armed).await.is_ok() {
+        if !reconnect {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        reconnect = false;
+        let budget = shared.outbox.lock().capacity();
+        for snapshot in shared
+            .current
+            .retained_hints_checked(budget, Some(&shared.control))
+        {
+            let change = snapshot_change(snapshot);
+            let admitted = shared
+                .outbox
+                .lock()
+                .try_queue_retry(change.subject(), change.encode());
+            if let Some(outcome) = admitted {
+                record(outcome);
+                shared.pending.notify_one();
             }
         }
     }
@@ -673,6 +690,114 @@ fn private_reply(subject: &str) -> bool {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             })
         })
+}
+
+/// The inbox to answer one lookup request in and the encoded answer. A request answered with
+/// nothing counts its reason and returns `None`.
+fn resolve_lookup<R: AsRef<str>>(
+    shared: &Shared,
+    subject: &str,
+    reply: Option<R>,
+    request_payload: &[u8],
+    selection_view: &mut Option<(
+        tokio::time::Instant,
+        crate::protocol::bus::selection_view::SelectionView,
+    )>,
+) -> Option<(R, Vec<u8>)> {
+    let answered = admit_lookup(shared, reply).and_then(|reply| {
+        answer_lookup(shared, subject, request_payload, selection_view)
+            .map(|payload| (reply, payload))
+    });
+    match answered {
+        Ok(answered) => Some(answered),
+        Err(refusal) => {
+            crate::pulse::metrics::capacity::lookup_refused(refusal);
+            None
+        }
+    }
+}
+
+/// The private inbox a lookup request may be answered in, if it may be answered at all: the
+/// generation still stands and the request names one.
+fn admit_lookup<R: AsRef<str>>(shared: &Shared, reply: Option<R>) -> Result<R, LookupRefusal> {
+    if shared
+        .generation
+        .as_ref()
+        .is_some_and(|authority| authority.lost().is_cancelled())
+    {
+        return Err(LookupRefusal::GenerationLost);
+    }
+    match reply {
+        Some(subject) if private_reply(subject.as_ref()) => Ok(subject),
+        _ => Err(LookupRefusal::ReplySubject),
+    }
+}
+
+/// The encoded answer to one lookup request, or why there is none.
+fn answer_lookup(
+    shared: &Shared,
+    subject: &str,
+    request_payload: &[u8],
+    selection_view: &mut Option<(
+        tokio::time::Instant,
+        crate::protocol::bus::selection_view::SelectionView,
+    )>,
+) -> Result<Vec<u8>, LookupRefusal> {
+    let payload = if let Some(view_request) =
+        crate::protocol::bus::selection_view::ViewRequest::decode(subject, request_payload)
+    {
+        let authority = shared
+            .generation
+            .as_ref()
+            .filter(|authority| &view_request.generation == authority.binding())
+            .ok_or(LookupRefusal::ViewMismatch)?;
+        crate::protocol::bus::selection_view::SelectionView::cached_page(
+            selection_view,
+            &view_request,
+            || {
+                shared
+                    .current
+                    .selection_view_checked(authority.binding(), Some(&shared.control))
+            },
+        )
+        .ok_or(LookupRefusal::NoViewPage)?
+    } else if let Some(lookup) =
+        crate::protocol::bus::selection_view::FencedLookup::decode(subject, request_payload)
+    {
+        if shared
+            .generation
+            .as_ref()
+            .is_none_or(|authority| &lookup.generation != authority.binding())
+        {
+            return Err(LookupRefusal::FencedGeneration);
+        }
+        shared
+            .current
+            .lookup_checked(&lookup.wallet, &lookup.session, Some(&shared.control))
+            .ok_or(LookupRefusal::NotFound)?
+            .encode_to_vec()
+    } else if let Some(lookup) = SelectionRetirementLookup::decode(subject, request_payload) {
+        shared
+            .current
+            .lookup_retirement_checked(&lookup, Some(&shared.control))
+            .and_then(|reply| reply.encode())
+            .ok_or(LookupRefusal::NotFound)?
+    } else {
+        let lookup = ClusterLookup::decode(subject, request_payload)
+            .map_err(|_| LookupRefusal::DecodeFailed)?;
+        crate::pulse::metrics::cluster_lookup_requested();
+        shared
+            .current
+            .lookup_checked(&lookup.wallet, &lookup.session, Some(&shared.control))
+            .ok_or(LookupRefusal::NotFound)?
+            .encode_to_vec()
+    };
+    // Every reply is bounded where it is built, so this last check is never reached. An oversized
+    // reply counts as a lookup with nothing to answer.
+    if payload.len() > MAX_REPLY_BYTES {
+        return Err(LookupRefusal::NotFound);
+    }
+    Ok(payload)
 }
 
 async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
@@ -703,89 +828,15 @@ async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
         crate::protocol::bus::selection_view::SelectionView,
     )> = None;
     while let Some(request) = requests.next().await {
-        if shared
-            .generation
-            .as_ref()
-            .is_some_and(|authority| authority.lost().is_cancelled())
-        {
-            continue;
-        }
-        let Some(reply) = request
-            .reply
-            .filter(|subject| private_reply(subject.as_str()))
-        else {
-            continue;
-        };
-        let payload = if let Some(view_request) =
-            crate::protocol::bus::selection_view::ViewRequest::decode(
-                request.subject.as_str(),
-                &request.payload,
-            ) {
-            let Some(authority) = &shared.generation else {
-                continue;
-            };
-            if &view_request.generation != authority.binding() {
-                continue;
-            }
-            let Some(payload) = crate::protocol::bus::selection_view::SelectionView::cached_page(
-                &mut selection_view,
-                &view_request,
-                || {
-                    shared
-                        .current
-                        .selection_view_checked(authority.binding(), Some(&shared.control))
-                },
-            ) else {
-                continue;
-            };
-            payload
-        } else if let Some(lookup) = crate::protocol::bus::selection_view::FencedLookup::decode(
+        let Some((reply, payload)) = resolve_lookup(
+            shared,
             request.subject.as_str(),
+            request.reply,
             &request.payload,
-        ) {
-            let Some(authority) = &shared.generation else {
-                continue;
-            };
-            if &lookup.generation != authority.binding() {
-                continue;
-            }
-            let Some(snapshot) = shared.current.lookup_checked(
-                &lookup.wallet,
-                &lookup.session,
-                Some(&shared.control),
-            ) else {
-                continue;
-            };
-            snapshot.encode_to_vec()
-        } else if let Some(lookup) =
-            SelectionRetirementLookup::decode(request.subject.as_str(), &request.payload)
-        {
-            let Some(payload) = shared
-                .current
-                .lookup_retirement_checked(&lookup, Some(&shared.control))
-                .and_then(|reply| reply.encode())
-            else {
-                continue;
-            };
-            payload
-        } else {
-            let Ok(lookup) = ClusterLookup::decode(request.subject.as_str(), &request.payload)
-            else {
-                continue;
-            };
-            crate::pulse::metrics::cluster_lookup_requested();
-            let Some(snapshot) = shared.current.lookup_checked(
-                &lookup.wallet,
-                &lookup.session,
-                Some(&shared.control),
-            ) else {
-                continue;
-            };
-            snapshot.encode_to_vec()
-        };
-        if payload.len() > MAX_REPLY_BYTES {
+            &mut selection_view,
+        ) else {
             continue;
-        }
+        };
         if !matches!(
             tokio::time::timeout(REQUEST_DEADLINE, client.publish(reply, payload.into())).await,
             Ok(Ok(()))
@@ -915,6 +966,56 @@ fn next(shared: &Arc<Shared>) -> Option<(String, Vec<u8>, tokio::time::Instant)>
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn only_outstanding_takeovers_arm_retries_and_reconnect_recovers_them() {
+        let shared = feed_shared(1);
+        let install = |pass, session: &str| {
+            shared.current.replace(
+                pass,
+                Duration::from_secs(30),
+                vec![CurrentAssignment {
+                    wallet: "wallet".into(),
+                    session: session.into(),
+                    realm: "realm".into(),
+                    cluster_id: "room".into(),
+                    owner_epoch: 1,
+                    selected_origin: 2,
+                    owner_peer: 0,
+                    registration: None,
+                }],
+            )
+        };
+        install(1, "first");
+        let takeover = {
+            let mut retries = std::pin::pin!(retry_takeovers(&shared));
+            assert!(futures::poll!(&mut retries).is_pending());
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            let changed = install(2, "second");
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_some());
+            changed[0].pending_takeovers[0].takeover_id.clone()
+        };
+        let mut retries = std::pin::pin!(retry_takeovers(&shared));
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_some());
+        shared.current.complete(
+            "wallet",
+            &crate::protocol::pulse::decentraland::pulse::TakeoverCompleted {
+                takeover_id: takeover,
+                revoke_before: 100,
+            },
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_none());
+        assert!(!*shared.current.retry_signal().borrow());
+    }
+
     #[test]
     fn replies_stay_in_private_inboxes() {
         assert!(private_reply("_INBOX.aB12.003"));
@@ -1016,6 +1117,130 @@ mod tests {
         assert!(connection_is_gone(PublishErrorKind::Send));
         assert!(!connection_is_gone(PublishErrorKind::MaxPayloadExceeded));
         assert!(!connection_is_gone(PublishErrorKind::InvalidSubject));
+    }
+
+    #[test]
+    fn each_unanswered_lookup_counts_its_reason() {
+        let lookup = ClusterLookup {
+            wallet: format!("0x{}", "a".repeat(40)),
+            session: format!("0x{}", "b".repeat(40)),
+        };
+        let inbox = Some("_INBOX.test.1");
+        let rendered = crate::pulse::metrics::render_recorded(|| {
+            crate::pulse::metrics::register_all_series();
+            let shared = feed_shared(1);
+            let mut view = None;
+            let mut resolve =
+                |shared: &Shared, subject: &str, reply: Option<&'static str>, body: &[u8]| {
+                    resolve_lookup(shared, subject, reply, body, &mut view)
+                };
+            // No private inbox to answer in: twice, once with none and once a public subject.
+            assert!(resolve(&shared, &lookup.subject(), None, &lookup.encode()).is_none());
+            assert!(
+                resolve(&shared, &lookup.subject(), Some("peer.x"), &lookup.encode()).is_none()
+            );
+            // A subject that names no wallet, and a payload that names no session.
+            assert!(resolve(&shared, "peer.cluster_lookup", inbox, &lookup.encode()).is_none());
+            assert!(resolve(&shared, &lookup.subject(), inbox, b"not-a-session").is_none());
+            // A well-formed lookup for a wallet that has no record.
+            assert!(resolve(&shared, &lookup.subject(), inbox, &lookup.encode()).is_none());
+
+            // An answered lookup is answered in the inbox the request named. A reply over the size
+            // limit is refused where it is built, so the same lookup is then not found.
+            let assignment = |cluster_id: String| CurrentAssignment {
+                wallet: lookup.wallet.clone(),
+                session: lookup.session.clone(),
+                cluster_id,
+                realm: "realm".into(),
+                owner_epoch: 1,
+                selected_origin: 2,
+                owner_peer: 0,
+                registration: None,
+            };
+            // A selected assignment is live while a control position backs it.
+            {
+                let mut control = shared.control.lock().unwrap();
+                control.enable("audience").unwrap();
+                assert!(
+                    control.ingest(crate::protocol::bus::control_position::ControlPosition {
+                        audience: "audience".into(),
+                        wallet: lookup.wallet.clone(),
+                        session: lookup.session.clone(),
+                        epoch: 1,
+                        sequence: 1,
+                        realm: "realm".into(),
+                        position: Some([0.0; 3]),
+                    })
+                );
+            }
+            shared
+                .current
+                .replace(1, Duration::from_secs(60), vec![assignment("room".into())]);
+            let answered = resolve(&shared, &lookup.subject(), inbox, &lookup.encode());
+            assert_eq!(answered.map(|(reply, _)| reply), inbox);
+            shared.current.replace(
+                2,
+                Duration::from_secs(60),
+                vec![assignment("r".repeat(MAX_REPLY_BYTES))],
+            );
+            assert!(resolve(&shared, &lookup.subject(), inbox, &lookup.encode()).is_none());
+
+            // Selection requests name a generation: this state serves none.
+            let binding = crate::interfaces::PulseGenerationBinding {
+                audience: "audience".into(),
+                epoch: 1,
+                source_incarnation: uuid::Uuid::new_v4().to_string(),
+            };
+            let view_request = crate::protocol::bus::selection_view::ViewRequest {
+                generation: binding.clone(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                view_id: None,
+                offset: 0,
+            };
+            let view_body = view_request.encode().expect("valid view request");
+            assert!(resolve(&shared, &view_request.subject(), inbox, &view_body).is_none());
+            let fenced = crate::protocol::bus::selection_view::FencedLookup {
+                generation: binding.clone(),
+                wallet: lookup.wallet.clone(),
+                session: lookup.session.clone(),
+            };
+            let fenced_body = fenced.encode().expect("valid fenced lookup");
+            assert!(resolve(&shared, &fenced.subject(), inbox, &fenced_body).is_none());
+
+            // A generation of its own, with no assignment pass to page through yet; then revoked,
+            // when it answers nothing, whatever the request.
+            let lost = tokio_util::sync::CancellationToken::new();
+            let mut serving = Arc::into_inner(feed_shared(1)).expect("fresh shared state");
+            serving.generation = Some(Arc::new(Generation {
+                binding,
+                lost: lost.clone(),
+            }));
+            assert!(resolve(&serving, &view_request.subject(), inbox, &view_body).is_none());
+            lost.cancel();
+            assert!(resolve(&serving, &lookup.subject(), inbox, &lookup.encode()).is_none());
+        });
+
+        let count = |reason: LookupRefusal| {
+            metric_value(
+                &rendered,
+                &format!(
+                    "pulse_cluster_lookups_refused_total{{reason=\"{}\"}}",
+                    reason.label()
+                ),
+            )
+        };
+        let expected = |reason: LookupRefusal| match reason {
+            LookupRefusal::ReplySubject => Some(2.0),
+            LookupRefusal::DecodeFailed => Some(2.0),
+            LookupRefusal::NotFound => Some(2.0),
+            LookupRefusal::GenerationLost => Some(1.0),
+            LookupRefusal::ViewMismatch => Some(1.0),
+            LookupRefusal::NoViewPage => Some(1.0),
+            LookupRefusal::FencedGeneration => Some(1.0),
+        };
+        for reason in LookupRefusal::ALL {
+            assert_eq!(count(reason), expected(reason), "{reason:?}: {rendered}");
+        }
     }
 
     struct FlakySink {

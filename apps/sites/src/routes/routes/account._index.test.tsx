@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,21 @@ function Where() {
 }
 
 function at(url: string | { pathname: string; search?: string; state: unknown }, desktop: boolean) {
-  const query = vi.fn((media: string) => ({ matches: desktop && media === "(min-width: 1024px)", media }));
+  const listeners = new Set<() => void>();
+  const query = vi.fn((media: string) => ({
+    media,
+    matches: desktop && media === "(min-width: 1024px)",
+    addEventListener: (type: string, listener: () => void) => {
+      if (type === "change") listeners.add(listener);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      if (type === "change") listeners.delete(listener);
+    },
+  }));
+  function resizeToDesktop() {
+    desktop = true;
+    act(() => listeners.forEach((listener) => listener()));
+  }
   vi.stubGlobal("matchMedia", query);
   const router = createMemoryRouter(
     [
@@ -29,11 +43,12 @@ function at(url: string | { pathname: string; search?: string; state: unknown },
         ),
       },
       { path: "/account/notifications", element: <Where /> },
+      { path: "/account/wallets", element: <Where /> },
     ],
     { initialEntries: [url] },
   );
   render(<RouterProvider router={router} />);
-  return { router, query };
+  return { router, query, resizeToDesktop, listeners };
 }
 
 describe("/account index", () => {
@@ -74,6 +89,34 @@ describe("/account index", () => {
         await screen.findByText("at /account/notifications");
         expect(rendered.router.state.location.state).toEqual({ accountEntry: 2 });
       });
+    });
+  });
+
+  describe("when the menu widens to desktop", () => {
+    beforeEach(() => {
+      rendered = at({ pathname: "/account", search: "?utm=mail", state: { accountEntry: 2 } }, false);
+      rendered.resizeToDesktop();
+    });
+
+    it("should open notifications with the same query", async () => {
+      expect(await screen.findByText("at /account/notifications?utm=mail")).toBeTruthy();
+    });
+
+    it("should replace the menu and preserve the return location", async () => {
+      await screen.findByText("at /account/notifications?utm=mail");
+      expect(rendered.router.state.historyAction).toBe("REPLACE");
+      expect(rendered.router.state.location.state).toEqual({ accountEntry: 2 });
+    });
+  });
+
+  describe("when a phone user chooses wallets before widening the window", () => {
+    it("should stop watching the menu breakpoint and keep wallets open", async () => {
+      rendered = at("/account", false);
+      await act(() => rendered.router.navigate("/account/wallets"));
+      await screen.findByText("at /account/wallets");
+      expect(rendered.listeners.size).toBe(0);
+      rendered.resizeToDesktop();
+      expect(screen.getByText("at /account/wallets")).toBeTruthy();
     });
   });
 

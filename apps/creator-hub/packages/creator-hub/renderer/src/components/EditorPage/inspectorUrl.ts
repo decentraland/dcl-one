@@ -17,6 +17,8 @@ export type InspectorUrlInput = {
   // When true, override the content URL with the dev CDN. The caller must gate this on a
   // non-production build; this function trusts the flag.
   useDevAssetCatalog?: boolean;
+  // Ids of the experimental editor tools to turn on, such as `dcl.terrain`.
+  experimentalTools?: string[];
 };
 
 /** Builds the inspector iframe URL, including every host-supplied config query param. */
@@ -28,6 +30,7 @@ export function buildInspectorUrl({
   project,
   userId,
   useDevAssetCatalog,
+  experimentalTools = [],
 }: InspectorUrlInput): string {
   const htmlUrl = `http://localhost:${import.meta.env.VITE_INSPECTOR_PORT || inspectorPort}`;
   let binIndexJsUrl = `${htmlUrl}/bin/index.js`;
@@ -70,6 +73,10 @@ export function buildInspectorUrl({
   }
 
   params.append('binIndexJsUrl', binIndexJsUrl);
+
+  if (experimentalTools.length > 0) {
+    params.append('experimentalTools', experimentalTools.join(','));
+  }
 
   if (import.meta.env.VITE_SEGMENT_INSPECTOR_API_KEY) {
     params.append('segmentKey', import.meta.env.VITE_SEGMENT_INSPECTOR_API_KEY);

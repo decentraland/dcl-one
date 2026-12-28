@@ -498,7 +498,6 @@ export const SECTIONS: FlowSection[] = [
             chips: true,
             note: "rail bottom",
             items: [
-              node("chip", "Scene permissions"),
               node("chip", "Portables", { sub: "only while one runs" }),
               node("chip", "Skybox"),
               node("chip", "Volume"),
@@ -1462,15 +1461,6 @@ export const SECTIONS: FlowSection[] = [
             chain: "permission-esc",
             items: [auto("Esc or a click outside"), outcome("denied once")],
           },
-          {
-            chain: "permission-list",
-            items: [
-              click("rail Scene permissions"),
-              state("PERMISSIONS", {
-                sub: "in force now \u{B7} stored rules \u{B7} reset",
-              }),
-            ],
-          },
         ],
       },
       {
@@ -1564,7 +1554,7 @@ apps/bevy-explorer/src/play and the engine crates in rendering/bevy-explorer/sou
 \u{2502}
 \u{251C}\u{2500}\u{2500} WORLD  rail + chat + toasts (+ minimap)
 \u{2502}    \u{251C}\u{2500} rail top: Me \u{B7} Map \u{B7} Discover \u{B7} Shop \u{B7} System \u{B7} Notifications
-\u{2502}    \u{251C}\u{2500} rail bottom: permissions \u{B7} portables \u{B7} Skybox \u{B7} Volume \u{B7} Emotes[B] \u{B7}
+\u{2502}    \u{251C}\u{2500} rail bottom: portables \u{B7} Skybox \u{B7} Volume \u{B7} Emotes[B] \u{B7}
 \u{2502}    \u{2502}  Friends[L] \u{B7} Camera \u{B7} Nearby Voice \u{B7} Chat
 \u{2502}    \u{251C}\u{2500} MENU tabs: Events[X] Places[Z] Shop Communities[O] Map[M] Backpack[I]
 \u{2502}    \u{2502}  Gallery[K] Settings[P] \u{B7} Lobby \u{B7} Esc/\u{2715}/same key \u{25B6} WORLD

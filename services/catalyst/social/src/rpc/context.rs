@@ -54,6 +54,8 @@ pub struct ContextInner {
     identities: DashMap<u32, String>,
     subscriptions: DashMap<(u32, &'static str), Arc<CancellationToken>>,
     presence: DashMap<String, u32>,
+    wallets: AtomicUsize,
+    pub(super) voice_presence: super::socket_presence::Presence,
     topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// The communities state, attached in `serve`: a community voice start
     /// reads its places and thumbnail through it.
@@ -61,7 +63,6 @@ pub struct ContextInner {
     connectivity_operations: tokio::sync::Semaphore,
     // Membership mutations use their own delivery slots to keep topology fan-out moving.
     membership_delivery_operations: tokio::sync::Semaphore,
-    kill_handles: DashMap<u32, Arc<SocketClose>>,
     /// Every open socket of both protocols, from the moment it opens
     /// (upstream's `ws-pool`): the pool cap counts them and shutdown ends them.
     sockets: parking_lot::Mutex<HashMap<u64, (Protocol, Arc<SocketClose>)>>,
@@ -82,8 +83,19 @@ pub(crate) struct ConnectivityCursor {
     pub friends_done: bool,
 }
 
+/// What one page of a status fan-out left to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FanOut {
+    /// Every subscribed recipient was told.
+    Done,
+    /// The next page is at the cursor.
+    More,
+    /// A newer topology replaced the status, or the page failed.
+    Retry,
+}
+
 #[derive(Clone)]
-pub struct Context(Arc<ContextInner>);
+pub struct Context(pub(super) Arc<ContextInner>);
 
 /// Releases only the subscription it acquired, including after transport-id reuse.
 pub(crate) struct SubscriptionGuard {
@@ -166,11 +178,12 @@ impl Context {
             identities: DashMap::new(),
             subscriptions: DashMap::new(),
             presence: DashMap::new(),
+            wallets: AtomicUsize::new(0),
+            voice_presence: Default::default(),
             topology: std::sync::OnceLock::new(),
             communities: std::sync::OnceLock::new(),
             connectivity_operations: tokio::sync::Semaphore::new(4),
             membership_delivery_operations: tokio::sync::Semaphore::new(2),
-            kill_handles: DashMap::new(),
             sockets: parking_lot::Mutex::new(HashMap::new()),
             socket_counts: [AtomicUsize::new(0), AtomicUsize::new(0)],
             next_socket: AtomicU64::new(0),
@@ -259,6 +272,7 @@ impl Context {
     /// Ends every open socket, authenticated or not, with `code` and
     /// `reason`, and waits up to `budget` for them to close.
     pub async fn end_sockets(&self, code: u16, reason: &'static str, budget: Duration) {
+        self.0.voice_presence.drain();
         for (_, socket) in self.0.sockets.lock().values() {
             socket.end(code, reason);
         }
@@ -270,13 +284,8 @@ impl Context {
         }
     }
 
-    pub fn register_kill_handle(&self, transport_id: u32, kill: Arc<SocketClose>) {
-        self.0.kill_handles.insert(transport_id, kill);
-    }
-
     pub fn forget_identity(&self, transport_id: u32) {
         self.0.identities.remove(&transport_id);
-        self.0.kill_handles.remove(&transport_id);
         self.0.subscriptions.retain(|(id, _), token| {
             if *id == transport_id {
                 token.cancel();
@@ -320,9 +329,22 @@ impl Context {
             .collect()
     }
 
+    pub fn subscriber_sampler(&self) -> impl Fn() + Send + Sync + use<> {
+        let weak = Arc::downgrade(&self.0);
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                Context(inner).report_subscriber_metrics();
+            } else {
+                dcl_metrics::gauge!("subscribers_local_count").set(0.0);
+                dcl_metrics::gauge!("subscribers_generators_count").set(0.0);
+            }
+        }
+    }
+
     pub(crate) fn report_subscriber_metrics(&self) {
-        dcl_metrics::gauge!("subscribers_local_count")
-            .set(crate::casts::approx_len_f64(self.0.presence.len()));
+        dcl_metrics::gauge!("subscribers_local_count").set(crate::casts::approx_len_f64(
+            self.0.wallets.load(Ordering::Relaxed),
+        ));
         dcl_metrics::gauge!("subscribers_generators_count").set(crate::casts::approx_len_f64(
             self.0.pubsub.active_generators(),
         ));
@@ -332,47 +354,35 @@ impl Context {
         self.topology().snapshot().wallets.len()
     }
 
-    /// Kills every socket of `address`; returns how many were told.
+    /// Ends every socket of `address`, of both protocols; returns how many.
     pub fn disconnect_address(&self, address: &str) -> usize {
-        let addr = address.to_lowercase();
-        let ids: Vec<u32> = self
-            .0
-            .identities
-            .iter()
-            .filter(|e| *e.value() == addr)
-            .map(|e| *e.key())
-            .collect();
-        let mut kicked = 0;
-        for id in ids {
-            if let Some(handle) = self.0.kill_handles.get(&id) {
-                handle.end(1000, "Disconnected by the operator");
-                kicked += 1;
-            }
-        }
-        kicked
+        self.admission()
+            .end_all(address, 1000, "Disconnected by the operator")
     }
 
     /// True when this socket took the address from offline to online.
     pub fn mark_online(&self, address: &str) -> bool {
         let mut entry = self.0.presence.entry(address.to_lowercase()).or_insert(0);
         *entry += 1;
+        if *entry == 1 {
+            self.0.wallets.fetch_add(1, Ordering::Relaxed);
+        }
         *entry == 1
     }
 
     /// True when this socket was the address's last.
     pub fn mark_offline(&self, address: &str) -> bool {
-        let addr = address.to_lowercase();
-        let mut became_offline = false;
-        if let Some(mut entry) = self.0.presence.get_mut(&addr) {
-            if *entry > 0 {
-                *entry -= 1;
-            }
-            became_offline = *entry == 0;
+        use dashmap::mapref::entry::Entry;
+        let Entry::Occupied(mut entry) = self.0.presence.entry(address.to_lowercase()) else {
+            return false;
+        };
+        if *entry.get() > 1 {
+            *entry.get_mut() -= 1;
+            return false;
         }
-        if became_offline {
-            self.0.presence.remove(&addr);
-        }
-        became_offline
+        self.0.wallets.fetch_sub(1, Ordering::Relaxed);
+        entry.remove();
+        true
     }
 
     pub fn topology(&self) -> &Arc<crate::comms::topology::Topology> {
@@ -598,30 +608,13 @@ impl Context {
     pub async fn fan_connectivity(&self, address: &str, status: ConnectivityStatus) {
         let generation = self.topology().snapshot().generation;
         let _ = tokio::time::timeout(crate::comms::topology::STATUS_DELIVERY_DEADLINE, async {
+            let online = status == ConnectivityStatus::Online;
             let mut cursor = ConnectivityCursor::default();
-            loop {
-                if !self.topology().deliver_if_current(
-                    generation,
-                    address,
-                    status == ConnectivityStatus::Online,
-                    || {},
-                ) {
-                    break;
-                }
-                match self
-                    .fan_topology_page(
-                        address,
-                        status == ConnectivityStatus::Online,
-                        generation,
-                        cursor,
-                    )
-                    .await
-                {
-                    Ok((_, true)) | Err(_) => break,
-                    Ok((next, false)) => {
-                        cursor = next;
-                    }
-                }
+            while let Ok((next, FanOut::More)) = self
+                .fan_topology_page(address, online, generation, cursor)
+                .await
+            {
+                cursor = next;
             }
         })
         .await;
@@ -633,7 +626,7 @@ impl Context {
         online: bool,
         generation: u64,
         mut cursor: ConnectivityCursor,
-    ) -> Result<(ConnectivityCursor, bool), crate::rpc::db::DbError> {
+    ) -> Result<(ConnectivityCursor, FanOut), crate::rpc::db::DbError> {
         let _permit = self
             .0
             .connectivity_operations
@@ -656,30 +649,39 @@ impl Context {
             .topology()
             .deliver_if_current(generation, &address, online, || {})
         {
-            return Ok((cursor, false));
+            return Ok((cursor, FanOut::Retry));
+        }
+        // A later subscriber reads this status from the topology, so the wallets
+        // subscribed now are all the recipients. Most wallets have one page, so
+        // only the pages after it carry the list of them.
+        let pubsub = &self.0.pubsub;
+        if !pubsub.has_subscribers() {
+            return Ok((cursor, FanOut::Done));
         }
         if !cursor.friends_done {
+            let among = (!cursor.friend_after.is_empty()).then(|| pubsub.subscribed_addresses());
             let friends = self
                 .0
                 .db
-                .connectivity_friends_page(&address, &cursor.friend_after, true)
+                .connectivity_friends_page(&address, &cursor.friend_after, true, among.as_deref())
                 .await?;
-            if let Some(last) = friends.last() {
+            let told: Vec<_> = friends.iter().filter(|f| pubsub.is_subscribed(f)).collect();
+            if !told.is_empty() {
                 // Upstream's live loop skips a connectivity update whose
                 // wallet the registry holds no profile for.
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
                 else {
                     cursor.friends_done = true;
-                    return Ok((cursor, false));
+                    return Ok((cursor, FanOut::More));
                 };
                 // Raw topology identity authorizes and routes the actor. RPC
                 // enrichment may expose a historical profile userId alias later.
                 profile.address = address.clone();
-                for friend in &friends {
+                for friend in told {
                     if !self
                         .topology()
                         .deliver_if_current(generation, &address, online, || {
-                            self.0.pubsub.publish(
+                            pubsub.publish(
                                 friend,
                                 SocialEvent::TopologyFriendConnectivity(
                                     FriendConnectivityUpdate {
@@ -692,24 +694,30 @@ impl Context {
                             );
                         })
                     {
-                        return Ok((cursor, false));
+                        return Ok((cursor, FanOut::Retry));
                     }
                 }
-                cursor.friend_after = last.clone();
             }
             cursor.friends_done = friends.len() < 256;
-            return Ok((cursor, false));
+            if let Some(last) = friends.last() {
+                cursor.friend_after = last.clone();
+            }
+            return Ok((cursor, FanOut::More));
         }
+        let among = (cursor.member_after.as_ref()).map(|_| pubsub.subscribed_addresses());
         let members = self
             .0
             .db
-            .connectivity_members_page(&address, cursor.member_after.clone())
+            .connectivity_members_page(&address, cursor.member_after.clone(), among.as_deref())
             .await?;
         for (community_id, member) in &members {
+            if !pubsub.is_subscribed(member) {
+                continue;
+            }
             if !self
                 .topology()
                 .deliver_if_current(generation, &address, online, || {
-                    self.0.pubsub.publish(
+                    pubsub.publish(
                         member,
                         SocialEvent::TopologyCommunityMember(
                             CommunityMemberConnectivityUpdate {
@@ -725,30 +733,36 @@ impl Context {
                     );
                 })
             {
-                return Ok((cursor, false));
+                return Ok((cursor, FanOut::Retry));
             }
         }
         if let Some(last) = members.last() {
             cursor.member_after = Some(last.clone());
         }
-        let completed = members.len() < 256;
-        Ok((cursor, completed))
+        let outcome = if members.len() < 256 {
+            FanOut::Done
+        } else {
+            FanOut::More
+        };
+        Ok((cursor, outcome))
     }
 
     /// A Social disconnect ends only its pending call. Accepted media rooms
     /// have their own lifecycle and survive the Social socket disconnect.
+    #[cfg(test)]
     pub async fn end_private_voice_chat_on_disconnect(&self, address: &str) {
-        let pending =
-            crate::comms::gatekeeper::voice::db::PendingPrivateCall::Address(address.to_string());
-        let chat = match self.0.voice.finish_pending_private_call(pending).await {
-            Ok(Some(c)) => c,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(error = %e, %address, "disconnect voice-cleanup failed");
-                return;
-            }
-        };
-        self.publish_private_voice_ended_by(&chat, address).await;
+        let close = Arc::new(SocketClose::default());
+        let membership = self.enter_voice_presence(address, &close).await.unwrap();
+        assert!(membership.is_some());
+        self.leave_voice_presence(membership).await;
+    }
+
+    pub(super) async fn notify_disconnected(
+        &self,
+        chat: &crate::comms::gatekeeper::voice::db::PrivateVoiceChatRow,
+        address: &str,
+    ) {
+        self.publish_private_voice_ended_by(chat, address).await;
         if let Some(state) = self.communities() {
             state.fire_analytics("END_CALL", serde_json::json!({"call_id":chat.id,"user_id":chat.caller_address,"receiver_id":chat.callee_address}));
         }
@@ -808,6 +822,12 @@ impl Context {
             .await;
     }
 
+    pub(super) async fn clean_expired_sockets(&self) {
+        if let Err(error) = super::socket_presence::clean_expired(self.db().pool()).await {
+            tracing::warn!(%error,"expired socket cleanup failed");
+        }
+    }
+
     /// The periodic tick. The DELETE runs only once a call can have expired
     /// (the earliest due instant is noted on local starts and re-read from the
     /// table after each sweep) or every [`PRIVATE_VOICE_SWEEP_FALLBACK_MS`]
@@ -817,54 +837,58 @@ impl Context {
         &self,
         expiration_ms: i64,
         batch_size: i64,
-    ) -> usize {
+    ) -> anyhow::Result<usize> {
         let now = chrono::Utc::now().timestamp_millis();
-        if !self.0.db.private_voice_sweep_due(now) {
-            return 0;
+        if self.0.db.private_voice_sweep_due(now) {
+            self.clean_expired_sockets().await;
         }
-        self.0.db.claim_private_voice_sweep();
+        if !self.0.db.private_voice_sweep_due(now) {
+            return Ok(0);
+        }
+        let claim = self.0.db.claim_private_voice_sweep();
         let total = self
             .expire_private_voice_chats(expiration_ms, batch_size)
-            .await;
+            .await?;
         let next = match self.0.db.private_voice_next_expiry_ms(expiration_ms).await {
-            Ok(Some(remaining)) => now + remaining.max(0),
+            Ok(Some(remaining)) => now.saturating_add(remaining.max(0)),
             Ok(None) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
-            Err(_) => now,
+            Err(_) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
         };
-        self.0
-            .db
-            .note_private_voice_due(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
-        total
+        claim.finish(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
+        Ok(total)
     }
 
-    pub async fn expire_private_voice_chats(&self, expiration_ms: i64, batch_size: i64) -> usize {
-        let mut total = 0usize;
-        loop {
-            let expired = match self
-                .0
-                .voice
-                .expire_pending_private_calls(expiration_ms, batch_size)
-                .await
-            {
-                Ok(rows) => rows,
-                Err(e) => {
-                    tracing::warn!(error = %e, "private voice chat expiry sweep failed");
-                    break;
-                }
-            };
-            if expired.is_empty() {
-                break;
-            }
+    pub async fn expire_private_voice_chats(
+        &self,
+        expiration_ms: i64,
+        batch_size: i64,
+    ) -> anyhow::Result<usize> {
+        let expired = self
+            .0
+            .voice
+            .expire_pending_private_calls(expiration_ms, batch_size)
+            .await?;
+        let count = expired.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        // Once deletion commits, finish the notices even if the dispatcher
+        // drops this pass at its deadline.
+        let ctx = self.clone();
+        if let Err(error) = crate::shared::task::spawn(async move {
             for chat in &expired {
-                self.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
+                ctx.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
                     .await;
-                if let Some(state) = self.communities() {
+                if let Some(state) = ctx.communities() {
                     state.fire_analytics("EXPIRE_CALL", serde_json::json!({"call_id":chat.id}));
                 }
             }
-            total += expired.len();
+        })
+        .await
+        {
+            tracing::warn!(%error,"private expiry publication failed");
         }
-        total
+        Ok(count)
     }
 }
 
@@ -929,11 +953,13 @@ mod tests {
         ctx.register_identity(7, "0xAbC".into());
         assert_eq!(ctx.identity(7).as_deref(), Some("0xabc"));
         let kill = Arc::new(SocketClose::default());
-        ctx.register_kill_handle(7, kill.clone());
+        ctx.admission()
+            .claim("0xAbC", kill.clone(), Protocol::Stream);
         assert_eq!(ctx.disconnect_address("0xABC"), 1);
         assert_eq!(kill.frame(), Some((1000, "Disconnected by the operator")));
-        ctx.forget_identity(7);
+        ctx.admission().release("0xabc", &kill);
         assert_eq!(ctx.disconnect_address("0xabc"), 0);
+        ctx.forget_identity(7);
         assert!(ctx.identity(7).is_none());
     }
     #[tokio::test]
@@ -991,7 +1017,8 @@ mod tests {
             !handle.render().contains("subscribers_generators_count"),
             "reporting waits for its callback"
         );
-        ctx.report_subscriber_metrics();
+        let sample = ctx.subscriber_sampler();
+        sample();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"), "/services/catalyst/tests/fixtures/conformance/social/application-metrics-source-cases.json"))).unwrap();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[..2] {
             assert!(handle.render().contains(&format!(
@@ -1004,7 +1031,7 @@ mod tests {
         ctx.mark_offline("fixture");
         ctx.mark_offline("fixture");
         ctx.mark_offline("other");
-        ctx.report_subscriber_metrics();
+        sample();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[2..] {
             assert!(handle.render().contains(&format!(
                 "{} {}",

@@ -98,6 +98,9 @@ pub async fn run_fenced(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
+        // Count malformed commands too. Any traffic means a producer still
+        // uses this channel. Transaction retries must not inflate the count.
+        super::metrics::received_wallet_flag();
         let mut delay = Duration::from_millis(250);
         loop {
             match apply_fenced(credits, notification.payload(), fence).await {

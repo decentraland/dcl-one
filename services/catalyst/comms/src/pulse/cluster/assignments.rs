@@ -94,6 +94,9 @@ pub struct CurrentAssignments {
     incarnation: String,
     native: crate::pulse::snapshot::NativeCurrent,
     view: Mutex<AssignmentView>,
+    // Retains the wake across link replacement. Cleared only by an empty
+    // retry scan under the same view lock as insertion.
+    retry: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for CurrentAssignments {
@@ -101,6 +104,7 @@ impl Default for CurrentAssignments {
         Self {
             incarnation: uuid::Uuid::new_v4().to_string(),
             native: Default::default(),
+            retry: tokio::sync::watch::Sender::new(false),
             view: Mutex::new(AssignmentView {
                 observed: tokio::time::Instant::now(),
                 valid_for: Duration::ZERO,
@@ -282,6 +286,8 @@ impl CurrentAssignments {
                         },
                         record.floor,
                     ));
+                    self.retry
+                        .send_if_modified(|armed| !std::mem::replace(armed, true));
                     record.potential = None;
                 }
             }
@@ -300,6 +306,17 @@ impl CurrentAssignments {
             }
         }
         crate::pulse::metrics::recovery_capacity(view.records.len(), refused);
+        let (pending, blocked) = view
+            .records
+            .values()
+            .fold((0, false), |(pending, blocked), r| {
+                // A wallet that left keeps its record for safety, but nothing is held back for it.
+                (
+                    pending + r.pending.len(),
+                    blocked || (r.blocked && r.current.is_some()),
+                )
+            });
+        crate::pulse::metrics::capacity::recovery_state(pending, blocked || refused > 0);
         if refused > 0 {
             tracing::warn!(
                 refused,
@@ -483,6 +500,10 @@ impl CurrentAssignments {
         })
     }
 
+    pub(crate) fn retry_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.retry.subscribe()
+    }
+
     #[cfg(test)]
     pub(crate) fn retained_hints(&self, budget: usize) -> Vec<PeerClusterSnapshot> {
         self.retained_hints_checked(budget, None)
@@ -513,6 +534,7 @@ impl CurrentAssignments {
             .collect();
         wallets.sort();
         if wallets.is_empty() {
+            self.retry.send_replace(false);
             view.hint_cursor = 0;
             return Vec::new();
         }
@@ -892,10 +914,17 @@ mod current_tests {
                 })
                 .collect()
         };
+        let retry = current.retry_signal();
         current.replace(1, Duration::from_secs(2), assignments("a"));
+        assert!(!*retry.borrow());
         current.replace(2, Duration::from_secs(2), assignments("b"));
+        assert!(*retry.borrow());
         current.replace(3, Duration::from_secs(2), vec![]);
         assert!(current.retained_hints(0).is_empty());
+        assert!(
+            *current.retry_signal().borrow(),
+            "reconnect must see retained work"
+        );
         let mut hinted = std::collections::HashSet::new();
         for _ in 0..3 {
             let batch = current.retained_hints(1);
@@ -1173,6 +1202,10 @@ mod current_tests {
         );
         assert!(current.lookup("wallet", "b").is_none());
         assert!(current.retained_hints(1).is_empty());
+        assert!(
+            !*current.retry_signal().borrow(),
+            "idle ledger must disarm retries"
+        );
         current.replace(3000, Duration::from_secs(2), vec![]);
         assert!(
             current
@@ -1370,6 +1403,73 @@ mod current_tests {
         );
     }
 
+    #[tokio::test]
+    async fn recovery_gauges_report_pending_and_blocked() {
+        let current = CurrentAssignments::default();
+        let read = |rendered: &str, name: &str| -> String {
+            rendered
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("{name} missing in `{rendered}`"))
+                .to_string()
+        };
+        let quiet = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 1, "a");
+        });
+        assert_eq!(read(&quiet, "pulse_recovery_pending_operations"), "0");
+        assert_eq!(read(&quiet, "pulse_recovery_capacity_blocked"), "0");
+
+        {
+            let mut view = current.view.lock().expect("view lock poisoned");
+            let record = view.records.get_mut("wallet").unwrap();
+            for n in 0..RECOVERY_ROOMS {
+                record.pending.push((
+                    crate::protocol::pulse::decentraland::pulse::PendingTakeover {
+                        takeover_id: format!("old-{n}"),
+                        displaced_session: "old".into(),
+                        displaced_cluster_id: format!("room-{n}"),
+                        displaced_realm: "realm".into(),
+                    },
+                    0,
+                ));
+            }
+        }
+        let blocked = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 2, "b");
+        });
+        assert_eq!(
+            read(&blocked, "pulse_recovery_pending_operations"),
+            RECOVERY_ROOMS.to_string()
+        );
+        assert_eq!(read(&blocked, "pulse_recovery_capacity_blocked"), "1");
+
+        // The blocked wallet leaves: its record stays, but the gauge no longer reports it.
+        let departed = crate::pulse::metrics::render_recorded(|| {
+            current.replace(3, Duration::from_secs(2), Vec::new());
+        });
+        assert_eq!(read(&departed, "pulse_recovery_capacity_blocked"), "0");
+        let returned = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 4, "b");
+        });
+        assert_eq!(read(&returned, "pulse_recovery_capacity_blocked"), "1");
+
+        current.complete(
+            "wallet",
+            &TakeoverCompleted {
+                takeover_id: "old-0".into(),
+                revoke_before: 100,
+            },
+        );
+        let resumed = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 5, "b");
+        });
+        assert_eq!(
+            read(&resumed, "pulse_recovery_pending_operations"),
+            RECOVERY_ROOMS.to_string()
+        );
+        assert_eq!(read(&resumed, "pulse_recovery_capacity_blocked"), "0");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn saturation_never_truncates_or_evicts_unfinished_plans() {
         let current = CurrentAssignments::default();
@@ -1387,6 +1487,8 @@ mod current_tests {
             current.replace(2, Duration::from_secs(2), assignments);
         });
         assert!(recorded.contains("pulse_recovery_refused_total 1"));
+        assert!(recorded.contains("pulse_recovery_capacity_blocked 1\n"));
+        assert!(recorded.contains("pulse_recovery_pending_operations 0\n"));
         assert!(recorded.contains(&format!("pulse_recovery_wallets {RECOVERY_WALLETS}")));
         assert!(current.lookup("excess", "extra").is_none());
         // Fill every retained record with pending work, depart, and age past the

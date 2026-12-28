@@ -223,7 +223,8 @@ const titleBarVariants: TitleBarControls[] = [
         </Button>
       )
     }
-  }
+  },
+  { variant: 'communities', controls: { filters, search: <Search /> } }
 ]
 
 function TitleBarDemo({ controls }: { controls: TitleBarControls }) {
@@ -247,6 +248,23 @@ function PanelTabsDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' 
           key={id}
           label={id[0]!.toUpperCase() + id.slice(1)}
           variant={variant}
+          selected={selected === id}
+          onClick={() => setSelected(id)}
+        />
+      ))}
+    </TabsBar>
+  )
+}
+
+/** The profile's tab row: one bar slides to the selected tab instead of each tab drawing its own. */
+function SlidingTabsDemo() {
+  const [selected, setSelected] = useState('overview')
+  return (
+    <TabsBar label="Profile sections" variant="compact" indicator="slide" scrollable>
+      {['overview', 'creations', 'assets', 'communities', 'places', 'photos'].map((id) => (
+        <Tabs
+          key={id}
+          label={id[0]!.toUpperCase() + id.slice(1)}
           selected={selected === id}
           onClick={() => setSelected(id)}
         />
@@ -294,6 +312,26 @@ function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plai
           onClick={() => setSelected(id)}
         />
       ))}
+    </TabsBar>
+  )
+}
+
+function PillTextTabsDemo() {
+  const [selected, setSelected] = useState('owned')
+  return (
+    <TabsBar label="LAND" variant="pillText">
+      <Tabs
+        variant="pillText"
+        label="My LANDs"
+        selected={selected === 'owned'}
+        onClick={() => setSelected('owned')}
+      />
+      <Tabs
+        variant="pillText"
+        label="Rented"
+        selected={selected === 'rented'}
+        onClick={() => setSelected('rented')}
+      />
     </TabsBar>
   )
 }
@@ -680,10 +718,22 @@ export const navigationEntries: GalleryEntry[] = [
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
       {
+        id: 'slide',
+        title: 'Panel, sliding indicator',
+        note: 'indicator="slide": one bar moves to the selected tab, as on the profile. Underline and compact bars only; reduced motion jumps.',
+        render: () => <SlidingTabsDemo />
+      },
+      {
         id: 'pill-icon',
         title: 'Panel, pill with an icon',
         note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
         render: () => <PillIconTabsDemo />
+      },
+      {
+        id: 'pill-text',
+        title: 'Panel, pill, text only',
+        note: "The design system's pill-text (product=web, filled, md), as My items' LAND draws it: 40px tall, 48px on a phone.",
+        render: () => <PillTextTabsDemo />
       },
       {
         id: 'vertical',
@@ -1131,6 +1181,23 @@ export const navigationEntries: GalleryEntry[] = [
           </div>
         )
       })),
+      {
+        id: 'long-labels',
+        title: 'Long labels',
+        note: 'Narrow the canvas and tab through the links to check wrapping and focus spacing.',
+        render: () => (
+          <div className={layout.stack}>
+            <TextArrow href="#" size="sm" viewport="responsive" label={'Events'.repeat(10)} />
+            <TextArrow
+              href="#"
+              size="lg"
+              viewport="responsive"
+              arrow="start"
+              label="Back to the blog and all the latest community announcements"
+            />
+          </div>
+        )
+      },
       {
         id: 'button',
         title: 'As a button',

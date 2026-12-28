@@ -12,13 +12,13 @@ const card = (props: Partial<ConfirmationDialogProps> = {}): HTMLElement => {
 const pictures = (el: HTMLElement): string[] => [...el.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '')
 
 describe('ConfirmationDialog', () => {
-  it('is the confirmation card, named by its question, with Cancel before the answer and no ×', () => {
+  it('is the Explorer modal card, named by its question, with Cancel before the answer and no ×', () => {
     const el = card()
-    expect(el).toHaveAttribute('data-look', 'confirmation')
+    expect(el).toHaveAttribute('data-look', 'explorer')
     expect(within(el).getByRole('heading', { name: 'Sure?' })).toBeInTheDocument()
     expect(within(el).getAllByRole('button').map((b) => b.textContent)).toEqual(['NO', 'YES'])
-    expect(within(el).getByRole('button', { name: 'NO' })).toHaveAttribute('data-variant', 'dialogCancel')
-    expect(within(el).getByRole('button', { name: 'YES' })).toHaveAttribute('data-variant', 'dialogConfirm')
+    expect(within(el).getByRole('button', { name: 'NO' })).toHaveAttribute('data-variant', 'secondaryDark')
+    expect(within(el).getByRole('button', { name: 'YES' })).toHaveAttribute('data-variant', 'primary')
     expect(pictures(el)).toEqual([])
   })
 
@@ -63,23 +63,12 @@ describe('ConfirmationDialog', () => {
     expect(pictures(card({ fromUser: { name: 'Eve', picture: 'https://cdn/eve.png' } }))).toEqual([])
   })
 
-  it('draws the line under the question unless it is blank, and lays it out as a block only when asked', () => {
+  it('draws the line under the question, after its heading, unless it is blank', () => {
     expect(card({ subText: '   ' }).textContent).toBe('Sure?NOYES')
-    const centred = card({ text: 'Centred', subText: 'A line' })
-    expect(within(centred).getByText('A line')).not.toHaveAttribute('data-block')
-    const block = card({ text: 'Block', subText: <b>A longer line</b>, subTextBlock: true })
-    expect(within(block).getByText('A longer line').parentElement).toHaveAttribute('data-block')
-  })
-
-  it('tells the light under the picture what the card holds, so it keeps its place', () => {
-    const light = (el: HTMLElement): Element | null => el.querySelector('span[aria-hidden="true"]:empty')
-    expect(light(card({ text: 'None' }))).toBeNull()
-    const picture = light(card({ text: 'Picture', image: 'https://cdn/delete.png' }))
-    expect(picture).not.toHaveAttribute('data-faces')
-    expect(picture).not.toHaveAttribute('data-sub')
-    const both = light(card({ text: 'Both', image: 'https://cdn/ban.png', user: { name: 'Pablo' }, subText: 'A line' }))
-    expect(both).toHaveAttribute('data-faces')
-    expect(both).toHaveAttribute('data-sub')
+    const line = card({ text: 'Line', subText: 'A line' })
+    expect(line.textContent).toBe('LineA lineNOYES')
+    const elements = card({ text: 'Elements', subText: <b>A longer line</b> })
+    expect(within(elements).getByText('A longer line')).toBeInTheDocument()
   })
 
   it('draws a link after the buttons', () => {
@@ -124,15 +113,15 @@ describe('showConfirmation', () => {
 })
 
 describe('showConfirm', () => {
-  it('asks in the same card, with no picture, its body under the question and sizing the card', () => {
+  it('asks in the same card, with no picture and its body under the question', () => {
     render(<PopupHost />)
     act(() => {
       void showConfirm({ title: 'Sign out?', body: 'You return to the start screen.' })
     })
     const el = screen.getByRole('dialog', { name: 'Sign out?' })
-    expect(el).toHaveAttribute('data-look', 'confirmation')
+    expect(el).toHaveAttribute('data-look', 'explorer')
     expect(pictures(el)).toEqual([])
-    expect(within(el).getByText('You return to the start screen.')).toHaveAttribute('data-block')
+    expect(within(el).getByText('You return to the start screen.')).toBeInTheDocument()
     expect(within(el).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel', 'Confirm'])
   })
 })

@@ -33,6 +33,7 @@ pub(crate) enum TargetKind {
     Friendship,
     Block,
     PrivateVoice,
+    CommunityMember,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +64,10 @@ pub(crate) enum Event {
     },
     Reference {
         event_id: Uuid,
+    },
+    /// The operator ended the wallet's sockets; each replica ends its own.
+    Disconnect {
+        address: String,
     },
     /// A replica restored its Social subscription. Peers check their open private streams.
     PrivateRingCatchUp {},
@@ -132,6 +137,9 @@ impl Event {
             }
             SocialEvent::Block(value) => (TargetKind::Block, encode_proto(value)?),
             SocialEvent::PrivateVoice(value) => (TargetKind::PrivateVoice, encode_proto(value)?),
+            SocialEvent::CommunityMemberStatus(value) => {
+                (TargetKind::CommunityMember, encode_proto(value)?)
+            }
             _ => return None, // Every topology event is already derived on every replica.
         };
         Some(Self::Target {
@@ -205,6 +213,15 @@ impl Event {
                                         }
                                     })
                             }),
+                        TargetKind::CommunityMember => decode_proto::<
+                            CommunityMemberConnectivityUpdate,
+                        >(payload)
+                        .is_some_and(|v| {
+                            v.stream_closed.is_none()
+                                && Uuid::parse_str(&v.community_id).is_ok()
+                                && v.member.is_some_and(|u| u.address == *recipient)
+                                && ConnectivityStatus::try_from(v.status).is_ok()
+                        }),
                         TargetKind::Block => decode_proto::<BlockUpdate>(payload)
                             .is_some_and(|v| v.stream_closed.is_none() && address(&v.address)),
                         TargetKind::PrivateVoice => decode_proto::<PrivateVoiceChatUpdate>(payload)
@@ -239,6 +256,7 @@ impl Event {
             Self::FriendshipAccepted { actor, friend } => {
                 address(actor) && address(friend) && actor != friend
             }
+            Self::Disconnect { address: wallet } => address(wallet),
             Self::CommunityDeleted { .. }
             | Self::Reference { .. }
             | Self::PrivateRingCatchUp {} => true,
@@ -330,6 +348,9 @@ impl Event {
             TargetKind::Friendship => decode_proto(payload).map(SocialEvent::Friendship),
             TargetKind::Block => decode_proto(payload).map(SocialEvent::Block),
             TargetKind::PrivateVoice => decode_proto(payload).map(SocialEvent::PrivateVoice),
+            TargetKind::CommunityMember => {
+                decode_proto(payload).map(SocialEvent::CommunityMemberStatus)
+            }
         };
         if let Some(event) = event {
             ctx.pubsub().publish_local(recipient, event);
@@ -374,6 +395,9 @@ impl Event {
             }
             Self::FriendshipAccepted { actor, friend } => {
                 super::service::announce_accepted_connectivity(ctx, &actor, &friend).await
+            }
+            Self::Disconnect { address } => {
+                ctx.disconnect_address(&address);
             }
             Self::Reference { event_id } => match ctx.db().social_event_payload(event_id).await {
                 Ok(Some(bytes)) => {
@@ -445,11 +469,15 @@ impl State {
         if admission.is_some() {
             return;
         }
-        if bus.is_enabled() {
-            self.ctx
-                .pubsub()
-                .enable_ring_recovery(self.ctx.db().pool().options().get_max_connections());
+        // This is a startup setting. A configured but disconnected broker
+        // still needs its subscription and catch-up path.
+        if !bus.is_enabled() {
+            *admission = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+            return;
         }
+        self.ctx
+            .pubsub()
+            .enable_ring_recovery(self.ctx.db().pool().options().get_max_connections());
         let (outbound, mut outgoing) = mpsc::channel::<Event>(OUTBOUND_QUEUE);
         self.ctx.pubsub().attach_outbound(outbound);
         let (incoming, inbound) = mpsc::channel::<Event>(INBOUND_QUEUE);
@@ -471,7 +499,7 @@ impl State {
             }
         }), restored.clone());
         // Register first: readiness covers the revision containing Social's subject.
-        let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(!bus.is_enabled()));
+        let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         *admission = Some(first_ready.clone());
         drop(admission);
         let context = self.ctx.clone();
@@ -562,6 +590,30 @@ mod tests {
             },
         )
         .unwrap()
+    }
+    #[test]
+    fn a_join_of_its_own_reaches_the_member_alone_on_the_other_replicas() {
+        let joined = |member: &str| {
+            SocialEvent::CommunityMemberStatus(CommunityMemberConnectivityUpdate {
+                stream_closed: None,
+                community_id: Uuid::new_v4().to_string(),
+                member: Some(User {
+                    address: member.into(),
+                }),
+                status: ConnectivityStatus::Online as i32,
+            })
+        };
+        let sent = |event| {
+            let bytes = Event::target(WALLET, &event)?.encode(Uuid::new_v4())?;
+            Event::decode(&bytes, Uuid::new_v4())
+        };
+        assert!(matches!(
+            sent(joined(WALLET)),
+            Some(Event::Target { recipient, event: TargetKind::CommunityMember, .. })
+                if recipient == WALLET
+        ));
+        let other = format!("0x{:040x}", 9);
+        assert!(sent(joined(&other)).is_none(), "another wallet's join");
     }
     #[test]
     fn envelope_checks_version_route_identity_enum_and_loopback() {

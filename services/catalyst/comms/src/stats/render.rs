@@ -266,17 +266,6 @@ pub struct Island<'a> {
     pub radius: f64,
     pub peers: Vec<PublicPeer<'a>>,
 }
-/// Count the islands in the topology (every realm, unlike `/islands`, which lists the islands of
-/// Genesis members only) without constructing peer projections.
-pub(crate) fn public_island_count(islands: &[u8]) -> usize {
-    IslandStatusMessage::decode(islands)
-        .unwrap_or_default()
-        .data
-        .iter()
-        .filter(|island| island.center.is_some())
-        .count()
-}
-
 pub fn public_islands(roster: &Roster) -> Vec<Island<'_>> {
     let peers: HashMap<_, _> = roster
         .peers

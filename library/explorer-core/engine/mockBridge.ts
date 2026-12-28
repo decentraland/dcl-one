@@ -3,6 +3,7 @@
 // app this is the super-user SDK7 bridge scene forwarding to SystemApi — the
 // page-side BridgeClient does not change at all.
 
+import { FREE_SLOTS, planOutfitDeletion } from './outfitDeletion'
 import {
   bridgeChannelName,
   COMMUNITY_MEMBERS_PAGE,
@@ -557,12 +558,12 @@ const defaultBindings = (): BindingEntry[] => [
 // sticks for the rest of the session — the real bridge gets the same effect by folding the save
 // into its catalyst cache.
 const ownEdits: SaveProfileRequest[] = []
-/** The returning mock user holds two NAMEs; a guest holds none. */
-const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin ? ['Mojito', 'MojitoDCL'] : [])
+/** The returning mock user holds two NAMEs; a guest, or a player with `mocknoname`, holds none. */
+const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin && !mockNoName() ? ['Mojito', 'MojitoDCL'] : [])
 const ownProfile = (o: MockOptions): Profile =>
   ownEdits.reduce<Profile>(
     (p, edit) => applyProfileEdit(p, edit, ownedNamesOf(o)),
-    richProfile(o.userId, o.hasPreviousLogin ? 'Mojito' : 'Guest#beef', !o.hasPreviousLogin)
+    richProfile(o.userId, o.hasPreviousLogin ? (mockNoName() ? 'Mojito#beef' : 'Mojito') : 'Guest#beef', !o.hasPreviousLogin)
   )
 
 interface MockOptions {
@@ -632,6 +633,12 @@ export function mockAlone(): boolean {
 export function mockReelFlaky(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mocknoname=1`: the signed-in player holds no NAME, so a full Gallery offers one. With `mockphotos=500`
+ *  the Gallery and the camera are full. */
+export function mockNoName(): boolean {
+  const q = new URLSearchParams(location.search)
+  return q.get('mock') === '1' && q.get('mocknoname') === '1'
 }
 /** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
 export function mockPhotoCount(): number {
@@ -716,8 +723,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     hudHidden: false,
     cursorLocked: true,
     phase: 'idle',
-    storageCurrent: 0,
-    storageMax: 500,
+    // the reel as the Gallery reads it, so `mockphotos=500` fills the camera too
+    storageCurrent: mockGallery.length,
+    storageMax: mockReelMax,
     storageLoaded: true,
     event: 'none',
     eventSeq: 0,
@@ -967,7 +975,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     // No engine in mock mode, so no real pose stream: walk a slow circle near Genesis
     // Plaza at the same ~20/s cadence the real bridge uses, so the minimap has something
     // to follow, centre on, and rotate with. Genesis City, so the DOM tile styles apply.
-    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW })
+    reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: 'genesisCity' })
     // The real bridge resolves this per parcel from the live scene list; the mock circles
     // inside one scene, so a single push is the whole story.
     reply({ kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkreigenesisplazahash', parcel: { x: 0, y: 0 }, realm: 'main' })
@@ -1242,10 +1250,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const scene = 'bafkreigenesisplazahash'
       const realm = 'https://realm-provider.decentraland.org/main'
       for (const [ty, allowed] of [['Fetch', true], ['OpenUrl', false], ['MovePlayer', true]] as const) {
-        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, allowed })
+        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed })
       }
       // and the scene holding the camera, for the list's "In force now"
-      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, allowed: true, inForce: true })
+      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed: true, inForce: true })
+      // with ?mockportables=1 the jetpack too: it changes the movement, and its saved refusal is used
+      if (new URLSearchParams(location.search).get('mockportables') === '1') {
+        const jetpack = { kind: 'permissionUsed', sceneName: 'Jetpack', scene: 'bafkmockjetpack-sw-male', realm, isPortable: true } as const
+        reply({ ...jetpack, ty: 'SetLocomotion', allowed: true, inForce: true })
+        reply({ ...jetpack, ty: 'OpenUrl', allowed: false })
+      }
       setTimeout(
         () =>
           reply({
@@ -1569,8 +1583,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'deleteOutfit') {
       outfitWork(msg.slot, 'delete', () => {
-        mockOutfits.outfits = mockOutfits.outfits.filter((o) => o.slot !== msg.slot)
-        reply({ kind: 'outfits', metadata: mockOutfits })
+        const names = msg.slot >= FREE_SLOTS && o.hasPreviousLogin ? ownedNamesOf(o) : undefined
+        if (names != null) reply({ kind: 'ownedNames', names })
+        const plan = planOutfitDeletion(mockOutfits.outfits, msg, names)
+        if (typeof plan !== 'string') mockOutfits.outfits = plan.remaining
+        reply({ kind: 'outfits', metadata: mockOutfits, needsRowConfirmation: plan === 'confirmRow' })
       })
       return
     }
@@ -1646,7 +1663,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'teleport') {
       reply({ kind: 'mapState', x: msg.x, y: msg.y })
-      // a teleport inside the realm answers too when it carries an id (chat's /goto)
+      // Menu and /goto teleports use ids to match replies even within the same realm.
       travelResult(msg.realm ?? '', msg.travelId)
       return
     }
@@ -1667,7 +1684,15 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         kind: 'permissionRules',
         scene: msg.scene,
         realm: 'https://realm-provider.decentraland.org/main',
-        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] }
+        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+        // ?mockportables=1 → the listed jetpack, and a startup portable the portables list leaves out
+        portables:
+          new URLSearchParams(location.search).get('mockportables') === '1'
+            ? [
+                { scene: 'bafkmockjetpack-sw-male', sceneName: 'Jetpack', kind: 'smartWearable', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+                { scene: 'b64-mockmovement', sceneName: 'Movement scene', kind: 'scene', rules: [{ ty: 'SendLocalFilePaths', allow: 'Allow' }] }
+              ]
+            : []
       })
       return
     }
@@ -2145,7 +2170,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
       const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0
-      if (i >= 0 && !refused) mockGallery.splice(i, 1)
+      if (i >= 0 && !refused) {
+        mockGallery.splice(i, 1)
+        // The camera counts the same reel.
+        mockPhotoMode = { ...mockPhotoMode, storageCurrent: mockGallery.length }
+      }
       reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0 && !refused, current: mockGallery.length, max: mockReelMax })
       return
     }
