@@ -8,7 +8,7 @@
 
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopManaText, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
@@ -19,24 +19,39 @@ import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdR
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
+import { isShopApiError } from "@shop/api/client";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { fetchBidsByAsset } from "@shop/market/lib/api";
+import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, typedManaProblem } from "../lib/mana";
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
-import { approveBid, DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
+import { approveBid, DEFAULT_BID_DAYS, isBidExpired, isBidTrade, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OffersUnreadError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, type OfferTerms } from "../purchase/offerAllowance";
 import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput, manaNetwork } from "../pages/tokenActionUi";
-import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
+import { CancelOfferDialog } from "./CancelOfferDialog";
+import { LoadFailure, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
+import { OpenOffer } from "./OpenOffer";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
 /** The account's wallets, where it buys or moves MANA. */
 export const WALLETS_HREF = "/account/wallets";
+
+/**
+ * The signed offer among `bids`, the account's own, that keeps it from making another on `target`: the Shop takes one at a
+ * time. An item's bids come with those on its copies, which are other offers, and an on-chain bid keeps nothing out.
+ */
+function openOfferOn(target: BidTarget, bids: Bid[] | undefined, now: number): Bid | null {
+  return bids?.find((bid) => isBidTrade(bid) && bid.chainId === target.chainId && !isBidExpired(bid, now) && ("tokenId" in target ? bid.tokenId === target.tokenId : !bid.tokenId)) ?? null;
+}
+
+const HAS_OFFER = "You already have an offer on this, so this one wasn't sent. To make another one, cancel it in My items first or let it expire.";
+/** The Shop refuses a second offer, and an offer it already has: a lost answer to the first press leaves that one out. */
+const REFUSED_OFFER = "You already have an offer on this. To make another one, cancel it in My items first or let it expire.";
 
 /** An offer, or its approval, being sent: the phase it is in, none while its balance is checked, and the MANA its approval covers, if it takes one. */
 type Sending = { phase: BidPhase | null; approves: string | null };
@@ -93,6 +108,7 @@ export type BidSubject = {
   owner: string | null;
   href: string;
   rarity?: string | null;
+  category?: string | null;
   /** The item's creator, for the card's creator line. */
   creator?: string | null;
   /** What the item or token sells for now, when it is on sale: the card's price, beside the offer. */
@@ -148,14 +164,19 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const marketplace = latestOffChainMarketplace(chainId).address;
   const provider = useShopProvider({ managed: relayed });
   const inApp = useSignsInApp();
+  const relaysOnly = useRelaysOnly();
   const signs = !!provider && (session.kind === "web3" || (relayed && session.kind === "web2"));
   const block = useWalletBlock("Making an offer", { managed: relayed });
   const existing = useQuery({
     // Token 0 and item 0 of a collection are two assets, and each account has its own offers on them.
     queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? "token" : "item", "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId, account],
-    queryFn: () => fetchBidsByAsset(shopClient(), subject.target, { bidder: account!, first: 1 }),
+    queryFn: () => bounded(fetchBidsByAsset(shopClient(), subject.target, { bidder: account!, first: 100 }), READ_TIMEOUT_MS),
     enabled: signs && !isOwner && !!account,
+    // The offer waits for it, and goes on without it: the Shop refuses a second one itself.
+    retry: false,
   });
+  const openOffer = openOfferOn(subject.target, existing.data?.results, now());
+  const [cancelling, setCancelling] = useState<Bid | null>(null);
   const mine = existing.data?.total ?? 0;
   const already = `You already have ${mine === 1 ? "a bid" : `${mine} bids`} on this item.`;
   const balanceRead = {
@@ -213,9 +234,18 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   // read it needs fails: Authorize reads it again.
   const at = !completing ? null : permit.busy ? "authorize" : completing.authorized || write.busy ? "sign" : !ready ? (completing.pending && !short && unread.length > 0 ? "authorize" : null) : approves !== null ? "authorize" : "sign";
   // Once the form is back it stays: the steps start with Send offer, never by themselves.
-  if (completing && at === null) setCompleting(null);
+  if (completing && (at === null || (openOffer && !busy))) setCompleting(null);
   // Authorized by what was read, as one still confirming is once it gets in: from here on the same as authorized by its press.
   if (completing && at === "sign" && !completing.authorized && !write.busy && needed !== null) setCompleting({ ...completing, authorized: { terms: offers }, pending: null });
+  // An open offer takes the form's place. Once it ended, what failed because of it has nothing more to say in the form.
+  const stood = useRef(false);
+  useEffect(() => {
+    if (openOffer) stood.current = true;
+    else if (stood.current) {
+      stood.current = false;
+      for (const run of [write, permit]) if (run.state.kind === "failed") run.reset();
+    }
+  });
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -259,6 +289,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     else permit.reset();
     const run = part === "authorize" ? permit.run : write.run;
     const sent = run("Sending your offer…", "Offer sent.", async (_progress, review) => {
+      // Another tab or device may have made an offer on this since. A failed read keeps nothing back.
+      const own = existing.refetch();
       // The balance on screen may be half a minute old, and the dialog may have been open past the expiry.
       const held = await qc.fetchQuery({ ...balanceRead, staleTime: 0 }).catch(() => {
         // This press didn't get to look at the approval sent before, so it is as it was.
@@ -268,6 +300,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       if (held < amount) throw inForm(new Error(`You don't have enough MANA for this offer. ${unsent}`));
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
       if (all !== null && !warned && held < all) throw inForm(new Error(`Your MANA balance changed, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
+      if (openOfferOn(target, (await own).data?.results, now())) throw inForm(new Error(HAS_OFFER));
       if (!(expiresAtMs > now())) throw inForm(new Error(`The expiration date has already passed. ${unsent}`));
       const fingerprint = await estate.fingerprint().catch((e: unknown) => {
         if (pending !== null && e instanceof EstateCheckError && e.later) throw checkAgain(chainId, pending);
@@ -303,6 +336,11 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         if (!(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: relayed ? termsRead.queryKey : allowanceRead.queryKey });
+        if (phases.at(-1) === "publishing") {
+          // Whatever the answer, an offer on this may be out: read again, it takes the form's place.
+          void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+          if (isShopApiError(e) && e.status === 409) throw inForm(new Error(REFUSED_OFFER, { cause: e }));
+        }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
         if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
@@ -359,7 +397,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const editing = () => setCompleting(null);
 
   const submit = () => {
-    if (!ready || invalidDate || busy) return;
+    if (!ready || existing.isPending || invalidDate || busy) return;
     if (dayPassed()) return askAnotherDate();
     if (!asks || approves === null) return send("all");
     // Its own wallet asks for each, so each is a step of its own.
@@ -421,6 +459,21 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                     <p role="alert">{estate.empty}</p>
                     {mine > 0 ? <p>{already} You can still cancel from My items.</p> : null}
                   </>
+                ),
+              }
+            : openOffer && !busy
+            ? {
+                kind: "message",
+                message: (
+                  <OpenOffer
+                    offer={openOffer}
+                    onCancel={() => {
+                      permit.reset();
+                      write.reset();
+                      setCancelling(openOffer);
+                    }}
+                    onCheck={() => void existing.refetch()}
+                  />
                 ),
               }
             : at !== null
@@ -503,7 +556,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : balance.isPending ? (
                       <p role="status">Checking your MANA balance…</p>
-                    ) : relayed && terms.isPending ? (
+                    ) : (relayed && terms.isPending) || existing.isPending ? (
                       <p role="status">Checking your other open offers…</p>
                     ) : null}
                   </>
@@ -512,7 +565,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                 // A wallet is told in the step that authorizes it.
                 approval: asks ? undefined : approval,
                 beyondBalance: beyond !== null && balance.isSuccess ? { total: roughly(beyond, "up"), balance: roughly(balance.data, "down"), getManaHref: WALLETS_HREF } : undefined,
-                canSend: ready && !invalidDate,
+                canSend: ready && !existing.isPending && !invalidDate,
                 sending: write.busy ? { lead: sendingLead(sendingNow, asks, chainLabel(chainId)), steps: sendingSteps(sendingNow, contract, chainLabel(chainId)) } : undefined,
                 onSend: submit,
               };
@@ -529,6 +582,21 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         ) : null}
       </>
     ) : null;
+
+  if (cancelling)
+    return (
+      <CancelOfferDialog
+        bid={cancelling}
+        asset={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }}
+        managed={relaysOnly}
+        onClose={() => {
+          setCancelling(null);
+          // The page under the dialog lists the offers from its own cache.
+          invalidateShopQueries('["activity-offers"');
+          invalidateShopQueries('["land-bids"');
+        }}
+      />
+    );
 
   const creatorName = subject.creator ? creator?.name?.trim() || shortAddr(subject.creator) : null;
   return (

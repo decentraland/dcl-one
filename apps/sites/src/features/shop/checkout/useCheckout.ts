@@ -86,6 +86,8 @@ export type PurchasedLine = {
   keyId: string;
   creator?: string;
   category?: string;
+  wearableCategory?: string;
+  rarity?: string;
   urn?: string;
   contractAddress?: string;
   itemId?: string;
@@ -681,9 +683,9 @@ export function useCheckout(
           const offer = offers[id];
           const quote = r?.quote ?? (g && i >= 0 ? g.quotes[i] : undefined) ?? (offer ? offerQuote(offer, method) : null);
           const credits = method === "credits" && quote?.method === "credits" ? creditsCeil(quote.quoted) * quantity : undefined;
-          const { creator, category, urn } = line.display;
+          const { creator, category, wearableCategory, rarity, urn } = line.display;
           const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : undefined;
-          return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, urn, contractAddress: line.asset.contract, itemId, credits }];
+          return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
       // lines leave the cart as their group confirms; their receipt waits for the checkout's end
