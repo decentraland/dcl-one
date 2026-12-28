@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,12 +9,15 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { setShopClient } from "@shop/api/document-client";
 import { landNetwork } from "@shop/land/contracts";
+import { myLandKey } from "@shop/land/my-land";
+import type { MyAsset } from "@shop/market/lib/api";
 import { BOOK } from "@shop/payment/fixtures";
 import type { EthereumPurchaseEnv, EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { memoryRecords, TEST_CHAIN } from "../ethereum/testing";
 import { purchaseKey } from "../ethereum/venue";
 import { nftRow } from "../fixtures";
+import { parcelResult } from "../../land/fixtures";
 import { fakeShop, fakeWallet } from "../testing";
 import type { TokenRecord } from "./TokenAction";
 
@@ -35,6 +38,11 @@ vi.mock("../../mana/useEthereumFunding", async (original) => {
   return { ...real, useEthereumFunding: (args: Parameters<typeof real.useEthereumFunding>[0]) => ((funding.free = args.free), real.useEthereumFunding(args)) };
 });
 // An Estate as its page shows it: its parcels read, then its fingerprint with them.
+const marked = vi.hoisted(() => ({ gone: 0 }));
+vi.mock("../../seller/lib/manage-cache", async (original) => {
+  const real = await original<typeof import("../../seller/lib/manage-cache")>();
+  return { ...real, patchManageCaches: (...args: Parameters<typeof real.patchManageCaches>) => ((marked.gone += args[2].kind === "gone" ? 1 : 0), real.patchManageCaches(...args)) };
+});
 const estateHook = vi.hoisted(() => ({ ready: true, empty: null as string | null, retry: null as (() => void) | null, fingerprint: async (): Promise<`0x${string}` | undefined> => undefined }));
 vi.mock("./useOfferedEstate", async (original) => ({ ...(await original<object>()), useOfferedEstate: () => estateHook }));
 
@@ -110,6 +118,8 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
     wallet,
     onClose,
     contract,
+    client,
+    tokenId,
     unmount,
     rerender: () => rerender(dialog()),
     // The page's token read again with `other` as its owner, as the person who switched accounts would have it.
@@ -304,6 +314,34 @@ describe("an email account's transfer on Ethereum", () => {
       expect(within(review).queryByTestId("shop-transfer-fee")).toBeNull();
     });
 
+    it("should offer to read the balance again, until it is known, when a read after Buy ETH couldn't tell it over a new fee", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 1n } as const;
+      show({ review: null, send: feeMoved });
+      const dialog = open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      // Back from Buy ETH, the read couldn't tell the balance: the store keeps the new fee and the balance it last read.
+      show({ review: null, send: feeMoved, funds: { mana: { needed: 0n, balance: null }, eth: null } });
+      dialog.rerender();
+      expect(await screen.findByText(/We couldn't read your balance again, so if you just got some, check again\./)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+      // While it is read again, Check again stays, never a Confirm the new fee turned off in between.
+      show({ review: null, send: feeMoved, funds: "checking", busy: true });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Check again" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      // Read again, the balance is known and enough: the store drops the refused send for a new review, at the fee now, as
+      // its read does (`transfer.test.ts`), and the transfer can be sent from it.
+      show({ review: { ...REVIEW, steps: ["transfer"] }, send: null });
+      dialog.rerender();
+      const review = await screen.findByTestId("shop-transfer-confirm");
+      expect(within(review).getByRole("button", { name: "Transfer" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    });
+
     describe("of an Estate", () => {
       const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
       beforeEach(() => {
@@ -355,6 +393,27 @@ describe("an email account's transfer on Ethereum", () => {
         expect(did.refresh).not.toHaveBeenCalled();
         release();
         await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+        expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
+      it("should read the Estate again, then its transfer, on Try again of a lost transfer after its fingerprint couldn't be read", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        const tryAgain = vi.fn();
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain, lost: true });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        // The node answers again.
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(tryAgain).not.toHaveBeenCalled();
+        release();
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce(), { timeout: 2000 });
         expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
       });
 
@@ -569,6 +628,48 @@ describe("an email account's transfer on Ethereum", () => {
       expect(await screen.findByRole("dialog", { name: "An earlier transfer of pepin.dcl.eth may still go through" })).toBeInTheDocument();
     });
 
+    it.each([
+      ["a NAME", "ens", [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }]],
+      ["an Estate", "estate", [{ step: "transfer", state: "waiting" }]],
+    ] as const)("should say so, with its link and Check again, when %s's new fee of this opening is read again behind another send", async (_, category, steps) => {
+      const feeMoved = { kind: "fee-moved", steps, confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
+      const fingerprint = `0x${"f0".repeat(32)}` as const;
+      if (category === "estate") {
+        const before = { ...estateHook };
+        Object.assign(estateHook, { ready: true, empty: null, retry: null, fingerprint: async () => fingerprint });
+        onTestFinished(() => void Object.assign(estateHook, before));
+      }
+      const dialog = open({ category });
+      const review = await toReview();
+      if (category === "estate") await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint }));
+      fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+      show({ review: null, send: feeMoved });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      // An order of ETH ends and reads it again, behind another token's transfer: the store keeps the new fee as its send.
+      show({ review: null, send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
+      dialog.rerender();
+      expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
+
+    it("should keep the new fee's screen, never saying that nothing was sent, once a NAME's record went before its fee rose behind another send", async () => {
+      show({
+        review: null,
+        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n },
+        waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false },
+      });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+      expect(screen.queryByText(/Nothing was sent for this one/)).toBeNull();
+    });
+
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
       show({
         review: null,
@@ -583,6 +684,32 @@ describe("an email account's transfer on Ethereum", () => {
       expect(status).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/);
       expect(status).not.toHaveTextContent(/Nothing was sent|Trying again/);
       // No new try while it waits: it is read again instead.
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["known", "https://etherscan.io/tx/0xe"],
+      ["unknown", null],
+    ] as const)("should say that another transaction goes first once a NAME's rest was refused for it, linking it only when its hash is %s", async (_, other) => {
+      show({
+        review: null,
+        send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] },
+        waitsForAnother: { txUrl: other, earlierTransfer: false },
+        stillHeld: true,
+        stillGiven: true,
+        halfway: true,
+        // This try's record, which went: never the link of a screen saying that another transaction goes first.
+        txUrl: "https://etherscan.io/tx/0x4ec0",
+      });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Another transaction from your account is on its way, so the transfer wasn't sent. The NAME is still yours, but the other account already decides where it points.",
+      );
+      if (other) expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", other);
+      else expect(screen.queryByRole("link")).toBeNull();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
@@ -730,6 +857,84 @@ describe("an email account's transfer on Ethereum", () => {
       await toAddress();
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(funding.free).toBe(false);
+    });
+
+    it("should mark its token gone once it goes through with the dialog open, and not again when the dialog opens on it", async () => {
+      marked.gone = 0;
+      const first = open();
+      await toReview();
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      first.rerender();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(marked.gone).toBe(1));
+      first.unmount();
+      did.refresh.mockClear();
+      // The token came back since; the dialog opens on what the store last read, and reads it again.
+      open();
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled(), { timeout: 2000 });
+      expect(marked.gone).toBe(1);
+    });
+
+    it("should leave the cached lists alone when it opens on a finished transfer, until reading it again says the token went", async () => {
+      marked.gone = 0;
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      const dialog = open({ category: "parcel" });
+      const account = dialog.wallet.address;
+      // The parcel came back since, and what was read of the account's tokens before still has it: its own page's record,
+      // My items, and My items › LAND, which isn't to be read again until it is stale.
+      const parcel = parcelResult({ owner: account });
+      const row = { ...parcel, nft: { ...parcel.nft, contractAddress: dialog.contract, tokenId: dialog.tokenId } };
+      const asset: MyAsset = { id: "p", contractAddress: dialog.contract, tokenId: dialog.tokenId, itemId: "", name: "Thing", category: "parcel", image: "", network: "ETHEREUM", chainId: 1, isOnSale: false, openRentalId: null };
+      const ownedKey = ["owned-token", dialog.contract, dialog.tokenId, account];
+      const itemsKey = ["my-assets", account, "land"];
+      const landKey = myLandKey(account, "owned");
+      dialog.client.setQueryData(ownedKey, asset);
+      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] }, { updatedAt: 1 });
+      const lands = () => dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results;
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled());
+      expect(marked.gone).toBe(0);
+      expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
+      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
+      expect([lands(), dialog.client.getQueryState(landKey)!.dataUpdatedAt]).toEqual([[row], 1]);
+      // Read again, it went: now the caches say so.
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      dialog.rerender();
+      await waitFor(() => expect(marked.gone).toBe(1));
+      expect(dialog.client.getQueryData(ownedKey)).toBeNull();
+      expect(lands()).toEqual([]);
+    });
+
+    it("should read the cached lists again, and not drop the token from them, when a reload finds an unverified finished transfer", async () => {
+      marked.gone = 0;
+      const dialog = open({ category: "parcel" });
+      const account = dialog.wallet.address;
+      // The parcel came back since, and what was read of the account's tokens has it.
+      const parcel = parcelResult({ owner: account });
+      const row = { ...parcel, nft: { ...parcel.nft, contractAddress: dialog.contract, tokenId: dialog.tokenId } };
+      const asset: MyAsset = { id: "p", contractAddress: dialog.contract, tokenId: dialog.tokenId, itemId: "", name: "Thing", category: "parcel", image: "", network: "ETHEREUM", chainId: 1, isOnSale: false, openRentalId: null };
+      const ownedKey = ["owned-token", dialog.contract, dialog.tokenId, account];
+      const itemsKey = ["my-assets", account, "land"];
+      const landKey = myLandKey(account, "owned");
+      dialog.client.setQueryData(ownedKey, asset);
+      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] });
+      await toReview();
+      // After the reload, the account's records say that the transfer went through, while who holds the parcel now couldn't
+      // be read: the store restores it, unverified, once the dialog is open.
+      show({ review: null, send: null, done: { kind: "transferred", steps: [], unverified: true } });
+      dialog.rerender();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(dialog.client.getQueryState(landKey)!.isInvalidated).toBe(true));
+      expect(marked.gone).toBe(0);
+      expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
+      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
+      expect(dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results).toEqual([row]);
+      expect([ownedKey, itemsKey].map((key) => dialog.client.getQueryState(key)!.isInvalidated)).toEqual([true, true]);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {

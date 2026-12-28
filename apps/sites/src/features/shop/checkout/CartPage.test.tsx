@@ -61,7 +61,7 @@ const HAT_LINE: DemoLine = { offer: (s) => storeMint(s), name: "Rainbow Hat" };
 /** One order that sells several items together: MANA only, and the cart sells it. */
 const BUNDLE_LINE: DemoLine = { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Party Bundle" };
 const MIXED: DemoLine[] = [HAT_LINE, BUNDLE_LINE];
-/** An item minted on Ethereum: MANA there, from a web3 wallet. */
+/** An item on Ethereum saved in the cart before: nothing sells it new there. */
 const ETHEREUM_LINE: DemoLine = {
   offer: (s) => serverOffer({ asset: itemAsset(CHAIN.ETHEREUM, BOOK.collection, 7n), kind: "wearable", sale: "primaryMint", price: { manaWei: manaFromWhole(4000) }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, s),
   listing: { tradeId: "trade-ethereum-1" },
@@ -69,6 +69,7 @@ const ETHEREUM_LINE: DemoLine = {
 };
 /** A resale saved in the cart before: it is bought on its own page. */
 const RESALE_LINE: DemoLine = { offer: (s) => wearableResale(s), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket" };
+const NOT_SOLD = "This item can't be bought in the Shop. Remove it to continue.";
 const ON_ITS_PAGE = "This is bought on its own page, not in the cart. Go to its page, or remove it to continue.";
 
 const walletSettled = () => act(async () => {});
@@ -299,6 +300,7 @@ describe("the cart page", () => {
     expect(screen.queryByRole("radio")).toBeNull();
     expect(within(bundle).getByTestId("cart-line-payment")).toHaveTextContent("Paid in MANA on Polygon. This listing sells several items together, so it is sold in MANA.");
     expect(within(bundle).getByTestId("cart-line-payment").textContent).not.toMatch(/credit/i);
+    expect(within(bundle).getByTestId("cart-line-payment")).toHaveAttribute("data-tone", "info");
     expect(screen.getByTestId("total-credits").textContent).toContain("12");
     expect(screen.getByTestId("total-mana-137").textContent).toMatch(/2\s*MANA on Polygon/);
     // No group before checkout, as upstream; the bundle takes the credits rail away, so the button is Checkout.
@@ -876,12 +878,13 @@ describe("the cart page", () => {
       expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     });
 
-    it("leaves a cart with a line that needs a web3 wallet to the buyer's press", async () => {
+    it("buys nothing while an item on Ethereum is in the way", async () => {
       const { demo, page, readMana } = cartOf([HAT_LINE, ETHEREUM_LINE]);
       readMana();
       render(page);
-      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      expect(await screen.findByRole("list", { name: "Why you can't confirm yet" })).toHaveTextContent("Some items can't be bought in the Shop. See the note on each item.");
       await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(confirmButton()).toBeDisabled();
       expect(demo.relay.posts).toHaveLength(0);
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
@@ -2492,19 +2495,55 @@ describe("the cart page", () => {
     expect(confirmButton()).toBeDisabled();
   });
 
-  it("an item minted on Ethereum is MANA only there, in its own group", async () => {
-    renderCart({ session: "web3", lines: [ETHEREUM_LINE] });
-    expect(screen.getByTestId("cart-line-payment")).toHaveTextContent("Paid in MANA on Ethereum. This item mints on Ethereum, where it is sold in MANA.");
-    expect(screen.getByTestId("cart-line-payment").querySelector("[data-network='ethereum']")).toBeTruthy();
-    expect(screen.getByTestId("total-mana-1").textContent).toMatch(/4,000\s*MANA/);
-    expect(screen.queryByTestId("total-credits")).toBeNull();
+  it.each<[string, DemoScenario["session"], boolean]>([
+    ["with a browser wallet", "web3", true],
+    ["with an email account", "web2", true],
+    ["with the Marketplace off", "web3", false],
+  ])("an item on Ethereum saved in the cart before is never priced there, %s: it says so, and is in the way until removed", async (_how, session, marketplace) => {
+    if (marketplace) onTestFinished(marketplaceOn());
+    const quoted: string[] = [];
+    renderCart({ session, lines: [HAT_LINE, ETHEREUM_LINE] }, (d) => {
+      const read = d.services.fetchOffers!;
+      d.services.fetchOffers = (lines, signal) => {
+        quoted.push(...lines.map((l) => l.display.name));
+        return read(lines, signal);
+      };
+    });
+    const item = screen.getByRole("article", { name: "First Edition Hat" });
+    expect(item).toHaveTextContent(NOT_SOLD);
+    expect(within(item).queryByRole("link", { name: "Go to its page" })).toBeNull();
+    expect(item).not.toHaveTextContent(/MANA|wallet|Checking/);
+    expect(await screen.findByRole("list", { name: "Why you can't confirm yet" })).toHaveTextContent("Some items can't be bought in the Shop. See the note on each item.");
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(item).getByRole("button", { name: /remove/i }));
+    await waitFor(() => expect(confirmButton()).toBeEnabled());
+    expect(quoted.length).toBeGreaterThan(0);
+    expect(quoted).not.toContain("First Edition Hat");
     await walletSettled();
   });
 
-  it("an item minted on Ethereum tells an email account that it takes a web3 wallet", async () => {
-    renderCart({ session: "web2", lines: [ETHEREUM_LINE] });
-    expect(await screen.findByTestId("cart-line-payment")).toHaveTextContent("Paying for it needs a web3 wallet.");
-    expect(screen.queryByRole("button", { name: "How to pay with MANA" })).toBeNull();
+  it.each<[DemoScenario["session"], boolean]>([
+    ["web2", false],
+    ["signedOut", true],
+  ])("a cart with nothing but such an item gives one reason not to check out (%s)", async (session, gone) => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session, lines: [ETHEREUM_LINE] });
+    const reasons = () => [screen.queryByText("Some items can't be bought in the Shop. See the note on each item."), screen.queryByText(/None of these items are available anymore/)].map((r) => !!r);
+    await waitFor(() => expect(reasons()).toEqual([!gone, gone]));
+    expect(screen.getByRole("article", { name: "First Edition Hat" })).toHaveTextContent(NOT_SOLD);
+    await walletSettled();
+  });
+
+  it.each<[DemoScenario["session"], string]>([
+    ["web2", "Your balance doesn't cover it."],
+    ["signedOut", "You need MANA on Polygon to pay for it."],
+  ])("a bundle says what a buyer without MANA lacks, never a web3 wallet (%s)", async (session, lack) => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session, lines: [BUNDLE_LINE] });
+    const note = await screen.findByTestId("cart-line-payment");
+    await waitFor(() => expect(note).toHaveTextContent(lack));
+    expect(note).toHaveAttribute("data-tone", "warning");
+    expect(document.body).not.toHaveTextContent(/web3 wallet/i);
     await walletSettled();
   });
 });
