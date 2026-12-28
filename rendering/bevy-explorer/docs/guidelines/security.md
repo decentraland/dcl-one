@@ -141,11 +141,12 @@ existing scenes; V8 on native does not install them as globals.
 hashes, content-map keys, entity ids, scene file names, URLs, RPC arguments: anything that
 arrived from a content server or a scene. `join` replaces the base when the right side is
 absolute, no `..` needed, and `Path::is_absolute` is not a sufficient guard on Windows (`C:x`
-and `\x` both discard the base). Use `JoinRelativeExt::join_relative` from `common::util`,
-which returns `None` for prefix, root and parent components. Asset paths are contained by
-`content_file_path` and `resolve_content_uri` in `crates/ipfs/src/ipfs_path.rs`; bevy's own
-`UnapprovedPathMode` is set to `Allow` deliberately, because its check only admits paths under
-the executable's assets directory and the ipfs cache lives elsewhere.
+and `\x` both discard the base). Use `JoinRelativeExt::join_relative` (in `platform`, also
+exported by `common::util`), which returns `None` for prefix, root and parent components.
+Asset paths are contained by `content_file_path` and `resolve_content_uri` in
+`crates/ipfs/src/ipfs_path.rs`; bevy's own `UnapprovedPathMode` is set to `Allow` deliberately,
+because its check only admits paths under the executable's assets directory and the ipfs cache
+lives elsewhere.
 
 **Always ask whether new functionality should exist in headless mode.** The headless build is
 the authoritative scene server. It runs scene code with no user present, and it is never a
@@ -198,6 +199,16 @@ routed web Fetch uses the [guarded `dcl-http` client](../../../../library/dcl-ht
 Check the addresses each Rust transport actually dials, including addresses selected after a
 redirect where supported. Keep link-local and metadata addresses blocked. State the scope of each
 transport and platform in the [running guide](running.md).
+
+A scene cannot name an address in `readFile`. On desktop, on the web and on the authoritative
+server it reads only the files the calling scene's own content map names
+([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
+URL, a name the map lacks, and a file whose asset path reads back under another scene, which a
+separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
+On desktop and on the web, asset loads may still fetch a URL named in place of a missing content
+file, for example a remote LOD mesh; the authoritative server and offline captures refuse it. The
+files a map names are downloaded from the scene's content server by the general content client,
+which follows redirects and does not apply the Fetch address checks.
 
 Scene connections may reach `198.18.0.0/15`, because fake-IP proxies (Clash, sing-box, Surge)
 resolve every hostname into it. On a machine running one, the proxy resolves and dials the real

@@ -11,6 +11,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Button, CheckboxLabel, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, SegmentedSwitchIcon, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   fetchLandNfts,
@@ -212,7 +213,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   };
 
   const tiles = useResource<TilesResult>(isMap ? (signal) => (loadTiles ? loadTiles(signal) : fetchTiles({ signal })) : null, [isMap]);
-  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client: client ?? shopClient(), signal }) : null, [account, client, isMap]);
+  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client: client ?? shopClient(), signal, sleep: defaultSleep }) : null, [account, client, isMap]);
   const listKey = landsListKey(filters, showOwned ? account : null);
   const listing = useResource(
     !isMap ? (signal) => fetchLandNfts(landsListingFilters(filters, showOwned ? account : null), { client: client ?? shopClient(), signal }) : null,

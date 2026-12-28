@@ -36,6 +36,19 @@ describe('BarButton', () => {
     })
   })
 
+  describe('when it is the action the bar puts first', () => {
+    it('takes the brand tone, which the others do not have', () => {
+      render(
+        <>
+          <BarButton tone="brand">Create</BarButton>
+          <BarButton>Map</BarButton>
+        </>
+      )
+      expect(screen.getByRole('button', { name: 'Create' }).className).toMatch(/brand/)
+      expect(screen.getByRole('button', { name: 'Map' }).className).not.toMatch(/brand/)
+    })
+  })
+
   describe('when what it opens is open', () => {
     it('keeps the open look and reports the expanded state the caller passes', () => {
       render(<BarButton shape="round" open aria-label="Notifications" aria-expanded />)

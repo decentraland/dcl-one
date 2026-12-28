@@ -285,6 +285,7 @@ export function PhotoViewer({
               {details.place.jumpInHref ? (
                 <JumpInCTA
                   href={details.place.jumpInHref}
+                  label={copy.jumpLabel}
                   size="sm"
                   aria-label={copy.jumpIn(details.place.label)}
                 />

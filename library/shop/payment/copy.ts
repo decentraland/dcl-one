@@ -26,6 +26,7 @@ const MISSING_TEXT: Record<MissingFact, string> = {
   contractRegistry: "the contract registry is catching up",
   collectionItem: "the collection index is catching up",
   nameRegistry: "the NAME registry is catching up",
+  chainEndpoint: "the blockchain network is not answering",
 };
 
 /** The explanation for an option the rule offers but cannot price (or, `withheld`, cannot offer) right now. */

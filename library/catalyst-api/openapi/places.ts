@@ -2532,6 +2532,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2593,6 +2602,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2670,6 +2688,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2728,6 +2755,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2798,6 +2834,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3076,6 +3121,15 @@ export interface operations {
             };
             /** @description Not found place "<id>" */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description The place is a World scene that was replaced; the message names the scenes that stand on its parcels now */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

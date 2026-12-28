@@ -69,9 +69,10 @@ import {
 } from "@dcl/one-ui/apps/shop/checkout/purchase/splitHold";
 import { splitEnvelope, type SplitSale } from "@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
+import { UNANSWERED_ELSEWHERE, unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { isMetaTxPending } from "@dcl/one-ui/apps/shop/checkout/purchase/tx-confirm";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
-import type { CartAddInput } from "@shop/cart/store";
+import { cartLineId, type CartAddInput } from "@shop/cart/store";
 import { parseAssetKey } from "@shop/model/asset";
 import { itemRoute, tokenRoute } from "@shop/discovery/lib/routes";
 import { offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
@@ -444,6 +445,10 @@ export function useCombinedBuy({
       setPhase({ kind: "review" });
       return;
     }
+    if (unansweredElsewhere(ctx.buyer, [cartLineId(line.asset, line.listing)], null)) {
+      setPhase({ kind: "error", message: UNANSWERED_ELSEWHERE });
+      return;
+    }
     // Without Web Locks nothing proves the approval or the sale goes out once: nothing is asked of the wallet.
     if (!services.locks) {
       setPhase({ kind: "error", message: UNGUARDED });
@@ -631,6 +636,7 @@ export function useCombinedBuy({
           ...(target.kind === "trade" ? { tradeId: target.trade.id } : {}),
           ...(item ? { item } : {}),
           source: isIapMode() ? "mobile" : "website",
+          shopCheckout: "buy_now",
           creditsCents: mixed.creditsCents,
           // The session the quote was asked with, signed: the node authorizes a part only for a web3 wallet.
           session: { walletKind: wallet.session.kind === "web3" ? "web3" : "web2" },

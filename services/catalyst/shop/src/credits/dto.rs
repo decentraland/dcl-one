@@ -1,4 +1,4 @@
-//! The wire shapes of the user routes (the sites' generated `credits/*.ts` bindings were derived from these; the `ts-rs` export is not carried).
+//! Wire shapes of the user routes and their generated Credits bindings.
 
 use serde::{Deserialize, Serialize};
 
@@ -212,9 +212,6 @@ pub struct UserCreditsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub reason: Option<CreditFlagReason>,
     #[serde(
         rename = "isBlockedForClaiming",
         skip_serializing_if = "Option::is_none"
@@ -232,15 +229,6 @@ pub struct UserCreditsResponse {
     /// only while it reads `open`.
     #[serde(rename = "cardPurchases")]
     pub card_purchases: crate::market::features::CardAccess,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
-#[serde(rename_all = "camelCase")]
-pub struct CreditFlagReason {
-    pub message: String,
-    pub ip: Option<String>,
-    pub linked_addresses: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

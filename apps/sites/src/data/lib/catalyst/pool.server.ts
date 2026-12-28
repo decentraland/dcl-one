@@ -1,9 +1,9 @@
 import { Pool } from "pg";
 
 /**
- * The database that holds the pairing sessions: `CATALYST_DATABASE_URL` only. The legacy
+ * The writable database for pairing sessions and Discord limits: `CATALYST_DATABASE_URL` only. The legacy
  * `PLACES_PG_COMPONENT_PSQL_CONNECTION_STRING` may name a read-only or places-only database,
- * where every pairing write would fail.
+ * where Sites writes would fail.
  */
 export function pairingDatabaseUrl(): string | undefined {
   if (typeof process === "undefined") return undefined;
@@ -30,7 +30,7 @@ function newPool(name: string, connectionString: string | undefined, max: number
 
 let pairPool: Pool | null = null;
 
-/** Shared persistence for short pairing-session operations. */
+/** Shared pool for short pairing operations and Discord rate limits. */
 export function pairingPool(): Pool {
   pairPool ??= newPool("pair-db", pairingDatabaseUrl(), 4, 5_000);
   return pairPool;

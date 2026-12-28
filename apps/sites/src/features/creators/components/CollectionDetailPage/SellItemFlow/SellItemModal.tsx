@@ -5,10 +5,10 @@ import {
   WarningAmberOutlinedIcon as WarningIcon
 } from '../../Icons'
 import DatePicker from 'react-datepicker'
-import { enUS } from 'date-fns/locale'
 import { useIntl } from '@/data/lib/creators/intl'
 import 'react-datepicker/dist/react-datepicker.css'
 import { useTranslation } from '@/data/lib/creators/intl'
+import { useCalendarText } from '../../../hooks/useCalendarText'
 import { useFriends } from '../../../hooks/useSales'
 import type { Session } from '@/data/lib/creators/auth'
 import type { Item } from '@/data/lib/creators/items'
@@ -102,6 +102,7 @@ export function SellItemModal({
 }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
+  const calendarText = useCalendarText()
   const [values, setValues] = useState<SellFormValues>(initialValues)
   const friends = useFriends(session, !values.selfBeneficiary)
   const minDate = useMemo(() => minExpirationDate(), [])
@@ -210,7 +211,8 @@ export function SellItemModal({
                   selected={expirationDate}
                   onChange={(date: Date | null) => update({ expirationDate: date ? formatDateValue(date) : '' })}
                   minDate={minDate}
-                  locale={enUS}
+                  locale={intl.dateLocale}
+                  {...calendarText}
                   dateFormat={t('sell_item_modal.expiration.date_format')}
                   placeholderText={t('sell_item_modal.expiration.date_placeholder')}
                   disabled={busy}

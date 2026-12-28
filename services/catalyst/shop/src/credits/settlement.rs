@@ -39,7 +39,9 @@
 //!   receipt re-sends its recorded bytes; one that can never mine (two dead
 //!   looks ten minutes apart) returns to `pending` and is signed again.
 //!   Every later write is fenced on the status and hash the pass read, so a
-//!   stale pass cannot move a row backwards or overwrite its outcome.
+//!   stale pass cannot move a row backwards or overwrite its outcome. A
+//!   `pending` row is retried until its credit expires, then closed `failed`
+//!   ([`close_expired`]): an expired credit can no longer be spent.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -72,6 +74,7 @@ pub const GATE_TTL: Duration = Duration::from_secs(60);
 pub const JOB_NAME: &str = "credits-settlement";
 /// Revocations one pass drives at most.
 const REVOCATIONS_PER_PASS: i64 = 20;
+/// Failures after which a `sent` row leaves the sweep. A `pending` one stays until its credit expires.
 const REVOCATION_MAX_ATTEMPTS: i32 = 10;
 const REVOCATION_GAS_CAP: u64 = 300_000;
 /// How far apart two dead looks at a recorded revocation must be before the
@@ -85,24 +88,28 @@ const REVOCATION_DEAD_RELEASE_MAX_AGE_DAYS: i32 = 7;
 /// Logs one settlement statement lists (keyset over the log key).
 const SETTLE_BATCH: i64 = 200;
 
-/// The shared upstream managers v2 refuses to issue credits for
-/// (docs/shop/CONTRACTS.md, "Refuse shared managers").
-pub const SHARED_MANAGERS: [&str; 4] = [
-    "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5",
-    "0xe9f961e6ded4e1476bbee4faab886d63a2493eb9",
-    "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3",
-    "0x037566bc90f85e76587e1b07f9184585f09c1420",
+/// The registry's Polygon CreditsManager. Keep historical payment evidence
+/// recognizable regardless of which service now signs for the contract.
+pub const HANDOVER_MANAGER: Address = crate::policy_entry::SHARED_UPSTREAM_MANAGERS[0];
+
+/// The deprecated Polygon manager and both shared Amoy managers never issue here.
+pub const SHARED_MANAGERS: [Address; 3] = [
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[1],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[2],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[3],
 ];
 
-/// Why `CREDITS_MANAGER_CONTRACT` issues nothing when it names a manager
-/// this node does not own; `None` when it names one it does.
-pub fn shared_manager(manager: Address) -> Option<String> {
-    let lower = format!("{manager:#x}");
-    SHARED_MANAGERS.contains(&lower.as_str()).then(|| {
-        format!(
-            "CREDITS_MANAGER_CONTRACT {lower} is a shared upstream manager (docs/shop/CONTRACTS.md)"
-        )
-    })
+pub(super) fn handover_manager(contract: &str) -> bool {
+    contract.parse::<Address>().ok() == Some(HANDOVER_MANAGER)
+}
+
+/// Selecting a registry entry alone conveys no signing authority.
+pub(super) fn shared_manager(manager: Address, handover_block: Option<i64>) -> Option<String> {
+    if SHARED_MANAGERS.contains(&manager) {
+        return Some("CREDITS_MANAGER_CONTRACT is a shared upstream manager".into());
+    }
+    (manager == HANDOVER_MANAGER && handover_block.is_none())
+        .then(|| "the shared upstream manager requires CREDITS_MANAGER_HANDOVER_BLOCK".into())
 }
 
 /// The pass-through NAME executors (CORAL/Squid and Across), whose
@@ -192,6 +199,7 @@ pub trait IssuanceGate: Send + Sync {
 
 /// The gate over a JSON-RPC endpoint of the credits chain.
 pub struct ChainGate {
+    handover_block: Option<i64>,
     chain: Arc<ChainComponent>,
     chain_id: u64,
     memo: TtlMap<(Address, Address), Result<(), String>>,
@@ -204,10 +212,16 @@ impl ChainGate {
         Self {
             chain,
             chain_id,
+            handover_block: None,
             memo: TtlMap::new(GATE_TTL),
             publication_memo: TtlMap::new(GATE_TTL),
             name_route_memo: TtlMap::new(GATE_TTL),
         }
+    }
+
+    pub(super) fn with_handover(mut self, block: Option<i64>) -> Self {
+        self.handover_block = block;
+        self
     }
 
     async fn evaluate_name_route(
@@ -383,7 +397,7 @@ impl ChainGate {
     }
 
     async fn evaluate(&self, manager: Address, signer: Address) -> Result<(), String> {
-        if let Some(refusal) = shared_manager(manager) {
+        if let Some(refusal) = shared_manager(manager, self.handover_block) {
             return Err(refusal);
         }
         let chain =
@@ -1270,6 +1284,19 @@ pub struct RevocationOutcome {
     pub errors: usize,
     /// Recorded sends that can never mine, returned to `pending` to be signed again.
     pub released: usize,
+    /// Rows with nothing to do yet: a send waiting for its receipt.
+    pub waiting: usize,
+    /// `pending` rows closed because their credit expired after they were queued.
+    pub expired: usize,
+}
+
+impl RevocationOutcome {
+    /// Every row the pass drove failed, as while the RPC is down. A recorded send the node
+    /// refuses to take again (a revoker without funds) counts as waiting, not as failed.
+    pub(super) fn all_failed(&self) -> bool {
+        self.errors > 0
+            && self.sent + self.confirmed + self.failed + self.released + self.waiting == 0
+    }
 }
 
 /// One unfinished `credits.revocations` row as a pass read it.
@@ -1316,6 +1343,7 @@ pub struct Revoker {
     pub credits: Credits,
     pub signer: Arc<DirectSigner>,
     pub chain_id: i64,
+    pub(super) handover_block: Option<i64>,
 }
 
 impl Revoker {
@@ -1341,6 +1369,7 @@ impl Revoker {
             credits,
             signer: Arc::new(signer),
             chain_id,
+            handover_block: None,
         })
     }
 
@@ -1348,7 +1377,33 @@ impl Revoker {
     /// `sent` row; every chain call runs with no transaction open.
     pub async fn run_pass(&self, ctx: Option<&JobContext>) -> Result<RevocationOutcome, ApiError> {
         let mut outcome = RevocationOutcome::default();
+        // Upkeep: its failure must not hold back the revocations that still count.
+        match close_expired(&self.credits.pool, self.chain_id).await {
+            Ok(closed) => {
+                outcome.expired = closed;
+                // Counted now: the pass can still fail, and these rows are not closed again.
+                metrics::revocations_expired(closed);
+            }
+            Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
+        }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
+        if !rows.is_empty()
+            && let Some(first) = self.handover_block
+        {
+            let bound = super::usage::cursor(&self.credits.pool, self.chain_id)
+                .await?
+                .is_some_and(|c| {
+                    c.handover_block == Some(first)
+                        && handover_manager(&c.contract)
+                        && c.full_replay_started
+                        && c.last_block >= first
+                });
+            if self.chain_id != super::usage::CHAIN_POLYGON || !bound {
+                return Err(ApiError::Internal(
+                    "revocation cursor does not match the manager handover".into(),
+                ));
+            }
+        }
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
                 break;
@@ -1359,13 +1414,18 @@ impl Revoker {
                 RevocationStep::Failed => outcome.failed += 1,
                 RevocationStep::Error => outcome.errors += 1,
                 RevocationStep::Released => outcome.released += 1,
-                RevocationStep::Nothing => {}
+                RevocationStep::Nothing => outcome.waiting += 1,
             }
         }
         if let Some(ctx) = ctx {
             ctx.progress(format!(
-                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released",
-                outcome.sent, outcome.confirmed, outcome.failed, outcome.errors, outcome.released
+                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released, {} expired",
+                outcome.sent,
+                outcome.confirmed,
+                outcome.failed,
+                outcome.errors,
+                outcome.released,
+                outcome.expired
             ));
         }
         Ok(outcome)
@@ -1375,6 +1435,10 @@ impl Revoker {
     /// that state (the status and, past `pending`, the recorded hash), so a
     /// pass working from a stale read changes nothing another pass moved.
     pub(super) async fn step(&self, row: &RevocationRow) -> Result<RevocationStep, ApiError> {
+        // A queued row cannot select the manager on the other side of a handover.
+        if handover_manager(&row.contract) != self.handover_block.is_some() {
+            return Ok(RevocationStep::Nothing);
+        }
         if row.status == "pending" {
             return self.broadcast(row).await;
         }
@@ -1585,8 +1649,7 @@ impl Revoker {
     /// Notes a failure before anything was recorded, on a row still `pending`.
     async fn note_pending_error(&self, credit_hash: &str, error: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE credits.revocations SET last_error = $2, attempts = attempts + 1, \
-                 updated_at = timezone('UTC', now()) \
+            "UPDATE credits.revocations SET last_error = $2, updated_at = timezone('UTC', now()) \
              WHERE credit_hash = $1 AND status = 'pending'",
         )
         .bind(credit_hash)
@@ -1620,9 +1683,26 @@ impl Revoker {
     }
 }
 
+/// Closes as `failed` every `pending` row whose credit has expired: nothing is left to revoke.
+/// Answers how many were queued while their credit could still be spent.
+async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
+    let in_time: Vec<bool> = sqlx::query_scalar(
+        "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
+             last_error = concat_ws(': ', 'the credit expired before it was revoked', r.last_error) \
+         FROM credits.authorizations a \
+         WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
+           AND a.expires_at <= timezone('UTC', now()) \
+         RETURNING r.created_at < a.expires_at",
+    )
+    .bind(chain)
+    .fetch_all(pool)
+    .await?;
+    Ok(in_time.into_iter().filter(|in_time| *in_time).count())
+}
+
 /// The record step of a revocation's broadcast: `pending` to `sent` with the
-/// signed transaction, before it is sent. `false` when the row is no longer
-/// `pending`, and then nothing may be sent.
+/// signed transaction, before it is sent, with every attempt ahead of it.
+/// `false` when the row is no longer `pending`, and then nothing may be sent.
 pub(super) async fn record_revocation_send(
     pool: &sqlx::PgPool,
     credit_hash: &str,
@@ -1631,7 +1711,7 @@ pub(super) async fn record_revocation_send(
     let res = sqlx::query(
         "UPDATE credits.revocations SET status = 'sent', tx_hash = $2, signed_tx = $3, \
              sent_at = timezone('UTC', now()), dead_seen_at = NULL, last_error = NULL, \
-             updated_at = timezone('UTC', now()) \
+             attempts = 0, updated_at = timezone('UTC', now()) \
          WHERE credit_hash = $1 AND status = 'pending'",
     )
     .bind(credit_hash)
@@ -1659,7 +1739,7 @@ pub(super) async fn release_dead_revocation(
     )
     .bind(credit_hash)
     .bind(tx_hash)
-    .bind(format!("recorded transaction {tx_hash} can never mine; signed again"))
+    .bind(format!("recorded transaction {tx_hash} can never mine"))
     .bind(f64::from(REVOCATION_DEAD_CONFIRM_SECS))
     .execute(pool)
     .await?;
@@ -1773,7 +1853,9 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
         );
         return;
     };
-    let cfg = schedule(state.settings.checkout_worker_interval);
+    // A live credit stays spendable until its revocation lands: retry within a minute.
+    let cfg = schedule(state.settings.checkout_worker_interval)
+        .with_error_backoff(Duration::from_secs(60));
     group.register(JOB_NAME, cfg, move |ctx| {
         let revoker = revoker.clone();
         async move {
@@ -1781,7 +1863,12 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
                 .run_pass(Some(&ctx))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
+            metrics::revocations(&outcome);
+            anyhow::ensure!(
+                !outcome.all_failed(),
+                "all {} revocations failed; see credits.revocations.last_error",
+                outcome.errors
+            );
             Ok(())
         }
     });
@@ -2077,7 +2164,7 @@ async fn revocation_batch(
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND attempts < $2)"
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2))"
     ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
         return Ok(Vec::new());
     }
@@ -2089,11 +2176,11 @@ async fn revocation_batch(
             sweep.started_at = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
                 .fetch_one(&mut *sweep.tx)
                 .await?;
-            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND created_at <= $3")
+            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND created_at <= $3")
                 .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(sweep.started_at).fetch_one(&mut *sweep.tx).await?;
             sweep.key_ceiling = vec![upper.unwrap_or_default()];
         }
-        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
+        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
             .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(&sweep.key_position[0]).bind(&sweep.key_ceiling[0]).bind(REVOCATIONS_PER_PASS).bind(sweep.started_at)
             .fetch_all(&mut *sweep.tx).await?;
         if let Some(last) = rows.last() {

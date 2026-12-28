@@ -533,6 +533,50 @@ async fn the_widget_sends_the_callers_options_under_the_servers_own() {
     db.drop().await;
 }
 
+/// A checkout names its token in `nftData` or in the call it pays for; a
+/// reported one is refused either way, and another parcel is not.
+#[tokio::test]
+async fn a_reported_token_is_not_bought_through_the_widget() {
+    use alloy_sol_types::SolCall as _;
+    let Some(db) = OwnDb::create("transak_widget_reported").await else {
+        return;
+    };
+    let (url, fake) = fake_transak().await;
+    let app = replica(&db.pool, &url);
+    let land = crate::land_authz::LAND_MAINNET.land_registry;
+    let reported = crate::reported::a_reported_parcel();
+    for (parcel, want) in [
+        (reported.as_str(), StatusCode::FORBIDDEN),
+        ("1", StatusCode::OK),
+    ] {
+        let order = crate::evm::abi::executeOrderCall {
+            nftAddress: land.parse().unwrap(),
+            assetId: parcel.parse().unwrap(),
+            price: alloy_primitives::U256::from(5),
+        }
+        .abi_encode();
+        for sent in [
+            json!({ "isNFT": true, "nftData": [{ "imageURL": "i", "nftName": "n", "collectionAddress": land, "tokenID": [parcel], "price": [1.5], "quantity": 1, "nftType": "ERC721" }] }),
+            json!({ "calldata": format!("0x{}", hex::encode(&order)) }),
+        ] {
+            let (status, body) = widget(app.clone(), sent.clone()).await;
+            assert_eq!(status, want, "{sent}: {body}");
+        }
+        let (status, body) = widget(
+            app.clone(),
+            json!({ "calldata": hex::encode(&order[..order.len() - 1]) }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(
+        fake.lock().unwrap().widgets.len(),
+        2,
+        "only the other parcel's"
+    );
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_widget_sells_eth_on_ethereum_only_to_a_plain_buy_that_asks_for_it() {
     let Some(db) = OwnDb::create("transak_widget_eth").await else {

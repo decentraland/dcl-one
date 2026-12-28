@@ -143,10 +143,15 @@ async fn respond(
         .into_iter()
         .filter(|pointer| is_profile_pointer(pointer))
         .collect();
-    let mut entities = Vec::new();
-    for chunk in pointers.chunks(PROFILE_LOOKUP_CHUNK) {
+    // Each chunk is answered before the next one is read, but for the last
+    // entities, which wait to fill an ownership pass.
+    let mut answer = Vec::new();
+    let mut waiting = Vec::new();
+    let mut retry_available = true;
+    let mut chunks = pointers.chunks(PROFILE_LOOKUP_CHUNK).peekable();
+    while let Some(chunk) = chunks.next() {
         match active_entities(&state, chunk).await {
-            Ok(found) => entities.extend(found),
+            Ok(found) => waiting.extend(usable_profiles(found, chunk)),
             Err(()) => {
                 tracing::warn!(
                     left_out = chunk.len(),
@@ -155,10 +160,20 @@ async fn respond(
                 count_lookup_failure("registry_profiles", "entities");
             }
         }
+        let ready = match chunks.peek() {
+            Some(_) => waiting.len() - waiting.len() % OWNERSHIP_CHUNK,
+            None => waiting.len(),
+        };
+        let ready: Vec<_> = waiting.drain(..ready).collect();
+        answer.extend(project_profiles(&state, &ready, compact, &mut retry_available).await);
     }
-    // Content pointers may resolve scenes or incomplete profile documents.
-    // Registry's profile store only admits profiles with usable avatars.
-    let mut entities: Vec<_> = entities
+    Json(answer).into_response()
+}
+
+/// Content pointers may resolve scenes or incomplete profile documents.
+/// Registry's profile store only admits profiles with usable avatars.
+fn usable_profiles(entities: Vec<Value>, pointers: &[String]) -> Vec<Value> {
+    let mut profiles: Vec<_> = entities
         .into_iter()
         .filter(|entity| {
             entity.get("type").and_then(Value::as_str) == Some("profile")
@@ -170,8 +185,8 @@ async fn respond(
                     .is_some_and(Value::is_object)
         })
         .collect();
-    sort_by_request(&mut entities, &pointers);
-    Json(project_profiles(&state, &entities, compact).await).into_response()
+    sort_by_request(&mut profiles, pointers);
+    profiles
 }
 
 /// Request order: an entity sits at its first requested (lowercased) pointer.
@@ -203,13 +218,12 @@ async fn project_profiles(
     state: &MarketplaceState,
     entities: &[Value],
     compact: bool,
+    retry_available: &mut bool,
 ) -> Vec<Box<RawValue>> {
     let mut out = Vec::with_capacity(entities.len());
-    let mut retry_available = true;
     for chunk in entities.chunks(OWNERSHIP_CHUNK) {
         let mut result = process_profiles_positional(state, chunk).await;
-        if result.is_err() && retry_available {
-            retry_available = false;
+        if result.is_err() && std::mem::take(retry_available) {
             result = process_profiles_positional(state, chunk).await;
         }
         let processed = match result {
@@ -313,6 +327,14 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::market::tests::support::{OwnDb, state_with_empty_readers, state_without_db};
+
+    async fn project_profiles(
+        state: &MarketplaceState,
+        entities: &[Value],
+        compact: bool,
+    ) -> Vec<Box<RawValue>> {
+        super::project_profiles(state, entities, compact, &mut true).await
+    }
 
     fn values(raw: Vec<Box<RawValue>>) -> Vec<Value> {
         raw.iter()
@@ -842,6 +864,63 @@ mod tests {
             .remove("nameColor");
         let compact = values(project_profiles(&state, &[entity], true).await);
         assert!(compact[0].get("nameColor").is_none());
+    }
+
+    /// 300 profiles of 2,300 ids: three reads, whose last profiles are checked
+    /// with those of the next read.
+    #[tokio::test]
+    async fn registry_reads_of_many_ids_keep_the_request_order() {
+        let Some(db) = OwnDb::create("registry_order").await else {
+            return;
+        };
+        crate::market::owned_items::test_support::publish(
+            &db.pool,
+            &[crate::market::chain_walk::ChainNet::Ethereum],
+            false,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let state = state_with_empty_readers(Some(db.pool.clone())).await;
+        sqlx::raw_sql(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             SELECT p, 'v3', 'profile', 'bafy' || i, \
+                    '{\"v\":{\"avatars\":[{\"name\":\"Alice\",\"avatar\":{\"wearables\":[]}}]}}'::json, \
+                    to_timestamp(1700000000), ARRAY[p], timezone('UTC', now()), '[]'::json \
+             FROM generate_series(0, 299) i, lateral (SELECT '0x' || lpad(to_hex(i), 40, '0') AS p) a; \
+             INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+             SELECT entity_pointers[1], entity_id, 'profile' FROM content.deployments",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        // Every seventh id names a profile while they last, the last one first.
+        let mut known = (0..300).rev();
+        let ids: Vec<String> = (0..2_300)
+            .map(|i| match (i % 7 == 0).then(|| known.next()).flatten() {
+                Some(known) => format!("0x{known:040x}"),
+                None => format!("0x{:040x}", 1_000 + i),
+            })
+            .collect();
+        for path in ["/profiles", "/profiles/metadata"] {
+            let request = Request::post(path)
+                .body(Body::from(json!({"ids": ids}).to_string()))
+                .unwrap();
+            let response = router(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let body: Vec<Value> = serde_json::from_slice(&body).unwrap();
+            let answered: Vec<_> = body
+                .iter()
+                .map(|profile| match path {
+                    "/profiles" => profile["avatars"][0]["userId"].as_str().unwrap(),
+                    _ => profile["pointer"].as_str().unwrap(),
+                })
+                .collect();
+            let expected: Vec<_> = (0..300).rev().map(|i| format!("0x{i:040x}")).collect();
+            assert_eq!(answered, expected, "{path}");
+        }
+        db.drop().await;
     }
 
     #[tokio::test]

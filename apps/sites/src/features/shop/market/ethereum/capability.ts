@@ -5,9 +5,11 @@
 //   here at all: a browser that holds another account's thirdweb session doesn't say which sign-in is the live one.
 // A matching thirdweb session wins. A browser wallet, the in-world Shop and /play never qualify.
 // The screens read it once per render (`useEthereumByEmail`). A confirmed purchase or offer is held to the wallet the
-// account had when it confirmed (`holdWallet`), and the sender and the offer signer read that it still is, on the same
-// sign-in, before every step, right before the wallet signs and once its signature was checked (`walletHeld`), so a
-// sign-out, an account switch in another tab or a new sign-in, even the same account's, stops it.
+// account had when it was pressed (`holdWallet`), and the sender and the offer signer read that it still is, on the same
+// sign-in, before every step, right before the wallet signs and once its signature was checked (`walletHeld`). So a
+// sign-out, an account switch in another tab or a new sign-in, even the same account's, gets nothing more signed for it.
+// What was signed and checked by then can still go on: an offer signed by the held wallet may be posted while its review
+// is live. A sign-out ends that review: nothing is posted after it, though a post already handed off goes on.
 // The Magic branch is read from what Sites recorded at sign-in: this account's managed sign-in, Magic's marker and the
 // key. The marker can outlive a login, so the Magic signer proves the login, the account and the chain before each
 // signature (`magic.ts`).
@@ -53,10 +55,10 @@ export function sameEthereumWallet(a: EthereumWallet | null, b: EthereumWallet |
 const held = new WeakMap<object, EthereumWallet>();
 
 /**
- * Holds the confirmed operation to `wallet`: its account's wallet when the account confirmed, read on the press (its
- * wallet now by default). With none, nothing signs for it.
+ * Holds the confirmed operation to `wallet`: its account's wallet read on the press (`ethereumWalletNow`), whatever is
+ * read after. With none, nothing signs for it.
  */
-export function holdWallet(confirmed: { readonly account: string }, wallet: EthereumWallet | null = ethereumWalletNow(confirmed.account)): void {
+export function holdWallet(confirmed: { readonly account: string }, wallet: EthereumWallet | null): void {
   if (wallet) held.set(confirmed, wallet);
 }
 

@@ -283,7 +283,12 @@ impl Jobs {
 
     /// A request consumes the pending permit. No observer or timer is needed.
     pub fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
-        let signal = self.cache_signal(topic);
+        self.lazy_signals(&[topic])
+    }
+
+    /// One pending permit for any of these inputs, including while a pass is running.
+    pub fn lazy_signals(&self, topics: &[&'static str]) -> Arc<Notify> {
+        let signal = self.wakes.subscribers.subscribe(topics);
         if self.wakes.pool.is_some() {
             self.start_listener();
         }
@@ -367,6 +372,8 @@ async fn listen(
     loop {
         let registered = async {
             let mut listener = PgListener::connect_with(pool).await?;
+            // A lost connection comes back through this loop, which catches up.
+            listener.eager_reconnect(false);
             listener.listen_all(channels.iter().copied()).await?;
             Ok::<_, sqlx::Error>(listener)
         };
@@ -390,8 +397,9 @@ async fn listen(
                         payloads.dispatch(message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => {
-                        subscribers.catch_up();
-                        payloads.catch_up();
+                        return Err(sqlx::Error::Io(
+                            std::io::ErrorKind::ConnectionAborted.into(),
+                        ));
                     }
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
@@ -416,7 +424,9 @@ async fn listen(
     }
 }
 
-pub(super) async fn wait(
+/// Wait for the recovery deadline or one coalesced hint after `min_gap`.
+/// Pass `None` during backoff. Returns false when the lease is cancelled.
+pub async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
@@ -516,6 +526,14 @@ mod tests {
         let held = pool.acquire().await.unwrap();
         assert_eq!(send_batch(&pool, "batch").await, "busy");
         drop(held);
+        // The pool takes the connection back on a task of its own.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pool.num_idle() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         let mut listener = PgListener::connect_with(
             &PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone()),
         )
@@ -524,16 +542,18 @@ mod tests {
         listener.listen(CHANNEL).await.unwrap();
         let jobs = Jobs::new();
         let signal = Arc::new(Notify::new());
+        // A send that misses its 50 ms budget on a loaded host is retried
+        // after one interval. Keep the interval longer than the quiet window.
         jobs.forward_wakes(
             signal.clone(),
             pool.clone(),
             "batch",
-            Duration::from_secs(60),
+            Duration::from_secs(2),
         );
         for _ in 0..100 {
             signal.notify_one();
         }
-        let first = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+        let first = tokio::time::timeout(Duration::from_secs(30), listener.recv())
             .await
             .unwrap()
             .unwrap();
@@ -987,6 +1007,30 @@ mod tests {
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_leased_pass_coalesces_inputs_and_respects_recovery_backoff_and_cancellation() {
+        let jobs = Jobs::new();
+        let signal = jobs.lazy_signals(&["market", "land"]);
+        let cancel = CancellationToken::new();
+        let gap = Duration::from_secs(5);
+        let recovery = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        for source in ["market", "land", "market"] {
+            jobs.wakes.subscribers.signal(source);
+        }
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap + recovery);
+        jobs.wakes.subscribers.catch_up();
+        assert!(wait(&cancel, recovery, None, gap).await);
+        assert_eq!(started.elapsed(), gap + recovery * 2);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap * 2 + recovery * 2);
+        cancel.cancel();
+        assert!(!wait(&cancel, recovery, Some(&signal), gap).await);
+    }
+
     #[tokio::test]
     async fn channel_filters_and_reconnect_catch_up_only_signal_live_subscribers() {
         let subscribers = Subscribers::default();
@@ -1028,6 +1072,13 @@ mod tests {
         .unwrap();
         assert_eq!(stopped, [true]);
         receive().await.expect("catch up after reconnect");
+        // The loop that registers and catches up made the new connection.
+        let report = jobs.report();
+        assert_eq!(
+            report[0].last_error.as_deref(),
+            Some("job wake listener disconnected"),
+            "{report:?}"
+        );
         notify(&pool, "reconnected").await;
         receive().await.expect("message on replacement session");
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());

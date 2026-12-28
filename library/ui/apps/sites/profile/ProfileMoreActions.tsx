@@ -72,6 +72,7 @@ export function ProfileShareMenu({
     <CopyFeedback
       as="div"
       value={href}
+      copiedLabel={text.placeDetail.copied}
       successAnnouncement={text.profileLinkCopied}
       errorAnnouncement={text.linkCopyFailed}
     >

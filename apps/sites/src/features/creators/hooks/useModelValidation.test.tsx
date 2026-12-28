@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
+import type { SitesLocale } from '@dcl/one-ui'
+import es from '@/data/lib/creators/intl/es.json'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { ItemType } from '@/data/lib/creators/items'
 import { ValidationSeverity, type ValidationSource } from '@/data/lib/creators/validation'
@@ -16,13 +18,15 @@ vi.mock('@/data/lib/creators/validation', async importOriginal => ({
 }))
 vi.mock('@/data/lib/creators/monitoring', () => ({ captureError: vi.fn() }))
 
+let language: SitesLocale = 'en'
+
 const source: ValidationSource = { kind: 'blob', contents: { 'hat.glb': new Blob(['x']) }, mainFile: 'hat.glb' }
 
 function renderValidation() {
   const client = new QueryClient()
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
-      <TranslationProvider>{children}</TranslationProvider>
+      <TranslationProvider locale={language}>{children}</TranslationProvider>
     </QueryClientProvider>
   )
   return renderHook(() => useModelValidation(source, { type: ItemType.WEARABLE }, 'draft-1'), { wrapper })
@@ -30,6 +34,7 @@ function renderValidation() {
 
 beforeEach(() => {
   validate.mockReset()
+  language = 'en'
 })
 
 describe('useModelValidation', () => {
@@ -58,5 +63,17 @@ describe('useModelValidation', () => {
     const { result } = renderValidation()
     await waitFor(() => expect(result.current.data?.issues).toHaveLength(1))
     expect(result.current.data?.issues[0].severity).toBe(ValidationSeverity.WARNING)
+  })
+
+  it('translates the message of a cached check that could not run when the language changes', async () => {
+    validate.mockRejectedValue(new Error('404'))
+    const { result, rerender } = renderValidation()
+    await waitFor(() => expect(result.current.data?.issues).toHaveLength(1))
+    language = 'es'
+    rerender()
+    await waitFor(() =>
+      expect(result.current.data?.issues[0].message).toBe(es.item_editor.validation.check_failed)
+    )
+    expect(validate).toHaveBeenCalledTimes(1)
   })
 })

@@ -57,6 +57,11 @@ describe('Member friendship controls language', () => {
     expect(screen.getByRole('button', { name: '拒绝好友请求' })).toBeTruthy()
   })
 
+  it('names the dismiss button on an error notice', () => {
+    inLocale('fr', controls({ notice: { kind: 'error', text: 'Erreur' } }))
+    expect(screen.getByRole('button', { name: 'Fermer' })).toBeTruthy()
+  })
+
   it('writes the failed friendship read and its retry in the site language', () => {
     inLocale('fr', controls({ state: undefined, friendshipFailed: true }))
     expect(screen.getByText('Amitié indisponible')).toBeTruthy()
