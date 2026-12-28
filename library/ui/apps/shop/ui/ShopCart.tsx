@@ -16,7 +16,7 @@ import trashIcon from '../assets/cart/trash.svg'
 import { CreditsIcon } from './CreditsIcon'
 import { ShopItemTile } from './ShopItemTile'
 import styles from './ShopCart.module.css'
-import { GeneralFavoritesFilled, ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
+import { Alert, Button, GeneralFavoritesFilled, ScrollThumb, pressedWith, type PressedWith } from '@dcl/one-ui'
 
 export interface ShopCartLine {
   key: string
@@ -46,13 +46,20 @@ export interface ShopCartProps {
   onRemove: (key: string) => void
   /** CHECKOUT, with how it was pressed. */
   onCheckout: (input: PressedWith) => void
+  /**
+   * Set while the buyer's favourites couldn't be read: the hearts can't tell what is saved, so over the lines the cart
+   * says so, with Retry, which reads them again.
+   */
+  onRetryFavourites?: () => void
+  /** While Retry's read is out: Retry shows it is busy. */
+  retryingFavourites?: boolean
   className?: string
 }
 
 /** The design's thumb beside a scrolling list. */
 const THUMB = 160
 
-export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onCheckout, className }: ShopCartProps): React.JSX.Element {
+export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onCheckout, onRetryFavourites, retryingFavourites = false, className }: ShopCartProps): React.JSX.Element {
   const list = useRef<HTMLUListElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   const count = lines.reduce((n, l) => n + l.quantity, 0)
@@ -75,6 +82,19 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
         {lines.length === 0 ? (
           <p className={styles.empty}>Your cart is empty.</p>
         ) : (
+          <>
+          {onRetryFavourites != null && (
+            <Alert
+              tone="error"
+              control={
+                <Button size="sm" variant="secondary" loading={retryingFavourites} onClick={onRetryFavourites}>
+                  Retry
+                </Button>
+              }
+            >
+              Couldn&apos;t load your favourites.
+            </Alert>
+          )}
           <div className={styles.listWrap}>
             <ul ref={list} className={styles.list}>
               {lines.map((line) => (
@@ -91,15 +111,19 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
                         <span className={styles.creator}>{line.creator}</span>
                       </div>
                       <div className={styles.hover}>
-                        {/* aria-disabled, not disabled: while a press is out the heart keeps the focus, which keeps these
-                            two shown and the keyboard's place. */}
+                        {/* aria-disabled, not disabled: while a keyboard press is out the heart keeps the focus, which
+                            keeps these two shown and the keyboard's place. A pointer press keeps no focus (the HUD's
+                            rule: the next Space or Enter belongs to the game); the pointer's hover keeps them shown. */}
                         <button
                           type="button"
                           className={`${styles.action} ${styles.favourite}`}
                           aria-label={line.saved ? `Remove ${line.name} from favourites` : `Add ${line.name} to favourites`}
                           aria-pressed={line.saved === true}
                           aria-disabled={line.onSave == null || undefined}
-                          onClick={line.onSave}
+                          onClick={(e) => {
+                            if (pressedWith(e) === 'pointer') e.currentTarget.blur()
+                            line.onSave?.()
+                          }}
                         >
                           {line.saved ? <GeneralFavoritesFilled size={15} aria-hidden="true" /> : <img src={heartIcon} alt="" width={14.9284} height={14.9284} />}
                         </button>
@@ -139,6 +163,7 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
             </ul>
             <ScrollThumb target={list} length={THUMB} className={styles.thumb} />
           </div>
+          </>
         )}
       </div>
       <div className={styles.foot}>

@@ -222,7 +222,7 @@ describe('the in-world Shop’s cart', () => {
     }
     const heart = (cart: HTMLElement): HTMLElement => within(cart).getByRole('button', { name: /Golden Armor (to|from) favourites$/ })
 
-    it('saves the item to the buyer’s favourites and removes it, keeping the focus while each is sent', async () => {
+    it('saves the item to the buyer’s favourites and removes it, a pointer press keeping no focus', async () => {
       const { picks, answer } = favourites()
       const cart = await openCart()
       await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
@@ -233,7 +233,8 @@ describe('the in-world Shop’s cart', () => {
       expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
       expect(heart(cart)).toHaveAttribute('aria-pressed', 'true')
       expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
-      expect(heart(cart)).toHaveFocus()
+      // The next Space or Enter belongs to the game, not to the heart.
+      expect(heart(cart)).not.toHaveFocus()
       await userEvent.click(heart(cart))
       await waitFor(() => expect(picks).toEqual([[row.id, { pickedFor: [DEFAULT_LIST_ID] }]]))
       answer()
@@ -247,6 +248,21 @@ describe('the in-world Shop’s cart', () => {
       expect(within(cart).getByText('Your Cart (1)')).toBeInTheDocument()
     })
 
+    it('keeps the focus on the heart while a keyboard press is sent', async () => {
+      const { picks, answer } = favourites()
+      const cart = await openCart()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      heart(cart).focus()
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => expect(picks).toHaveLength(1))
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      expect(heart(cart)).toHaveFocus()
+      answer()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
+      expect(heart(cart)).toHaveFocus()
+    })
+
     it('turns back, and says so, when the save is refused', async () => {
       const { picks, answer } = favourites(true)
       const cart = await openCart()
@@ -256,6 +272,67 @@ describe('the in-world Shop’s cart', () => {
       answer()
       await waitFor(() => expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites'))
       expect(await screen.findByText("Your favourites couldn't be updated. Try again in a moment.")).toBeInTheDocument()
+    })
+
+    /** The Shop's reads with the buyer's saved ids, counting them; while `state.fail` each read fails. */
+    function savedIds(state: { reads: number; fail: boolean; saved: string[] }): void {
+      serveCatalogue()
+      const catalogue = globalThis.fetch
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (!pathname.endsWith(`/v1/lists/${DEFAULT_LIST_ID}/picks`)) return catalogue(input, init)
+        state.reads++
+        if (state.fail) return new Response('', { status: 500 })
+        return Response.json({ ok: true, data: { results: state.saved.map((itemId) => ({ itemId })), total: state.saved.length } })
+      })
+    }
+
+    it('says why the hearts are off when the saved ids can’t be read, and Retry brings them back with the cart open', async () => {
+      const state = { reads: 0, fail: true, saved: [row.id] }
+      savedIds(state)
+      const cart = await openCart()
+      const notice = await within(cart).findByText("Couldn't load your favourites.")
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
+      state.fail = false
+      const reads = state.reads
+      await userEvent.click(within(cart).getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(heart(cart)).toHaveAttribute('aria-pressed', 'true'))
+      expect(state.reads).toBe(reads + 1)
+      expect(heart(cart)).not.toHaveAttribute('aria-disabled')
+      expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
+      expect(notice).not.toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Your cart' })).toBe(cart)
+    })
+
+    it('reads the saved ids at most once a minute however often the cart opens', async () => {
+      const state = { reads: 0, fail: false, saved: [] as string[] }
+      savedIds(state)
+      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+      try {
+        let cart = await openCart()
+        await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+        // The item's panel read them a moment ago: the cart takes that answer.
+        expect(state.reads).toBe(1)
+        const reopen = async (): Promise<HTMLElement> => {
+          await userEvent.click(within(cart).getByRole('button', { name: 'Close cart' }))
+          await waitFor(() => expect(screen.queryByRole('region', { name: 'Your cart' })).toBeNull())
+          await userEvent.click(cartButton())
+          return screen.findByRole('region', { name: 'Your cart' })
+        }
+        vi.setSystemTime(Date.now() + 59_000)
+        cart = await reopen()
+        await act(async () => undefined)
+        expect(state.reads).toBe(1)
+        vi.setSystemTime(Date.now() + 2_000)
+        cart = await reopen()
+        await waitFor(() => expect(state.reads).toBe(2))
+        cart = await reopen()
+        await act(async () => undefined)
+        expect(state.reads).toBe(2)
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 

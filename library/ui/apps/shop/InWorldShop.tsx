@@ -1415,6 +1415,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     })
                   }}
                   onCheckout={checkout}
+                  // As Favourites' error: without the saved ids the hearts are off, and the cart says why.
+                  onRetryFavourites={favouriteIds.isError && favouriteIds.data == null ? () => void favouriteIds.refetch() : undefined}
+                  retryingFavourites={favouriteIds.isFetching}
                 />
               )}
             </div>
