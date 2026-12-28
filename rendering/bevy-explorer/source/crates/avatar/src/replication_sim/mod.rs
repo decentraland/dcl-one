@@ -76,7 +76,7 @@ const RUN: &str = "Run";
 
 /// The hash the rig's scene or its file of this name goes by: the name, padded to the length of a
 /// real one, so that a registration takes a bottleneck as long as a live client's.
-fn content_hash(name: &str) -> String {
+pub(crate) fn content_hash(name: &str) -> String {
     format!("{name:_<CONTENT_HASH_CHARS$}")
 }
 

@@ -71,7 +71,7 @@ mod tests {
         animate::{animate, ActiveEmote, ActiveEmoteSource},
         foreign_dynamics::{add_playback_systems, RemoteGait},
         remote_timeline::{delay::PlayheadStep, Pose, Sample, SampleKind},
-        replication_sim::Clip,
+        replication_sim::{content_hash, Clip},
     };
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -161,7 +161,11 @@ mod tests {
                     SceneClips::OverridableRun => (Clip::Run.scene_name(), true),
                 };
                 SceneDrivenAnimationRequest {
-                    urn: format!("urn:decentraland:off-chain:scene-emote:movement-{name}-true"),
+                    urn: format!(
+                        "urn:decentraland:off-chain:scene-emote:{}-{}-true",
+                        content_hash("movement"),
+                        content_hash(name)
+                    ),
                     r#loop: true,
                     speed: self.clip_speed,
                     idle,
