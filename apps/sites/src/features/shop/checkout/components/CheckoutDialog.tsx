@@ -11,7 +11,9 @@
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   Children,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -32,8 +34,9 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
+import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
@@ -63,13 +66,21 @@ const TEXT = {
 } as const;
 
 /**
+ * True around a finished purchase kept on screen while its receipt's page loads: its dialog is still drawn as running, but
+ * nothing is, so the page can be left.
+ */
+export const LeaveHoldReleased = createContext(false);
+
+/**
  * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
  * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
- * stops drawing its dialog during an approval, so the cart holds only while it processes.
+ * stops drawing its dialog during an approval, so the cart holds only while it processes. It changes with the screen, before
+ * that is drawn: a purchase shown as running already asks, and one shown as over no longer does.
  */
 export function useLeaveHold(busy: boolean) {
-  useEffect(() => {
-    if (!busy) return;
+  const released = useContext(LeaveHoldReleased);
+  useLayoutEffect(() => {
+    if (!busy || released) return;
     const hold = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       // Older Chromium and some web views prompt only when this is set.
@@ -77,7 +88,7 @@ export function useLeaveHold(busy: boolean) {
     };
     window.addEventListener("beforeunload", hold);
     return () => window.removeEventListener("beforeunload", hold);
-  }, [busy]);
+  }, [busy, released]);
 }
 
 /** Whether the focus was lost from `dialog`: to the page (a focused control removed) or onto one of its own controls disabled. */
@@ -280,6 +291,15 @@ export function DialogWarning({ testId, alert, title, children }: { testId?: str
     <Alert tone="warning" role={alert ? "alert" : "status"} title={title} data-testid={testId}>
       {children}
     </Alert>
+  );
+}
+
+/** Too little MANA for the price on screen: what the account holds on the network that is paid, in place of how it is paid. */
+export function ManaShortWarning({ balance, chainId }: { balance: ManaWei; chainId: ChainId }) {
+  return (
+    <DialogWarning testId="mana-short">
+      You have <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} amount={formatMana(balance, { group: true, decimals: 2 })} /> on <b>{chainLabel(chainId)}</b>, which doesn&apos;t cover this price.
+    </DialogWarning>
   );
 }
 

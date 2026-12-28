@@ -4,7 +4,7 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
@@ -701,6 +701,15 @@ export function Chat({
   }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // Membership loss can move a focused composer to Nearby without a click.
+  // Clear it before the new audience can see another keystroke.
+  useLayoutEffect(() => {
+    // Blur may commit one final input event. Clear its text too.
+    if (chat.channel === 'Nearby') inputRef.current?.blur()
+    setDraft('')
+    setSug(null)
+    setPicker(false)
+  }, [chat.channel])
   const pickerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback((el: HTMLDivElement | null) => {
@@ -1134,7 +1143,7 @@ export function Chat({
     setSug(null)
     requestAnimationFrame(() => {
       const el = inputRef.current
-      if (!el) return
+      if (!el || el.value !== next) return
       el.focus()
       el.setSelectionRange(caret, caret)
     })

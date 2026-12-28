@@ -2796,7 +2796,10 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep would end the calls of the tests that share the scratch database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);

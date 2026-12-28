@@ -203,8 +203,12 @@
 
 /* Figma cart-summary: Black 20 in a White 10 border, 16px of padding, 24px from the title to the rule. */
 .shop-cart__side {
+  /* Under both pinned bars, as the catalogue's filters (ShopBrowseLayout): ShopChrome gives the Shop's height. */
+  --shop-cart-top: calc(var(--site-header-h, 92px) + max(66px, var(--shop-tools-h, 66px)) + 16px);
   position: sticky;
-  top: 16px;
+  top: var(--shop-cart-top);
+  max-height: calc(100vh - var(--shop-cart-top) - 16px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-24);
@@ -270,6 +274,7 @@
 
   .shop-cart__side {
     position: static;
+    max-height: none;
   }
 }
 
