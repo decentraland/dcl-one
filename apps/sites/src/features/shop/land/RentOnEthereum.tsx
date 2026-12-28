@@ -27,7 +27,7 @@ import { sameAddress } from "@shop/model/address";
 import { formatMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { AllowMarketplace } from "../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../market/components/kit";
 import { tomorrow } from "../market/components/OfferDialog";
@@ -351,9 +351,9 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
                 />
               ))}
             </fieldset>
-            <DialogNote>
+            <Alert tone="info" role="note">
               Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
-            </DialogNote>
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
                 Cancel

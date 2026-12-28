@@ -270,7 +270,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("button", { name: "Continue" })).toBeEnabled();
-    expect(screen.getByText(/You first authorize the Rentals contract to transfer your LAND, which has a network fee\. Listing it is free\./)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Renters pay for all the days at once, in MANA on Ethereum. You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. Removing the listing before its date has a network fee.");
     expect(confirm).not.toHaveBeenCalled();
   });
 

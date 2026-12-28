@@ -437,6 +437,7 @@ describe("when an email account sells its token on Ethereum", () => {
     mount();
     const price = await screen.findByLabelText("Price");
     await screen.findByText(/Listing is free\./);
+    expect(screen.getByRole("note")).toHaveTextContent("Buyers pay in MANA on Ethereum, and it goes to your account. Listing is free. Removing the listing before its date has a network fee.");
     fireEvent.change(price, { target: { value: "1000000000" } });
     expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
     fireEvent.change(price, { target: { value: "1000000000.1" } });
