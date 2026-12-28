@@ -502,7 +502,19 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
   it("a MANA balance that can't be read keeps Buy off and asks the wallet for nothing, until Try again reads it", async () => {
     vi.mocked(executeLegacyOrder).mockClear();
     let busy = true;
-    const dialog = open({ mana: async () => { if (busy) throw new Error("The network is busy."); } });
+    let refuse!: () => void;
+    let reads = 0;
+    const dialog = open({
+      mana: () => {
+        reads++;
+        if (!busy) return Promise.resolve();
+        // The second read, the first Try again's, waits for the test to refuse it.
+        return new Promise<void>((_, reject) => {
+          refuse = () => reject(new Error("The network is busy."));
+          if (reads === 1) refuse();
+        });
+      },
+    });
     const unread = await screen.findByTestId("mana-unread");
     expect(unread).toHaveAttribute("role", "alert");
     expect(unread).toHaveAttribute("data-tone", "warning");
@@ -514,8 +526,11 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     asksNothing();
 
-    // Still unread: the same, again.
+    // Reading again: the notice goes and Buy waits, until it is still unread: the same, again.
     await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.queryByTestId("mana-unread")).toBeNull());
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    await act(async () => refuse());
     expect(await screen.findByTestId("mana-unread")).toBeInTheDocument();
     expect(screen.getByTestId("order-buy")).toBeDisabled();
     busy = false;
@@ -532,14 +547,26 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
 
   it("a balance read before, then failing to be read again, stops covering the price", async () => {
     vi.mocked(executeLegacyOrder).mockClear();
-    let busy = false;
-    open({ mana: async () => { if (busy) throw new Error("The network is busy."); } });
+    let answer = () => Promise.resolve();
+    const dialog = open({ mana: () => answer() });
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
-    busy = true;
+    const head = () => within(dialog).getByTestId("legacy-order-buy-balance");
+    expect(head()).not.toHaveTextContent("—");
+    answer = () => Promise.reject(new Error("The network is busy."));
     await act(async () => pageQueries!.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.manaBalance] }));
-    expect(await screen.findByTestId("mana-unread")).toBeInTheDocument();
+    const unread = await screen.findByTestId("mana-unread");
+    // An amount read before says nothing of what the wallet holds now.
+    expect(head()).toHaveTextContent("—");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
     asksNothing();
+    // Reading it again: Buy waits, with no notice of the read before.
+    const again = held<void>();
+    answer = () => again.promise;
+    await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.queryByTestId("mana-unread")).toBeNull());
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   });
 
   it("just enough MANA buys it", async () => {

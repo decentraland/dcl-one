@@ -36,6 +36,7 @@ import { chainLabel } from "@shop/model/chain";
 import { BELOW_HUNDREDTH, isBelowHundredth, manaToHundredths } from "@/data/lib/account/wallet";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { formatMana } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
@@ -183,7 +184,8 @@ function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<
     // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
     // rental, a transfer from outside the app) shows on the first focus after those five minutes.
     staleTime: 5 * 60_000,
-    queryFn: () => readManaBalanceWei(account!, chainId, reader),
+    // Bounded: a Shop purchase that waits for this balance shares the read under way, and says when it never answers.
+    queryFn: () => bounded(readManaBalanceWei(account!, chainId, reader), READ_TIMEOUT_MS),
   };
 }
 

@@ -72,6 +72,37 @@ describe("removeSentToken", () => {
     expect(tab(storage).getSnapshot().lines.map((l) => l.id)).toEqual(kept);
   });
 
+  it("sent while another account was signed in, it leaves the buyer's cart once the buyer is back, and only then", () => {
+    const storage = browser();
+    const { cart, item, token, ids } = saved(storage);
+    cart.scopeTo(BOOK.reseller);
+    const theirs = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" } }).id;
+    removeSentToken(cart, BOOK.buyer, TOKEN);
+    removeSentToken(cart, BOOK.buyer, TOKEN);
+    cart.scopeTo(null);
+    cart.scopeTo(BOOK.reseller);
+    expect(ids()).toEqual([theirs]);
+    cart.scopeTo(BOOK.buyer);
+    expect(ids()).toEqual([item]);
+    expect(tab(storage).getSnapshot().lines.map((l) => l.id)).toEqual([item]);
+    // Saved again after that, it stays: it left once, for that purchase.
+    cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" }, seen: resale });
+    cart.scopeTo(BOOK.reseller);
+    cart.scopeTo(BOOK.buyer);
+    expect(ids()).toEqual([item, token]);
+  });
+
+  it("back while the buyer's own checkout pays for that line, it stays there to follow it", () => {
+    const storage = browser();
+    const { cart, item, token, ids } = saved(storage);
+    cart.scopeTo(BOOK.reseller);
+    removeSentToken(cart, BOOK.buyer, TOKEN);
+    const other = tab(storage);
+    other.dispatch(startCheckout(other, token), { type: "authorize" });
+    cart.scopeTo(BOOK.buyer);
+    expect(ids()).toEqual([item, token]);
+  });
+
   it("takes it off the buyer's cart however its address is written, and off none for no buyer", () => {
     const { cart, item, token, ids } = saved();
     removeSentToken(cart, null, TOKEN);
@@ -156,7 +187,11 @@ describe("removeSentToken", () => {
     });
   });
 
-  it("keeps a line this page has sent when the browser could no longer save it", () => {
+  // On a clock that stands still, the decline that was saved and the retry that wasn't happen at the same moment.
+  it.each([
+    ["later", 1],
+    ["at the same moment", 0],
+  ])("keeps a line this page has sent when the browser could no longer save it, retried %s", (_, tick) => {
     const storage = browser();
     let full = false;
     let clock = 0;
@@ -168,7 +203,7 @@ describe("removeSentToken", () => {
           storage.setItem(k, v);
         },
       }),
-      now: () => ++clock,
+      now: () => (clock += tick),
     });
     cart.scopeTo(BOOK.buyer);
     const token = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" }, seen: resale }).id;
