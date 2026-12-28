@@ -22,6 +22,7 @@ import { useNavigate } from "react-router";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -41,6 +42,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
+import { useShopServices } from "../../checkout/services";
 import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
@@ -89,6 +91,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
@@ -144,6 +147,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
+          removeSentToken(cart, asked.buyer, { chainId, contractAddress, tokenId });
         },
         wait,
       });

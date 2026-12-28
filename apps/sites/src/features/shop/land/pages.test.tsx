@@ -939,6 +939,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(remove);
     const confirmation = await screen.findByRole("dialog", { name: /^Remove listing/ });
     expect(confirmation.matches("dialog[open]")).toBe(true);
+    expect(within(confirmation).getByRole("note")).toHaveTextContent("Nobody will be able to rent it from this listing anymore. It has a network fee.");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.keyDown(confirmation, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -984,7 +985,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     const dialog = await screen.findByRole("dialog", { name: /^List for rent/ });
-    const authorize = await within(dialog).findByRole("button", { name: "Allow" });
+    const authorize = await within(dialog).findByRole("button", { name: "Authorize" });
     act(() => setReported(true));
     expect(within(dialog).getByRole("alert")).toHaveTextContent(REPORTED_LINE);
     expect(authorize).toBeDisabled();
@@ -997,7 +998,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     const dialog = await screen.findByRole("dialog", { name: /^List for rent/ });
-    const authorize = await within(dialog).findByRole("button", { name: "Allow" });
+    const authorize = await within(dialog).findByRole("button", { name: "Authorize" });
     const read = vi.spyOn(reportedReads, "refuseReported").mockRejectedValue(new reportedReads.ReportedTokenError());
     onTestFinished(() => read.mockRestore());
     await act(async () => fireEvent.click(authorize));
@@ -1134,7 +1135,12 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     vi.mocked(reportShopFailure).mockClear();
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    const allow = await screen.findByRole("button", { name: "Authorize" });
+    // What it lets the contract do and what a rental's end asks for are said in one box.
+    expect(within(screen.getByRole("dialog")).getByRole("note")).toHaveTextContent(
+      "First authorize the Rentals contract to move your parcel. It has a network fee, and it's needed only once. When a rental ends, you can claim your parcel back, with a network fee, or list it for rent again for free.",
+    );
+    fireEvent.click(allow);
     expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(reportShopFailure).toHaveBeenCalledTimes(1);
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "list_land_rental", chainId: 1, account: "web3" }));
@@ -1149,7 +1155,9 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
     fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
     vi.mocked(reportShopFailure).mockClear();
-    fireEvent.click(await within(editor).findByRole("button", { name: "Confirm transaction" }));
+    const takeDown = await within(editor).findByRole("button", { name: "Confirm transaction" });
+    expect(within(editor).getByRole("note")).toHaveTextContent("To change it, you first remove the previous listing and then sign the new one.");
+    fireEvent.click(takeDown);
     expect(await within(editor).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(reportShopFailure).toHaveBeenCalledTimes(1);
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "remove_land_rental", chainId: 1, account: "web3" }));
@@ -1308,11 +1316,24 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(reportShopFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ flow: "remove_land_rental", error: expect.objectContaining({ name: "TxRevertedError" }) }));
   });
 
+  it("says what the last tenant keeps before a LAND the Rentals contract still holds is listed again", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }] });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent again"));
+    const dialog = await screen.findByRole("dialog", { name: /^List for rent again/ });
+    expect(await within(dialog).findByRole("note")).toHaveTextContent(
+      "List this parcel for rent again, for free. The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(await within(dialog).findByLabelText(/Price per day/)).toBeInTheDocument();
+  });
+
   it("offers a claim the network reverted again, in its dialog", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
     renderManage("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), {}, wallet, OWNER, { ...timing, wait: { pollMs: 5, timeoutMs: 20_000 } });
     fireEvent.click(await enabledButton("Claim Parcel"));
     const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
+    expect(within(dialog).getByRole("note")).toHaveTextContent("Your parcel goes back to your wallet, and its rental listing ends. It has a network fee.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await within(dialog).findByRole("link", { name: "View transaction" })).toBeInTheDocument();
     for (const hash of wallet.receipts.keys()) wallet.receipts.set(hash, 0);
@@ -1514,7 +1535,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
     vi.mocked(reportShopFailure).mockClear();
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
     expect(await screen.findByText(/still confirming/)).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
     expect(reportShopFailure).not.toHaveBeenCalled();
@@ -1524,7 +1545,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi] });
     renderManage("web3", parcelResult(), {}, wallet);
     fireEvent.click(await enabledButton("List for rent"));
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(wallet.sent[0]).toMatchObject({ fn: "setApprovalForAll", to: NET.land, args: [NET.rentals, true] }));
   });
 

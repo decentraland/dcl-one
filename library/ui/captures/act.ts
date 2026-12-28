@@ -230,6 +230,14 @@ async function released(session: Session, tapped: string): Promise<void> {
   }
 }
 
+/**
+ * Moves the mouse to the window's corner, off what the page draws. As it takes an image, the browser may look again for
+ * what is under the mouse with its place divided by the image's scale: left where it clicked, it can hover another thing.
+ */
+export async function parkMouse(session: Session): Promise<void> {
+  await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+}
+
 async function press(session: Session, point: Point, touch: boolean, tapped: string) {
   if (touch) {
     await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
