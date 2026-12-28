@@ -19107,11 +19107,11 @@ its own `ops.admin_audit` row; nothing else does.
   read by contract once in a statement that meets a row of a flagged contract.
   The clause holds no correlated subquery, so a scan still runs in parallel.
   The trades list reads the hidden trades' ids once, for its page and its
-  count. A test reads the crate's SQL and fails on a position table named
-  another way. The rows of a subgraph (orders, bids, NFTs, NAMEs, LAND)
-  are looked up after they are read, by key, in one statement for the rows of
-  the flagged contracts, or for every open one while a process doesn't know
-  the flags.
+  count. A test reads the queries written in the crate's Rust files and fails
+  when one names a position's table itself. The rows of a subgraph (orders,
+  bids, NFTs, NAMEs, LAND) are looked up after they are read, by key, in one
+  statement for the rows of the flagged contracts, or for every open one while
+  a process doesn't know the flags.
 - **What a process knows:** each `serve` keeps the flagged contracts, whether
   an Ethereum item is flagged and the revision they were read at, and follows
   `meta.projection_revisions('moderated-assets')` with the shared cache probe

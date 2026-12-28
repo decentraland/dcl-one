@@ -8,8 +8,8 @@
 //! Every read of a position names its table through [`shown`] (or takes
 //! [`Asset::and_shown`] beside its own clauses), the rows of a subgraph ask
 //! [`on_flagged`], and every payment asks [`refuse`]. A test
-//! (`moderation_tests.rs`) reads this crate's SQL and fails on a position
-//! table named another way.
+//! (`moderation_tests.rs`) reads the queries written in this crate's Rust
+//! files and fails when one names a position's table itself.
 //!
 //! The check costs a read nothing while there is no flag: each process keeps
 //! the flagged contracts ([`FLAGS`]), follows them through the shared cache
