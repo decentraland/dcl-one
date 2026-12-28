@@ -332,7 +332,7 @@ export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<Cata
  * (`withRunningSales`): the prices a grid of chosen items (the in-world Shop's favourites) shows, as its catalogue does.
  */
 export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  return withRunningSales(await fetchCatalogByIds(ids, opts), {}, opts);
+  return withRunningSales(await fetchCatalogByIds(ids, opts), opts);
 }
 
 /**
@@ -341,7 +341,7 @@ export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Pro
  * suggestions do. Strict: a sale that had to be read and couldn't be fails the read, rather than leave the list price.
  */
 export async function fetchCatalogRowsByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), {}, opts, true);
+  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), opts, true);
 }
 
 /**
@@ -354,7 +354,7 @@ export async function fetchCatalogItemByUrn(urn: string, opts: Opts): Promise<Ca
   if (id == null) return null;
   const wanted = urn.toLowerCase();
   const row = (await fetchCatalogRowsByIds([id], opts)).find((item) => itemUrn(item)?.toLowerCase() === wanted) ?? null;
-  return row == null ? null : ((await withRunningSales([row], {}, opts))[0] ?? row);
+  return row == null ? null : ((await withRunningSales([row], opts))[0] ?? row);
 }
 
 export type CatalogItemsFilters = {
@@ -380,9 +380,8 @@ export type CatalogItemsFilters = {
 
 /**
  * The catalogue's rows with the sale each one's creator is running: `/v3/catalog/items` joins no coupon, so it knows list
- * prices only. A page scoped to a creator or a collection reads that scope's primary listings; any other page (a search,
- * the whole catalogue) asks for exactly the items on it, so a search result shows the same sale its item page does
- * (upstream's shop#575). Only the listings feed takes `items=`.
+ * prices only. It asks for exactly the items on the page, whatever the page is of, so an item shows the same sale on a
+ * store page, in a search and on its own page (upstream's shop#575). Only the listings feed takes `items=`.
  *
  * A sale is laid on a row only when it is for the listing that row names: the same trade on the same chain. The two
  * reads are not one snapshot (the creator may have replaced the listing in between), and an Ethereum and a Polygon
@@ -393,14 +392,11 @@ export type CatalogItemsFilters = {
  * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was,
  * unless `strict`, where the failure is thrown (a caller that sells at the price it read).
  */
-async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts, strict = false): Promise<CatalogItem[]> {
+async function withRunningSales(items: CatalogItem[], opts: Opts, strict = false): Promise<CatalogItem[]> {
   const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
   if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
-    const listings: ShopListingRaw[] =
-      scope.creator || scope.contractAddress
-        ? (await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts)).listings
-        : await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
+    const listings: ShopListingRaw[] = await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
     if (!opts.creatorSales()) return items;
     const sales = new Map<string, ShopListingRaw>();
     for (const l of listings) {
@@ -474,7 +470,7 @@ export async function fetchCatalogItems(
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
   const rows = (json.data ?? []).map(toCatalogItem);
   // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
-  const items = isOnSale === false ? rows : await withRunningSales(rows, { creator, contractAddress }, opts);
+  const items = isOnSale === false ? rows : await withRunningSales(rows, opts);
   return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
 }
 

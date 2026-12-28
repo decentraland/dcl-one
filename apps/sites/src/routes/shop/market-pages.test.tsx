@@ -552,6 +552,8 @@ describe("My items", () => {
     });
     const rows = await screen.findAllByTestId("shop-bid-row");
     expect(rows).toHaveLength(2);
+    // Bids come from both networks, so the line that covers them all takes Ethereum's mark.
+    expect(screen.getByText(/^Bids are paid in/).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(within(rows[0]!).getByText("8")).toBeInTheDocument();
     // What it is on and who it is from, each a link.
     expect(await within(rows[0]!).findByRole("link", { name: "Neon Jacket" })).toHaveAttribute("href", `/shop/token/${RECEIVED_BIDS[0]!.contractAddress}/${RECEIVED_BIDS[0]!.tokenId}`);
@@ -994,10 +996,12 @@ describe("Place a bid: MANA only", () => {
     expect(dialog).toHaveAccessibleName("Complete your offer");
     expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
-    expect(within(dialog).getByText(/^Up to 2.5 MANA\. You can change it anytime/)).toBeInTheDocument();
+    const upTo = within(dialog).getByText(/^Up to/);
+    expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);
+    expect(upTo.querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
     expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Authorize" }));
-    expect(await within(dialog).findByText("MANA authorized. Sign to place your offer of 2.5 MANA for Glow Visor.")).toBeInTheDocument();
+    expect(await within(dialog).findByText(/^MANA authorized\. Sign to place your offer/)).toHaveTextContent("MANA authorized. Sign to place your offer of 2.5 MANA for Glow Visor.");
     expect([wallet.signed.length, relayed.length, posted.length]).toEqual([1, 1, 0]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign offer" }));
     await waitFor(() => expect(posted).toHaveLength(1));
@@ -1107,6 +1111,7 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     return wallet;
   }
   const send = () => fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+  const marks = (step: string) => [...screen.getByRole("group", { name: step }).querySelectorAll("[data-network]")].map((mark) => mark.getAttribute("data-network"));
   const said = (text: string) => screen.findByText((_, node) => node?.getAttribute("role") === "alert" && node.textContent === text);
 
   it("says both when the wallet moves to another account right after, and approves nothing for that one", async () => {
@@ -1127,8 +1132,10 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
 
   it("goes on to the signature once the new one is in, and sends the offer with nothing more to approve", async () => {
     const wallet = await offer();
+    expect(marks("Authorize MANA")).toEqual(["ethereum"]);
     send();
     const sign = await screen.findByRole("button", { name: "Sign offer" });
+    expect(marks("Sign your offer")).toEqual(["ethereum"]);
     // Held while it says its account, which is asked for right before the allowance is read again: nothing is announced yet.
     let say = () => {};
     const answer = vi.mocked(wallet.request).getMockImplementation()!;

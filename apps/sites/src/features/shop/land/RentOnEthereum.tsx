@@ -3,7 +3,7 @@
 // listing, which costs nothing to sign. The in-app wallet asks nobody, so the review here is the only one. A LAND the
 // contract still holds from an ended rental needs no permission. An open listing is removed first (EthereumRentalAction):
 // another price is another listing.
-import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -27,7 +27,7 @@ import { sameAddress } from "@shop/model/address";
 import { formatMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { AllowMarketplace } from "../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../market/components/kit";
 import { tomorrow } from "../market/components/OfferDialog";
@@ -195,7 +195,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
 
   async function check(self: string): Promise<[string, string, string]> {
     const { nonces, mayMove } = await look(self);
-    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't allowed to move your LAND yet. Try again to allow it.");
+    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't authorized to move your LAND yet. Try again to authorize it.");
     return nonces;
   }
 
@@ -309,7 +309,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           <TokenAsset token={asset} />
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Rentals contract&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Rentals contract is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -351,9 +351,9 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
                 />
               ))}
             </fieldset>
-            <DialogNote>
-              Renters pay for all the days at once, in MANA on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
-            </DialogNote>
+            <Alert tone="info" role="note">
+              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
                 Cancel
@@ -373,7 +373,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
           settingsHref={null}
           at="action"
           title="Sign your listing"
-          lead={<>Authorized. Sign to list {named} for rent at {formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} MANA per day until {formatDate(expiresAtMs)}.</>}
+          lead={<>Authorized. Sign to list {named} for rent at <ShopManaText network={network} amount={formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} /> per day until {formatDate(expiresAtMs)}.</>}
           unless="sign this listing"
         />
       ) : null}

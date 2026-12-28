@@ -255,11 +255,31 @@ describe("the success page (receipt)", () => {
     expect(done.textContent).toContain("Rainbow Hat × 2");
     expect(done.textContent).toContain("Paid with Credits");
     expect(done.textContent).toContain("Paid with MANA");
-    expect(screen.getByTestId("success-credits").textContent).toContain("100 Credits added");
+    expect(screen.getByTestId("success-credits").textContent).toContain("100 Credits Added to your account");
     expect(within(done).getAllByRole("link", { name: /Receipt|View receipt/ }).map((a) => a.getAttribute("href"))).toEqual([
       `https://polygonscan.com/tx/0x${"a".repeat(64)}`,
       `https://polygonscan.com/tx/0x${"b".repeat(64)}`,
     ]);
+  });
+
+  it("shows each item as its card, with its rarity's glow, its category and what it cost", async () => {
+    saveReceipt({
+      ...RECEIPT,
+      items: [
+        { name: "Asian Fox", quantity: 1, method: "credits", credits: 50, category: "wearable", wearableCategory: "mask", rarity: "epic", href: "/shop/item/0xabc/1" },
+        { name: "Old Receipt", quantity: 1, method: "credits", credits: 24 },
+      ],
+    });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    await act(async () => {});
+    const [credits, fox, old] = within(screen.getByTestId("success-done")).getAllByRole("listitem");
+    expect(credits).toHaveTextContent("100 Credits Added to your account");
+    expect(within(fox!).getByRole("link", { name: "Asian Fox" })).toHaveAttribute("href", "/shop/item/0xabc/1");
+    expect(fox!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
+    expect(fox).toHaveTextContent("50");
+    // A receipt stored before the page kept the rarity and category still shows.
+    expect(old).toHaveTextContent("Old Receipt");
+    expect(old).toHaveTextContent("24");
   });
 
   it("a managed wallet sees no explorer jargon", () => {
