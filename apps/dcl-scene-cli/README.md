@@ -560,6 +560,9 @@ upstream parity: there is no SDK version check, the signing page is served on lo
 context already), deploying beside a world's other scenes is the default (`--replace-world-scenes`
 is the opt-out), and the text of this CLI and of its signing page is English only (the language
 code changes nothing).
+A scene publishes the files of its own folder: a symbolic link is followed when its target is
+inside the scene folder and left out when it is not, and `main` in `scene.json` is a relative path
+inside that folder (the built-in build refuses one that resolves outside it).
 Also `unpublish` and `pack`.
 
 The signing server of `deploy` listens on `127.0.0.1` only, so no other machine can connect to its
