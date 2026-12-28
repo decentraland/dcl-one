@@ -9,7 +9,7 @@ use crate::{AVPlayer, AVSinks};
 /// keeping its video in `image`.
 pub fn av_sinks<T: AVPlayer>(
     players: &MediaPlayerSpawner,
-    ipfs: IpfsResource,
+    ipfs: &IpfsResource,
     source: String,
     hash: String,
     image: Option<Handle<Image>>,
@@ -17,7 +17,7 @@ pub fn av_sinks<T: AVPlayer>(
     repeat: bool,
 ) -> AVSinks<T> {
     let player = players.spawn(
-        &ipfs,
+        ipfs,
         MediaPlayerSource::Scene {
             path: source,
             content_hash: hash,

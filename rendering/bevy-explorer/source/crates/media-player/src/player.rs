@@ -355,17 +355,10 @@ impl MediaPlayer {
     }
 
     /// Waits up to `timeout` for every native decoder thread spawned so far, returning whether
-    /// all finished. A thread whose player is gone leaves promptly. The web has no threads.
+    /// all finished. A thread whose player is gone leaves promptly.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn join_all_threads(timeout: Duration) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            crate::ffmpeg::join_av_threads(timeout)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = timeout;
-            true
-        }
+        crate::ffmpeg::join_av_threads(timeout)
     }
 }
 

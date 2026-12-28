@@ -1291,7 +1291,7 @@ pub(super) fn test_stalled_source_shutdown() {
     let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
     let sinks = crate::video_stream::av_sinks::<VideoPlayer>(
         app.world().resource::<media_player::MediaPlayerSpawner>(),
-        ipfs,
+        &ipfs,
         format!("http://{}/stalled.mp4", listener.local_addr().unwrap()),
         "hash".to_owned(),
         Some(Handle::default()),
@@ -1326,6 +1326,125 @@ pub(super) fn test_stalled_source_shutdown() {
     assert!(media_player::MediaPlayer::join_all_threads(
         Duration::from_secs(10)
     ));
+}
+
+/// A url serving one second of silence, as mono 16-bit 8 kHz wav.
+#[cfg(not(target_arch = "wasm32"))]
+fn silent_wav_url() -> String {
+    use std::io::{Read, Write};
+
+    const SAMPLE_BYTES: u32 = 16_000;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + SAMPLE_BYTES).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    // pcm, one channel
+    wav.extend([1, 0, 1, 0]);
+    wav.extend(8_000u32.to_le_bytes());
+    wav.extend(16_000u32.to_le_bytes());
+    // bytes per frame, bits per sample
+    wav.extend([2, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend(SAMPLE_BYTES.to_le_bytes());
+    wav.resize(wav.len() + SAMPLE_BYTES as usize, 0);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/silence.wav", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            connection.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            wav.len()
+        );
+        connection.write_all(head.as_bytes()).unwrap();
+        // the player may leave before it read everything
+        let _ = connection.write_all(&wav);
+    });
+    url
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_opened_source_is_reported_once_with_its_scene() {
+    use bevy::ecs::system::RunSystemOnce;
+    use common::runtime_analytics::{MediaSourceType, RuntimeAnalytics};
+    use std::time::{Duration, Instant};
+
+    let mut app = min_test_app();
+    let root = app
+        .world_mut()
+        .spawn(RendererSceneContext::new(
+            SceneId::DUMMY,
+            "hash".to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            HashSet::default(),
+            vec![],
+            Default::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.,
+            false,
+            "sdk_version",
+            false,
+            false,
+        ))
+        .id();
+    // inserting the source opens its player
+    let stream = app
+        .world_mut()
+        .spawn((
+            ContainerEntity {
+                container: root,
+                root,
+                container_id: SceneEntityId::ROOT,
+            },
+            crate::AudioStreamSource(silent_wav_url()),
+        ))
+        .id();
+    app.world_mut().flush();
+    assert!(app
+        .world()
+        .entity(stream)
+        .contains::<AVSinks<AudioStream>>());
+
+    let publish = |app: &mut App| {
+        app.world_mut()
+            .run_system_once(crate::video_player::publish_av_player_state::<AudioStream>)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<Events<RuntimeAnalytics>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let opened = loop {
+        let events = publish(&mut app);
+        if !events.is_empty() {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "the source never opened");
+        std::thread::park_timeout(Duration::from_millis(10));
+    };
+    assert_eq!(
+        opened,
+        [RuntimeAnalytics::MediaStreamOpened {
+            scene: root,
+            video: false,
+            source_type: MediaSourceType::Http,
+        }]
+    );
+    assert!(publish(&mut app).is_empty());
 }
 
 /// An https video opens and its decoder starts: the source reaches `VsReady`.

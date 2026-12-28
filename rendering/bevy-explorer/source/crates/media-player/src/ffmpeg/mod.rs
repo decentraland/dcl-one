@@ -112,7 +112,7 @@ pub(crate) fn spawn_av_thread(
 }
 
 /// Waits up to `timeout` for every av thread spawned so far, returning whether all finished.
-/// A thread whose sinks are gone leaves promptly: ffmpeg's open and reads are interrupted
+/// A thread whose player is gone leaves promptly: ffmpeg's open and reads are interrupted
 /// once the command sender is dropped.
 pub(crate) fn join_av_threads(timeout: std::time::Duration) -> bool {
     let mut threads = std::mem::take(&mut *AV_THREADS.lock_ignore_poison());
@@ -136,7 +136,7 @@ pub(crate) fn join_av_threads(timeout: std::time::Duration) -> bool {
 }
 
 /// Polled by ffmpeg while it opens and reads. True once every command sender is gone, so a
-/// disposed player's thread leaves a blocking network open instead of outliving its sinks.
+/// disposed player's thread leaves a blocking network open instead of outliving the player.
 fn interrupted(disposed: &WeakUnboundedSender<AVCommand>) -> impl FnMut() -> bool {
     let disposed = disposed.clone();
     move || disposed.strong_count() == 0

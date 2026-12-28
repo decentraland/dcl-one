@@ -101,7 +101,7 @@ fn new_audio_stream_source(
         "" => noop_sinks::<AudioStream>(&players, &ipfs, None),
         other => av_sinks::<AudioStream>(
             &players,
-            (*ipfs).clone(),
+            &ipfs,
             other.to_owned(),
             context.hash.to_string(),
             None,
@@ -177,7 +177,7 @@ fn new_video_player_source(
         "" => noop_sinks::<VideoPlayer>(&players, &ipfs, Some(image.clone())),
         other => av_sinks::<VideoPlayer>(
             &players,
-            (*ipfs).clone(),
+            &ipfs,
             other.to_owned(),
             context.hash.to_string(),
             Some(image.clone()),
@@ -436,7 +436,7 @@ fn media_stream_opened<T: AVPlayer>(
     })
 }
 
-fn publish_av_player_state<T: AVPlayer>(
+pub(crate) fn publish_av_player_state<T: AVPlayer>(
     mut q: Query<(
         &mut AVSinks<T>,
         &T::Source,
