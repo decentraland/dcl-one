@@ -39,58 +39,60 @@ export const SelectionBar = withSdk(({ sdk }) => {
 
   return (
     <>
-      {copy && blueprint ? (
-        <div
-          key={copy.top}
-          className={styles.bar}
-          role="toolbar"
-          aria-label="Selected copy"
-        >
-          <strong className={styles.name}>
-            <EditorNodeTypePrefab
-              size={16}
-              className={styles.mark}
-              aria-hidden
-            />
-            <span className={styles.ellipsis}>{getName(copy.top)}</span>
-          </strong>
-          {tabs && (
+      <div className={styles.place}>
+        {copy && blueprint ? (
+          <div
+            key={copy.top}
+            className={styles.bar}
+            role="toolbar"
+            aria-label="Selected copy"
+          >
+            <strong className={styles.name}>
+              <EditorNodeTypePrefab
+                size={16}
+                className={styles.mark}
+                aria-hidden
+              />
+              <span className={styles.ellipsis}>{getName(copy.top)}</span>
+            </strong>
+            {tabs && (
+              <SmallButton
+                tinted
+                title={`Open ${blueprint.name}`}
+                onClick={() => tabs.open(blueprint.id, copy.top)}
+              >
+                Open <kbd aria-hidden>↵</kbd>
+              </SmallButton>
+            )}
+            {others > 1 && (
+              <SmallButton onClick={() => void actions.selectAll(blueprint.id)}>
+                Select all {others}
+              </SmallButton>
+            )}
+          </div>
+        ) : canCreate ? (
+          <div
+            key={selection.join()}
+            className={styles.bar}
+            role="toolbar"
+            aria-label="Selected entities"
+          >
+            <strong className={styles.name}>
+              <span className={styles.ellipsis}>
+                {selection.length > 1
+                  ? countOf(selection.length, 'entity', 'entities')
+                  : getName(selection[0])}
+              </span>
+            </strong>
             <SmallButton
               tinted
-              title={`Open ${blueprint.name}`}
-              onClick={() => tabs.open(blueprint.id, copy.top)}
+              onClick={() => blueprints.startCreating(selection)}
             >
-              Open <kbd aria-hidden>↵</kbd>
+              Create blueprint
             </SmallButton>
-          )}
-          {others > 1 && (
-            <SmallButton onClick={() => void actions.selectAll(blueprint.id)}>
-              Select all {others}
-            </SmallButton>
-          )}
-        </div>
-      ) : canCreate ? (
-        <div
-          key={selection.join()}
-          className={styles.bar}
-          role="toolbar"
-          aria-label="Selected entities"
-        >
-          <strong className={styles.name}>
-            <span className={styles.ellipsis}>
-              {selection.length > 1
-                ? countOf(selection.length, 'entity', 'entities')
-                : getName(selection[0])}
-            </span>
-          </strong>
-          <SmallButton
-            tinted
-            onClick={() => blueprints.startCreating(selection)}
-          >
-            Create blueprint
-          </SmallButton>
-        </div>
-      ) : null}
+          </div>
+        ) : null}
+      </div>
       {tabs && overview.copies.size > 0 && <OpenHint />}
     </>
   );

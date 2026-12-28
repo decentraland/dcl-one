@@ -101,7 +101,7 @@
 }
 
 .message {
-  flex: 0 1 auto;
+  flex: none;
   color: var(--blueprint-text-soft);
 }
 

@@ -13,7 +13,7 @@ import { Quaternion, Vector3 } from '@dcl/sdk/math';
  * lines that go on into the distance as a flicker of dots. Each picture moves by whole steps.
  */
 const GRIDS = [
-  { src: 'assets/grid_1m.png', size: 40, step: 1 },
+  { src: 'assets/grid_1m.png', size: 32, step: 1 },
   { src: 'assets/grid_10m.png', size: 80, step: 10 },
 ];
 /** Under what stands on the floor, which would flicker with it. */

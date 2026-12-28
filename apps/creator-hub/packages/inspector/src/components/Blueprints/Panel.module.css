@@ -203,7 +203,7 @@
   line-height: 1.6;
 }
 
-.empty {
+.browser .empty {
   margin: auto;
   color: var(--palette-neutral-gray4);
   font-size: 12px;
