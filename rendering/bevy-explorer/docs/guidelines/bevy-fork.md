@@ -242,7 +242,7 @@ across workers:
   bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
   and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
-  `-p bevy_render --lib allocator`, run the same way, covers the mesh slabs.
+  `-p bevy_render --lib mesh::allocator::`, run the same way, covers the mesh slabs.
   For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
   visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
