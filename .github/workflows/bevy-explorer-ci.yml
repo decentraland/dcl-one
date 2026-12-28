@@ -1182,7 +1182,7 @@ jobs:
           node-version: 24
       - name: Fetch the glider clips and textures for the asset test
         working-directory: .
-        run: git lfs pull --include "rendering/bevy-explorer/source/movement-scene/assets/animations/Gliding_*.glb,rendering/bevy-explorer/source/movement-scene/assets/animations/baf*.png"
+        run: git lfs pull --include "rendering/bevy-explorer/source/movement-scene/assets/animations/Gliding_*.glb,rendering/bevy-explorer/source/movement-scene/assets/animations/Glider_*.png"
       - name: Install the movement scene's dependencies
         run: corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
       - name: Type-check the movement scene

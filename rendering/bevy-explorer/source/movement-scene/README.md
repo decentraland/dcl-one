@@ -25,6 +25,10 @@ The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
 `AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
 ([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
 
+Its `@dcl/sdk-commands` is a preview of the one in `library/js-sdk-toolchain`. The export gives each
+file that a glTF loads a second name, its content hash. A player who gets a glide clip from another
+player loads it by hash, and finds the wing's textures by that name.
+
 ## Tests
 
 ```sh
@@ -54,24 +58,6 @@ hold every audio file under `assets/` (`src/index.ts`).
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
 The tests and `test/run.mjs` are not part of the deployed scene (`.dclignore`). The Explorer CI job
 *Movement scene* runs both commands when the scene's directory or that workflow changes.
-
-## Updating the glider
-
-The seven `Gliding_*.glb` clips in `assets/animations` reference four PNGs that they share. An image
-embedded in each clip would be uploaded to the GPU once per clip.
-
-After exporting the clips again or editing one of the images, run this with the Git LFS assets
-checked out:
-
-```sh
-pnpm run share-glider-textures
-pnpm test
-```
-
-The script moves embedded images out of the clips, names each image `<CID>.png` after its bytes,
-updates the clips and deletes the images it named before that no clip uses any more. The name
-matters: a player who receives a glide loads the clip by hash, without the scene's file map, and
-the engine then reads the image's file name as its content hash.
 
 ## Ground handling
 

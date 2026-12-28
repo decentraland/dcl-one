@@ -1,4 +1,3 @@
-import { hashV1 } from '@dcl/hashing'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,7 +9,7 @@ import { planSharedTextures, shareTextures } from '../scripts/share-glider-textu
 const png = (content: string) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(content)])
 
 type Clip = {
-  images: { uri?: string; bufferView?: number }[]
+  images: { name: string; uri?: string; bufferView?: number }[]
   accessors: { bufferView: number }[]
   bufferViews: { byteOffset: number; byteLength: number }[]
   buffers: { byteLength: number }[]
@@ -21,9 +20,9 @@ function chunks(glb: Buffer): { json: Clip; bin: Buffer } {
   return { json: JSON.parse(glb.toString('utf8', 20, 20 + length)), bin: glb.subarray(28 + length) }
 }
 
-/** A clip with an image embedded before its animation data, or in a file beside it. */
-function clip(image: Buffer | string, animation: string): Buffer {
-  const parts = typeof image === 'string' ? [Buffer.from(animation)] : [image, Buffer.from(animation)]
+/** A clip with an image embedded before its animation data. */
+function clip(name: string | undefined, image: Buffer, animation: string): Buffer {
+  const parts = [image, Buffer.from(animation)]
   const bin: Buffer[] = []
   const bufferViews = parts.map((part) => {
     const byteOffset = bin.reduce((sum, bytes) => sum + bytes.length, 0)
@@ -33,8 +32,8 @@ function clip(image: Buffer | string, animation: string): Buffer {
   const data = Buffer.concat(bin)
   const json = Buffer.from(JSON.stringify({
     asset: { version: '2.0' },
-    images: [typeof image === 'string' ? { uri: image } : { mimeType: 'image/png', bufferView: 0 }],
-    accessors: [{ bufferView: parts.length - 1 }],
+    images: [{ name, mimeType: 'image/png', bufferView: 0 }],
+    accessors: [{ bufferView: 1 }],
     bufferViews,
     buffers: [{ byteLength: data.length }]
   }))
@@ -54,47 +53,43 @@ function clip(image: Buffer | string, animation: string): Buffer {
 describe('when sharing the textures of the glide clips', () => {
   let dir: string
   let image: Buffer
-  let embeddedClip: Buffer
+  let firstClip: Buffer
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'glider-textures-'))
     image = png('wing')
-    embeddedClip = clip(image, 'first clip')
-    writeFileSync(join(dir, 'Gliding_A.glb'), embeddedClip)
+    firstClip = clip('wing', image, 'first clip')
+    writeFileSync(join(dir, 'Gliding_A.glb'), firstClip)
   })
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  describe('and one clip embeds the image that another reads from a file', () => {
-    let sharedName: string
+  describe('and two clips embed the same image', () => {
     let clips: { bytes: Buffer; json: Clip; bin: Buffer }[]
 
-    beforeEach(async () => {
-      sharedName = `${await hashV1(image)}.png`
-      writeFileSync(join(dir, 'Gliding_B.glb'), clip('wing.png', 'second'))
-      writeFileSync(join(dir, 'wing.png'), image)
-      writeFileSync(join(dir, `${await hashV1(png('old wing'))}.png`), png('old wing'))
-      await shareTextures(dir)
+    beforeEach(() => {
+      writeFileSync(join(dir, 'Gliding_B.glb'), clip('wing', image, 'second'))
+      writeFileSync(join(dir, 'wing.png'), png('the wing of an older export'))
+      shareTextures(dir)
       clips = ['Gliding_A.glb', 'Gliding_B.glb'].map((file) => {
         const bytes = readFileSync(join(dir, file))
         return { bytes, ...chunks(bytes) }
       })
     })
 
-    it('should write the image once, named by its content hash', () => {
-      assert.deepEqual(readFileSync(join(dir, sharedName)), image)
-    })
-
-    it('should delete the unused image it had named and keep the source image', () => {
-      assert.deepEqual(readdirSync(dir).sort(), ['Gliding_A.glb', 'Gliding_B.glb', sharedName, 'wing.png'].sort())
+    it('should write the image once, under its name', () => {
+      assert.deepEqual(
+        [readdirSync(dir).sort(), readFileSync(join(dir, 'wing.png'))],
+        [['Gliding_A.glb', 'Gliding_B.glb', 'wing.png'], image]
+      )
     })
 
     it('should reference the shared image from every clip', () => {
       assert.deepEqual(clips.map(({ json }) => json.images.map(({ uri, bufferView }) => ({ uri, bufferView }))), [
-        [{ uri: sharedName, bufferView: undefined }],
-        [{ uri: sharedName, bufferView: undefined }]
+        [{ uri: 'wing.png', bufferView: undefined }],
+        [{ uri: 'wing.png', bufferView: undefined }]
       ])
     })
 
@@ -112,29 +107,44 @@ describe('when sharing the textures of the glide clips', () => {
       )
     })
 
-    it('should have nothing left to do on a second run', async () => {
-      assert.deepEqual(await planSharedTextures(dir), { writes: new Map(), removes: [] })
+    it('should have nothing left to do on a second run', () => {
+      assert.equal(planSharedTextures(dir).size, 0)
     })
   })
 
-  describe('and a clip is a Git LFS pointer', () => {
-    beforeEach(() => {
-      writeFileSync(join(dir, 'Gliding_B.glb'), 'version https://git-lfs.github.com/spec/v1\n')
-    })
+  const refused: { problem: string; second: Buffer; message: RegExp }[] = [
+    {
+      problem: 'is a Git LFS pointer',
+      second: Buffer.from('version https://git-lfs.github.com/spec/v1\n'),
+      message: /Gliding_B\.glb is a Git LFS pointer/
+    },
+    {
+      problem: 'has another image under the same name',
+      second: clip('wing', png('another wing'), 'second'),
+      message: /image wing of Gliding_B\.glb is not the one another clip has/
+    },
+    { problem: 'has an image without a name', second: clip(undefined, png('wing'), 'second'), message: /has no name/ }
+  ]
+  for (const { problem, second, message } of refused) {
+    describe(`and a clip ${problem}`, () => {
+      beforeEach(() => {
+        writeFileSync(join(dir, 'Gliding_B.glb'), second)
+      })
 
-    it('should fail and name the clip', async () => {
-      await assert.rejects(shareTextures(dir), /Gliding_B\.glb is a Git LFS pointer/)
-    })
+      it('should fail and say which clip', () => {
+        assert.throws(() => shareTextures(dir), message)
+      })
 
-    it('should leave the other clip as it was', async () => {
-      await assert.rejects(shareTextures(dir))
-      assert.deepEqual([readdirSync(dir).sort(), readFileSync(join(dir, 'Gliding_A.glb'))], [['Gliding_A.glb', 'Gliding_B.glb'], embeddedClip])
+      it('should write nothing', () => {
+        assert.throws(() => shareTextures(dir))
+        assert.deepEqual([readdirSync(dir).sort(), readFileSync(join(dir, 'Gliding_A.glb'))], [['Gliding_A.glb', 'Gliding_B.glb'], firstClip])
+      })
     })
-  })
+  }
 })
 
 const animations = join('assets', 'animations')
-const checkedIn = readdirSync(animations).filter((file) => /^(Gliding_.*\.glb|baf[a-z2-7]+\.png)$/.test(file))
+const checkedIn = readdirSync(animations).filter((file) => /^(Gliding_.*\.glb|Glider_.*\.png)$/.test(file))
 // a partial checkout, or any pointer in CI, runs the tests and fails
 const pointersOnly = !process.env.CI && checkedIn.every((file) => isLfsPointer(readFileSync(join(animations, file))))
 
@@ -155,18 +165,10 @@ describe('when the checked-in glide clips are loaded', { skip: pointersOnly && '
     assert.deepEqual([clips.length, textures.length], [7, 4])
   })
 
-  it('should have each texture named by its content hash, which a clip loaded by hash requests', async () => {
-    assert.deepEqual(await Promise.all(textures.map(async (file) => `${await hashV1(readFileSync(join(animations, file)))}.png`)), textures)
-  })
-
   it('should reference the same four textures from every clip', () => {
     assert.deepEqual(
       clips.map((file) => chunks(readFileSync(join(animations, file))).json.images.map(({ uri }) => uri).sort()),
       clips.map(() => textures)
     )
-  })
-
-  it('should leave nothing for the share-glider-textures script to do', async () => {
-    assert.deepEqual(await planSharedTextures(animations), { writes: new Map(), removes: [] })
   })
 })
