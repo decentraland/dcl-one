@@ -268,8 +268,12 @@ class HierarchyPageObject {
   }
 
   async select(entityId: number) {
-    const item = await this.getItem(entityId, this.getItemSelectorById);
-    await item.click();
+    const row = await this.getItem(
+      entityId,
+      id => `${this.getItemSelectorById(id)} .selectable-area`,
+    );
+    // On its icon: the middle of a row can have a button.
+    await row.click({ position: { x: 8, y: 8 } });
   }
 
   async selectMultiple(entityIds: number[]) {

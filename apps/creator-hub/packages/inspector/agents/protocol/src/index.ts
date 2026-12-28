@@ -341,9 +341,10 @@ export type PageToScene =
   // many seconds (0 = at once). Opening a blueprint and going back to the scene fly.
   | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
   // Show an open blueprint alone (`true`) or the scene (`false`). The host tells the
-  // engine; the agent puts a floor with a grid under it.
+  // engine; the agent puts a floor with a grid under it, or for a picture of the blueprint
+  // nothing but a `backdrop` of one color ('#rrggbb') behind it.
   // Re-sent on `editor-ready`.
-  | { kind: 'set-stage'; shown: boolean }
+  | { kind: 'set-stage'; shown: boolean; backdrop?: string }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out
   // buttons + scroll). `delta` > 0 zooms IN (move forward), < 0 zooms OUT; its
   // magnitude is a step count. The agent moves a fixed distance per step along the

@@ -595,8 +595,9 @@ describe('what is done with a blueprint', () => {
     await editor.operations.dispatch();
     const draft = editor.session.draft([lamp], 'Lamp');
     expect(await editor.documents.takePicture(draft)).toHaveLength(1);
-    expect(editor.showStage.mock.calls.map(([stage]) => stage?.isPlain ?? null)).toEqual([
-      true,
+    // In the color of the card, which it is seen on.
+    expect(editor.showStage.mock.calls.map(([stage]) => stage?.backdrop ?? null)).toEqual([
+      '#35424f',
       null,
     ]);
     expect(countStaged(editor)).toBe(0);

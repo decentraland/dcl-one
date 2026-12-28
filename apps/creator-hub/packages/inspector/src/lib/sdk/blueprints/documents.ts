@@ -9,7 +9,7 @@ import type { Blueprint } from './blueprint';
 import type { Place } from './document';
 import { getPlace } from './document';
 import { createDrafts } from './drafts';
-import { createPictures } from './pictures';
+import { createPictures, PICTURE_BACKDROP } from './pictures';
 import type { OpenDocument } from './open-document';
 import { openDocument } from './open-document';
 import { countCopies, readOverview } from './overview';
@@ -143,13 +143,13 @@ export function createDocuments(options: Options) {
   };
   const getSdk = () => (active === null ? scene : getEntry(active).document.sdk);
 
-  const showStage = async (document: OpenDocument | null, isPlain = false) => {
+  const showStage = async (document: OpenDocument | null, backdrop?: string) => {
     await scene.renderer.showStage?.(
       document && {
         root: document.stageRoot,
         top: document.top,
         sdk: document.sdk,
-        ...(isPlain && { isPlain }),
+        ...(backdrop && { backdrop }),
       },
     );
   };
@@ -307,7 +307,7 @@ export function createDocuments(options: Options) {
     try {
       const picture = await motion?.takePicture(
         document,
-        () => showStage(document, true),
+        () => showStage(document, PICTURE_BACKDROP),
         () => showStage(shown),
       );
       if (picture) await pictures.write(document.id, picture);
@@ -417,7 +417,7 @@ export function createDocuments(options: Options) {
     try {
       return await motion.takePicture(
         document,
-        () => showStage(document, true),
+        () => showStage(document, PICTURE_BACKDROP),
         () => showStage(shown),
       );
     } finally {

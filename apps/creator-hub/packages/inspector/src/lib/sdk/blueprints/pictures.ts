@@ -2,6 +2,9 @@ import type { FileSystemInterface } from '../../data-layer/types';
 import type { Blueprint } from './blueprint';
 import { EDITOR_DIR } from './drafts';
 
+/** `--blueprint-picture`, the color of a card: a picture on it has no edge. */
+export const PICTURE_BACKDROP = '#35424f';
+
 const getFileName = (id: string) => `${id.replace(/[^\w-]/g, '_')}.jpg`;
 
 /** The pictures on the cards. They are the editor's own files, no part of the scene. */

@@ -30,6 +30,7 @@ import {
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { setBackdrop, setupBackdrop } from './backdrop';
 import { setFloorShown, setupFloor } from './floor';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
@@ -179,7 +180,8 @@ export function main(): void {
       return;
     }
     if (msg.kind === 'set-stage') {
-      setFloorShown(msg.shown);
+      setFloorShown(msg.shown && !msg.backdrop);
+      setBackdrop(msg.backdrop ?? null);
       return;
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
@@ -249,6 +251,7 @@ export function main(): void {
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
   setupFloor();
+  setupBackdrop();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
   // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps

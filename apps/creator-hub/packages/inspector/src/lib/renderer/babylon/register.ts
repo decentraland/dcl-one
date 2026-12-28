@@ -1,4 +1,4 @@
-import { hideEditorHelpers } from '../../babylon/setup/editor-helpers';
+import { showBackdrop } from '../../babylon/setup/editor-helpers';
 import { initRenderer } from '../../babylon/setup/init';
 import { SceneContext } from '../../babylon/decentraland/SceneContext';
 import { getHardcodedLoadableScene } from '../../sdk/test-local-scene';
@@ -17,9 +17,6 @@ import { BabylonRenderer } from './BabylonRenderer';
 
 const SCENE_URN =
   'urn:decentraland:entity:bafkreid44xhavttoz4nznidmyj3rjnrgdza7v6l7kd46xdmleor5lmsxfm1';
-
-/** What Babylon calls the sky of its default environment. */
-const SKY = 'BackgroundSkybox';
 
 /**
  * The raw Babylon bits the inspector's scene-RPC server needs (screenshots,
@@ -63,10 +60,9 @@ export function registerBabylonRenderer(
         reverseChannel.showStage(stage);
         sceneContext.showStage(stage?.root ?? null);
         restoreHelpers?.();
-        restoreHelpers = stage?.isPlain
-          ? hideEditorHelpers(sceneContext.scene, sceneContext.gizmos.getUtilityLayers())
+        restoreHelpers = stage?.backdrop
+          ? showBackdrop(sceneContext.scene, sceneContext.gizmos.getUtilityLayers(), stage.backdrop)
           : null;
-        sceneContext.scene.getMeshByName(SKY)?.setEnabled(!stage?.isPlain);
       };
       const internals: BabylonInternals = { babylon, sceneContext };
       return {

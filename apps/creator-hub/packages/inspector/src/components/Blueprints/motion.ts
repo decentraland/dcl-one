@@ -5,7 +5,6 @@ import { getWorldTransform } from '../../lib/logic/transform-input/apply';
 import type { Bounds, IRenderer } from '../../lib/renderer/types';
 import type { Motion, Move, OpenDocument } from '../../lib/sdk/blueprints';
 import type { SdkContextValue } from '../../lib/sdk/context';
-import { replaceBackground } from './cut-out';
 
 /** How long what goes away takes to fade, and the camera to fly, in ms. */
 const FADE = 260;
@@ -28,10 +27,8 @@ const FRAMES_FOR_PICTURE = 14;
 const BOUNDS_TIMEOUT = 300;
 
 const PICTURE_SIZE = 256;
-/** `--blueprint-picture`, the color of a card around a picture. */
-const PICTURE_BACKGROUND = [53, 66, 79] as const;
 /** How long the camera can take to be where a picture is taken from. */
-const PICTURE_TIMEOUT = 1500;
+const PICTURE_TIMEOUT = 5000;
 /** Where a picture is taken from: in front, a bit to the side and above. */
 const PICTURE_SIDE = Vector3.normalize({ x: 0.65, y: 0.55, z: 1 });
 
@@ -282,21 +279,12 @@ async function crop(canvas: HTMLCanvasElement | null): Promise<Uint8Array | null
   const size = Math.min(canvas.width, canvas.height);
   const x = (canvas.width - size) / 2;
   const y = (canvas.height - size) / 2;
-  const large = createCanvas(PICTURE_SIZE * 2);
-  large.context?.drawImage(canvas, x, y, size, size, 0, 0, PICTURE_SIZE * 2, PICTURE_SIZE * 2);
-  const image = large.context?.getImageData(0, 0, PICTURE_SIZE * 2, PICTURE_SIZE * 2);
-  if (!image) return null;
-  replaceBackground(image, PICTURE_BACKGROUND);
-  large.context?.putImageData(image, 0, 0);
-  const { canvas: picture, context } = createCanvas(PICTURE_SIZE);
-  if (context) context.imageSmoothingQuality = 'high';
-  context?.drawImage(large.canvas, 0, 0, PICTURE_SIZE, PICTURE_SIZE);
+  const picture = document.createElement('canvas');
+  picture.width = picture.height = PICTURE_SIZE;
+  const context = picture.getContext('2d');
+  if (!context) return null;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(canvas, x, y, size, size, 0, 0, PICTURE_SIZE, PICTURE_SIZE);
   const blob = await new Promise<Blob | null>(done => picture.toBlob(done, 'image/jpeg', 0.9));
   return blob && new Uint8Array(await blob.arrayBuffer());
-}
-
-function createCanvas(size: number) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  return { canvas, context: canvas.getContext('2d') };
 }

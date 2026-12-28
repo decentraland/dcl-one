@@ -45,8 +45,11 @@ export interface CameraBridge {
   reset(position: { x: number; y: number; z: number }): void;
   /** Move the editor camera to a scene-local pose in that many seconds (0 = at once). */
   fly(position: BusVec3, target: BusVec3, seconds: number): void;
-  /** Put the floor under an open blueprint, or take it away for the scene. */
-  setStageShown(shown: boolean): void;
+  /**
+   * Put the floor under an open blueprint, or for a picture a backdrop of one color behind it.
+   * Take both away for the scene.
+   */
+  setStageShown(shown: boolean, backdrop?: string): void;
   /** Dolly the editor fly-camera in/out (delta > 0 = in, < 0 = out; magnitude = steps). */
   zoom(delta: number): void;
   /**
@@ -91,7 +94,7 @@ export function createCameraBridge(options: CameraBridgeOptions = {}): CameraBri
     focus: position => post({ kind: 'focus-camera', position }),
     reset: position => post({ kind: 'reset-camera', position }),
     fly: (position, target, seconds) => post({ kind: 'fly-camera', position, target, seconds }),
-    setStageShown: shown => post({ kind: 'set-stage', shown }),
+    setStageShown: (shown, backdrop) => post({ kind: 'set-stage', shown, backdrop }),
     zoom: (delta: number) => post({ kind: 'zoom-camera', delta }),
     setFlyInput: (input: FlyInput) => post({ kind: 'set-fly-input', ...input }),
     setAvatarVisible: (visible: boolean) => post({ kind: 'set-avatar-visible', visible }),

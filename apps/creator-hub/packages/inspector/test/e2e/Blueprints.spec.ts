@@ -4,6 +4,7 @@ import { AssetsTab } from '../../src/redux/ui/types';
 import { App } from './pageObjects/App';
 import { Blueprints } from './pageObjects/Blueprints';
 import { Hierarchy } from './pageObjects/Hierarchy';
+import { Inspector } from './pageObjects/Inspector';
 import { expect, navUrl, test } from './fixtures';
 
 declare const page: Page;
@@ -13,6 +14,18 @@ const ROOT = 0;
 /** The entities of the scene with this name, or with it and a number. */
 const countNamed = (name: string) =>
   page.locator(`.Hierarchy .Tree[data-test-label^="${name}"]`).count();
+
+/** How far the lock and the eye of a row are from its end, while the pointer is over it. */
+const readActions = async (id: number) => {
+  const row = page.locator(`.Hierarchy .Tree[data-test-id="${id}"] > .item`);
+  await row.hover();
+  return row.evaluate(item => {
+    const end = item.getBoundingClientRect().right;
+    return [...item.querySelectorAll('.action-area .action-button')].map(action =>
+      Math.round(end - action.getBoundingClientRect().right),
+    );
+  });
+};
 
 const undo = () => page.locator('.Toolbar .undo').click();
 const redo = () => page.locator('.Toolbar .redo').click();
@@ -157,6 +170,43 @@ test.describe('Blueprints', () => {
     await Blueprints.choose('Unlink from blueprint');
 
     await expect(Blueprints.details).toHaveCount(0);
+  });
+
+  test('take a picture of a black model that shows all of it, on the color of the card', async () => {
+    await Hierarchy.addChild(ROOT, 'Coal');
+    const coal = await Hierarchy.getId('Coal');
+    await Inspector.setComponent(coal, 'core::Transform', {
+      position: { x: 8, y: 1, z: 8 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+      parent: ROOT,
+    });
+    await Inspector.setComponent(coal, 'core::MeshRenderer', {
+      mesh: { $case: 'box', box: { uvs: [] } },
+    });
+    const black = { r: 0, g: 0, b: 0, a: 1 };
+    await Inspector.setComponent(coal, 'core::Material', {
+      material: { $case: 'pbr', pbr: { albedoColor: black, metallic: 0, roughness: 1 } },
+    });
+    await Blueprints.create(coal, 'Coal');
+
+    const { black: share, corner } = await Blueprints.readPicture('Coal');
+    expect(share).toBeGreaterThan(0.15);
+    expect(share).toBeLessThan(0.9);
+    [53, 66, 79].forEach((channel, i) => {
+      expect(Math.abs(corner[i] - channel)).toBeLessThanOrEqual(3);
+    });
+  });
+
+  test('keep the lock and the eye of a copy where they are on every row', async () => {
+    const copy = await Hierarchy.getId('Coal');
+    await Hierarchy.addChild(ROOT, 'Plain');
+    const plain = await Hierarchy.getId('Plain');
+    await Hierarchy.rename(copy, 'A name that is too long for its row');
+
+    const [ofPlain, ofCopy] = [await readActions(plain), await readActions(copy)];
+    expect(ofPlain).toHaveLength(2);
+    expect(ofCopy).toEqual(ofPlain);
   });
 
   test('show none of it with the switch off', async () => {

@@ -87,7 +87,10 @@ entity inside it, and an **override** is a value changed on one copy.
 13. **The picture is taken by the viewport itself,** when a blueprint is created or saved, when a
     change is applied to it, and when one without a picture is first opened, such as after a git
     pull. The blueprint is shown alone for some frames, as in its tab but without grid, gizmo and
-    selection, while the last picture of the scene covers the viewport.
+    selection, while the last picture of the scene covers the viewport. The viewport draws the
+    colour of the card behind it: the sky's place in Babylon, and under Bevy an unlit plane of the
+    editor's own scene, as the engine's plain colour is nearly black. The background is not cut
+    out afterwards, which would take the dark parts of a model with it.
 14. **Renaming changes the name in the file only.** The folder, the id and the names of placed
     copies stay. A duplicate gets an id and a folder of its own. Deleting turns the copies into
     ordinary entities, in the same undo step as the file, and is refused while another blueprint

@@ -41,6 +41,29 @@ class BlueprintsPageObject {
     await page.locator(`.contexify_item[itemid="${itemId}"]`).click();
   }
 
+  /** The picture on a blueprint's card: how many of its pixels are nearly black, and a corner. */
+  async readPicture(name: string) {
+    await Assets.selectTab(AssetsTab.Blueprints);
+    const picture = page
+      .locator('.Assets [data-test-id="blueprint-tile"]')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .locator('img');
+    return picture.evaluate(async (image: HTMLImageElement) => {
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      let black = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.max(data[i], data[i + 1], data[i + 2]) < 50) black++;
+      }
+      return { black: black / (data.length / 4), corner: [...data.slice(0, 3)] };
+    });
+  }
+
   async names() {
     await Assets.selectTab(AssetsTab.Blueprints);
     return page.locator('.Assets [data-test-id="blueprint-name"]').allTextContents();

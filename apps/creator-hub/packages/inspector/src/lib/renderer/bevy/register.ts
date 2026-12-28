@@ -516,7 +516,7 @@ export function registerBevyRenderer(): void {
         // (the "camera really far from the scene" bug). Fires again after a reboot —
         // which also restarts the agent, so its avatar-visibility state is re-sent.
         onReady: () => {
-          cameraBridge.setStageShown(!!bevy.context.stage);
+          cameraBridge.setStageShown(!!bevy.context.stage, bevy.context.stage?.backdrop);
           bevy.camera.reset();
           syncEditCameraVisibility();
           // A rebooted agent starts with editing on; restate the Interact toggle so
@@ -832,7 +832,7 @@ export function registerBevyRenderer(): void {
         // The player is in the scene, so its camera doesn't see an open blueprint.
         if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
         if (stage) bevy.editorCamera.setMode('free');
-        cameraBridge.setStageShown(!!stage && !stage.isPlain);
+        cameraBridge.setStageShown(!!stage, stage?.backdrop);
         await forwardBridge?.showStage(stage?.root ?? null);
         if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
       };
