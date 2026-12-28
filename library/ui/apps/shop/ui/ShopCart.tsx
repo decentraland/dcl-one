@@ -5,7 +5,7 @@
 // Presentational: the page owns the cart and what each action does. Also ShopCartToast ("1 Item Added to
 // Cart") and ShopCartBadge (the count over the cart button).
 
-import { useRef } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import closeIcon from '../assets/cart/close.svg'
 import heartIcon from '../assets/cart/heart.svg'
@@ -59,6 +59,43 @@ export interface ShopCartProps {
 /** The design's thumb beside a scrolling list. */
 const THUMB = 160
 
+/**
+ * Over the lines while the saved ids can't be read: amber, since what failed is a read, and buying works as usual. Retry
+ * follows the heart's focus rule: a pointer press keeps no focus, a keyboard press keeps it while the read is out. When a
+ * read brings the ids back the notice goes, and the focus Retry held moves to the cart's title, as a removed line's does.
+ */
+function FavouritesNotice({ onRetry, retrying, title }: { onRetry: () => void; retrying: boolean; title: RefObject<HTMLHeadingElement | null> }): React.JSX.Element {
+  const retry = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const button = retry.current
+    // A layout effect's cleanup runs before React takes the notice out of the page, while Retry still holds the focus.
+    return () => {
+      if (button != null && document.activeElement === button) title.current?.focus()
+    }
+  }, [title])
+  return (
+    <Alert
+      tone="warning"
+      control={
+        <Button
+          ref={retry}
+          size="sm"
+          variant="secondary"
+          loading={retrying}
+          onClick={(e) => {
+            if (pressedWith(e) === 'pointer') e.currentTarget.blur()
+            onRetry()
+          }}
+        >
+          Retry
+        </Button>
+      }
+    >
+      Couldn&apos;t load your favourites.
+    </Alert>
+  )
+}
+
 export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onCheckout, onRetryFavourites, retryingFavourites = false, className }: ShopCartProps): React.JSX.Element {
   const list = useRef<HTMLUListElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
@@ -83,18 +120,7 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
           <p className={styles.empty}>Your cart is empty.</p>
         ) : (
           <>
-          {onRetryFavourites != null && (
-            <Alert
-              tone="error"
-              control={
-                <Button size="sm" variant="secondary" loading={retryingFavourites} onClick={onRetryFavourites}>
-                  Retry
-                </Button>
-              }
-            >
-              Couldn&apos;t load your favourites.
-            </Alert>
-          )}
+          {onRetryFavourites != null && <FavouritesNotice onRetry={onRetryFavourites} retrying={retryingFavourites} title={title} />}
           <div className={styles.listWrap}>
             <ul ref={list} className={styles.list}>
               {lines.map((line) => (

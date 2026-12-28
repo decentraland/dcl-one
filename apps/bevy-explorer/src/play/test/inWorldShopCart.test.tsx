@@ -108,7 +108,7 @@ function answerShell(capabilities: Record<string, unknown> = { v: 1, buyer: BUYE
 
 const LOOK = [{ urn: 'urn:decentraland:off-chain:base-avatars:BaseMale', category: 'body_shape' }] as Wearable[]
 
-function renderShop(over: Partial<InWorldShopProps> = {}): InWorldShopProps {
+function renderShop(over: Partial<InWorldShopProps> = {}): InWorldShopProps & { rerender: (next: Partial<InWorldShopProps>) => void } {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState(),
@@ -124,14 +124,16 @@ function renderShop(over: Partial<InWorldShopProps> = {}): InWorldShopProps {
     zoom: vi.fn(),
     ...over
   }
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <InWorldShop {...props} />
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const tree = (shown: InWorldShopProps): React.JSX.Element => (
+    <QueryClientProvider client={client}>
+      <InWorldShop {...shown} />
       <PopupHost />
       <ToastHost />
     </QueryClientProvider>
   )
-  return props
+  const view = render(tree(props))
+  return { ...props, rerender: (next) => view.rerender(tree({ ...props, ...next })) }
 }
 
 /** Opens the item's panel and presses ADD TO CART `times` times. */
@@ -198,22 +200,24 @@ describe('the in-world Shop’s cart', () => {
       })
       return { picks, answer: () => answer() }
     }
-    async function openCart(): Promise<HTMLElement> {
+    /** The cart open for `who.address` (the buyer by default), which the shell signs as at each request; `who.rerender`
+     *  then renders the Shop again with other props. */
+    async function openCart(who: { address: string; rerender?: (next: Partial<InWorldShopProps>) => void } = { address: BUYER }): Promise<HTMLElement> {
       answerShell()
       // The shell holds the login: it signs the list and the hearts as the buyer.
       const usual = shell.request.getMockImplementation()!
-      const identity = {
+      const identity = (): unknown => ({
         ephemeralIdentity: { address: CREATOR, publicKey: '0x04' },
         expiration: new Date(Date.now() + 3600_000).toISOString(),
         authChain: [
-          { type: 'SIGNER', payload: BUYER, signature: '' },
+          { type: 'SIGNER', payload: who.address, signature: '' },
           { type: 'ECDSA_EPHEMERAL', payload: `Ephemeral address: ${CREATOR}`, signature: '0x00' }
         ]
-      }
+      })
       shell.request.mockImplementation(async (method: string, params?: unknown) =>
-        method === 'identity' ? { address: BUYER, identity } : method === 'sign' ? '0x5151' : usual(method, params)
+        method === 'identity' ? { address: who.address, identity: identity() } : method === 'sign' ? '0x5151' : usual(method, params)
       )
-      renderShop({ profile: fakeProfileState({ data: { address: BUYER, name: 'Mojito', hasClaimedName: true, isGuest: false } }) })
+      who.rerender = renderShop({ profile: fakeProfileState({ data: { address: who.address, name: 'Mojito', hasClaimedName: true, isGuest: false } }) }).rerender
       await addFromPanel()
       // With the item's panel closed, only the cart asks for the saved ids.
       await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
@@ -300,13 +304,14 @@ describe('the in-world Shop’s cart', () => {
       expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
       const reads = state.reads
       const retry = within(cart).getByRole('button', { name: 'Retry' })
-      // While Retry's read is out the notice stays, its button busy and still focused; a second failure leaves it as it was.
+      // While Retry's read is out the notice stays, its button busy; a pointer press keeps no focus, as the heart's. A
+      // second failure leaves the notice as it was.
       state.hold = true
       await userEvent.click(retry)
       await waitFor(() => expect(state.reads).toBe(reads + 1))
       expect(notice).toBeInTheDocument()
       expect(retry).toHaveAttribute('aria-busy', 'true')
-      expect(retry).toHaveFocus()
+      expect(retry).not.toHaveFocus()
       release()
       await waitFor(() => expect(retry).not.toHaveAttribute('aria-busy', 'true'))
       expect(notice).toBeInTheDocument()
@@ -322,6 +327,48 @@ describe('the in-world Shop’s cart', () => {
       expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
       expect(notice).not.toBeInTheDocument()
       expect(screen.getByRole('region', { name: 'Your cart' })).toBe(cart)
+    })
+
+    it('keeps the focus on Retry while a keyboard press reads, and moves it to the cart’s title when the notice goes', async () => {
+      const state = { reads: 0, fail: true, saved: [row.id], hold: false }
+      const { release } = savedIds(state)
+      const cart = await openCart()
+      const notice = await within(cart).findByText("Couldn't load your favourites.")
+      const retry = within(cart).getByRole('button', { name: 'Retry' })
+      const reads = state.reads
+      state.fail = false
+      state.hold = true
+      retry.focus()
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => expect(state.reads).toBe(reads + 1))
+      expect(retry).toHaveAttribute('aria-busy', 'true')
+      expect(retry).toHaveFocus()
+      release()
+      await waitFor(() => expect(notice).not.toBeInTheDocument())
+      expect(document.activeElement).toBe(within(cart).getByRole('heading', { name: /^Your Cart/ }))
+    })
+
+    it('keeps the notice to the account whose read failed: another account’s first read shows none', async () => {
+      const OTHER = '0x4444444444444444444444444444444444444444'
+      const state = { reads: 0, fail: true, saved: [row.id], hold: false }
+      const { release } = savedIds(state)
+      const who: { address: string; rerender?: (next: Partial<InWorldShopProps>) => void } = { address: BUYER }
+      await openCart(who)
+      await screen.findByText("Couldn't load your favourites.")
+      // The same cart for the other account, which signs in while the cart is open.
+      localStorage.setItem(`dcl-inworld-shop:cart:v2:${OTHER}`, localStorage.getItem(`dcl-inworld-shop:cart:v2:${BUYER}`)!)
+      const reads = state.reads
+      state.fail = false
+      state.hold = true
+      who.address = OTHER
+      who.rerender!({ profile: fakeProfileState({ data: { address: OTHER, name: 'Other', hasClaimedName: true, isGuest: false } }) })
+      await waitFor(() => expect(state.reads).toBe(reads + 1))
+      const cart = screen.getByRole('region', { name: 'Your cart' })
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      expect(within(cart).queryByText("Couldn't load your favourites.")).not.toBeInTheDocument()
+      release()
+      await waitFor(() => expect(heart(cart)).toHaveAttribute('aria-pressed', 'true'))
+      expect(within(cart).queryByText("Couldn't load your favourites.")).not.toBeInTheDocument()
     })
 
     it('reads the saved ids at most once a minute however often the cart opens', async () => {
