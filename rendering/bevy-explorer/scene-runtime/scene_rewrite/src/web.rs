@@ -1,6 +1,6 @@
 //! The rewrite as a module for a page: what `deploy/web/engine/scene_rewrite.js` calls. Text
-//! goes in and comes out through the module's memory, at the places `alloc` gives. A module is
-//! made for one scene and let go, so nothing here is ever freed.
+//! goes in and comes out through the module's memory, at the places `alloc` gives. What goes in is
+//! the module's from then on: its memory never shrinks, so a copy would stay for good.
 
 use std::cell::RefCell;
 
@@ -21,15 +21,20 @@ const DONE: i32 = 0;
 const LEFT: i32 = 1;
 const FAILED: i32 = 2;
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
-    std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or_default()
+/// The text at a place `alloc` gave, taken: none where it is not UTF-8.
+///
+/// # Safety
+/// `ptr` is what `alloc` answered for this `len`, and is not used again.
+unsafe fn text(ptr: *mut u8, len: usize) -> String {
+    let bytes = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
+    String::from_utf8(bytes.into_vec()).unwrap_or_default()
 }
 
 fn say(text: String) {
     SAID.with(|said| *said.borrow_mut() = text);
 }
 
-/// Room for `len` bytes of text.
+/// Room for `len` bytes of text, to be handed over once, whole.
 #[no_mangle]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
     Box::leak(vec![0u8; len].into_boxed_slice()).as_mut_ptr()
@@ -38,15 +43,15 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// Take the tables, as one text, and the library.
 ///
 /// # Safety
-/// Each pointer is to that many bytes this module gave room for.
+/// Each pointer is what `alloc` answered for the length with it, and is not used again.
 #[no_mangle]
 pub unsafe extern "C" fn open(
-    tables: *const u8,
+    tables: *mut u8,
     tables_len: usize,
-    library: *const u8,
+    library: *mut u8,
     library_len: usize,
 ) -> i32 {
-    match Rewriter::of(text(tables, tables_len), text(library, library_len)) {
+    match Rewriter::of(&text(tables, tables_len), text(library, library_len)) {
         Ok(rewriter) => {
             REWRITER.with(|slot| *slot.borrow_mut() = Some(rewriter));
             DONE
@@ -62,12 +67,13 @@ pub unsafe extern "C" fn open(
 /// `unsupported` what of its components the engine cannot read, which does not stop it running.
 ///
 /// # Safety
-/// The pointer is to that many bytes this module gave room for.
+/// The pointer is what `alloc` answered for this length, and is not used again.
 #[no_mangle]
-pub unsafe extern "C" fn rewrite(bundle: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn rewrite(bundle: *mut u8, len: usize) -> i32 {
+    let bundle = text(bundle, len);
     let crate::Rewrite { done, unsupported } =
         REWRITER.with(|rewriter| match rewriter.borrow().as_ref() {
-            Some(rewriter) => rewriter.rewrite(text(bundle, len)),
+            Some(rewriter) => rewriter.rewrite(bundle),
             None => crate::Rewrite {
                 done: Err("nothing was opened".to_owned()),
                 unsupported: None,

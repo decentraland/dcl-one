@@ -83,26 +83,31 @@ pub struct Read {
     pub functions: Vec<Found>,
     /// in the order they are written
     pub names: Vec<Name>,
-    pub scoping: Scoping,
     /// line comments: where each starts, and its text
     pub comments: Vec<(u32, String)>,
 }
 
-impl Read {
+/// Where the symbols of a script are declared. It is large and only a print needs it, so it is
+/// not part of `Read`, which is kept.
+pub struct Scopes(Scoping);
+
+impl Scopes {
     /// Whether a symbol is declared inside a function.
     pub fn inside(&self, symbol: SymbolId, function: &Found) -> bool {
-        self.scoping
-            .scope_ancestors(self.scoping.symbol_scope_id(symbol))
+        self.0
+            .scope_ancestors(self.0.symbol_scope_id(symbol))
             .any(|scope| scope == function.scope)
     }
 
     /// Whether a symbol is declared at the top of the script.
     pub fn at_the_top(&self, symbol: SymbolId) -> bool {
-        self.scoping
-            .scope_parent_id(self.scoping.symbol_scope_id(symbol))
+        self.0
+            .scope_parent_id(self.0.symbol_scope_id(symbol))
             .is_none()
     }
+}
 
+impl Read {
     /// The names written inside a function, its own included.
     pub fn names_in(&self, function: &Found) -> &[Name] {
         let from = self
@@ -124,9 +129,14 @@ fn options() -> ParseOptions {
 
 /// Read a script. With `reprint`, also print it again in one style, so that two builds of
 /// the same code that differ in spacing, brackets or how a number is written print the same.
-pub fn read(text: &str, reprint: bool) -> Result<(Read, Option<String>), String> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, text, SourceType::cjs())
+/// The tree is built in `arena`, in place of the one before it.
+pub fn read(
+    arena: &mut Allocator,
+    text: &str,
+    reprint: bool,
+) -> Result<(Read, Scopes, Option<String>), String> {
+    arena.reset();
+    let parsed = Parser::new(arena, text, SourceType::cjs())
         .with_options(options())
         .parse();
     if !parsed.diagnostics.is_empty() {
@@ -180,10 +190,9 @@ pub fn read(text: &str, reprint: bool) -> Result<(Read, Option<String>), String>
     let read = Read {
         functions,
         names,
-        scoping: semantic.into_scoping(),
         comments,
     };
-    Ok((read, reprinted))
+    Ok((read, Scopes(semantic.into_scoping()), reprinted))
 }
 
 /// The parser notes on a function whether brackets were written around it, and the printer
@@ -483,5 +492,26 @@ impl<'a> Visit<'a> for Reader<'_> {
         if added {
             self.around.pop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_takes_the_place_of_the_one_before_it_in_the_arena() {
+        let text = "var o = { a: (1) };\nfunction f(b) { return b + o.a; }\n".repeat(100);
+        let arena = || Allocator::with_capacity(1 << 20);
+        let (mut shared, mut own) = (arena(), arena());
+        let (.., reprinted) = read(&mut shared, &text, true).unwrap();
+        let reprinted = reprinted.unwrap();
+        let names = |arena| {
+            let names = read(arena, &reprinted, false).unwrap().0.names;
+            let names = names.iter().map(|name| (name.start, name.end, name.bound));
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&mut shared), names(&mut own));
+        assert_eq!(shared.used_bytes(), own.used_bytes());
     }
 }

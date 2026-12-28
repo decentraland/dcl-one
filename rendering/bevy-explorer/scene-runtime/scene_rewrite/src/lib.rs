@@ -44,17 +44,17 @@ impl Rewriter {
     }
 
     /// As `open`, of the tables as one text (`core::Tables::packed`) and the library's text.
-    pub fn of(packed: &str, library: &str) -> Result<Self, String> {
+    pub fn of(packed: &str, library: String) -> Result<Self, String> {
         Ok(Self {
             tables: core::Tables::parse(packed)?,
-            library: library.to_owned(),
+            library,
         })
     }
 
     /// The bundle rewritten. An error that begins `core::LEFT` is a bundle to be run as it is:
     /// one of no SDK there is a table for, or not in a form the rewrite takes.
-    pub fn rewrite(&self, bundle: &str) -> Rewrite {
-        let bundle = match seams::Script::of(bundle.to_owned(), "the bundle") {
+    pub fn rewrite(&self, bundle: String) -> Rewrite {
+        let bundle = match seams::Script::of(bundle, "the bundle") {
             Ok(bundle) => bundle,
             Err(why) => {
                 return Rewrite {

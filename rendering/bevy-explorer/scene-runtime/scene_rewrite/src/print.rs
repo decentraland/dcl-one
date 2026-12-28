@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use oxc::syntax::symbol::SymbolId;
 
-use crate::read::{Bound, Form, Found, Read};
+use crate::read::{Bound, Form, Found, Read, Scopes};
 
 pub struct Print {
     pub text: String,
@@ -29,7 +29,7 @@ pub struct Print {
 pub const OPEN: char = '\u{1}';
 pub const CLOSE: char = '\u{2}';
 
-pub fn print(read: &Read, text: &str, function: &Found) -> Print {
+pub fn print(read: &Read, scopes: &Scopes, text: &str, function: &Found) -> Print {
     let mut out = String::with_capacity((function.end - function.start) as usize + 8);
     out.push(match function.form {
         Form::Declaration => 'D',
@@ -67,7 +67,7 @@ pub fn print(read: &Read, text: &str, function: &Found) -> Print {
             out.push(':');
         }
         match name.bound {
-            Bound::To(symbol) if read.inside(symbol, function) => {
+            Bound::To(symbol) if scopes.inside(symbol, function) => {
                 let next = inside.len();
                 let index = *inside.entry(symbol).or_insert_with(|| {
                     declared.push(written.to_owned());
@@ -79,7 +79,7 @@ pub fn print(read: &Read, text: &str, function: &Found) -> Print {
                 let next = outside.len();
                 let index = *outside.entry(symbol).or_insert_with(|| {
                     free.push(written.to_owned());
-                    free_at_the_top.push(read.at_the_top(symbol));
+                    free_at_the_top.push(scopes.at_the_top(symbol));
                     next
                 });
                 out.push_str(&format!("{OPEN}F{index}{CLOSE}"));
@@ -105,18 +105,11 @@ pub fn print(read: &Read, text: &str, function: &Found) -> Print {
 
 #[cfg(test)]
 mod tests {
-    use crate::read::read;
+    use crate::seams::Script;
 
     /// The prints of a script's functions, in the order they are written.
     fn prints(text: &str) -> Vec<super::Print> {
-        let (_, reprinted) = read(text, true).unwrap();
-        let reprinted = reprinted.unwrap();
-        let (plain, _) = read(&reprinted, false).unwrap();
-        plain
-            .functions
-            .iter()
-            .map(|function| super::print(&plain, &reprinted, function))
-            .collect()
+        Script::of(text.to_owned(), "the script").unwrap().prints
     }
 
     fn first(text: &str) -> String {
