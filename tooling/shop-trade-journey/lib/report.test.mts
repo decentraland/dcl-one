@@ -47,6 +47,12 @@ describe("outcome", () => {
     assert.match(renderReport(aside), /0 of 1 steps, and a side check failed/);
     assert.match(renderIndex({ site: aside.site, commit: aside.commit, startedAt: aside.startedAt, rows: [{ run: aside, report: "r.html" }] }), />1 passed<.*With a side check failed.*title="Side check failed".*A lists it<\/a><span class="soft">: too late/s);
   });
+  it("fails when something moved in a run that may send nothing, whatever its steps did", () => {
+    const moved = { unsent: { balances: [], moved: "A went from 1 to 0.9 POL" } };
+    assert.equal(outcome(run(moved)), "failed");
+    assert.equal(outcome(run({ ...moved, steps: [step({ ok: false, stopped: true })] })), "failed");
+    assert.equal(outcome(run({ unsent: { balances: [], moved: null } })), "passed");
+  });
   it("is unfinished while a planned step has not run", () => assert.equal(outcome(run({ planned: PLANNED })), "unfinished"));
   it("is unfinished when someone stopped it, unless a step before had failed", () => {
     const cut = { planned: [...PLANNED, ...PLANNED], endedAt: null, stopped: true };

@@ -49,6 +49,35 @@ export class Held extends Error {}
 /** What a step expects its wallet to be asked, where a run that sends nothing ends: it throws unless the request is the
  * right one, and says what it was. */
 export type Stops = (asked: Asked) => string;
+/** A request that may come at its place or not. */
+export type Maybe = { maybe: Stops };
+/** What a wallet that sends may be asked in a step: each of these, once and in this order, or whatever the step sends itself. */
+export type Asks = (Stops | Maybe)[] | "any";
+/** Judges a step's requests by `asks`, one by one: `left` is how many of the ones that must come haven't yet. */
+export function expecting(asks: (Stops | Maybe)[]): { allows(asked: Asked): void; left(): number } {
+  let next = 0;
+  let agreed = 0;
+  return {
+    allows(asked) {
+      for (; next < asks.length; next++) {
+        const wanted = asks[next]!;
+        if (typeof wanted === "function") wanted(asked);
+        else {
+          try {
+            wanted.maybe(asked);
+          } catch {
+            continue;
+          }
+        }
+        next++;
+        agreed++;
+        return;
+      }
+      throw new Error(`the wallet was asked ${asked.what}, which this step does not expect${agreed ? ` after ${agreed === 1 ? "the one before" : `the ${agreed} before`}` : ""}`);
+    },
+    left: () => asks.slice(next).filter((a) => typeof a === "function").length,
+  };
+}
 
 /** The open dialog of a page, or a page that only says to wait: its words, and all that tells one screen from the next. */
 export type Screen = { words: string[]; state: string } | null;
@@ -170,7 +199,7 @@ export class Evidence {
     record.shots.push(...shots.filter((s) => s !== null));
   }
 
-  async step(name: string, actor: string, run: (tools: StepTools) => Promise<string | void>, onFailure: OnFailure = "ends", stops?: Stops): Promise<void> {
+  async step(name: string, actor: string, run: (tools: StepTools) => Promise<string | void>, onFailure: OnFailure = "ends", stops?: Stops, asks: Asks = stops ? [stops] : []): Promise<void> {
     if (this.run.planned[this.run.steps.length]?.name !== name) throw new Error(`“${name}” is not the next planned step`);
     const record: StepRecord = { name, actor, at: Date.now(), permissions: 0, ok: false, ms: 0, waits: [], notes: [], tx: [], shots: [], ...(onFailure === "aside" ? { aside: true } : {}) };
     this.run.steps.push(record);
@@ -181,6 +210,13 @@ export class Evidence {
     };
     const named = this.#actors.filter((a) => acts(record, a.name));
     const acting = named.length ? named : this.#actors;
+    const expected = expecting(asks === "any" ? [] : asks);
+    for (const a of this.#actors.filter((x) => !x.wallet.holds)) {
+      // One that a step before it declined was that step's failure.
+      delete a.wallet.held;
+      delete a.wallet.why;
+      a.wallet.allows = asks === "any" ? undefined : acting.includes(a) ? expected.allows : expecting([]).allows;
+    }
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -250,7 +286,8 @@ export class Evidence {
     let failure: unknown;
     try {
       const spent = totalPol(spendOf(this.run, []));
-      if (spent > this.#maxPol) throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
+      // What was left open costs more later than its cancelling does now.
+      if (spent > this.#maxPol && this.run.planned[this.run.steps.length - 1]!.part !== "after") throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
       record.detail = (await run(tools)) ?? undefined;
       record.ok = true;
     } catch (e) {
@@ -262,7 +299,7 @@ export class Evidence {
       delete a.wallet.refuses;
     }
     await this.#turn;
-    const asked = held()?.wallet.held;
+    const { held: asked, why } = held()?.wallet ?? {};
     const cut = before.flatMap(({ a, cut }) => a.cut.slice(cut));
     const fails = (why: string) => {
       record.ok = false;
@@ -275,6 +312,7 @@ export class Evidence {
       delete record.error;
       record.ok = false;
       try {
+        if (why) throw new Error(why);
         if (!stops) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
         record.detail = stops(asked);
         record.stopped = true;
@@ -283,6 +321,7 @@ export class Evidence {
         fails(plainError(e));
       }
     } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
+    else if (record.ok && expected.left() && !acting.some((a) => a.wallet.holds)) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
@@ -295,6 +334,14 @@ export class Evidence {
     this.save();
     console.log(`${this.run.uc} • ${name} … ${record.ok ? "ok" : record.stopped ? "stopped before sending" : record.aside ? "side check failed" : "FAILED"} (${duration(record.ms)})${record.detail ? ` ${maskAddresses(record.detail)}` : ""}${record.error ? `\n  ${maskAddresses(record.error.split("\n")[0]!)}` : ""}`);
     if (failure && (onFailure === "ends" || record.stopped)) throw failure;
+  }
+
+  /** Makes the planned step called `name` the next one: what a run that broke still has to clean up. */
+  goTo(name: string): void {
+    const { planned, steps } = this.run;
+    const at = planned.findIndex((p, n) => n >= steps.length && p.name === name);
+    if (at < 0) throw new Error(`“${name}” is not planned`);
+    planned.splice(steps.length, 0, ...planned.splice(at, 1));
   }
 
   /** Closes the windows, which is when Playwright finishes their videos, and lets `finish` add up the run. */

@@ -24,8 +24,8 @@ export const text = async (page: Page, testId: string) => (await page.getByTestI
 const said = async (failed: Locator) => new Error(`the Shop said: ${(await failed.first().innerText()).replace(/\s+/g, " ").trim()}`);
 
 /** Waits for something to appear, picturing what a dialog shows meanwhile. */
-export async function appears(page: Page, tools: StepTools, awaited: Locator): Promise<void> {
-  for (const until = Date.now() + PAGE_MS; Date.now() < until && !(await awaited.isVisible()); await page.waitForTimeout(LOOK_MS)) await tools.screen(awaited);
+export async function appears(page: Page, tools: StepTools, awaited: Locator, timeoutMs = PAGE_MS): Promise<void> {
+  for (const until = Date.now() + timeoutMs; Date.now() < until && !(await awaited.isVisible()); await page.waitForTimeout(LOOK_MS)) await tools.screen(awaited);
   await awaited.waitFor({ timeout: 1000 });
 }
 
@@ -173,13 +173,16 @@ export async function listToken(page: Page, price: string, tools: StepTools): Pr
   await appears(page, tools, review);
   await tools.shot("the sale, before confirming it");
   await ready(review, /^(Sell for|Put up for sale)/).click();
-  await follow(page, tools, {
+  await finishListing(page, tools);
+}
+/** Goes on with a listing that is under way, to its end. */
+export const finishListing = (page: Page, tools: StepTools) =>
+  follow(page, tools, {
     what: "the listing",
     done: page.getByTestId("shop-sell-done"),
     failed: endsBadly(page, "shop-sell", "pending", "blocked", "changed", "unknown", "pays", "approval-needed"),
-    next: ready(dialog, /^(Authorize|Sign listing)$/),
+    next: ready(page.getByTestId("shop-sell"), /^(Authorize|Sign listing)$/),
   });
-}
 
 /** Opens one of the owner's actions from the token's own page. */
 export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove", tools: StepTools): Promise<void> {
@@ -195,12 +198,14 @@ export async function removeListing(page: Page, tools: StepTools): Promise<void>
   await appears(page, tools, ready(review, /^Remove listing$/));
   await tools.shot("the listing, before removing it");
   await ready(review, /^Remove listing$/).click();
-  await follow(page, tools, {
+  await finishRemoving(page, tools);
+}
+export const finishRemoving = (page: Page, tools: StepTools) =>
+  follow(page, tools, {
     what: "removing the listing",
     done: page.getByTestId("shop-remove-done"),
     failed: endsBadly(page, "shop-remove", "pending", "blocked", "unknown").or(page.getByTestId("shop-gasless-failed")),
   });
-}
 
 /** Offers `price` MANA for a token from its page, with the expiration date the Shop proposes. */
 export async function makeOffer(page: Page, sites: string, token: Token, price: string, tools: StepTools): Promise<void> {
@@ -265,16 +270,22 @@ export async function cancelOffer(page: Page, sites: string, token: Token, tools
   if ((await row.count()) !== 1) throw new Error(`B has ${await row.count()} open offers on the token, not one`);
   await tools.shot("the offer among the ones made");
   await ready(row, /^Cancel bid$/).click();
+  await confirmCancelling(page, tools);
+}
+/** The dialog that cancels an offer, from its question to its end. */
+export async function confirmCancelling(page: Page, tools: StepTools): Promise<void> {
   const confirm = page.getByTestId("shop-cancel-offer-confirm");
   await appears(page, tools, ready(confirm, /^Cancel offer$/));
   await tools.shot("the offer, before cancelling it");
   await ready(confirm, /^Cancel offer$/).click();
-  await follow(page, tools, {
+  await finishCancelling(page, tools);
+}
+export const finishCancelling = (page: Page, tools: StepTools) =>
+  follow(page, tools, {
     what: "cancelling the offer",
     done: page.getByTestId("shop-cancel-offer-done"),
     failed: endsBadly(page, "shop-cancel-offer", "pending", "blocked", "unknown", "pays"),
   });
-}
 
 /** Puts each item in the cart from its own page, and opens the cart. */
 export async function fillCart(page: Page, sites: string, items: Item[], tools: StepTools): Promise<void> {
@@ -316,12 +327,12 @@ const recordOf = (row: NftRow | undefined): TokenRecord | undefined => (row?.nft
 /** One token: its name, its owner and its open order, or undefined while the Shop does not know it. */
 export const tokenRecord = async (sites: string, t: Token) => recordOf((await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`))?.data?.[0]);
 
-/** A token of `contract` that `owner` holds and has not put up for sale. */
-export async function idleToken(sites: string, contract: string, owner: string): Promise<Token | undefined> {
+/** The tokens of `contract` that `owner` holds and has not put up for sale. */
+export async function idleTokens(sites: string, contract: string, owner: string): Promise<Token[]> {
   const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data ?? [];
-  const tokenId = rows.find((r) => !r.order && r.nft?.owner?.toLowerCase() === owner.toLowerCase())?.nft?.tokenId;
-  return tokenId ? { contract, tokenId } : undefined;
+  return rows.flatMap((r) => (!r.order && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
 }
+export const idleToken = async (sites: string, contract: string, owner: string): Promise<Token | undefined> => (await idleTokens(sites, contract, owner))[0];
 
 export type Offer = { id: string; bidder: string; price: string };
 /** The open offers on a token, or undefined while the Shop does not answer. */

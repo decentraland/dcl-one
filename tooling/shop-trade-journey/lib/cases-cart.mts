@@ -2,14 +2,15 @@
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
-import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, pick, STRIPE, variants, waits } from "./case.mts";
+import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
 import { mintsIn, succeeded } from "./chain.mts";
 import { CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, type Item, type ItemRow, type Token } from "./shop.mts";
+import type { Stops } from "./evidence.mts";
 import { restage } from "./stage.mts";
-import { accepts, buysNew, either, letsSpendMana, MARKETPLACE, STORE } from "./stops.mts";
+import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, payment, STORE } from "./stops.mts";
 
-const TWO = "Two items and not three: the wallet's MANA covers no more until the treasury tops it up, which costs gas.";
+const TWO = "Two items and not three: a run that sends nothing can't top the wallets up, and theirs covers no more.";
 const lines = (x: Person) => x.page.locator("article.shop-cartline");
 /** The cart's line of an item. */
 const lineOf = (x: Person, i: Item) => lines(x).filter({ has: x.page.locator(`a[href*="/item/${i.contract}/${i.itemId}"]`) });
@@ -32,11 +33,14 @@ const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): St
   let minted: Token[] = [];
   const bar = topBar(c, x);
   const total = () => formatEther(parseEther(c.price) * BigInt(items().length));
+  const permission: Stops = (asked) => letsSpendMana(STORE, total())(asked);
+  const pays = (gas: boolean): Stops => (asked) => buysNew(x.address, items().map((item) => ({ item, price: c.price })), gas)(asked);
   return [
     {
       name: `${x.name} pays for all of them at once${first ? ", and is asked for a permission first" : ", with no permission asked"}`, part: "when",
       actor: x.name,
-      stops: (asked) => (first ? letsSpendMana(STORE, total()) : buysNew(x.address, items().map((item) => ({ item, price: c.price }))))(asked),
+      stops: (asked) => (first ? permission : pays(false))(asked),
+      asks: first ? [permission, ...payment(pays)] : [pays(false)],
       async run(s) {
         const bought = await purchase(c, s, items().length, () => bar.during(() => payCartWithMana(x.page, s)), x);
         minted = bought.minted;
@@ -62,21 +66,21 @@ const pays = async (x: Person, s: Parameters<Step["run"]>[0]) => {
 const fillsAndPays = "fills the cart and pays";
 const CART = variants("UC-07", "Pay for several items at once", [
   {
-    v: "a", title: "with MANA, first time", roles: { b: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO,
+    v: "a", title: "with MANA, first time", roles: { b: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone",
     steps(c) {
       let items!: Item[];
       return [manaPermission(c, c.b, STORE, "the Collection Store", false), filled(c, c.b, (i) => (items = i)), ...paysAll(c, c.b, () => items, true)];
     },
   },
   {
-    v: "b", title: "with MANA, already authorized", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO,
+    v: "b", title: "with MANA, already authorized", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone",
     steps(c) {
       let items!: Item[];
       return [manaPermission(c, c.a, STORE, "the Collection Store", true), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
     },
   },
   {
-    v: "c", title: "two copies of one item", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE,
+    v: "c", title: "two copies of one item", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone",
     steps: (c) => [
       manaPermission(c, c.a, STORE, "the Collection Store", true),
       {
@@ -93,13 +97,15 @@ const CART = variants("UC-07", "Pay for several items at once", [
     ],
   },
   {
-    v: "d", title: "items sold in two ways, so two payments", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE,
+    v: "d", title: "items sold in two ways, so two payments", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone",
     note: "One item is sold by the Collection Store and the other by a listing that its creator signed.",
     steps(c) {
       let listed!: ItemRow;
       let sent: () => Hex[];
+      const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], false)(asked)];
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
+        ...(c.gas ? [manaPermission(c, c.a, MARKETPLACE, "the marketplace", false)] : []),
         {
           name: "A puts one of each in the cart", part: "given",
           actor: "A",
@@ -112,7 +118,9 @@ const CART = variants("UC-07", "Pay for several items at once", [
         {
           name: "A pays for both, one payment after the other", part: "when",
           actor: "A",
-          stops: (asked) => either(buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), accepts("listing", [{ asset: asItem(listed), price: c.price }], false))(asked),
+          stops: either(fromStore!, permission!, listing!),
+          // The relay can refuse a payment right after its permission.
+          asks: inAnyOrder(fromStore!, permission!, listing!).flatMap((one) => [one, { maybe: (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], true)(asked) }]),
           run(s) {
             sent = sentFromNow(c.a);
             return pays(c.a, s);
@@ -134,10 +142,11 @@ const CART = variants("UC-07", "Pay for several items at once", [
   waits("e", "with Credits", MOCK_CARD, "A has test Credits, and three items in the cart", "A pays for all of them with Credits", "A owns them, and its Credits went down by the total", { a: fillsAndPays }),
   waits("f", "short of Credits", STRIPE, "A has too few Credits, and three items in the cart", "A buys a pack at the card page and comes back", "The cart is paid by itself", { a: fillsAndPays }),
   {
-    v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO,
+    v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO, sends: "alone",
     steps(c) {
       let items!: Item[];
       return [
+        manaPermission(c, c.a, STORE, "the Collection Store", true),
         filled(c, c.a, (i) => (items = i)),
         {
           name: "A presses Checkout, and signs in", part: "when",
@@ -208,10 +217,11 @@ const CART = variants("UC-07", "Pay for several items at once", [
 
 const WRONG = variants("UC-08", "A cart with something wrong", [
   {
-    v: "a", title: "one item sold out or was taken down", roles: { a: fillsAndPays },
+    v: "a", title: "one item sold out or was taken down", roles: { a: fillsAndPays }, sends: "alone",
     note: "Staged: the site's answer that one of the items is no longer on sale.",
     steps(c) {
       let items!: Item[];
+      let token!: Token;
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         filled(c, c.a, (i) => (items = i)),
@@ -243,9 +253,14 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
               s.note("The cart can't be paid until the item that is gone is removed");
               await c.a.page.locator("article.shop-cartline[data-unavailable]").getByRole("button", { name: /remove/i }).click();
             }
-            await pays(c.a, s);
+            const { minted, spent } = await purchase(c, s, 1, () => pays(c.a, s));
+            token = minted[0]!;
+            if (minted[0]!.itemId !== items[1]!.itemId) throw new Error(`A got item ${minted[0]!.itemId}, not ${items[1]!.itemId}`);
+            if (spent !== parseEther(c.price)) throw new Error(`A paid ${formatEther(spent)} MANA, not ${c.price}`);
+            return `Paid ${c.price} MANA for the one that was left`;
           },
         },
+        owned(c, c.a, () => token),
       ];
     },
   },
@@ -282,12 +297,17 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
     },
   },
   {
-    v: "c", title: "two payments, and the second fails", roles: { a: fillsAndPays },
-    note: "Nothing can be bought without gas, so this goes up to the first payment. The rest is written, and waits for a pass that spends.",
+    v: "c", title: "two payments, and the second fails", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, sends: "alone",
+    staged: "Nothing can be bought without gas, so this goes up to the first payment.",
     steps(c) {
       let listed!: ItemRow;
+      let sent: () => Hex[];
+      // Either can be paid first. With both permissions on, each is one request.
+      const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], false)(asked)];
+      const payments = inAnyOrder(fromStore!, listing!);
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
+        ...(c.gas ? [manaPermission(c, c.a, MARKETPLACE, "the marketplace", true)] : []),
         {
           name: "A puts in the cart two items sold in two ways", part: "given",
           actor: "A",
@@ -299,22 +319,32 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
         {
           name: "A pays the first, and says no to the second", part: "when",
           actor: "A",
-          stops: (asked) => either(buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), accepts("listing", [{ asset: asItem(listed), price: c.price }], false))(asked),
+          stops: either(fromStore!, permission!, listing!),
+          asks: [payments[0]!],
           async run(s) {
+            sent = sentFromNow(c.a);
             await appears(c.a.page, s, payAll(c.a));
             await s.shot("the cart, before paying");
+            if (c.gas) {
+              let payment = 0;
+              c.a.wallet.refuses = () => ++payment > 1;
+            }
             await payAll(c.a).click();
-            await s.wait("the first payment", async () => (c.a.relay.some((r) => r.hash) ? true : undefined), PAGE_MS);
-            c.a.wallet.refuses = true;
-            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"));
+            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"), 4 * PAGE_MS);
+            await s.shot("the cart, with one paid and one to pay");
           },
         },
         {
           name: "“Resume” pays only the second", part: "then",
           actor: "A",
+          asks: [payments[1]!],
           async run(s) {
             await c.a.page.getByTestId("resume-checkout").click();
             await followPurchase(c.a.page, s, "success-done");
+            const receipts = await succeeded(c.amoy, sent());
+            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
+            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
+            return "A has one of each";
           },
         },
       ];

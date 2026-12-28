@@ -8,7 +8,15 @@ import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
 
 /** One answer of the Shop's relay: the hash of the call it sent, or none when it refused, and then what it said. */
-export type RelayAnswer = { status: number; hash: Hex | null; message?: string };
+export type RelayAnswer = { status: number; hash: Hex | null; message?: string; code?: string };
+/** Why the relay takes no more calls for now, from what it answered, or null. A wallet asked to pay for them all is no failure of the Shop. */
+export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | null {
+  for (const { name, relay } of actors) {
+    if (relay.some((r) => r.code === "quota_reached")) return `the relay takes no more calls from ${name} until some of its last 24 hours' are a day old`;
+    if (relay.some((r) => r.code === "relay_budget_spent")) return "the relay takes no more free calls from anybody until some of the last 24 hours' are a day old";
+  }
+  return null;
+}
 /** `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
  * that holds never signed, and that was cut off. */
 export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; cut: string[]; filmedFrom: number };
@@ -19,17 +27,21 @@ export function sentFromNow(a: Actor): () => Hex[] {
   return () => [...a.wallet.sent.slice(sent), ...a.relay.slice(relay).flatMap((r) => (r.hash ? [r.hash] : []))];
 }
 
-/** What got out of windows that may send nothing, or null: something their wallets signed or sent, or that a page tried to. */
+/** A call for the relay carries its signature whole, or in its two halves, one after the other. */
+const gotBy = ({ got }: { got: string[] }, signature: Hex) => got.some((data) => data.toLowerCase().includes(signature.slice(2, 130).toLowerCase()));
+/** What got out of windows that may send nothing, or null: something their wallets signed or sent, or that a page tried to,
+ * or a call signed for a stand-in of the relay that the stand-in never got. */
 export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string | null {
   const found = actors.flatMap(({ name, wallet, cut }) => [
     ...wallet.bound.map((a) => `${name}'s wallet agreed ${a.what}`),
     ...cut.map((path) => `${name}'s page tried to send to ${path}`),
+    ...(wallet.standIn?.signed.some((s) => !gotBy(wallet.standIn!, s)) ? [`${name}'s wallet signed a call that the relay's stand-in never got`] : []),
   ]);
   return found.length ? found.join("; ") : null;
 }
 
-/** Where a signed call goes to the relay, and a signed listing or offer to the Shop. */
-const SENDS = /\/(transactions|trades)$/;
+/** Where a signed call goes to the relay, what a wallet signs goes to the Shop, and a purchase takes its Credits. */
+const SENDS = /\/(transactions|trades|rentals-listings|coupons|(credit-authorizations|credits\/authorize)(\/batch)?)$/;
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -68,11 +80,11 @@ export async function openActor(
   const relay: RelayAnswer[] = [];
   page.on("response", (response) => {
     // A stand-in's answers are no relay's.
-    if (wallet.relayFaked || response.request().method() !== "POST" || !new URL(response.url()).pathname.endsWith("/transactions")) return;
+    if (wallet.standIn || response.request().method() !== "POST" || !new URL(response.url()).pathname.endsWith("/transactions")) return;
     const add = (body: unknown) => {
-      const { txHash: hash, message } = (body ?? {}) as { txHash?: unknown; message?: unknown };
+      const { txHash: hash, message, code } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown };
       if (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash)) relay.push({ status: response.status(), hash: hash as Hex });
-      else relay.push({ status: response.status(), hash: null, ...(typeof message === "string" ? { message } : {}) });
+      else relay.push({ status: response.status(), hash: null, ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) });
     };
     response.json().then(add, () => add(null));
   });

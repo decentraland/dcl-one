@@ -18,7 +18,7 @@ export type Asked = {
 };
 export type TypedData = { domain: { name?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
 
-const CALLS = parseAbi([
+export const CALLS = parseAbi([
   "struct ExternalCheck { address contractAddress; bytes4 selector; bytes value; bool required; }",
   "struct Checks { uint256 uses; uint256 expiration; uint256 effective; bytes32 salt; uint256 contractSignatureIndex; uint256 signerSignatureIndex; bytes32 allowedRoot; bytes32[] allowedProof; ExternalCheck[] externalChecks; }",
   "struct Asset { uint256 assetType; address contractAddress; uint256 value; address beneficiary; bytes extra; }",

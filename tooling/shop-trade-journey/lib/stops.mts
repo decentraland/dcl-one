@@ -3,7 +3,7 @@
 import { parseEther } from "viem";
 import { assets, contractName, type Asked, type Asset } from "./asked.mts";
 import { AMOY_MANA } from "./contracts.mts";
-import type { Stops } from "./evidence.mts";
+import type { Maybe, Stops } from "./evidence.mts";
 import type { Item, Token } from "./shop.mts";
 
 export const MARKETPLACE = "0x36fd1434a6c4b8ade80c9847c1d15033ce34488c";
@@ -94,6 +94,27 @@ export const stopsMana = (spender: string): Stops => (asked) => {
   must(called(asked, "approve", AMOY_MANA) && same(asked.call!.args[0], spender) && asked.call!.args[1] === 0n && paidBy(asked, false), asked, `to stop letting ${contractName(spender)} spend its MANA, with a signature`);
   return ends(asked);
 };
+
+/** The requests of a step that can come in any order, each of them once. */
+export function inAnyOrder(...wanted: Stops[]): Stops[] {
+  const left = [...wanted];
+  return wanted.map(() => (asked) => {
+    let taken = -1;
+    const said = either(...left.map((stops, n) => (a: Asked) => {
+      const words = stops(a);
+      taken = n;
+      return words;
+    }))(asked);
+    left.splice(taken, 1);
+    return said;
+  });
+}
+
+/** What a purchase asks: a signature for the relay, and, when the relay takes none, the wallet's own transaction. */
+export const payment = (stops: (gas: boolean) => Stops): [Stops, Maybe] => [stops(false), { maybe: stops(true) }];
+
+/** What the Shop asks when the relay takes nothing: the signature that it can't send, and then the wallet's own transaction. */
+export const whenRelayIsDown = (stops: (gas: boolean) => Stops): Stops[] => [stops(false), stops(true)];
 
 /** One of several requests, whichever comes first. */
 export const either = (...options: Stops[]): Stops => (asked) => {

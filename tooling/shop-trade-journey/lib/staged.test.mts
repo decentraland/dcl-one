@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { Context, Person } from "./scenarios.mts";
-import { restage } from "./stage.mts";
+import { untraced } from "./evidence.mts";
+import { fakeRelay, realRelay, restage } from "./stage.mts";
 import { AMOY_MANA } from "./contracts.mts";
 import { showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
@@ -103,10 +104,32 @@ describe("an offer that only the run's windows see", () => {
     const { page, ask } = fakePage(EMPTY);
     const s = await stagedTrade(c, "offer", x, token, "1", { owner: "0x0a" });
     await showStaged(page, s);
+    assert.equal(untraced.has(page), true, "its signature is real, so no trace is kept");
     const total = async (q: string) => (await ask(`/shop-api/v1/bids?${q}`)).data.total;
     assert.deepEqual([await total("seller=0x0A"), await total(`bidder=${x.address}`), await total("seller=0x0b"), await total("status=sold")], [1, 1, 0, 0]);
     assert.equal((await ask("/shop-api/v1/bids?seller=0x0a")).data.results[0].itemId, "7");
     assert.equal((await ask("/shop-api/v1/nfts")).data[0].order, null, "an offer is no listing");
+  });
+});
+
+describe("a stand-in for the relay", () => {
+  const CALL = { transactionData: { from: "0x0a", params: ["0x0b", "0x1234"] } };
+  const window = (holds: boolean) => {
+    const { page, ask } = fakePage(() => "the site's own relay");
+    return { x: { name: "A", page, wallet: { holds } } as unknown as Person, ask };
+  };
+  it("gets what the page sends in the relay's place, counts it, and leaves no trace of the window", async () => {
+    const { x, ask } = window(true);
+    const got = await fakeRelay(x, "refuses");
+    assert.equal((await ask("/transactions", CALL)).not_sent, true);
+    assert.deepEqual([got, x.wallet.standIn, untraced.has(x.page)], [[{ from: "0x0a", to: "0x0b", data: "0x1234" }], { signed: [], got: ["0x1234"] }, true]);
+  });
+  it("gives its place back only when the wallet is one that sends", async () => {
+    const [holds, sends] = [window(true), window(false)];
+    await Promise.all([fakeRelay(holds.x, "silent"), fakeRelay(sends.x, "silent")]);
+    await assert.rejects(realRelay(holds.x), /signed calls for a stand-in/);
+    await realRelay(sends.x);
+    assert.deepEqual([await sends.ask("/transactions", CALL), sends.x.wallet.standIn, holds.x.wallet.standIn?.got], ["the site's own relay", undefined, []]);
   });
 });
 

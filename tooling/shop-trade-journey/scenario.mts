@@ -6,27 +6,29 @@
 //   E2E_ENV_FILE=<private file> node scenario.mts all              runs every use case, with one page that links their reports
 //   E2E_ENV_FILE=<private file> node scenario.mts UC-01 UC-05b …   runs those, a whole use case or one variant of it
 //   E2E_ENV_FILE=<private file> node scenario.mts --preflight      the site, both sign-ins and the balances only
-//   E2E_ENV_FILE=<private file> node scenario.mts --spend-gas all  the journeys (lib/scenarios.mts), or those it names, sending for real
+//   E2E_ENV_FILE=<private file> node scenario.mts --spend-gas all  the journeys and the use cases with something to send, or those it names, for real
 //   --at-once=<n>                                                  how many run at the same time when nothing is sent (3)
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { leaked, openActor, signIn } from "./lib/actor.mts";
+import { leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
 import { amoyClient, amountFrom, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type AmoyClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
-import { ledger, type Account } from "./lib/ledger.mts";
+import { cancelLeftOpen, permissionsNow } from "./lib/direct.mts";
+import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
-import { maskAddresses, outcome, plainError, renderIndex, spendOf, type BatchRow, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalPol, type BatchRow, type RunRecord } from "./lib/report.mts";
 import { nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
+import { modeOf, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
-import { keyFrom } from "./lib/wallet.mts";
+import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
 const IDLE_MS = 5_000;
 const PREFLIGHT: Scenario = { id: "preflight", uc: "Preflight", title: "Site, sign-ins and balances", roles: { a: "seller", b: "buyer" }, steps: () => [] };
@@ -37,15 +39,18 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   rpc?: string;
   keys: { treasury: Hex; a: Hex; b: Hex };
   target: Funds;
+  /** The gas past which a run starts no further step, and a batch no further run. */
   maxPol: number;
+  maxBatchPol: number;
   runs: string;
-  /** Whether it may send transactions and signatures that cost gas. */
-  gas: boolean;
-};
+} & Pick<Mode, "gas" | "holds">;
 
 const holding = (f: Funds) => `${Number(formatEther(f.pol)).toFixed(3)} POL and ${Number(formatEther(f.mana)).toFixed(2)} MANA`;
 
 const signsIn = (o: Setup, x: Person): Step => ({ name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) });
+
+/** What every use case needs: two items or offers at the run's price, which none goes over. */
+const TWO_OF_EACH = (price: bigint) => ({ a: price * 2n, b: price * 2n });
 
 function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] {
   const funds = () => Promise.all([fundsOf(o.amoy, a.address), fundsOf(o.amoy, b.address)]);
@@ -56,7 +61,7 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
       actor: "Treasury",
       async run(s) {
         const [fa, fb] = await funds();
-        const needs = scenario.needs?.(parseEther(o.price));
+        const needs = (scenario.needs ?? (isJourney(scenario) || scenario === PREFLIGHT ? undefined : TWO_OF_EACH))?.(parseEther(o.price));
         const plan = planTopUps([{ to: a.address, name: "A", funds: fa, needs: needs?.a }, { to: b.address, name: "B", funds: fb, needs: needs?.b }], o.target);
         if (!plan.length) return `A holds ${holding(fa)}; B holds ${holding(fb)}`;
         for (const t of plan) {
@@ -69,7 +74,7 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
           return `A holds ${holding(fa)}; B holds ${holding(fb)}; the treasury covers the rest`;
         }
         await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
-        await Promise.all([a.page.reload(), b.page.reload()]);
+        await Promise.all([a, b].map((x) => x.page?.reload()));
         const [na, nb] = await funds();
         return `A holds ${holding(na)}; B holds ${holding(nb)}`;
       },
@@ -77,12 +82,34 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
   ];
 }
 
-/** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: it ends by turning the permissions off. */
-async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promise<{ run: RunRecord; dir: string }> {
+/** The contracts the wallets may send transactions to. */
+const allowedTo = (o: Setup) => [...AMOY_TRADE_CONTRACTS, AMOY_CREDITS_MANAGER, o.item.contract];
+const isJourney = (scenario: Scenario) => SCENARIOS.includes(scenario);
+/** The last step of a use case that sends, which runs even when another one failed. */
+const tidies = (c: Context, people: Person[]): Step => ({
+  name: "Nothing that it opened is left open", part: "after", always: true,
+  actor: "A and B",
+  onFailure: "goes on",
+  async run() {
+    const did: string[] = [];
+    const open: string[] = [];
+    for (const x of people) {
+      const { cancelled, left } = await cancelLeftOpen(c, x);
+      if (cancelled) did.push(`${x.name} cancels ${cancelled === 1 ? "the listing or offer it left" : `the ${cancelled} listings and offers it left`}`);
+      open.push(...left);
+    }
+    if (open.length) throw new Error([...did, ...open].join("; "));
+    return did.length ? did.join("; ") : "There was nothing to cancel";
+  },
+});
+
+/** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends by turning the permissions off. */
+async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
   const started = new Date();
   const dir = newFolder(join(o.runs, runFolder(scenario.id, started)));
-  const names = (["a", "b"] as const).filter((x) => scenario.roles[x]);
+  const roles = o.gas && scenario.sends === "both" ? { a: "is on the other side of it", b: "is on the other side of it", ...scenario.roles } : scenario.roles;
+  const names = (["a", "b"] as const).filter((x) => roles[x]);
   const keys = { a: scenario.newcomer ? generatePrivateKey() : o.keys.a, b: o.keys.b };
   const address = (key: Hex) => privateKeyToAccount(key).address;
   const accounts: Account[] = [
@@ -98,30 +125,36 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
       const [name, key] = [x.toUpperCase(), keys[x]];
       const person = { name, key, address: address(key) };
       if (!names.includes(x)) return person as Person;
-      const allowedTo = [...AMOY_TRADE_CONTRACTS, AMOY_CREDITS_MANAGER, o.item.contract];
-      return { ...(await openActor(browser, { name, key, allowedTo, sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: !o.gas })), ...person };
+      return { ...(await openActor(browser, { name, key, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
     };
     const [a, b] = await Promise.all([open("a"), open("b")]);
     const people = [a, b].filter((x) => names.includes(x.name.toLowerCase() as "a"));
-    const known = new Set(o.gas ? (await Promise.all(people.map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
-    const context: Context = { a, b, known, sites: origin, amoy: o.amoy, item: o.item, price: o.price, topup: o.topup };
+    const known = new Set(o.gas ? (await Promise.all([a, b].map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
+    const context: Context = { gas: o.gas, a, b, known, sites: origin, amoy: o.amoy, item: o.item, price: o.price, topup: o.topup };
     const signIns = people.filter((x) => !scenario.signedOut?.includes(x.name.toLowerCase() as "a")).map((x) => signsIn(o, x));
     const before = o.gas || scenario === PREFLIGHT ? [...signIns, ...setupSteps(o, scenario, a, b), ...permissionsAtStart(context, scenario.permissions)] : signIns;
-    const after = scenario === PREFLIGHT || !o.gas ? [] : [nothingElse(context), ...(cleans ? [permissionsOff(context, a), permissionsOff(context, b)] : [])];
-    const steps = [...before, ...scenario.steps(context), ...after];
+    // The page asks for what a journey does as it goes.
+    const free = (steps: Step[]): Step[] => steps.map((s) => ({ ...s, asks: "any" }));
+    const journey = isJourney(scenario);
+    const tidy = !journey && o.gas && scenario !== PREFLIGHT ? tidies(context, people) : null;
+    const after = scenario === PREFLIGHT || !o.gas ? [] : [nothingElse(context), ...(cleans ? free([permissionsOff(context, a), permissionsOff(context, b)]) : []), ...(tidy ? [tidy] : [])];
+    // A page may ask for nothing while a use case is set up: what the harness sends then is its own.
+    const steps = [...(journey ? free([...before, ...scenario.steps(context)]) : [...before, ...scenario.steps(context)]), ...after];
+    const note = [scenario.note, !o.gas && scenario.staged].filter(Boolean).join(" ");
     const run: RunRecord = {
       scenario: scenario.id,
       uc: scenario.uc,
       title: scenario.title,
       ...(scenario.missing ? { missing: scenario.missing } : {}),
-      ...(scenario.note ? { note: scenario.note } : {}),
-      ...(scenario.blocked ? { blocked: scenario.blocked } : {}),
+      ...(note ? { note } : {}),
+      // What one with something to send waits for is this very run.
+      ...(scenario.blocked && !(o.gas && scenario.sends) ? { blocked: scenario.blocked } : {}),
       site: origin,
       commit,
       startedAt: started.toISOString(),
       endedAt: null,
       planned: steps.map(({ name, part }) => ({ name, part })),
-      windows: people.map((x) => ({ name: x.name, role: scenario.roles[x.name.toLowerCase() as "a"]!, address: x.address })),
+      windows: people.map((x) => ({ name: x.name, role: roles[x.name.toLowerCase() as "a"]!, address: x.address })),
       steps: [],
     };
     const evidence = new Evidence(dir, run, (txs) => readFees(o.amoy, txs), o.maxPol);
@@ -131,33 +164,34 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
       await Promise.all(people.map((x) => x.page.goto(`${origin}/shop`)));
       for (const step of steps) {
         if (step.blocked) break;
-        await evidence.step(step.name, step.actor, step.run, step.onFailure, step.stops);
+        await evidence.step(step.name, step.actor, step.run, step.onFailure, step.stops, step.asks);
       }
     } catch (e) {
       // A step has already said why, in the log and in the report.
       if (run.steps.every((s) => s.ok)) console.error(`  ${maskAddresses(plainError(e))}`);
+      for (const step of steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name))) {
+        evidence.goTo(step.name);
+        await evidence.step(step.name, step.actor, step.run, step.onFailure);
+      }
     } finally {
       const around = await relayAround(run.steps.flatMap((s) => s.tx));
       await evidence.close(async (r) => {
         // Read once the windows are closed, when no page can send anything any more.
-        if (balances) {
-          const read = await balances().catch((e) => ({ balances: [], moved: `they could not be read after the run: ${plainError(e)}` }));
-          r.unsent = { ...read, moved: [read.moved, leaked(people)].filter(Boolean).join("; ") || null };
-        }
+        if (balances) r.unsent = await nothingSent(balances, leaked(people));
         if (o.gas) r.spend = spendOf(r, ["the relay", "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
       });
       console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}: ${join(dir, "report.html")}`);
     }
-    return { run, dir };
+    return { run, dir, full: relayFull(people) };
   } finally {
     await browser.close();
   }
 }
 
-/** The scenarios `args` name: the use cases, which never send, or, when gas may be spent, the journeys. */
+/** The scenarios `args` name: the use cases, or, when gas may be spent, the journeys and the use cases with something to send. */
 function chosen(args: string[], gas: boolean): Scenario[] {
   if (args.join() === "--preflight") return [PREFLIGHT];
-  const known = gas ? SCENARIOS : CASES;
+  const known = gas ? [...SCENARIOS, ...CASES.filter((s) => s.sends)] : CASES;
   if (args.join() === "all") return [...known];
   const found = args.map((id) => known.filter((s) => s.id === id || s.id.replace(/[a-z]$/, "") === id));
   if (!args.length || found.some((f) => !f.length)) throw new Error(`usage: node scenario.mts [--spend-gas] all | --preflight | ${[...new Set(known.map((s) => s.id.replace(/(?<=\d)[a-z]$/, "")))].join(" | ")}`);
@@ -176,11 +210,8 @@ async function eachOf<T>(items: T[], limit: number, work: (item: T, n: number) =
 }
 
 async function main(): Promise<boolean> {
-  const given = process.argv.slice(2);
-  const gas = given.includes("--spend-gas");
-  const atOnce = Number(given.find((a) => a.startsWith("--at-once="))?.split("=")[1] ?? 3);
-  if (!Number.isInteger(atOnce) || atOnce < 1 || atOnce > 6) throw new Error("--at-once takes a number from 1 to 6");
-  const scenarios = chosen(given.filter((a) => a !== "--spend-gas" && !a.startsWith("--at-once=")), gas);
+  const { gas, holds, atOnce, names } = modeOf(process.argv.slice(2));
+  const scenarios = chosen(names, gas);
   const env = journeyEnv();
   const keys = { treasury: keyFrom(env, "E2E_TREASURY_KEY"), a: keyFrom(env, "E2E_SELLER_KEY"), b: keyFrom(env, "E2E_BUYER_KEY") };
   if (new Set(Object.values(keys).map((key) => privateKeyToAccount(key).address)).size !== 3) throw new Error("the treasury, A and B must be three different wallets");
@@ -191,9 +222,11 @@ async function main(): Promise<boolean> {
     topup: parseTopup(env.E2E_TOPUP),
     target: targetFunds(env),
     maxPol: Number(formatEther(amountFrom(env, "E2E_MAX_POL", "0.2", 2))),
+    maxBatchPol: Number(formatEther(amountFrom(env, "E2E_MAX_BATCH_POL", "1.5", 5))),
     amoy: amoyClient(env.E2E_RPC_AMOY),
     rpc: env.E2E_RPC_AMOY,
     gas,
+    holds,
     runs: env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)),
     site: await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN)),
   };
@@ -202,23 +235,31 @@ async function main(): Promise<boolean> {
 
   const started = new Date();
   const rows: (BatchRow | undefined)[] = scenarios.map(() => undefined);
-  const index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(given.includes("all") ? "all" : "some", started))) : null;
+  const index = scenarios.length > 1 ? newFolder(join(setup.runs, runFolder(names.includes("all") ? "all" : "some", started))) : null;
   // One that breaks before its first step has no report; the others still run.
-  const brokeRow = (scenario: Scenario, e: unknown): BatchRow => ({ of: useCaseOf(scenario), broke: maskAddresses(plainError(e)) });
+  const brokeRow = (scenario: Scenario, e: unknown): BatchRow => ({ of: useCaseOf(scenario, gas), broke: maskAddresses(plainError(e)) });
   const asked = await Promise.all(
     scenarios.map(async (scenario): Promise<BatchRow | null> => {
       try {
-        const why = startsBlocked(scenario) ? scenario.blocked : await scenario.pending?.(origin);
-        return why ? { of: useCaseOf(scenario), pending: why } : null;
+        const why = startsBlocked(scenario, gas) ? scenario.blocked : await scenario.pending?.(origin);
+        return why ? { of: useCaseOf(scenario, gas), pending: why } : null;
       } catch (e) {
         return brokeRow(scenario, e);
       }
     }),
   );
+  // The use cases that send give and take permissions as they need them: they all go back at the end, whatever happened.
+  const people = gas && scenarios.some((s) => s !== PREFLIGHT && !isJourney(s)) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
+  const putBack = await Promise.all(people.map(([name, key]) => permissionsNow(setup, name, testnetWallet({ key, allowedTo: allowedTo(setup) }))));
+  let spent = 0;
+  let full: string | null = null;
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
-  await eachOf(scenarios, gas ? 1 : atOnce, async (scenario, n) => {
+  const all = eachOf(scenarios, atOnce, async (scenario, n) => {
     const next = scenarios.find((_, m) => m > n && !asked[m]);
-    const row = asked[n] ?? (await runScenario(setup, scenario, !next || next.permissions === "none").then(({ run, dir }) => ({ run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    const stop = asked[n] || !gas ? null : full ?? whyStop(spent, setup.maxBatchPol, setup.site.payTo && (await setup.amoy.getBalance({ address: setup.site.payTo }).catch(() => null)));
+    const cleans = isJourney(scenario) && (!next || next.permissions === "none");
+    const row = asked[n] ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    if ("run" in row) spent += totalPol(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
     rows[n] = row;
@@ -229,9 +270,17 @@ async function main(): Promise<boolean> {
       writeFileSync(join(index, "batch.json"), JSON.stringify(batchRecord(batch), null, 2));
     }
   });
+  let permissionsLeft = false;
+  await all.finally(async () => {
+    for (const back of putBack) {
+      const { said, left } = await back();
+      console.log([said, ...left].join("\n"));
+      permissionsLeft ||= left.length > 0;
+    }
+  });
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
-  return rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
+  return !permissionsLeft && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
 }
 
 main().then(

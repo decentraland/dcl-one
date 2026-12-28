@@ -3,13 +3,16 @@ import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
 import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
-import { appears, buyButton, buyItem, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
-import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { buysNew, letsSpendMana, STORE } from "./stops.mts";
-import { fakeRelay, OFFERS, restage, stage, type Relayed } from "./stage.mts";
+import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { noGas } from "./given.mts";
+import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops.mts";
+import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
-const FIRST = (c: Context): Step[] => {
+/** `relayOnly`: the wallet may not pay when the relay takes nothing, which is what one of the variants is about. */
+const FIRST = (c: Context, relayOnly = false, starts = () => {}): Step[] => {
   let token!: Token;
+  const pays = (gas: boolean) => buysNew(c.b.address, [{ item: c.item, price: c.price }], gas);
   const bar = topBar(c, c.b);
   return [
     manaPermission(c, c.b, STORE, "the Collection Store", false),
@@ -17,7 +20,9 @@ const FIRST = (c: Context): Step[] => {
       name: "B buys a new item with MANA, and is asked for a permission first", part: "when",
       actor: "B",
       stops: letsSpendMana(STORE, c.price),
+      asks: [letsSpendMana(STORE, c.price), ...(relayOnly ? [pays(false)] : payment(pays))],
       async run(s) {
+        starts();
         const bought = await buyOne(c, s, "mana", bar.during, c.b);
         token = bought.token;
         if (s.permissions() !== 1) throw new Error(`the Shop asked for ${s.permissions()} permissions, not one`);
@@ -55,43 +60,45 @@ const price = (x: Person) => text(x.page, "item-price");
 
 const one = "buys the item";
 const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
-  { v: "a", title: "first time, so the Shop asks for a permission", roles: { b: one }, missing: CREATOR_NOTICE, steps: FIRST },
+  { v: "a", title: "first time, so the Shop asks for a permission", roles: { b: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => FIRST(c) },
   {
-    v: "b", title: "right after giving the permission, only the relay pays the gas", roles: { b: one }, missing: CREATOR_NOTICE,
-    steps: (c) => [
-      ...FIRST(c),
-      {
-        name: "B's wallet paid no gas", part: "then",
-        actor: "B",
-        onFailure: "goes on",
-        async run() {
-          if (c.b.wallet.sent.length) throw new Error(`B's wallet sent ${c.b.wallet.sent.length} transactions of its own`);
-        },
-      },
-    ],
+    v: "b", title: "right after giving the permission, only the relay pays the gas", roles: { b: one }, missing: CREATOR_NOTICE, sends: "alone",
+    steps: (c) => {
+      const gas = noGas(c.b);
+      return [...FIRST(c, true, gas.from), gas.step];
+    },
   },
-  { v: "c", title: "already authorized", roles: { a: one }, missing: CREATOR_NOTICE, steps: (c) => AGAIN(c, () => c.item) },
+  { v: "c", title: "already authorized", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => AGAIN(c, () => c.item) },
   {
-    v: "d", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { a: one },
+    v: "d", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { a: one }, sends: "alone",
     note: "Staged: the relay's answer. The site's own relay is never asked.",
-    steps: (c) => [
-      manaPermission(c, c.a, STORE, "the Collection Store", true),
-      {
-        name: "A buys a new item, and the relay refuses to send it", part: "when",
-        actor: "A",
-        stops: buysNew(c.a.address, [{ item: c.item, price: c.price }], true),
-        async run(s) {
-          await fakeRelay(c.a, "refuses");
-          await buyItem(c.a.page, c.sites, c.item, "mana", s);
+    steps: (c) => {
+      let token!: Token;
+      return [
+        manaPermission(c, c.a, STORE, "the Collection Store", true),
+        {
+          name: "A buys a new item, and the relay refuses to send it", part: "when",
+          actor: "A",
+          stops: buysNew(c.a.address, [{ item: c.item, price: c.price }], true),
+          asks: whenRelayIsDown((gas) => buysNew(c.a.address, [{ item: c.item, price: c.price }], gas)),
+          async run(s) {
+            await fakeRelay(c.a, "refuses");
+            const bought = await buyOne(c, s, "mana");
+            token = bought.token;
+            return bought.detail;
+          },
         },
-      },
-    ],
+        owned(c, c.a, () => token),
+      ];
+    },
   },
   {
-    v: "e", title: "the relay doesn't answer, and “Check again” sends the same payment", roles: { a: one },
-    note: "Staged: the relay never answers. The site's own relay is never asked, so nothing is charged.",
+    v: "e", title: "the relay doesn't answer, and “Check again” sends the same payment", roles: { a: one }, sends: "alone",
+    note: "Staged: the relay doesn't answer.",
+    staged: "The site's own relay is never asked, so nothing is charged.",
     steps: (c) => {
       let got: Relayed[];
+      let token!: Token;
       const page = c.a.page;
       const again = page?.getByTestId("buy-modal-pending").getByRole("button", { name: "Check again" });
       return [
@@ -99,6 +106,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
         {
           name: "A buys a new item, and no answer comes back", part: "when",
           actor: "A",
+          asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
           async run(s) {
             got = await fakeRelay(c.a, "silent");
             await reviewItem(page, c.sites, c.item, "mana", s);
@@ -123,11 +131,28 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             return "The same signature, so it can be charged once at most";
           },
         },
+        ...(c.gas ? [
+          {
+            name: "The relay answers again, and A pays once, with that signature", part: "then",
+            actor: "A",
+            async run(s) {
+              const { minted, spent } = await purchase(c, s, 1, async () => {
+                await realRelay(c.a);
+                await again.click();
+                await followPurchase(page, s);
+              });
+              token = minted[0]!;
+              if (spent !== parseEther(c.price)) throw new Error(`A paid ${formatEther(spent)} MANA, not ${c.price}`);
+              return `Paid ${c.price} MANA for one token`;
+            },
+          } satisfies Step,
+          owned(c, c.a, () => token),
+        ] : []),
       ];
     },
   },
   {
-    v: "f", title: "A says no in the wallet, and can try again", roles: { a: one },
+    v: "f", title: "A says no in the wallet, and can try again", roles: { a: one }, sends: "alone",
     steps: (c) => [
       manaPermission(c, c.a, STORE, "the Collection Store", true),
       {
@@ -150,8 +175,10 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
           await c.a.page.getByTestId("buy-modal").getByRole("button", { name: /try again|retry/i }).click();
           await appears(c.a.page, s, payButton(c.a.page));
           await s.shot("the purchase, open again");
-          await payButton(c.a.page).click();
-          await followPurchase(c.a.page, s);
+          await purchase(c, s, 1, async () => {
+            await payButton(c.a.page).click();
+            await followPurchase(c.a.page, s);
+          });
         },
       },
     ],
@@ -231,7 +258,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   byEmail("j", "an email account, and the relay refuses", INBOX, ["A signs in with the code from the email", "A buys the item, and the relay refuses to send it", "Nothing is charged, and the Shop says so"]),
   byEmail("k", "a social account that holds MANA", "a social account the tests can use", ["A signs in with Google", "A buys the item with MANA, with no wallet window and no gas", "A owns the token"]),
   {
-    v: "l", title: "an emote", roles: { a: one }, missing: CREATOR_NOTICE,
+    v: "l", title: "an emote", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone",
     steps: (c) => {
       let item!: Item;
       return [

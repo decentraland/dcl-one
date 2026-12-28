@@ -49,6 +49,13 @@ describe("Evidence", () => {
     await assert.rejects(spendy(evidence, "two"), /over its limit of 0.2/);
     assert.deepEqual(evidence.run.steps[1]!.tx, []);
   });
+  it("still cleans up then, since what is left open costs more later", async () => {
+    const cleans = { ...record(["one", "two"]), planned: [{ name: "one", part: "when" as const }, { name: "two", part: "after" as const }] };
+    const evidence = new Evidence(newFolder(join(root, "limit-cleans")), cleans, priced(0.3), 0.2);
+    await spendy(evidence, "one");
+    await spendy(evidence, "two");
+    assert.deepEqual(evidence.run.steps.map((s) => s.ok), [true, true]);
+  });
   it("carries on after a step whose failure is its own, and still fails the run", async () => {
     const evidence = new Evidence(newFolder(join(root, "goes-on")), record(["one", "two"]), priced(0), 0.2);
     await evidence.step("one", "A", () => Promise.reject(new Error("no notification")), "goes on");
@@ -166,10 +173,56 @@ describe("Evidence", () => {
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
   });
-  it("lets a wallet that doesn't hold go past the place where others stop", async () => {
-    const { evidence } = await filmed("sends", {});
-    await evidence.step("one", "A", async () => "bought", "ends", wantsBuy);
-    assert.equal(evidence.run.steps[0]!.ok, true);
+  describe("with wallets that send", () => {
+    /** Asks a window's wallet as a page would, and says whether it agreed. */
+    const asks = ({ wallet }: Actor, what: string) => {
+      try {
+        return (wallet.allows?.({ what }), "agreed");
+      } catch (e) {
+        Object.assign(wallet, { held: { what }, why: (e as Error).message });
+        return "declined";
+      }
+    };
+    it("goes past the place where others stop, once the wallet was asked for what the step expects", async () => {
+      const { evidence, actors } = await filmed("sends", {});
+      await evidence.step("one", "A", async () => asks(actors[0]!, "to buy"), "ends", wantsBuy);
+      assert.deepEqual([evidence.run.steps[0]!.ok, evidence.run.steps[0]!.detail], [true, "agreed"]);
+    });
+    it("declines the same request twice, another one, and one that the other window makes", async () => {
+      const cases: [string, (a: Actor[]) => string[], RegExp][] = [
+        ["twice", ([a]) => [asks(a!, "to buy"), asks(a!, "to buy")], /asked to buy, which this step does not expect after the one before/],
+        ["else", ([a]) => ["agreed", asks(a!, "to sell")], /it was asked to sell/],
+        ["whose", ([, b]) => ["agreed", asks(b!, "to buy")], /asked to buy, which this step does not expect/],
+      ];
+      for (const [folder, act, why] of cases) {
+        const { evidence, actors } = await filmed(folder, {});
+        let said: string[] = [];
+        await assert.rejects(evidence.step("one", "A", async () => void (said = act(actors)), "ends", wantsBuy), why);
+        assert.deepEqual([said, evidence.run.steps[0]!.ok, evidence.run.steps[0]!.stopped], [["agreed", "declined"], false, undefined]);
+      }
+    });
+    it("fails a step that asked for less than it takes, and lets one that sends by itself do it", async () => {
+      const { evidence, actors } = await filmed("less", {});
+      await assert.rejects(evidence.step("one", "A", async () => void asks(actors[0]!, "to buy"), "ends", wantsBuy, [wantsBuy, wantsBuy]), /wasn't asked for 1 of the 2/);
+      const free = await filmed("any", {});
+      await free.evidence.step("one", "A", async () => [1, 2].map(() => asks(free.actors[0]!, "to tidy up")).join(), "ends", undefined, "any");
+      assert.equal(free.evidence.run.steps[0]!.detail, "agreed,agreed");
+    });
+    it("forgets what the wallet declined when the next step starts", async () => {
+      const { evidence, actors } = await filmed("next", {});
+      evidence.run.planned.push({ name: "two", part: "after" });
+      await assert.rejects(evidence.step("one", "A", async () => void asks(actors[0]!, "to sell")), /does not expect/);
+      await evidence.step("two", "A", (s) => s.wait("nothing", async () => "tidy", 1000));
+      assert.equal(evidence.run.steps[1]!.ok, true);
+    });
+  });
+  it("moves a step that has to run anyway to the front of what is left", async () => {
+    const evidence = new Evidence(newFolder(join(root, "goes-to")), record(["one", "two", "tidy"]), priced(0), 0.2);
+    await assert.rejects(evidence.step("one", "A", () => Promise.reject(new Error("no sale"))));
+    evidence.goTo("tidy");
+    await spendy(evidence, "tidy");
+    assert.deepEqual(evidence.run.planned.map((p) => p.name), ["one", "tidy", "two"]);
+    assert.throws(() => evidence.goTo("one"), /not planned/);
   });
   it("keeps no trace of a window that was shown what a key signed for real", async () => {
     const { evidence, actors } = await filmed("traces", {});

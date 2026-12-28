@@ -56,19 +56,27 @@ export type Relayed = { from: string; to: string; data: string };
  * can't tell whether it was sent. */
 export type RelayAnswers = "refuses" | "silent";
 
+const TO_RELAY = (url: URL) => url.pathname.endsWith("/transactions");
+/** The site's own relay answers again. */
+export async function realRelay(x: Person): Promise<void> {
+  if (x.wallet.holds) throw new Error(`${x.name}'s wallet signed calls for a stand-in, which the site's relay would send`);
+  await x.page.unroute(TO_RELAY);
+  delete x.wallet.standIn;
+}
+
 /**
  * Stands in for the relay in `x`'s window: what the page sends it goes nowhere. So `x`'s wallet signs calls for it, for real,
  * since the Shop checks who signed. Such a signature has no end date, so no trace is kept of the window.
  */
 export async function fakeRelay(x: Person, answers: RelayAnswers): Promise<Relayed[]> {
-  if (!x.wallet.holds) throw new Error(`the relay is only faked in a run that sends nothing, and ${x.name}'s wallet sends`);
   const got: Relayed[] = [];
-  x.wallet.relayFaked = true;
+  const standIn = (x.wallet.standIn = { signed: [], got: [] as string[] });
   untraced.add(x.page);
-  await x.page.route((url) => url.pathname.endsWith("/transactions"), async (route) => {
+  await x.page.route(TO_RELAY, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     const { from, params } = (route.request().postDataJSON() as { transactionData: { from: string; params: [string, string] } }).transactionData;
     got.push({ from, to: params[0], data: params[1] });
+    standIn.got.push(params[1]);
     if (answers === "silent") return route.abort("connectionreset");
     return route.fulfill({ status: 503, json: { ok: false, error: "staged_refusal", message: "The relay can't send this now", code: "expectation_failed", not_sent: true } });
   });

@@ -1,10 +1,20 @@
 // The balances around a run that may send nothing, read from the chain: proof that nobody paid for anything.
 import { formatEther, type Hex } from "viem";
 import { fundsOf, type AmoyClient, type Funds } from "./funding.mts";
+import { plainError } from "./report.mts";
 
 /** `shared`: an account that others use too, as the relay's. What it pays for them, or gets from them, is no spend of the run. */
 export type Account = { who: string; address: Hex; shared?: boolean };
 export type Balance = { who: string; pol: [before: string, after: string]; mana: [before: string, after: string]; note?: string };
+
+/**
+ * Whether a run that may send nothing kept to it: the balances, which `read` reads now, and `leaked`, what got out of its
+ * windows. A run whose `moved` isn't null fails, and one whose balances can't be read counts as one.
+ */
+export async function nothingSent(read: () => Promise<{ balances: Balance[]; moved: string | null }>, leaked: string | null): Promise<{ balances: Balance[]; moved: string | null }> {
+  const { balances, moved } = await read().catch((e: Error) => ({ balances: [], moved: `they could not be read after the run: ${plainError(e)}` }));
+  return { balances, moved: [moved, leaked].filter(Boolean).join("; ") || null };
+}
 
 const READS = 20;
 /** The transactions `from` sent in a range of blocks, and how many of them name one of `people`. */
@@ -22,13 +32,15 @@ async function sentBy(amoy: AmoyClient, from: Hex, people: Hex[], first: bigint,
 /** Reads every account now; the function it returns reads them again, and says what moved, if anything did. */
 export async function ledger(amoy: AmoyClient, accounts: Account[]): Promise<() => Promise<{ balances: Balance[]; moved: string | null }>> {
   const read = () => Promise.all(accounts.map((a) => fundsOf(amoy, a.address)));
+  // One that was sent and isn't mined yet has moved no balance.
+  const sent = () => Promise.all(accounts.map((a) => (a.shared ? 0 : amoy.getTransactionCount({ address: a.address, blockTag: "pending" }))));
   // Several runs share the client, which would otherwise answer one with the block that another read.
   const head = () => amoy.getBlockNumber({ cacheTime: 0 });
-  const [before, first] = await Promise.all([read(), head()]);
+  const [before, first, counted] = await Promise.all([read(), head(), sent()]);
   const same = (x: Funds, y: Funds) => x.pol === y.pol && x.mana === y.mana;
   return async () => {
-    const after = await read();
-    const moved: string[] = [];
+    const [after, count] = await Promise.all([read(), sent()]);
+    const moved = accounts.flatMap(({ who }, n) => (count[n]! > counted[n]! ? [`${who} sent ${count[n]! - counted[n]! === 1 ? "a transaction" : `${count[n]! - counted[n]!} transactions`}`] : []));
     const balances = await Promise.all(
       accounts.map(async ({ who, address, shared }, n): Promise<Balance> => {
         const [was, is] = [before[n]!, after[n]!];

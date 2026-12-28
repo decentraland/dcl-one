@@ -1,8 +1,7 @@
 // What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
 // checks that many of them make.
-import { erc20Abi } from "viem";
 import type { StepTools } from "./evidence.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { isOn, permit, type Permission } from "./direct.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
 
@@ -14,17 +13,17 @@ export const GAS = "a pass that spends gas: it needs a transfer or a cancellatio
 export const TWO_DAYS = "two runs, a day apart: it has to expire by itself";
 export const DOLLARS = "dollar prices can't be checked on this site";
 
-/** What `x` lets a contract spend of its MANA, as the chain has it. */
-export const allowance = (c: Context, x: Person, spender: string) => c.amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "allowance", args: [x.address, spender as `0x${string}`] });
+/** The permission as the case needs it: turned on or off in a run that sends, and only looked at in one that doesn't. */
+export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {
+  const changed = c.gas && (await permit(c, x, p, on));
+  if (!c.gas && (await isOn(c, x, p)) !== on) throw new Error(`the permission is ${on ? "off" : "on"}`);
+  return `The permission is ${on ? "on" : "off"}${changed ? ", which it wasn't before" : ""}`;
+}
 /** `x` starts with, or without, the permission for a contract to spend its MANA. */
 export const manaPermission = (c: Context, x: Person, spender: string, where: string, on: boolean): Step => ({
-  name: `${x.name} ${on ? "already lets" : "has never let"} ${where} spend its MANA`, part: "given",
+  name: `${x.name} ${on ? "lets" : "doesn't let"} ${where} spend its MANA`, part: "given",
   actor: "Chain",
-  async run() {
-    const wei = await allowance(c, x, spender);
-    if (wei > 0n !== on) throw new Error(`${x.name} ${wei > 0n ? "already lets" : "doesn't let"} it`);
-    return on ? "The permission is on" : "The permission is off";
-  },
+  run: () => startsWith(c, x, { what: "MANA", for: spender }, on),
 });
 /** A step that waits for something the site or the tests don't have yet. */
 export const later = (name: string, part: Step["part"], actor: string): Step => ({ name, part, actor, blocked: true, run: () => Promise.reject(new Error("blocked")) });
