@@ -20319,7 +20319,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "sha256": "a8ee1ceecf29c553af8a90e41b5e26d218fee460926f5ec0edd421935f78ca54"
+      "sha256": "e1bc09f7545e51a3c11d173eab4b6e744aed3086d652a82fa4ce3b56ba0692e4"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
@@ -20687,7 +20687,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "70b9b888334f5fb6d1b7aa853c78de734774704e69004dee79c77bd55b5ff927"
+      "sha256": "bf3f522f33d75a89e94b7d1066eaab608c6de08f71c315311be3624b7e602a63"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
