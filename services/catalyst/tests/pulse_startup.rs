@@ -11,6 +11,7 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::time::timeout;
 
 use crate::gate;
+use crate::held_port::HeldPort;
 
 const WAITING: &str = "Pulse is waiting to start";
 const LISTENING: &str = "listening (enet)";
@@ -18,7 +19,7 @@ const LISTENING: &str = "listening (enet)";
 struct Pulse {
     child: Child,
     log: Lines<BufReader<ChildStdout>>,
-    metrics: u16,
+    metrics: HeldPort,
     dir: PathBuf,
 }
 
@@ -28,27 +29,19 @@ impl Drop for Pulse {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn audience() -> String {
     format!("pulse-startup-test-{}", uuid::Uuid::new_v4())
 }
 
 impl Pulse {
-    fn start(database: &str, audience: &str, bind: &str) -> Self {
-        Self::start_with(database, audience, bind, &[])
+    async fn start(database: &str, audience: &str, bind: &str) -> Self {
+        Self::start_with(database, audience, bind, &[]).await
     }
 
-    fn start_with(database: &str, audience: &str, bind: &str, more: &[(&str, &str)]) -> Self {
+    async fn start_with(database: &str, audience: &str, bind: &str, more: &[(&str, &str)]) -> Self {
         let dir = std::env::temp_dir().join(audience);
         std::fs::create_dir_all(&dir).unwrap();
-        let metrics = free_port();
+        let metrics = HeldPort::new().await;
         let mut child = Command::new(env!("CARGO_BIN_EXE_catalyst"))
             .arg("pulse")
             .env_clear()
@@ -58,7 +51,10 @@ impl Pulse {
             .env("COMMS_MODERATOR_TOKEN", "pulse-test")
             .env("PULSE_BANS_URL", "http://127.0.0.1:1/bans")
             .env("PULSE_BIND", bind)
-            .env("PULSE_METRICS_BIND", format!("127.0.0.1:{metrics}"))
+            .env(
+                "PULSE_METRICS_BIND",
+                format!("127.0.0.1:{}", metrics.number),
+            )
             .env("PULSE_REPLAY_STATE_PATH", dir.join("replay.tsv"))
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
@@ -111,7 +107,7 @@ impl Pulse {
 
     /// What its readiness probe asks.
     async fn answers_metrics(&self) -> bool {
-        TcpStream::connect(("127.0.0.1", self.metrics))
+        TcpStream::connect(("127.0.0.1", self.metrics.number))
             .await
             .is_ok()
     }
@@ -147,15 +143,15 @@ async fn pulse_waits_for_a_database_that_is_down_and_exits_when_it_loses_the_lea
     let Some(database) = database_url().await else {
         return;
     };
-    let port = free_port();
+    let port = HeldPort::new().await;
     let mut away = database.clone();
     away.set_host(Some("127.0.0.1")).unwrap();
-    away.set_port(Some(port)).unwrap();
-    let mut pulse = Pulse::start(away.as_str(), &audience(), "127.0.0.1:0");
+    away.set_port(Some(port.number)).unwrap();
+    let mut pulse = Pulse::start(away.as_str(), &audience(), "127.0.0.1:0").await;
     pulse.logs(WAITING).await;
     assert!(!pulse.answers_metrics().await, "not ready without a lease");
 
-    let back = database_at(port, &database).await;
+    let back = database_at(port.number, &database).await;
     pulse.logs(LISTENING).await;
     assert!(pulse.answers_metrics().await);
 
@@ -186,7 +182,7 @@ async fn a_second_pulse_waits_for_the_lease_and_starts_under_a_later_generation(
     };
     let held = epoch().await;
 
-    let mut stopped = Pulse::start(database.as_str(), &audience, "127.0.0.1:0");
+    let mut stopped = Pulse::start(database.as_str(), &audience, "127.0.0.1:0").await;
     let reason = stopped.logs(WAITING).await;
     assert!(reason.contains("another Pulse generation"), "{reason}");
     let pid = stopped.child.id().unwrap().to_string();
@@ -195,12 +191,12 @@ async fn a_second_pulse_waits_for_the_lease_and_starts_under_a_later_generation(
     let (status, error) = stopped.exits().await;
     assert!(status.success(), "a stop ends the wait: {status} {error}");
 
-    let port = free_port();
+    let port = HeldPort::new().await;
     let mut through = database.clone();
     through.set_host(Some("127.0.0.1")).unwrap();
-    through.set_port(Some(port)).unwrap();
-    let route = database_at(port, &database).await;
-    let mut second = Pulse::start(through.as_str(), &audience, "127.0.0.1:0");
+    through.set_port(Some(port.number)).unwrap();
+    let route = database_at(port.number, &database).await;
+    let mut second = Pulse::start(through.as_str(), &audience, "127.0.0.1:0").await;
     second.logs(WAITING).await;
     // The wait outlives the session it asked on.
     route.abort();
@@ -209,7 +205,7 @@ async fn a_second_pulse_waits_for_the_lease_and_starts_under_a_later_generation(
         reason.contains("cannot take the deployment lease"),
         "{reason}"
     );
-    let _route = database_at(port, &database).await;
+    let _route = database_at(port.number, &database).await;
     assert!(!second.answers_metrics().await, "not ready without a lease");
     assert_eq!(epoch().await, held);
     assert!(!first.lost().is_cancelled());
@@ -224,10 +220,10 @@ async fn pulse_reads_its_certificate_again_after_the_wait() {
     let Some(database) = database_url().await else {
         return;
     };
-    let port = free_port();
+    let port = HeldPort::new().await;
     let mut away = database.clone();
     away.set_host(Some("127.0.0.1")).unwrap();
-    away.set_port(Some(port)).unwrap();
+    away.set_port(Some(port.number)).unwrap();
     let audience = audience();
     let (cert, key) = (
         std::env::temp_dir().join(format!("{audience}.crt")),
@@ -246,10 +242,11 @@ async fn pulse_reads_its_certificate_again_after_the_wait() {
             ("PULSE_WT_CERT_PATH", cert.to_str().unwrap()),
             ("PULSE_WT_KEY_PATH", key.to_str().unwrap()),
         ],
-    );
+    )
+    .await;
     pulse.logs(WAITING).await;
     std::fs::remove_file(&cert).unwrap();
-    let _back = database_at(port, &database).await;
+    let _back = database_at(port.number, &database).await;
     let (status, error) = pulse.exits().await;
     std::fs::remove_file(&key).unwrap();
     assert!(!status.success());
@@ -292,7 +289,8 @@ async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
         ),
         &audience(),
         "127.0.0.1:0",
-    );
+    )
+    .await;
     let (status, error) = untrusted.exits().await;
     assert!(!status.success());
     assert!(error.contains("certificate"), "{error}");
@@ -300,11 +298,9 @@ async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
     let Some(mut database) = database_url().await else {
         return;
     };
-    let mut wrong_bind = Pulse::start(
-        &format!("postgres://postgres@127.0.0.1:{}/postgres", free_port()),
-        &audience(),
-        "not an address",
-    );
+    let port = HeldPort::new().await;
+    let away = format!("postgres://postgres@127.0.0.1:{}/postgres", port.number);
+    let mut wrong_bind = Pulse::start(&away, &audience(), "not an address").await;
     let (status, error) = wrong_bind.exits().await;
     assert!(!status.success());
     assert!(error.contains("invalid socket address"), "{error}");
@@ -316,7 +312,7 @@ async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
         (signed[1].cert.pem(), "certificate error"),
     ] {
         let mut wrong_certificate = Pulse::start_with(
-            &format!("postgres://postgres@127.0.0.1:{}/postgres", free_port()),
+            &away,
             &audience(),
             "127.0.0.1:0",
             &[
@@ -325,14 +321,15 @@ async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
                 ("PULSE_WT_CERT_PEM", &cert),
                 ("PULSE_WT_KEY_PEM", &signed[0].signing_key.serialize_pem()),
             ],
-        );
+        )
+        .await;
         let (status, error) = wrong_certificate.exits().await;
         assert!(!status.success());
         assert!(error.contains(reason), "{error}");
     }
 
     database.set_path("/no-such-database");
-    let mut wrong_database = Pulse::start(database.as_str(), &audience(), "127.0.0.1:0");
+    let mut wrong_database = Pulse::start(database.as_str(), &audience(), "127.0.0.1:0").await;
     let (status, error) = wrong_database.exits().await;
     assert!(!status.success());
     assert!(error.contains("no-such-database"), "{error}");

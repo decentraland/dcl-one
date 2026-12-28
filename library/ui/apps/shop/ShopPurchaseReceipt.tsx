@@ -7,6 +7,7 @@ import { Spinner } from '../../components/Spinner/Spinner'
 import { formatCredits } from '../../../shop/checkout/lib/currency'
 import { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
 import { ShopCreditMark } from './ShopCreditMark'
+import { ShopManaText } from './ShopManaText'
 import styles from './ShopPurchaseReceipt.module.css'
 
 const CheckMark = () => (
@@ -54,6 +55,8 @@ export type ShopPurchaseReceiptProps = {
     quantity: number
     method: 'credits' | 'mana'
     credits?: number
+    /** Where its MANA was paid, when known: the mark before "MANA". */
+    manaNetwork?: 'ethereum' | 'polygon'
     creator?: string
   }[]
   creditsAdded?: number
@@ -216,7 +219,11 @@ export function ShopPurchaseReceipt({
                     </span>
                   ) : (
                     <span>
-                      {item.method === 'credits' ? 'Paid with Credits' : 'Paid with MANA'}
+                      {item.method === 'credits' ? (
+                        'Paid with Credits'
+                      ) : (
+                        <>Paid with {item.manaNetwork ? <ShopManaText network={item.manaNetwork} /> : 'MANA'}</>
+                      )}
                     </span>
                   )}
                 </div>

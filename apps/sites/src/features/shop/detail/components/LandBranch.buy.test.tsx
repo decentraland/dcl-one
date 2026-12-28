@@ -208,12 +208,12 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(executor.mock.calls.length).toBe(calls);
   });
 
-  it("a report read while its dialog is open: the dialog asks for review again, and nothing is bought", async () => {
+  it("a report read while its dialog is open: the dialog says so, and nothing is bought", async () => {
     let release = (): void => undefined;
     report = new Promise<void>((r) => (release = r));
     await openBuy({ press: false });
     await act(async () => release());
-    expect(await screen.findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+    expect(await screen.findByTestId("purchase-changed")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
     const confirm = screen.getByTestId("order-buy");
     expect(confirm).toBeDisabled();
     const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
@@ -337,6 +337,48 @@ describe("an email account on a LAND for sale", () => {
 
   afterEach(() => {
     capability.on = false;
+  });
+
+  describe("that it owns", () => {
+    /** BOOK.buyer's own parcel: not on sale unless `order`, or lent through the Rentals contract. */
+    const owned = ({ order = false, lent = false }: { order?: boolean; lent?: boolean } = {}) => {
+      const row = parcel(BOUGHT);
+      return {
+        ...row,
+        nft: { ...row.nft, owner: lent ? landNetwork(1).rentals : BOOK.buyer, activeOrderId: order ? row.nft.activeOrderId : null },
+        order: order ? { ...row.order, owner: BOOK.buyer } : null,
+        rental: lent ? { ...rentalOf(BOUGHT), lessor: BOOK.buyer, tenant: RESELLER, status: "executed", startedAt: 1_780_000_000_000, rentedDays: 30 } : null,
+      };
+    };
+
+    it("transfers it from its page, from its own address, with no Manage", async () => {
+      capability.on = true;
+      page(owned());
+      expect(await screen.findByTestId("land-transfer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/transfer`);
+      expect(screen.queryByTestId("land-manage")).toBeNull();
+    });
+
+    it.each([
+      ["while it can't send on Ethereum", {}, false],
+      ["while it is on sale", { order: true }, true],
+      ["while the Rentals contract holds it", { lent: true }, true],
+    ])("offers no transfer %s", async (_, over, sends) => {
+      capability.on = sends;
+      page(owned(over));
+      expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
+      await act(async () => {});
+      expect(screen.queryByTestId("land-transfer")).toBeNull();
+    });
+
+    it("offers no transfer of an Estate with no parcels, which its registry doesn't transfer", async () => {
+      capability.on = true;
+      const row = owned();
+      const estate = landNetwork(1).estate;
+      page({ ...row, nft: { ...row.nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 0, parcels: [], description: null } } } }, estate);
+      expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
+      await act(async () => {});
+      expect(screen.queryByTestId("land-transfer")).toBeNull();
+    });
   });
 
   it("sees the price and no way to buy it while it can't send on Ethereum", async () => {

@@ -66,6 +66,13 @@ one client (a trusted proxy's `X-Real-IP` or a public peer), its network. Behind
 an unlisted private gateway only the wallet limit applies, and fresh wallets cost
 nothing, so set `HTTP_TRUSTED_PROXY_CIDRS` to keep the per-network report limit.
 
+The token metadata resolver (`/opensea`) asks outside the node for at most 64
+tokens at once per process, 21 of them for one client network by the same rule
+and 32 for the networks of one IPv6 /48. Of the 64 MiB of their documents that
+it stores in a day, 8 MiB are for one IPv4 address or IPv6 /48; past that it
+serves them and stores none. Set `HTTP_TRUSTED_PROXY_CIDRS` so that it knows the
+networks.
+
 The transaction relay's per-client burst limit (`RATE_LIMIT_MAX_REQUESTS` per
 `RATE_LIMIT_WINDOW_MS`, 30 a minute by default) applies the same rule: only a
 public peer or a trusted proxy's public `X-Real-IP` names a client. Behind an
@@ -79,6 +86,11 @@ deny 30 of those 150 requests even when every network stays within
 its allowance. Tips have separate source budgets of 120 per /64 and 480
 per /48 per minute. Place reports, trade creation and Archipelago
 socket limits use /64 keys.
+
+The JSON-RPC relay (`/rpc`) gives one client, an IPv4 address or an IPv6
+/64, 8 MiB of the requests in flight and 256 WebSockets in each process;
+the /64s of one /48 have twice that together. An address that names no one
+client has no such share: only the limits for everybody apply.
 
 When a CDN forwards traffic through a load balancer to the gateway,
 list both trusted hops in `GATEWAY_TRUSTED_PROXY_CIDRS`.
@@ -477,7 +489,9 @@ A service subdomain `<sub>.<domain>` reaches the APIs under `/<sub>`, except
 upstream host names served under another prefix: `abcdn` and `abgen-cdn` →
 `/ab-cdn`, `asset-bundle-registry-abgen` → `/asset-bundle-registry`,
 `rpc-social-service-ea` → `/social-rpc`, `market` → `/shop`, `storage` →
-`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`; `peer` and
+`/world-storage`, `comms-gatekeeper-local` → `/comms-gatekeeper`,
+`dcl-name-stats` → `/worlds-content-server` (Creator Hub's `account-holdings`;
+its `/should-index` has no reader left and is not served); `peer` and
 `worlds` are the root. `gateway.<domain>/<sub>/...` uses the same table, and a
 path already under the target prefix is not prefixed twice. On `credits`, the
 paths credits-server itself serves under `/credits` (the bare `/credits`,

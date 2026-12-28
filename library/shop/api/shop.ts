@@ -213,6 +213,7 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     },
     rentals: {
       listings: <T = DataTotal<RentalListing>>(query?: Q, o?: Opts) => get<T>(E.rentalListings, { query, ...o }),
+      ofWallet: <T = unknown>(address: string, query?: Q, o?: Opts) => get<T>(E.walletRentals, { params: { address }, query, ...o }),
       create: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.createRentalListing, { body, ...o }),
       update: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.updateRentalListing, { params: { id }, body, ...o }),
       prices: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.rentalListingPrices, { query, ...o }),

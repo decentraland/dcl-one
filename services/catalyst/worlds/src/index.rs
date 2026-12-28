@@ -19,7 +19,12 @@ use crate::shared::cache::TtlMap;
 const MAX_INDEX_LIMIT: i64 = 10_000;
 /// The whole index is one wide scan; pages are served from a short memo with an ETag.
 const INDEX_MEMO_TTL: Duration = Duration::from_secs(30);
+/// The default page, the one a mirror asks for: the whole index, 8.4 MB for
+/// 1,800 worlds.
+const WHOLE_INDEX: (i64, i64) = (MAX_INDEX_LIMIT, 0);
+/// The other pages kept, and the bytes they may hold.
 const INDEX_MEMO_PAGES: usize = 256;
+const INDEX_MEMO_BYTES: usize = 64 << 20;
 
 struct IndexPage {
     generation: u64,
@@ -27,16 +32,36 @@ struct IndexPage {
     etag: HeaderValue,
 }
 
+type IndexMemo = TtlMap<(i64, i64), Arc<IndexPage>>;
+
 pub struct IndexState {
-    pages: TtlMap<(i64, i64), Arc<IndexPage>>,
+    /// Apart, so that no other page takes the place of its last answer.
+    whole: IndexMemo,
+    pages: IndexMemo,
     revision: LazyRevision,
 }
 
 impl Default for IndexState {
     fn default() -> Self {
         Self {
-            pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES),
+            whole: TtlMap::bounded(INDEX_MEMO_TTL, 1),
+            pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES)
+                // A body's buffer grew by doubling, so it can hold twice its length.
+                .max_bytes(INDEX_MEMO_BYTES, |_, page: &Arc<IndexPage>| {
+                    2 * page.body.len()
+                })
+                .keep_expired(),
             revision: LazyRevision::default(),
+        }
+    }
+}
+
+impl IndexState {
+    fn memo(&self, page: (i64, i64)) -> &IndexMemo {
+        if page == WHOLE_INDEX {
+            &self.whole
+        } else {
+            &self.pages
         }
     }
 }
@@ -82,7 +107,7 @@ pub struct IndexSceneSummary {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub thumbnail: Option<String>,
     pub pointers: Vec<String>,
-    /// Absent when the metadata has no such key; an explicit `null` is kept.
+    /// Absent when the metadata has no such key, or neither a short string nor `null` in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "string | null"))]
     pub runtime_version: Option<Value>,
@@ -121,36 +146,31 @@ pub async fn get_index(
         query_param(&q, "offset").and_then(js_parse_int),
     );
     let key = (limit, offset);
+    let memo = state.index.memo(key);
     let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
         if let Some(hit) = state
             .index
             .revision
             .check_or_hit(|generation| {
-                state
-                    .index
-                    .pages
-                    .get_fresh(&key)
+                memo.get_fresh(&key)
                     .filter(|entry| entry.generation == generation)
             })
             .await
         {
             return Ok(hit);
         }
-        state
-            .index
-            .pages
-            .get_or_fetch_if(
-                key,
-                |page| page.generation == state.index.revision.generation(),
-                || load_page(&state, limit, offset),
-            )
-            .await
+        memo.get_or_fetch_if(
+            key,
+            |page| page.generation == state.index.revision.generation(),
+            || load_page(&state, limit, offset),
+        )
+        .await
     })
     .await
     .unwrap_or_else(|_| Err(AppError::Internal("world index refresh timed out".into())));
     let page = match refreshed {
         Ok(page) => page,
-        Err(error) => state.index.pages.get_stale(&key).ok_or(error)?,
+        Err(error) => memo.get_stale(&key).ok_or(error)?,
     };
     if headers
         .get(header::IF_NONE_MATCH)
@@ -217,16 +237,21 @@ fn bound_index_params(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
     (limit, offset)
 }
 
+/// The longest title and description, in characters: a deployment bounds neither, and one page
+/// carries every world's. The lengths a Places listing keeps.
+const MAX_TITLE_CHARS: usize = 512;
+const MAX_DESCRIPTION_CHARS: usize = 4096;
+/// The longest runtime version kept: a longer one names no runtime.
+const MAX_RUNTIME_VERSION_CHARS: usize = 32;
+
 fn scene_summary(scene: &WorldScene, base_url: &str, now_ms: i64) -> IndexSceneSummary {
     let display = scene.entity.get("metadata").and_then(|m| m.get("display"));
-    let text = |key: &str| {
-        display
-            .and_then(|d| d.get(key))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
+    let text = |key: &str, max: usize| -> String {
+        let text = display.and_then(|d| d.get(key)).and_then(Value::as_str);
+        text.unwrap_or_default().chars().take(max).collect()
     };
-    let (title, description) = (text("title"), text("description"));
+    let title = text("title", MAX_TITLE_CHARS);
+    let description = text("description", MAX_DESCRIPTION_CHARS);
     let thumbnail = display
         .and_then(|d| d.get("navmapThumbnail"))
         .and_then(Value::as_str)
@@ -235,11 +260,16 @@ fn scene_summary(scene: &WorldScene, base_url: &str, now_ms: i64) -> IndexSceneS
     let timestamp = crate::core::store::entity_timestamp_ms(&scene.entity)
         .filter(|&t| t != 0)
         .unwrap_or(now_ms);
-    // `entity.metadata?.runtimeVersion`: absent when the key is, an explicit `null` kept.
+    // `entity.metadata?.runtimeVersion`: absent when the key is, an explicit `null` kept. Any
+    // other value has no bound, and is left out.
     let runtime_version = scene
         .entity
         .get("metadata")
         .and_then(|m| m.get("runtimeVersion"))
+        .filter(|v| match v {
+            Value::String(v) => v.chars().nth(MAX_RUNTIME_VERSION_CHARS).is_none(),
+            v => v.is_null(),
+        })
         .cloned();
     IndexSceneSummary {
         id: scene.entity_id.clone(),
@@ -266,7 +296,10 @@ pub(crate) fn content_file_hash<'a>(entity: &'a Value, file: &str) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_INDEX_LIMIT, bound_index_params, scene_summary};
+    use super::{
+        MAX_DESCRIPTION_CHARS, MAX_INDEX_LIMIT, MAX_RUNTIME_VERSION_CHARS, MAX_TITLE_CHARS,
+        bound_index_params, scene_summary,
+    };
     use crate::queries::WorldScene;
     use serde_json::json;
 
@@ -298,10 +331,7 @@ mod tests {
             body: bytes::Bytes::from_static(b"old-page"),
             etag: super::etag_for(b"old-page"),
         });
-        state
-            .index
-            .pages
-            .insert((super::MAX_INDEX_LIMIT, 0), old.clone());
+        state.index.whole.insert(super::WHOLE_INDEX, old.clone());
         let held = reader.acquire().await.unwrap();
         let response = tokio::time::timeout(
             std::time::Duration::from_millis(100),
@@ -341,14 +371,21 @@ mod tests {
         assert_ne!(state.index.revision.generation(), old.generation);
         // Other pages remain available for outage fallback.
         assert!(std::sync::Arc::ptr_eq(
-            &state
-                .index
-                .pages
-                .get_stale(&(super::MAX_INDEX_LIMIT, 0))
-                .unwrap(),
+            &state.index.whole.get_stale(&super::WHOLE_INDEX).unwrap(),
             &old
         ));
         reader.close().await;
+        let whole = &state.index.whole;
+        whole.backdate(&super::WHOLE_INDEX, 2 * super::INDEX_MEMO_TTL);
+        for limit in 2..=super::INDEX_MEMO_PAGES + 10 {
+            let failed = super::get_index(
+                axum::extract::State(state.clone()),
+                axum::extract::Query(vec![("limit".into(), limit.to_string())]),
+                axum::http::HeaderMap::new(),
+            )
+            .await;
+            assert!(failed.is_err(), "{limit}");
+        }
         let response = super::get_index(
             axum::extract::State(state),
             axum::extract::Query(vec![]),
@@ -666,6 +703,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scene_summary_cuts_a_long_title_and_description() {
+        let summary = |title: usize, description: usize| {
+            let (title, description) = ("é".repeat(title), "é".repeat(description));
+            let scene = WorldScene {
+                entity_id: "s".into(),
+                entity: json!({ "metadata": { "display": { "title": title, "description": description } } }),
+                parcels: vec![],
+                deployer: "0xowner".into(),
+                mirror_source: None,
+            };
+            let cut = scene_summary(&scene, "https://x", 1);
+            (cut.title.chars().count(), cut.description.chars().count())
+        };
+        let longest = (MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
+        assert_eq!(summary(longest.0, longest.1), longest);
+        assert_eq!(summary(longest.0 + 1, longest.1 + 1), longest);
+    }
+
     /// `runtimeVersion: entity.metadata?.runtimeVersion`: a stored `null` is
     /// serialized, only a missing key is left out.
     #[test]
@@ -679,6 +735,29 @@ mod tests {
         };
         let body = serde_json::to_value(scene_summary(&scene, "https://x", 1)).unwrap();
         assert_eq!(body.get("runtimeVersion"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn scene_summary_leaves_out_a_runtime_version_that_is_no_short_string() {
+        let kept = |version: serde_json::Value| {
+            let scene = WorldScene {
+                entity_id: "s".into(),
+                entity: json!({ "metadata": { "runtimeVersion": version } }),
+                parcels: vec![],
+                deployer: "0xowner".into(),
+                mirror_source: None,
+            };
+            scene_summary(&scene, "https://x", 1).runtime_version
+        };
+        let longest = json!("é".repeat(MAX_RUNTIME_VERSION_CHARS));
+        assert_eq!(kept(longest.clone()), Some(longest));
+        for version in [
+            json!("é".repeat(MAX_RUNTIME_VERSION_CHARS + 1)),
+            json!(7),
+            json!({ "x": [1] }),
+        ] {
+            assert_eq!(kept(version), None);
+        }
     }
 
     #[test]

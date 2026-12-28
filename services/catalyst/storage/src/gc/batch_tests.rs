@@ -236,6 +236,7 @@ async fn a_pending_scene_committed_between_scan_and_batch_keeps_its_file() {
         &rig.keys,
         &scan,
         Duration::ZERO,
+        super::HOLD_GAP,
         &mut report,
     )
     .await

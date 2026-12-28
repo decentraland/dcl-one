@@ -592,6 +592,29 @@ describe("the Ethereum purchase sender", () => {
       }
     });
 
+    it("should pay for no approval of a sale whose token is reported while the send waits for its turn", async () => {
+      let reported = false;
+      setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported } }) } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
+        const intent = intentFor(signer.address, venue, 5n);
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+        const lock = queueLock();
+        let release = () => {};
+        void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
+        const sent = sender(lock)(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+        const refused = expect(sent).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        reported = true;
+        release();
+        await refused;
+        expect([signer.signed, chain.sent]).toEqual([[], []]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };

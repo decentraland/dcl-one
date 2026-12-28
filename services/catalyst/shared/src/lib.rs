@@ -29,6 +29,7 @@ pub mod generator_work;
 pub mod health;
 pub mod http_util;
 pub mod identity;
+pub mod image_type;
 pub mod js;
 pub mod json_number;
 pub mod limits;

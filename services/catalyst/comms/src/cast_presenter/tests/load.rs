@@ -32,6 +32,10 @@ impl Rooms for Authority {
         self.service.holds_credential(room, identity).await
     }
 
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool> {
+        self.service.has_link_viewers(identity).await
+    }
+
     async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool> {
         Ok(identity == CONTROLLER
             && self
