@@ -201,8 +201,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
     : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
   // Its parcels or its fingerprint still being read, with no answer yet: a lost transfer's Try again waits for them.
   const estateReading = isEstate && !fingerprint && estateWhy === null;
-  // Whether that reason can pass by reading again (unread parcels, not an empty or changed Estate): a lost transfer's screen
-  // then says to try again.
+  // Whether that reason can pass by reading again (unread parcels, not an empty or changed Estate): the screen of a transfer
+  // that can be tried again, failed or lost, then says to try again.
   const estateLater = estateWhy !== null && estate.empty === null && (estateRead && "why" in estateRead ? estateRead.later : true);
   // A failed transfer that a new try can send, or a lost one tried again: it reads the transfer again and lands on its review, as
   // opening the dialog again does. An Estate whose fingerprint couldn't be read is read again first, and its transfer once it
@@ -246,7 +246,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ? retry : undefined}
         onRetry={retryable ? retry : undefined}
-        retryNote={!estateWhy ? undefined : retryable ? estateWhy : view.send.kind === "unconfirmed" && view.tryAgain ? (estateLater ? `${estateWhy} Try again.` : estateWhy) : undefined}
+        retryNote={estateWhy && (retryable || (view.send.kind === "unconfirmed" && view.tryAgain)) ? (estateLater ? `${estateWhy} Try again.` : estateWhy) : undefined}
         onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || ((failed !== null || view.send.kind === "fee-moved") && waiting) || feeUnread ? () => void view.refresh() : undefined}
         onClose={close}
       />

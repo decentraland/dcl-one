@@ -1019,6 +1019,21 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it("should say in the failed screen's one warning box, above the link, what a new try reads first, leaving the fee's note a line", () => {
+    const state = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
+    const { rerender } = render(
+      <ShopEthereumSend purpose="transfer" state={state} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} retryNote="We couldn't read this Estate's parcels. Try again." onClose={noop} />
+    )
+    const why = screen.getByText("We couldn't read this Estate's parcels. Try again.")
+    expect(why.closest('[data-tone="warning"]')).not.toBeNull()
+    expect(document.querySelectorAll('[data-tone="warning"]')).toHaveLength(1)
+    expect(why.compareDocumentPosition(screen.getByRole('link', { name: /Etherscan/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('On Ethereum the fee is paid even when a step fails.').closest('[data-tone]')).toBeNull()
+    // With no new try, no reason: it is about that try.
+    rerender(<ShopEthereumSend purpose="transfer" state={state} txUrl="https://etherscan.io/tx/0x9" retryNote="We couldn't read this Estate's parcels. Try again." onClose={noop} />)
+    expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull()
+  })
+
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(

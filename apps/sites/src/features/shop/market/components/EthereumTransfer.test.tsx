@@ -377,14 +377,19 @@ describe("an email account's transfer on Ethereum", () => {
 
       it("should read the Estate again, then its transfer, on Try again after its fingerprint couldn't be read", async () => {
         const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
-        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] }, txUrl: "https://etherscan.io/tx/0x9" });
         estateHook.fingerprint = async () => {
           throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
         };
         open({ category: "estate" });
         await toAddress();
-        // Said on the failed screen, by its Try again.
-        expect(await screen.findByText("We couldn't read this Estate's parcels.")).toBeInTheDocument();
+        // Said on the failed screen in the warning box, the only box there, above the link; reading again may work, so it says
+        // to try again. The note about the fee stays a line.
+        const unread = await screen.findByText("We couldn't read this Estate's parcels. Try again.");
+        expect(unread.closest('[data-tone="warning"]')).not.toBeNull();
+        expect(document.querySelectorAll('[data-tone="warning"]')).toHaveLength(1);
+        expect(unread.compareDocumentPosition(screen.getByRole("link", { name: /Etherscan/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText("On Ethereum the fee is paid even when a step fails.").closest("[data-tone]")).toBeNull();
         // The node answers again.
         let release!: () => void;
         estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
@@ -394,6 +399,20 @@ describe("an email account's transfer on Ethereum", () => {
         release();
         await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
         expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
+      it("should say why a failed transfer can't be tried again yet without saying to try again, when its Estate's parcels changed", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError(changed);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        const why = await screen.findByText(changed);
+        expect(why.closest('[data-tone="warning"]')).not.toBeNull();
+        expect(screen.queryByText(/Try again\./)).toBeNull();
       });
 
       it("should read the Estate again, then its transfer, on Try again of a lost transfer after its fingerprint couldn't be read", async () => {

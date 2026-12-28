@@ -673,10 +673,11 @@ function Body({
               : failedLead(state, charged, purpose, left)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
+        {/* Why a new try can't go yet, in the same warning box as a lost transfer's; the note under it only explains. */}
+        {onRetry && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
-          {onRetry && retryNote ? <p className={dialog.footnote}>{retryNote}</p> : null}
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
               Try again
