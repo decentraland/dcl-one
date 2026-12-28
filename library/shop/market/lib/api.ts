@@ -284,7 +284,7 @@ export async function fetchOpenBidsOf(client: ShopClient, bidder: string, networ
 
 /**
  * The open bids of a list, `BIDS_COUNTED` at most, one page after another. A bid made meanwhile pushes another onto the
- * next page: it is listed once.
+ * next page: it is listed once. An on-chain bid's id doesn't name its network.
  */
 async function openBids(client: ShopClient, of: { seller: string } | { bidder: string } | { contractAddress: string; tokenId: string }, pages: PagesOptions): Promise<Bid[]> {
   const { rows } = await readPages(
@@ -295,7 +295,7 @@ async function openBids(client: ShopClient, of: { seller: string } | { bidder: s
     BIDS_COUNTED,
     pages,
   );
-  return [...new Map(rows.map((bid) => [bid.id, bid])).values()];
+  return [...new Map(rows.map((bid) => [`${bid.chainId}:${bid.id}`, bid])).values()];
 }
 
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */

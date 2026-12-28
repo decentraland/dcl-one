@@ -226,6 +226,12 @@ describe("owned assets and sales", () => {
       expect(seen.atOnce).toBe(1);
     });
 
+    it("lists two on-chain bids of one id on two networks", async () => {
+      const at = (chainId: number) => ({ ...RECEIVED_BIDS[0]!, id: "one", chainId });
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [at(1), at(137)], total: 2 } } }) }]);
+      expect((await fetchBidsOnToken(shop.client, BOOK.collection, "77")).map((bid) => bid.chainId)).toEqual([1, 137]);
+    });
+
     it("lists once a bid that a new one pushed onto the next page", async () => {
       const at = (id: string) => ({ ...RECEIVED_BIDS[0]!, id });
       const shop = fakeShop([
