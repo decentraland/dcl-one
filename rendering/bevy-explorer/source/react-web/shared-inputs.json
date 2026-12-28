@@ -15875,7 +15875,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "9070a95d6f6778077e4f3fa3e1d73b554b0144ea9e924c0eaff96bd836cc9188"
+      "sha256": "f59b042226554b60834fe3cd28be9a507715c52d04d911c8db83ede76cb06139"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -20339,7 +20339,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "064c187b4881caf95b27dff8b58745b2a62e7bb7a868bc98fb9d96165ed2d65b"
+      "sha256": "6598b7d59ae939cde1c54fdb7af8ce59a0955731955646cf991fc571ee71be6f"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -23395,11 +23395,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "cd2b8821e1a5d55a7dad404b9bb95199e9f7748b72c02cb3ad86dae9d541e7e8"
+      "sha256": "fe1508fe676bdb98a9a2cc5154b64671330a208131c724e9315d1ba62e29d5c0"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "b551d640f891e12260f43e62910a27dc409c46522281d870764d4352d6c78010"
+      "sha256": "4bfb9f2e56a4c9c525120d681757c8843d5d3c1984e082ae408bc2f9527831c4"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -71279,6 +71279,21 @@
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
       "kind": "test:runtime"
     },
     {

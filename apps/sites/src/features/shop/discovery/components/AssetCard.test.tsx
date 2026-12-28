@@ -5,11 +5,12 @@ import "../../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogRow, CREATOR, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type SessionKind } from "../fixtures";
+import { marketplaceOn } from "../../market/testing-flags";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type SessionKind } from "../fixtures";
 import { toCatalogItem, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -69,6 +70,67 @@ function expectViewLinks() {
     expect(el).toHaveAttribute("tabindex", "-1");
   }
 }
+
+describe("an item on Ethereum, which only its owners sell", () => {
+  const unpriced = { priceCredits: 0, onSale: false, hasPrimaryListing: false, tradeId: undefined, manaWei: null };
+  const onEthereum = (over: Partial<CatalogItem> = {}) => item({ chainId: 1, network: "ETHEREUM", ...unpriced, ...over });
+  const resold = () => ({ data: [ethereumRow("7", "Hat", 60), ethereumRow("8", "Other Hat", null)], total: 2 });
+  beforeEach(() => marketplaceOn());
+
+  /** The cards on one page, with the reads of their copies. */
+  function cards(shown: CatalogItem[], answer: unknown = resold) {
+    const client = catalogClient("ok", { "/v2/catalog": answer });
+    render(
+      <ShopHarness path="*" entry="/shop/items" client={client}>
+        <>{shown.map((it, n) => <AssetCard key={n} item={it} />)}</>
+      </ShopHarness>,
+    );
+    return () => client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/v2/catalog"));
+  }
+
+  it("shows what the cheapest copy costs, read once for the cards of a page, and still leads to its page", async () => {
+    const reads = cards([onEthereum({ itemId: "7" }), onEthereum({ itemId: "8" })]);
+    // Neither is said to be out of sale while that is being read.
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(screen.getByTestId("card-price").closest("[data-price-align]")).toHaveAttribute("data-price-align", "bottom");
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(1);
+    expect(reads()).toHaveLength(1);
+    expect(reads()[0]!.searchParams.get("network")).toBe("ETHEREUM");
+    expect(reads()[0]!.searchParams.getAll("id")).toEqual([`${COLLECTION}-7`.toLowerCase(), `${COLLECTION}-8`.toLowerCase()]);
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.getAllByTestId("card-view")).toHaveLength(2);
+  });
+
+  it("takes the row's own answer, also when it says that no copy is on sale", async () => {
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum({ resaleFromWei: null })]);
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("90 MANA");
+    expect(screen.getByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    await settle();
+    expect(reads()).toEqual([]);
+  });
+
+  it("says Not for Sale when its copies couldn't be read", async () => {
+    const reads = cards([onEthereum()], () => Promise.reject(new Error("down")));
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    expect(reads().length).toBeGreaterThan(0);
+  });
+
+  it("asks nothing and shows no resale price to who doesn't see resales", async () => {
+    onTestFinished(marketplaceOn(false));
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum()]);
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(reads()).toEqual([]);
+  });
+
+  it("leaves an item on Polygon as it was: Not for Sale, whatever its owners resell", async () => {
+    const reads = cards([item({ ...unpriced, resaleFromWei: "90000000000000000000" }), item(unpriced)]);
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(reads()).toEqual([]);
+  });
+});
 
 describe("rarityCardPalette", () => {
   it("gives a rarity its tile, flap and label colours, and anything else the neutral tile", () => {

@@ -54,6 +54,46 @@ describe("itemsGrid", () => {
     expect(read("network=ethereum", { contracts: ["0xc1"], lockStatus: "on_sale" })).toEqual(["shop-items", expect.objectContaining({ network: undefined })]);
   });
 
+  describe("with what owners resell on Ethereum", () => {
+    const read = (query: string, scope: Parameters<typeof itemsGrid>[3] = {}, q = "") => {
+      const params = new URLSearchParams(query);
+      return itemsGrid(readUrlFilters(params, itemsFilterDefaults(q, params.get("deals") === "true", networkRequestedIn(params), true)), q, true, { ethereumResales: true, ...scope });
+    };
+
+    it("starts Ethereum on what is on sale, as the other networks, and reads it by its copies", () => {
+      const grid = read("network=ethereum&priceMin=50&priceMax=100");
+      expect(grid).toMatchObject({ defaultStatus: "on_sale", status: "on_sale", resold: true, isUnified: false });
+      expect(grid.key).toEqual(["ethereum-items", expect.objectContaining({ isOnSale: true, minPriceMana: 50, maxPriceMana: 100 })]);
+      expect(read("network=ethereum", {}, "hat").status).toBe("all");
+    });
+
+    it("tells apart every status, with no range on what isn't for sale", () => {
+      expect(read("network=ethereum&status=all").key?.[1]).toMatchObject({ isOnSale: undefined });
+      expect(read("network=ethereum&status=not_for_sale&priceMin=5").key?.[1]).toMatchObject({ isOnSale: false, minPriceMana: undefined });
+    });
+
+    it("offers only the sorts that read has, and falls back to the newest", () => {
+      for (const [query, server] of [["", "newest"], ["&sort=price-asc", "cheapest"], ["&sort=price-desc", "most_expensive"], ["&sort=name", "newest"]]) {
+        const grid = read(`network=ethereum${query}`);
+        expect(grid.sortOptions.map((s) => s.key)).toEqual(["newest", "price-asc", "price-desc"]);
+        expect(grid.sortOption.server, query).toBe(server);
+        expect(grid.key?.[1], query).toMatchObject({ sortBy: server });
+      }
+      expect(read("network=ethereum", {}, "hat").sortOption.key).toBe("newest");
+    });
+
+    it("changes nothing of the other networks, of Deals nor of a page scoped to its contracts", () => {
+      for (const [query, scope] of [["", {}], ["network=polygon", {}], ["network=polygon&status=all", {}], ["network=ethereum&deals=true", {}], ["network=ethereum", { contracts: ["0xc1"], lockStatus: "on_sale" }]] as const) {
+        const params = new URLSearchParams(query);
+        const without = itemsGrid(readUrlFilters(params, itemsFilterDefaults("", params.get("deals") === "true", networkRequestedIn(params))), "", true, scope as Parameters<typeof itemsGrid>[3]);
+        const grid = read(query, scope as Parameters<typeof itemsGrid>[3]);
+        expect(grid.resold, query).toBe(false);
+        expect(grid.key, query).toEqual(without.key);
+        expect(grid.sortOptions, query).toEqual(without.sortOptions);
+      }
+    });
+  });
+
   it("asks for items not on sale when the status says so", () => {
     const { key, isUnified } = itemsGrid({ ...itemsFilterDefaults("", false), status: "not_for_sale" }, "", false);
     expect(isUnified).toBe(false);

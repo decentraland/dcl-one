@@ -431,29 +431,25 @@ async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<Unified
   return json.data ?? [];
 }
 
-export async function fetchCatalogItems(
-  {
-    first = 48,
-    skip = 0,
-    category,
-    creator,
-    creators,
-    contractAddress,
-    contractAddresses,
-    rarities,
-    wearableCategories,
-    wearableGenders,
-    search,
-    sortBy,
-    isWearableSmart,
-    isOnSale,
-    minPriceCredits,
-    maxPriceCredits,
-    network,
-    ...emote
-  }: CatalogItemsFilters = {},
-  opts: Opts,
-): Promise<ItemsPage> {
+/** What the catalogue's routes share of a read: everything but its price range, whose unit is each route's own. */
+function catalogItemsQuery({
+  first = 48,
+  skip = 0,
+  category,
+  creator,
+  creators,
+  contractAddress,
+  contractAddresses,
+  rarities,
+  wearableCategories,
+  wearableGenders,
+  search,
+  sortBy,
+  isWearableSmart,
+  isOnSale,
+  network,
+  ...emote
+}: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits">): QueryParams {
   const q: QueryParams = { first, skip, includeSocialEmotes: "false" };
   if (category === "wearable" || category === "emote") q.category = category;
   if (creators?.length) q.creator = creators;
@@ -467,15 +463,56 @@ export async function fetchCatalogItems(
   if (sortBy) q.sortBy = sortBy;
   if (isWearableSmart) q.isWearableSmart = "true";
   if (isOnSale != null) q.isOnSale = String(isOnSale);
-  if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
-  if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   if (network) q.network = network;
   Object.assign(q, emoteAttributeParams(emote));
+  return q;
+}
+
+export async function fetchCatalogItems({ minPriceCredits, maxPriceCredits, ...filters }: CatalogItemsFilters = {}, opts: Opts): Promise<ItemsPage> {
+  const q = catalogItemsQuery(filters);
+  if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
+  if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
   const rows = (json.data ?? []).map(toCatalogItem);
   // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
-  const items = isOnSale === false ? rows : await withRunningSales(rows, { creator, contractAddress }, opts);
-  return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
+  const items = filters.isOnSale === false ? rows : await withRunningSales(rows, { creator: filters.creator, contractAddress: filters.contractAddress }, opts);
+  return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
+}
+
+/** A `/v2/catalog` row: the one catalogue route that says what an item's owners resell it for. */
+type RawResoldItem = RawCollectionItem & { minListingPrice?: string | null; minListingPriceCurrency?: string | null };
+
+/** The cheapest copy's price; null with no copy on sale, or with the cheapest priced in anything but MANA. */
+const resaleFromWei = (r: RawResoldItem): string | null => (r.minListingPriceCurrency === "MANA" && r.minListingPrice && r.minListingPrice !== "0" ? r.minListingPrice : null);
+
+/** The sorts `/v2/catalog` has: another one would answer in an order nobody picked. */
+export type ResaleSort = Extract<ShopSort, "newest" | "cheapest" | "most_expensive">;
+export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "sortBy"> & { minPriceMana?: number; maxPriceMana?: number; sortBy: ResaleSort };
+
+/**
+ * The items on Ethereum with what their owners resell them for, in MANA: the only sales there. "On sale" is having a copy
+ * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it.
+ */
+export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filters }: EthereumItemsFilters, opts: Opts): Promise<ItemsPage> {
+  // The route applies the smart filter to wearables only, so it goes with their category.
+  const category = filters.isWearableSmart ? "wearable" : filters.category;
+  const q = catalogItemsQuery({ ...filters, category, network: "ETHEREUM" });
+  if (minPriceMana != null) q.minPrice = minPriceMana;
+  if (maxPriceMana != null) q.maxPrice = maxPriceMana;
+  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>(q, o(opts));
+  const items = (json.data ?? []).map((r) => ({ ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) }));
+  return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
+}
+
+/** What the cheapest copy on sale of each of these items on Ethereum (`<contract>-<itemId>`) costs, by lowercased ID. */
+export async function fetchEthereumResalePrices(ids: string[], opts: Opts): Promise<Map<string, string>> {
+  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>({ network: "ETHEREUM", id: ids, first: ids.length }, o(opts));
+  const prices = new Map<string, string>();
+  for (const row of json.data ?? []) {
+    const wei = resaleFromWei(row);
+    if (wei) prices.set(row.id.toLowerCase(), wei);
+  }
+  return prices;
 }
 
 export type CollectionItemsFilters = {

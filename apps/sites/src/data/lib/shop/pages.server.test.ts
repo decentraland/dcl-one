@@ -509,12 +509,17 @@ describe("the other pages", () => {
     expect(asked.at(-1)).toContain("first=48");
   });
 
-  it("primes the network in the URL, from the catalogue that lists every item on Ethereum", async () => {
-    const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 0 } }]);
-    const page = await loadShopPage("items", { request: request("/shop/items?network=ethereum"), params: {}, client, now, env: {} });
-    expect(own(page.data.queries)).toHaveLength(1);
-    expect(own(page.data.queries)[0]![0]).toMatchObject(["catalog-items", { network: "ETHEREUM" }]);
-    expect(asked.at(-1)).toContain("network=ETHEREUM");
+  it("primes the network in the URL, and leaves Ethereum, whose sales show by the visitor's session, to the browser", async () => {
+    const { asked, client } = node([{ path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } }]);
+    const polygon = await loadShopPage("items", { request: request("/shop/items?network=polygon"), params: {}, client, now, env: {} });
+    expect(own(polygon.data.queries)[0]![0]).toMatchObject(["shop-items", { network: "MATIC" }]);
+    expect(asked.at(-1)).toContain("network=MATIC");
+    for (const query of ["", "&status=on_sale", "&status=all"]) {
+      const before = asked.length;
+      const ethereum = await loadShopPage("items", { request: request(`/shop/items?network=ethereum${query}`), params: {}, client, now, env: {} });
+      expect(own(ethereum.data.queries), query).toEqual([]);
+      expect(asked.slice(before).filter((url) => url.includes("/catalog/")), query).toEqual([]);
+    }
   });
 
   it("primes the direct Collectibles page under an offset-specific hydration key", async () => {

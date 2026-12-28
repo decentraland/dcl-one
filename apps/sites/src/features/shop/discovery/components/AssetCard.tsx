@@ -22,6 +22,7 @@ import { cardPrice, type CardPrice } from "@shop/discovery/cardPrice";
 import { useAfterHydration, useCreatorProfile, useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { useEthereumResalePrice } from "../lib/ethereumResales";
 import { categoryIcon, genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
@@ -163,7 +164,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
   // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
   const fromFeed = cardPrice(item, session);
-  const price: CardPrice = fromFeed.kind === "soldOut" ? { kind: "notForSale" } : fromFeed;
+  // An item on Ethereum is only sold by its owners, one copy each: its card says what the cheapest costs.
+  const unpriced = fromFeed.kind === "soldOut" || fromFeed.kind === "notForSale";
+  const resold = useEthereumResalePrice(item, unpriced);
+  const price: CardPrice = resold.wei ? { kind: "mana", mana: resold.wei, reasons: ["secondarySale"] } : unpriced ? { kind: "notForSale" } : fromFeed;
   const onSale = useSaleActive({ priceCredits: item.priceCredits, compareAtCredits: item.compareAtCredits, saleEndsAt: item.saleEndsAt });
   const resale = !!item.tokenId || item.listingType === "secondary";
   // A flash sale is a native listing's (upstream applies it to fixed-price listings only). Resales are priced
@@ -220,6 +224,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>
       )
+    ) : resold.reading ? (
+      // Not said to be out of sale until the read of its copies answers.
+      <span className={styles.price}>&nbsp;</span>
     ) : (
       <PriceTag price={price} network={network} />
     );
@@ -315,6 +322,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           </>
         }
         price={priceNode}
+        // An amount of MANA may run too long for the tags' row: the cards beside it then keep theirs on the same line.
+        priceAlign={resold.wei ? "bottom" : undefined}
         compactAction={
           buyable ? (
             <Button

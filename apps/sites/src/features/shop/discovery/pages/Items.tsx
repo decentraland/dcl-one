@@ -20,6 +20,7 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { useEthereumResaleAccess } from "../lib/ethereumResales";
 import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
 import { peekShopQuery } from "@shop/discovery/queryCache";
@@ -65,16 +66,21 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const marketplaceAccess = useMarketplaceAccess("mana");
   // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on; signed out, they are there to see.
   const nameResaleAccess = useMarketplaceAccess("ethereumResales");
+  // While it is unknown, Ethereum is read as for who sees its resales, once that is known.
+  const ethereumResaleAccess = useEthereumResaleAccess();
+  const ethereumResales = ethereumResaleAccess !== "off";
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const networkRequested = networkRequestedIn(searchParams);
-  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, networkRequested, paginated, q]);
+  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested, ethereumResales), ...(paginated ? { page: null } : {}) }), [dealsRequested, ethereumResales, networkRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
   const setFilters = (patch: Partial<ItemsFilterState>, keep?: "status") => patchFilters(paginated ? { ...patch, page: null } : patch, keep);
-  // "All" is the default only on Ethereum or in a search: picked by hand, it stays when either goes.
+  // "All" is the default only in a search, or on Ethereum without its resales: picked by hand, it stays when either goes.
   const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, resold, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
+  // Ethereum's prices are in MANA and the other grids' in Credits: a range typed for one says nothing of the other.
+  const pickNetwork = (v: string) => setFilters({ network: v, ...(ethereumResales && (v === "ethereum") !== (network === "ethereum") ? { priceMin: "", priceMax: "" } : {}) });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -84,7 +90,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const request = itemsPageRequest(key, page);
   // The public loader already knows the primary results. Keep them visible during hydration,
   // but on a cold navigation wait for the session before asking which listings to show.
-  const waitingForAccess = marketplaceAccess === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
+  const waitingForAccess = (resold ? ethereumResaleAccess === "pending" : marketplaceAccess === "pending" && isUnified) && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
   const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
   const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated
@@ -136,7 +142,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   if (status !== "not_for_sale" && (min != null || max != null)) chips.push({ key: "price", label: t("filter.price"), onRemove: () => setFilters({ priceMin: "", priceMax: "" }) });
   for (const r of RARITIES) if (rarities.includes(r)) chips.push({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) });
   if (wearableGenders) chips.push({ key: "bodyShape", label: t(`itemDetail.gender${bodyShape[0]!.toUpperCase()}${bodyShape.slice(1)}`), onRemove: () => setFilters({ bodyShape: "all" }) });
-  if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => setFilters({ network: "all" }) });
+  if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => pickNetwork("all") });
   for (const a of creators) chips.push({ key: `creator-${a}`, label: creatorNames[a]!, onRemove: () => setFilters({ creators: creators.filter((x) => x !== a) }) });
   if (collection) chips.push({ key: "collection", label: collectionName!, onRemove: () => setFilters({ collection: "" }) });
   if (smart) chips.push({ key: "smart", label: t("filter.smart"), onRemove: () => setFilters({ smart: false }) });
@@ -150,7 +156,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     });
 
   const unavailable = indexUnavailable(grid.error);
-  // The on-sale feed leaves MANA resales out, the only sales on Ethereum.
+  // The on-sale feed leaves MANA resales out, the only sales on Ethereum: what is left of it there for who doesn't see them.
   const ethereumOnSale = network === "ethereum" && isUnified && !deals;
   // While a filter's results load over the previous ones, as many skeletons as cards were showing, up to a page
   // (upstream's gridSkeletonCount reads them from the kept page): the grid keeps its height instead of collapsing to
@@ -182,11 +188,12 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             bodyShape={bodyShape}
             onBodyShape={category !== "emote" ? (v) => setFilters({ bodyShape: v }) : undefined}
             network={network}
-            onNetwork={contracts ? undefined : (v) => setFilters({ network: v })}
+            onNetwork={contracts ? undefined : pickNetwork}
             status={status}
             onStatus={pickStatus}
             hideStatus={!!lockStatus}
             hidePrice={status === "not_for_sale"}
+            priceUnit={resold ? "mana" : "credits"}
             hideNames={hideNames}
             smart={smart}
             onSmart={(v) => setFilters({ smart: v })}

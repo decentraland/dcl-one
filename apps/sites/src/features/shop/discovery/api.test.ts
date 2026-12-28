@@ -19,6 +19,8 @@ import {
   fetchCatalogByIds,
   fetchCatalogItems,
   fetchCollection,
+  fetchEthereumItems,
+  fetchEthereumResalePrices,
   fetchRelatedItems,
   fetchShopItems,
   fetchSuggestions,
@@ -28,7 +30,7 @@ import {
   unifiedListingToItem,
   withoutSale,
 } from "@shop/discovery/api";
-import { catalogClient, catalogRow, catalogTransport, COLLECTION, CREATOR, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
+import { catalogClient, catalogRow, catalogTransport, COLLECTION, CREATOR, ethereumRow, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
 import { needsNotice } from "@shop/discovery/freshnessState";
 import { indexUnavailable, readFreshness, readMirrorFreshness } from "@shop/discovery/freshness";
 import { catalogNetwork } from "@shop/discovery/lib/catalogItem";
@@ -296,6 +298,44 @@ describe("the related rail", () => {
     expect(catalogNetwork({ network: "ethereum" })).toBe("ETHEREUM");
     expect(catalogNetwork({ network: "polygon" })).toBe("MATIC");
     expect(catalogNetwork({ chainId: 56, network: "BSC" })).toBeUndefined();
+  });
+});
+
+describe("the items resold on Ethereum", () => {
+  const v2 = (rows: unknown[]) => catalogClient("ok", { "/v2/catalog": { data: rows, total: 78 } });
+  const asked = (client: ReturnType<typeof catalogClient>) => new URL(client.calls[0]!.url).searchParams;
+
+  it("asks for them by their copies, with the range in MANA, and keeps what the cheapest costs", async () => {
+    const client = v2([ethereumRow("15", "Pumpkin Mouth", 60), ethereumRow("16", "Nobody's Hat", null)]);
+    const page = await fetchEthereumItems({ first: 48, skip: 48, sortBy: "cheapest", isOnSale: true, minPriceMana: 50, maxPriceMana: 100, rarities: ["epic"] }, { client, creatorSales: OFF });
+    expect(client.calls).toHaveLength(1);
+    expect(Object.fromEntries(asked(client))).toEqual({
+      first: "48", skip: "48", includeSocialEmotes: "false", network: "ETHEREUM", sortBy: "cheapest", isOnSale: "true", minPrice: "50", maxPrice: "100", rarity: "epic",
+    });
+    expect(page.total).toBe(78);
+    expect(page.items.map((i) => [i.name, i.resaleFromWei])).toEqual([["Pumpkin Mouth", "60000000000000000000"], ["Nobody's Hat", null]]);
+  });
+
+  it("gives no MANA figure to a copy priced in anything else", async () => {
+    const client = v2([{ ...ethereumRow("15", "Dollar Hat", 60), minListingPriceCurrency: "USD" }]);
+    const page = await fetchEthereumItems({ sortBy: "newest" }, { client, creatorSales: OFF });
+    expect(page.items[0]!.resaleFromWei).toBeNull();
+    expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map());
+  });
+
+  it("sends the smart filter with the category the route applies it to", async () => {
+    const client = v2([]);
+    await fetchEthereumItems({ sortBy: "newest", isWearableSmart: true }, { client, creatorSales: OFF });
+    expect(asked(client).get("category")).toBe("wearable");
+    expect(asked(client).get("isWearableSmart")).toBe("true");
+  });
+
+  it("reads the price of the items named, on Ethereum only", async () => {
+    const client = v2([ethereumRow("15", "Pumpkin Mouth", 60), ethereumRow("16", "Nobody's Hat", null)]);
+    const prices = await fetchEthereumResalePrices([`${COLLECTION}-15`, `${COLLECTION}-16`], { client, creatorSales: OFF });
+    expect(asked(client).get("network")).toBe("ETHEREUM");
+    expect(asked(client).getAll("id")).toEqual([`${COLLECTION}-15`, `${COLLECTION}-16`]);
+    expect(prices).toEqual(new Map([[`${COLLECTION}-15`.toLowerCase(), "60000000000000000000"]]));
   });
 });
 

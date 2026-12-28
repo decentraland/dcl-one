@@ -6,9 +6,10 @@ import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
+import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, ethereumRow, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
 import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
@@ -35,20 +36,20 @@ function Where() {
 }
 
 // `marketplace`: the grid as a web3 session with the Marketplace on sees it, resales mixed in (market/access.tsx).
-function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean } = {}) {
+function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean; manaHeld?: boolean | null } = {}) {
   if (opts.marketplace) onTestFinished(marketplaceOn());
   return render(
     <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client}>
-      <>
+      <ShopManaHeldContext.Provider value={opts.manaHeld === undefined ? false : opts.manaHeld}>
         <Items paginated={opts.paginated} />
         <Where />
-      </>
+      </ShopManaHeldContext.Provider>
     </ShopHarness>,
   );
 }
 
 function lastUrl(client: ShopClient & { calls: { url: string }[] }): URL {
-  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog/"));
+  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog"));
   return catalogue.at(-1)!;
 }
 
@@ -176,6 +177,66 @@ describe("the collectibles grid", () => {
     expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
     expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
     expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
+  });
+
+  describe("Ethereum, for who sees its resales", () => {
+    const resold = () => catalogClient("ok", { "/v2/catalog": { data: [ethereumRow("15", "Pumpkin Mouth", 60)], total: 1 } });
+    const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }));
+
+    it.each(["signedOut", "web3"] as const)("lists what is on sale there with what the cheapest copy costs (%s)", async (session) => {
+      const client = resold();
+      items("/shop/items?network=ethereum", { client, marketplace: true, session });
+      const shown = await screen.findByTestId("card");
+      expect(within(shown).getByTestId("card-price")).toHaveTextContent("60 MANA");
+      expect(within(shown).queryByTestId("card-cart")).toBeNull();
+      expect(within(shown).getByTestId("card-view")).toBeTruthy();
+      expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog");
+      expect(lastUrl(client).searchParams.get("isOnSale")).toBe("true");
+      // The rows say their price: no card asks for it again, and no other catalogue was read.
+      expect(client.calls.filter((c) => c.url.includes("/catalog"))).toHaveLength(1);
+    });
+
+    it("asks for the range in MANA, and drops it when the network's money changes", async () => {
+      const client = resold();
+      items("/shop/items?network=ethereum&priceMin=50", { client, marketplace: true });
+      await screen.findByTestId("card");
+      expect(lastUrl(client).searchParams.get("minPrice")).toBe("50");
+      fireEvent.click(screen.getByRole("button", { name: "Price" }));
+      expect(screen.getByRole("spinbutton", { name: "Minimum price in MANA" })).toHaveValue(50);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+      expect(screen.getByTestId("where").textContent).not.toContain("priceMin");
+      expect(screen.getByRole("spinbutton", { name: "Minimum price in Credits" })).toHaveValue(null);
+    });
+
+    it("keeps a range between two networks priced in Credits", async () => {
+      const client = resold();
+      items("/shop/items?priceMin=50", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("MATIC"));
+      expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
+    });
+
+    it("keeps what an account without MANA had: every item, with no resale price", async () => {
+      const client = catalogClient("ok", { "/v3/catalog/items": { data: [ethereumRow("15", "Pumpkin Mouth", null)], total: 1 } });
+      items("/shop/items?network=ethereum", { client, marketplace: true, session: "web2", manaHeld: false });
+      expect(within(await screen.findByTestId("card")).getByTestId("card-nfs")).toBeTruthy();
+      expect(client.calls.filter((c) => c.url.includes("/v2/catalog"))).toEqual([]);
+      expect(lastUrl(client).searchParams.get("isOnSale")).toBeNull();
+    });
+
+    it("waits for the account before it reads or says that nothing is on sale", async () => {
+      const client = resold();
+      // A managed account's MANA isn't read yet: whether it sees resales is unknown.
+      items("/shop/items?network=ethereum", { client, marketplace: true, session: "web2", manaHeld: null });
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("browse-empty")).toBeNull();
+      expect(client.calls.filter((c) => c.url.includes("/catalog"))).toEqual([]);
+    });
   });
 
   it("loading: skeleton cards and a count shimmer, never zero", () => {
