@@ -1778,6 +1778,7 @@ mod tests {
             pos,
             yaw,
             selection: Some((Clip::Run, 0.0)),
+            clip_speed: 1.0,
             t_play: None,
             playback: None,
             ground: None,
