@@ -50,7 +50,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
-import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
+import { creditsCeil, creditsFloor, manaWei, ZERO_CENTS, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -169,6 +169,24 @@ function holdLine(cart: CartStore, line: CartAddInput): void {
   else if (!settlingIn(cart) && line.seen) cart.markSeen(id, line.seen);
 }
 
+/** The dialogs' carts `clearWhenSent` listens to already. */
+const watched = new WeakSet<CartStore>();
+
+/**
+ * Takes the token off the buyer's own cart once the dialog's purchase of it went out, which may be after the buyer left
+ * the page: the dialog's cart outlives it, so this listens for as long as that cart does. What the wallet sends counts
+ * from its hash on, since the wallet may still decline it before.
+ */
+function clearWhenSent(cart: CartStore, buyerCart: CartStore, buyer: string | null, asset: CartAddInput["asset"]): void {
+  if (asset.token.kind !== "token" || watched.has(cart)) return;
+  watched.add(cart);
+  const token = { chainId: asset.chainId, contractAddress: asset.contract, tokenId: asset.token.tokenId };
+  cart.subscribe(() => {
+    const sent = cart.getSnapshot().checkout?.groups.some((g) => g.status === "pending" || g.status === "confirmed" || (g.status === "submitted" && g.txHash !== null));
+    if (sent) removeSentToken(buyerCart, buyer, token);
+  });
+}
+
 /** For tests: forget every dialog's cart. */
 export function resetBuyNowCarts(): void {
   stores.clear();
@@ -203,6 +221,7 @@ export default function BuyModal(props: BuyModalProps) {
   const services = useMemo(() => ({ cart }), [cart]);
   // The buyer's own cart, which the dialog's stands in for below.
   const { cart: buyerCart } = useShopServices();
+  useEffect(() => clearWhenSent(cart, buyerCart, account, lineRef.current.asset), [cart, buyerCart, account]);
   if (typeof document === "undefined") return null;
   return createPortal(
     <EnsureQueryClient>
@@ -327,7 +346,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const sent = phase === "complete" || phase === "pending";
   // This dialog's for its whole life: another account's is another one (its `key`).
   const buyer = co.account;
-  // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it.
+  // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it. This covers one
+  // that may have been sent, with no answer to say so, and `clearWhenSent` one sent after the dialog is gone.
   const { chainId: tokenChain, contract: tokenContract } = line.asset;
   const tokenId = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
   useEffect(() => {
@@ -458,9 +478,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
+  const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance = manaOnly
     ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: manaNetwork as "polygon" | "ethereum" }
-    : { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
+    : { credits: spendable };
   return (
     <DialogShell
       title={title}
@@ -482,7 +503,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             priceCredits={priceCredits}
             rails={rails}
             priceManaWei={priceManaWei}
-            balanceCredits={co.balanceError ? null : (co.balance?.credits ?? 0)}
+            balanceCredits={spendable}
             manaBalanceWei={co.railManaBalance === null ? ZERO_MANA : manaWei(co.railManaBalance)}
             onPick={pick}
             initial={rail}
@@ -528,7 +549,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             testId="buy-modal"
             units={1}
             items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />}
-            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
+            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (spendable ?? 0)))}
             // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
             checking={!checked || changed}
             notice={

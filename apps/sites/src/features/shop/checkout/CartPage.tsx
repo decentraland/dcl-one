@@ -17,7 +17,7 @@ import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
-import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
+import { creditsCeil, creditsFloor, ZERO_CENTS, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -25,6 +25,7 @@ import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import AuthorizeStep from "./components/AuthorizeStep";
 import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
 import CartLineRow from "./components/CartLineRow";
+import { LeaveHoldReleased } from "./components/CheckoutDialog";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import CheckoutGroups from "./components/CheckoutGroups";
 import { unanswered, UNANSWERED_TEXT } from "./unanswered";
@@ -182,7 +183,7 @@ function CartScreen() {
   const summaryRails = cartRails({
     lines: buyable,
     views: co.views,
-    creditsBalance: co.balance?.balanceCents ?? null,
+    creditsBalance: co.creditsBalance,
     manaBalance: (co.railManaBalance ?? null) as ManaWei | null,
     manaChain: settlementChainId(),
     manaChainOf: (l) => {
@@ -207,7 +208,7 @@ function CartScreen() {
     }
   }
 
-  if (leaving) return leaving;
+  if (leaving) return <LeaveHoldReleased.Provider value>{leaving}</LeaveHoldReleased.Provider>;
   if (co.lines.length === 0 && !inFlight) {
     return (
       <main className="shop-cart" aria-labelledby="shop-cart-title">
@@ -444,7 +445,7 @@ function CartScreen() {
         <CartCheckoutModal
           phase={dialogPhase}
           lines={checkoutLines}
-          balance={co.balanceError ? null : (co.balance?.credits ?? 0)}
+          balance={co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS)}
           onClose={() => {
             if (dialogPhase.kind === "error") setFailure(null);
             else {
@@ -485,7 +486,8 @@ function CartScreen() {
       ) : null}
     </main>
   );
-  return drawn.current;
+  // Under the same parent as the kept one, which React then leaves mounted.
+  return <LeaveHoldReleased.Provider value={false}>{drawn.current}</LeaveHoldReleased.Provider>;
 }
 
 export default function CartPage() {

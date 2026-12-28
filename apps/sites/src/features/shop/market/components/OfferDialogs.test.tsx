@@ -512,6 +512,34 @@ describe("AcceptOfferDialog", () => {
       expect([step(), posts, wallet.sent.length, locked()]).toEqual(["Step 1 of 2 · Authorize", 1, 0, false]);
     });
 
+    it("should name the version it authorizes, for an offer signed on an earlier Marketplace", async () => {
+      const wallet = fakeWallet();
+      const older = deployedOffChainMarketplaces(CHAIN.POLYGON)[1]!.address;
+      const bid = { ...(await signedOffer(bidderWallet(), { contract: older })), tradeContractAddress: older };
+      const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onClose={vi.fn()} wait={noWait} />);
+      // The review names the same one.
+      expect(await screen.findByRole("link", { name: /^Decentraland Marketplace V2/ })).toHaveAttribute("href", expect.stringContaining(older));
+      await accept();
+      expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("First, authorize the Decentraland Marketplace V2 on Polygon to transfer");
+    });
+
+    it("should not say that it stays once it was turned off, and start again at its first step", async () => {
+      const { wallet, locked } = await review();
+      await accept();
+      await authorize();
+      await screen.findByRole("heading", { name: "Accept the offer" });
+      approved = false;
+      listings = () => { throw new Error("down"); };
+      await acceptNow();
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("The offer wasn't accepted.");
+      expect(alert).not.toHaveTextContent(/authorized/);
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(step()).toBe("Step 1 of 2 · Authorize");
+    });
+
     it("should go straight to the acceptance when the dialog is opened again once it was given", async () => {
       await review();
       await accept();
@@ -740,8 +768,8 @@ describe("AcceptOfferDialog", () => {
   });
 
   describe("the permission its marketplace asks for", () => {
-    const ASKS = "Your wallet will first ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.";
-    const MAY = "If you haven't approved it, your wallet will ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.";
+    const ASKS = "Your wallet will first ask you to authorize the Marketplace to transfer all your items in this collection. It stays authorized until you turn that off in Settings.";
+    const MAY = "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it to transfer all your items in this collection. It stays authorized until you turn that off in Settings.";
     /** The notice on screen now, under the offer's link to the marketplace it is about. */
     const notice = () => {
       const said = screen.getByTestId("shop-accept-approval");
@@ -954,6 +982,25 @@ describe("AcceptOfferDialog", () => {
       await accept();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should still say that it stays authorized when it is declined from the review, once that listing came down", async () => {
+      approved = false;
+      const { wallet } = await review();
+      await accept();
+      await authorize();
+      await screen.findByText(/^Authorized\. Confirm to sell/);
+      approved = true;
+      listings = () => [signed(wallet.address)];
+      fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      await screen.findByTestId("shop-accept-blocked");
+      listings = () => [];
+      fireEvent.focus(window);
+      await screen.findByTestId("shop-accept-confirm");
+      wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet. The Marketplace stays authorized for this collection. You can turn that off in Settings.");
+      expect([posts, wallet.sent.length]).toEqual([1, 0]);
     });
 
     it("should authorize nothing once it was listed since the step was shown", async () => {
