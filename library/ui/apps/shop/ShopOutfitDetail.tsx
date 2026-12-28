@@ -113,18 +113,20 @@ export function ShopOutfitDetail({
                     disabled={adding || available === 0}
                     aria-busy={adding || undefined}
                   >
-                    {adding
-                      ? 'Adding…'
-                      : available > 0
-                        ? `Add ${available} ${available === 1 ? 'item' : 'items'} to cart`
-                        : inCart
-                          ? 'Added to cart'
-                          : 'No longer available'}
-                    {!adding && available > 0 && addCredits !== undefined && (
-                      <span className={styles.ctaPrice}>
-                        <ShopCreditsAmount credits={addCredits} size={16} />
-                      </span>
-                    )}
+                    <span className={styles.ctaLabel}>
+                      {adding
+                        ? 'Adding…'
+                        : available > 0
+                          ? `Add ${available} ${available === 1 ? 'item' : 'items'} to cart`
+                          : inCart
+                            ? 'Added to cart'
+                            : 'No longer available'}
+                      {!adding && available > 0 && addCredits !== undefined && (
+                        <span className={styles.ctaPrice}>
+                          <ShopCreditsAmount credits={addCredits} size={16} />
+                        </span>
+                      )}
+                    </span>
                   </Button>
                 )}
                 {status && (
