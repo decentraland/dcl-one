@@ -770,7 +770,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   read's total, one row asked for); the section is read in full when it opens, and again after
   any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
   community's first 100 (the service's page cap); one whose read fails is left out, and the list
   fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community

@@ -3079,7 +3079,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // the requesters' names and faces, for their menu and the passport they open
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
-          setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          if (!msg.failed.includes('invites') && !msg.failed.includes('requestsReceived')) setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
           // the section lists the communities with requests whose read succeeded: every other one shows none,
           // including one whose read failed, until the next read
           if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
@@ -3093,8 +3093,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'communityInvitesCount':
-          setPendingCount(msg.count)
-          if (msg.received != null) setRequestsReceived(msg.received)
+          if (msg.count != null) setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived((prev) => ({ ...(msg.count == null ? prev : {}), ...msg.received }))
           break
         case 'communityMemberSection':
           // only the card open now

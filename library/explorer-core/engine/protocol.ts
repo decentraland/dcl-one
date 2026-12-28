@@ -1873,7 +1873,8 @@ export interface GetCommunityInvitesCountRequest {
 /** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
-  count: number
+  /** Unset when one of its reads failed: the page keeps the counts it has, and adds `received` to them. */
+  count?: number
   /** The join requests each private community the user owns or moderates received, by community
    *  id, for its My Communities row; a community whose read failed is left out. */
   received?: Record<string, number>
