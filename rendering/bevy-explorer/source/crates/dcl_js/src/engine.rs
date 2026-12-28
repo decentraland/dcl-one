@@ -129,10 +129,10 @@ impl GlobalUpdates {
     }
 }
 
-/// The players a scene holds values of, as (id, generation). An id is given again, a generation
+/// The players a scene holds values of, by id, then generation. An id is given again, a generation
 /// up, once its player has left: so a message about one generation tells that the earlier ones
 /// are gone, whether or not the scene was told.
-struct HeldPlayers(BTreeSet<(u16, u16)>);
+struct HeldPlayers(BTreeSet<SceneEntityId>);
 
 impl HeldPlayers {
     fn of(held: &CrdtStore) -> Self {
@@ -143,34 +143,30 @@ impl HeldPlayers {
             entities
                 .chain(with_appends)
                 .filter(|entity| SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id))
-                .map(|entity| (entity.id, entity.generation))
+                .copied()
                 .collect(),
         )
     }
 
     /// Takes note of a message the scene is about to be given: the players it shows to be gone.
     fn left_before(&mut self, message: &[u8]) -> Vec<SceneEntityId> {
-        let Some(SceneEntityId { id, generation }) = message_entity(message) else {
+        let Some(entity) = message_entity(message) else {
             return Vec::new();
         };
-        if !SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id) {
+        if !SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id) {
             return Vec::new();
         }
-        let left: Vec<_> = self.0.range((id, 0)..(id, generation)).copied().collect();
+        let first = SceneEntityId::new(entity.id, 0);
+        let left: Vec<_> = self.0.range(first..entity).copied().collect();
         for player in &left {
             self.0.remove(player);
         }
         if is_delete_entity(message) {
-            self.0.remove(&(id, generation));
+            self.0.remove(&entity);
         } else {
-            self.0.insert((id, generation));
+            self.0.insert(entity);
         }
-        let entity = |(id, generation)| SceneEntityId { id, generation };
-        left.into_iter().map(entity).collect()
-    }
-
-    fn holds(&self, SceneEntityId { id, generation }: SceneEntityId) -> bool {
-        self.0.contains(&(id, generation))
+        left
     }
 }
 
@@ -190,7 +186,7 @@ fn is_news(
     entity_map: &CrdtContext,
 ) -> bool {
     if is_delete_entity(message) {
-        return message_entity(message).is_some_and(|entity| players.holds(entity));
+        return message_entity(message).is_some_and(|entity| players.0.contains(&entity));
     }
     // (a removal has no payload)
     let payload = message.get(24..).map(DclReader::new);
@@ -610,6 +606,9 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                     };
                     take(left, Some(data), &mut renderer_state.0, &mut entity_map)
                 }
+                // asked for by another scene of the context: this one has all that is in it
+                GlobalCrdtStateUpdate::Snapshot(_)
+                    if matches!(received, GlobalUpdates::Complete) => {}
                 GlobalCrdtStateUpdate::Snapshot(messages) => {
                     received = GlobalUpdates::Complete;
                     let mut players = players

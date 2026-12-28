@@ -948,12 +948,14 @@ mod scene_log_budget_tests {
         let (stays, leaves, joins) = (player(32, 0), player(33, 0), player(34, 0));
         let mut scene = GlobalReader::new(8);
         let sent = || snapshot(&[put(stays, 1), put(leaves, 1)]);
+        scene.send(GlobalCrdtStateUpdate::Missed);
         scene.send(sent());
         scene.send(update(put(stays, 2)));
         scene.send(update(gone(leaves)));
         scene.send(update(put(joins, 1)));
         assert_eq!(scene.tick(0.0).0.len(), 5);
 
+        scene.send(GlobalCrdtStateUpdate::Missed);
         scene.send(sent());
         assert!(scene.tick(0.1).0.is_empty());
     }
@@ -982,17 +984,18 @@ mod scene_log_budget_tests {
         }
     }
 
-    // Every scene of a context reads the snapshot that one of them asked for.
+    // Every scene of a context is sent the snapshot that one of them asked for. It never holds
+    // what an up-to-date scene lacks: here it does, to show that the scene does not look.
     #[test]
-    fn a_snapshot_another_scene_asked_for_tells_an_up_to_date_scene_nothing() {
-        let (stays, left) = (player(32, 0), player(33, 0));
+    fn an_up_to_date_scene_skips_a_snapshot_another_scene_asked_for() {
+        let (stays, left, unknown) = (player(32, 0), player(33, 0), player(34, 0));
         let mut scene = GlobalReader::new(8);
         scene.send(update(put(stays, 1)));
         scene.send(update(put(left, 1)));
         scene.send(update(gone(left)));
         scene.tick(0.0);
 
-        scene.send(snapshot(&[gone(left), put(stays, 1)]));
+        scene.send(snapshot(&[gone(left), put(stays, 1), put(unknown, 1)]));
         let (received, asked) = scene.tick(0.1);
         assert!(received.is_empty());
         assert!(!asked);
@@ -1040,6 +1043,7 @@ mod scene_log_budget_tests {
         let mut snapshot = |x: f32| {
             let (data, localizer) = (at(x), localizer.clone());
             let message = GlobalCrdtMessage { data, localizer };
+            scene.send(GlobalCrdtStateUpdate::Missed);
             scene.send(GlobalCrdtStateUpdate::Snapshot(vec![message]));
             scene.tick(0.1).0
         };
