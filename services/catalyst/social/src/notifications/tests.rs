@@ -1522,10 +1522,31 @@ async fn a_body_with_one_setting_keeps_the_others() {
     let Some(state) = state(Settings::default()).await else {
         return;
     };
+    let (event, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let warehouse = Router::new().fallback(move |axum::Json(sent): axum::Json<Value>| {
+        event.send(sent).unwrap();
+        async { StatusCode::OK }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, warehouse).await });
+    let settings = crate::analytics::Settings {
+        context: Some("fixture".into()),
+        api_url: Some(url),
+        api_token: Some("fixture-token".into()),
+        environment: Some("fixture".into()),
+        request_timeout_ms: None,
+    };
+    let http = crate::http::Outbound::for_tests();
+    state.set_analytics(
+        crate::analytics::Analytics::new(&http, settings)
+            .unwrap()
+            .unwrap(),
+    );
     let path = "/notifications/subscription";
     let me = alloy::signers::local::PrivateKeySigner::random();
     let address = Address::parse(&format!("{:#x}", me.address())).unwrap();
-    let put = async |body: Value| {
+    let mut put = async |body: Value| {
         let now = chrono::Utc::now().timestamp_millis().to_string();
         let signer = r#"{"signer":"dcl:explorer"}"#;
         let headers = signed_headers_by(&me, "put", path, signer, true, &now).await;
@@ -1533,6 +1554,12 @@ async fn a_body_with_one_setting_keeps_the_others() {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let subscription = state.store.get_subscription(&address).await.unwrap();
         let details = subscription.details;
+        let sent = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, events.recv());
+        let sent = sent.await.expect("hang guard: no event").unwrap();
+        assert_eq!(
+            sent["body"]["subscription_details"], details,
+            "the event has them all"
+        );
         (
             details["ignore_all_email"].as_bool().unwrap(),
             details["ignore_all_in_app"].as_bool().unwrap(),

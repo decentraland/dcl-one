@@ -512,13 +512,13 @@ impl NotificationsStore {
     }
 
     /// Writes the settings the body sends; an `ignore_all_*` flag or a
-    /// `message_type` entry it omits keeps its stored value.
+    /// `message_type` entry it omits keeps its stored value. Answers the whole settings.
     pub async fn put_subscription_details(
         &self,
         address: &Address,
         details: &Json,
-    ) -> Result<(), ApiError> {
-        sqlx::query(
+    ) -> Result<Json, ApiError> {
+        let stored: Json = sqlx::query_scalar(
             r#"
             INSERT INTO social.subscriptions (address, details, updated_at)
             VALUES ($1, $2, $3)
@@ -530,14 +530,15 @@ impl NotificationsStore {
                     COALESCE(social.subscriptions.details->'message_type', '{}'::jsonb)
                       || (EXCLUDED.details->'message_type')),
                   updated_at = EXCLUDED.updated_at
+            RETURNING details
             "#,
         )
         .bind(address)
         .bind(details)
         .bind(now_utc())
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        Ok(())
+        Ok(normalize_details(&stored))
     }
 
     /// An unsubscribe link's opt-out in one upsert: `ignore_all_email` for
