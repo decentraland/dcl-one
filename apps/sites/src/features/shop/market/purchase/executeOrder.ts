@@ -10,15 +10,17 @@
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { chainLabel, chainName, type ChainId } from "@shop/model/chain";
+import { chainLabel, chainName, type ChainId, isPolygon } from "@shop/model/chain";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
-import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
 import { ensureManaAllowance } from "../lib/mana";
+import { readNonce, sendMetaTransaction } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
-import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
+import { acceptTrade, ListingMismatchError, plainListing, postingWith, TRADE_ASSET, type Trade } from "../lib/trades";
+import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
 import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
+import { cancelOrderCall, removedOrder } from "./ownListing";
 
 /**
  * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
@@ -216,4 +218,34 @@ export async function cancelLegacyOrder(opts: {
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(chainId, hash, "The cancellation", opts.wait);
+}
+
+/**
+ * `cancelLegacyOrder` through the relay alone, with no network fee: an email account's wallet sends nothing itself. Answers
+ * with the order that the receipt says came down, by its id (null when it names none): the call names only the token.
+ * `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers.
+ */
+export async function relayCancelOrder(opts: {
+  provider: Eip1193Provider;
+  review: ReviewToken;
+  order: { owner: string; contractAddress: string; tokenId: string | null; chainId: number; marketplaceAddress: string };
+  wait?: WaitOptions;
+  reserveNonce: (nonce: bigint) => void;
+  onPosted?: () => void;
+  onSubmitted?: (hash: string) => void;
+}): Promise<{ hash: string; removed: string | null }> {
+  const { order, provider, review } = opts;
+  const chainId = order.chainId as ChainId;
+  const book = isPolygon(chainId) ? orderBook(chainId, order.marketplaceAddress) : null;
+  if (!book || order.tokenId === null) throw new Error("This order cannot be cancelled from the Shop.");
+  const token = { ...order, tokenId: order.tokenId };
+  const account = order.owner.toLowerCase();
+  const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
+  // The nonce is kept with the attempt before anything is signed: one tried again replaces it, and never adds to it.
+  const nonce = await bounded(readNonce(book, account), readTimeoutMs);
+  opts.reserveNonce(nonce);
+  const hash = await sendMetaTransaction({ review, provider, contract: book, kind: "collection", functionData: cancelOrderCall(token), nonce, account, readTimeoutMs, fetchImpl: postingWith(opts.onPosted) });
+  opts.onSubmitted?.(hash);
+  const { logs } = await waitForMined(chainId, hash, "The cancellation", opts.wait);
+  return { hash, removed: removedOrder(logs, book.address, account, token) };
 }

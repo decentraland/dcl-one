@@ -4,7 +4,7 @@
 //       sites (marketplace.cart.tsx, marketplace.checkout.tsx)
 import accessibility from "../ShopAccessibility.module.css";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
 import { Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
@@ -21,7 +21,6 @@ import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
-import type { GuidanceRevalidation } from "../wallet/ManaGuidance";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import AuthorizeStep from "./components/AuthorizeStep";
 import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
@@ -35,7 +34,7 @@ import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
-import { CHECKOUT_SIGN_IN_HASH, CREDITS_SHORT, useCheckout, type CheckoutView } from "./useCheckout";
+import { CHECKOUT_SIGN_IN_HASH, CREDITS_SHORT, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
 import cartEmptyIllustration from "./assets/cart-empty.svg?url";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -43,21 +42,6 @@ import "./cartpage.css";
 import { listingTypeFor } from "@shop/market/access-rule";
 
 export type CartNavState = { resumeCheckout?: boolean; creditsAdded?: number };
-
-function guidanceRevalidation(co: CheckoutView): GuidanceRevalidation | null {
-  switch (co.review.kind) {
-    case "checking":
-      return { status: "checking", onRetry: co.revalidate };
-    case "current":
-      return { status: "current", onRetry: co.revalidate };
-    case "changed":
-      return { status: "changed", onRetry: co.revalidate };
-    case "outage":
-      return { status: "failed", onRetry: co.revalidate };
-    default:
-      return null;
-  }
-}
 
 function lineItemKey(line: { asset: { contract: string; token: { kind: string; itemId?: string } } }): string | null {
   return line.asset.token.kind === "item" && line.asset.token.itemId ? `${line.asset.contract.toLowerCase()}-${line.asset.token.itemId}` : null;
@@ -127,6 +111,11 @@ function CartScreen() {
   const [fitting, setFitting] = useState<CatalogItem[] | null>(null);
   const [fittingBusy, setFittingBusy] = useState(false);
 
+  // The cart as last drawn with its lines. A finished purchase takes them out of the cart before the receipt's page has
+  // loaded, so until then this stays on screen, its dialog included, instead of an empty cart.
+  const drawn = useRef<ReactElement | null>(null);
+  const [leaving, setLeaving] = useState<ReactElement | null>(null);
+
   const co = useCheckout({
     shopCheckout: "cart",
     autoConfirm: !!nav.resumeCheckout,
@@ -146,6 +135,8 @@ function CartScreen() {
           method: p.method,
           creator: p.creator,
           category: p.category,
+          wearableCategory: p.wearableCategory,
+          rarity: p.rarity,
           urn: p.urn,
           contractAddress: p.contractAddress,
           itemId: p.itemId,
@@ -157,6 +148,7 @@ function CartScreen() {
         ...(nav.creditsAdded ? { creditsAdded: nav.creditsAdded } : {}),
       };
       saveReceipt(state);
+      setLeaving(drawn.current);
       navigate("/shop/success", { state, replace: true });
     },
   });
@@ -173,20 +165,6 @@ function CartScreen() {
     wasRunning.current = co.running;
   }, [co.running, co.results]);
   const host = co.wallet.host;
-  const guidanceProps = useMemo(
-    () => ({
-      returnTo: "/shop/cart",
-      wallet: { account: co.wallet.walletAccount, chainId: co.wallet.chainId, pendingChainId: co.wallet.pendingChainId, manaBalance: null },
-      onSignIn: host?.onSignIn,
-      onConnectWallet: host?.onConnectWallet,
-      onSwitchAccount: host?.onSwitchAccount,
-      onSwitchNetwork: (chainId: number) => void co.wallet.switchTo(chainId),
-      setupUrl: services.walletSetupUrl,
-      revalidation: guidanceRevalidation(co),
-    }),
-    [co, host, services.walletSetupUrl],
-  );
-
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const broadcasting = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
   // One payment is in flight at a time (executor runGroups), so at most one waits on an answer.
@@ -229,6 +207,7 @@ function CartScreen() {
     }
   }
 
+  if (leaving) return leaving;
   if (co.lines.length === 0 && !inFlight) {
     return (
       <main className="shop-cart" aria-labelledby="shop-cart-title">
@@ -293,7 +272,7 @@ function CartScreen() {
     return [{ id: l.id, display: l.display, priceCredits: creditsFloor(credits.charge), quantity: lineUnitsOf(l) }];
   });
 
-  return (
+  drawn.current = (
     <main className="shop-cart" aria-labelledby="shop-cart-title">
       <div className="shop-cart__band">
         <CartCrumbs onBack={goBack} />
@@ -386,7 +365,7 @@ function CartScreen() {
                       onQuantity={(q) => co.setQuantity(line.id, q)}
                       onRemove={() => co.remove(line.id)}
                       onRetry={co.revalidate}
-                      guidance={guidanceProps}
+                      offMarket={co.offMarket.includes(line.id)}
                     />
                   ))}
                 </div>
@@ -439,7 +418,8 @@ function CartScreen() {
                     Your Credits balance can't be loaded right now. Try again in a moment.
                   </p>
                 ) : null}
-                {allUnavailable ? <p className="shop-cart__msg">None of these items are available anymore. Remove them to keep shopping.</p> : null}
+                {/* A line the cart doesn't sell has its own reason below, once signed in. */}
+                {allUnavailable && (signedOut || co.offMarket.length === 0) ? <p className="shop-cart__msg">None of these items are available anymore. Remove them to keep shopping.</p> : null}
                 {signedOut ? <p className="shop-cart__msg">You'll be asked to sign in first.</p> : null}
                 {shownBlockers.length > 0 && !signedOut ? (
                   <ul className="shop-cart__blockers" aria-label="Why you can't confirm yet">
@@ -505,6 +485,7 @@ function CartScreen() {
       ) : null}
     </main>
   );
+  return drawn.current;
 }
 
 export default function CartPage() {
