@@ -290,10 +290,14 @@ function requestSceneOp(
 // on the same undo stack, so undoing N steps would remove them instead of the turn's. Refused
 // ('scene_closed') too once the turn's scene was closed: the steps on the stack are not its own.
 export async function revertTurn(count: number): Promise<AiRevertResult> {
-  if (turnSceneLeft || turnSceneClosed('assistant')) return 'scene_closed';
+  const turnScene = turnProjectDir;
+  const closed = () => turnSceneLeft || turnSceneClosed('assistant', turnScene);
+  if (closed()) return 'scene_closed';
   if (externalMutationsSinceTurn > 0) return 'blocked';
   for (let i = 0; i < count; i++) {
     const res = await requestSceneOp('undo', {});
+    // The scene can be closed between two steps, or while one waits.
+    if (closed()) return 'scene_closed';
     if (!res.ok) break; // nothing left to undo, or the editor went away
   }
   return 'reverted';

@@ -187,30 +187,44 @@ describe("when the scene of the assistant's turn is not the open one", () => {
   });
 
   describe('and an operation was waiting for another one when it changed', () => {
-    let waiting: Promise<unknown>;
+    let undo: Promise<string>;
 
     beforeEach(async () => {
       windowMock.held = [];
-      const running = createEntity(assistant);
+      void createEntity(assistant);
       await vi.waitFor(() => expect(windowMock.held).toHaveLength(1));
-      waiting = Promise.all([running, revertTurn(1)]);
+      undo = revertTurn(1);
       setSceneMcpProject(OTHER_SCENE);
     });
 
-    it('should not run it', async () => {
+    it('should not run it, and say so', async () => {
       windowMock.held?.[0]();
-      await waiting;
 
+      expect(await undo).toBe('scene_closed');
       expect(windowMock.ops).toEqual(['create_entity']);
     });
 
     it('should not run it either once a turn starts in the open scene', async () => {
       startSceneTurn(OTHER_SCENE);
       windowMock.held?.[0]();
-      await waiting;
 
+      expect(await undo).toBe('scene_closed');
       expect(windowMock.ops).toEqual(['create_entity']);
     });
+  });
+
+  it('should stop an undo of several steps when a turn starts in another scene', async () => {
+    windowMock.held = [];
+    const undo = revertTurn(3);
+    await vi.waitFor(() => expect(windowMock.held).toHaveLength(1));
+    setSceneMcpProject(OTHER_SCENE);
+    startSceneTurn(OTHER_SCENE);
+    const [answer] = windowMock.held;
+    windowMock.held = null;
+    answer();
+
+    expect(await undo).toBe('scene_closed');
+    expect(windowMock.ops).toEqual(['undo']);
   });
 
   it('should let an outside agent change the open scene', async () => {
