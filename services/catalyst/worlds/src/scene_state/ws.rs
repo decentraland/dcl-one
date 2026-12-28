@@ -344,7 +344,12 @@ async fn handle_socket(
     let address = authed.signer.as_str().to_string();
     let joined = state
         .join(&identity, |scene| {
-            scene.add_client_admitted(address, tx, admission.grant, admission.revision)
+            // The local scene is a developer's own preview windows.
+            if scene.identity.key == SceneKey::Local {
+                scene.add_client_admitted(address, tx, admission.grant, admission.revision)
+            } else {
+                scene.add_connection(address, tx, admission.grant, admission.revision)
+            }
         })
         .await;
     let (scene, (client, init)) = match joined {

@@ -20,6 +20,10 @@ use crate::scene_state::runtime::SceneRuntime;
 /// Connection ids are never reused, unlike entity-range indices.
 static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Sockets one address keeps on a scene: a second device, or a reconnect
+/// whose earlier socket has not closed yet.
+pub const MAX_CONNECTIONS_PER_ADDRESS: usize = 2;
+
 pub struct Client {
     pub index: u32,
     /// This connection, as opposed to whichever holds `index` later.
@@ -194,6 +198,39 @@ impl Scene {
         *since = None;
         drop(since);
         (client, init)
+    }
+
+    /// Adds a socket's client, keeping at most [`MAX_CONNECTIONS_PER_ADDRESS`]
+    /// connections of `address`: its oldest ones are closed first, so each
+    /// entity range they held is free for the newcomer.
+    pub fn add_connection(
+        &self,
+        address: String,
+        tx: mpsc::Sender<Vec<u8>>,
+        grant: Option<AccessGrant>,
+        access_revision: Option<uuid::Uuid>,
+    ) -> (Arc<Client>, crate::scene_state::runtime::InitState) {
+        self.keep_newest(&address, MAX_CONNECTIONS_PER_ADDRESS - 1);
+        let added = self.add_client_admitted(address, tx, grant, access_revision);
+        // Sockets of one address that opened at once each saw room.
+        self.keep_newest(&added.0.address, MAX_CONNECTIONS_PER_ADDRESS);
+        added
+    }
+
+    /// Removes all but the `keep` newest connections `address` holds here.
+    fn keep_newest(&self, address: &str, keep: usize) -> usize {
+        let mut held: Vec<(u64, u32)> = self
+            .clients
+            .iter()
+            .filter(|e| e.value().address.eq_ignore_ascii_case(address))
+            .map(|e| (e.value().id, *e.key()))
+            .collect();
+        held.sort_unstable();
+        let excess = held.len().saturating_sub(keep);
+        held.into_iter()
+            .take(excess)
+            .filter(|(id, index)| self.remove_connection(*index, *id))
+            .count()
     }
 
     /// The range `index` was assigned at open time, if it is still connected.
@@ -496,6 +533,45 @@ mod tests {
         );
         assert_eq!(scene.kick_all(), 1);
         assert!(b.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn an_address_keeps_its_newest_connections_only() {
+        let scene = Scene::new(
+            "localScene",
+            Arc::new(RelayRuntime::new("h", ServerTransportConfig::default())),
+        );
+        let (tx, _rx) = mpsc::channel(16);
+        let a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (other, _) = scene.add_connection(
+            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            tx.clone(),
+            None,
+            None,
+        );
+        let (first, _) = scene.add_connection(a.into(), tx.clone(), None, None);
+        let (second, _) =
+            scene.add_connection(a.to_uppercase().replace('X', "x"), tx.clone(), None, None);
+        assert!(!first.cancel.is_cancelled() && !second.cancel.is_cancelled());
+        let (third, init) = scene.add_connection(a.into(), tx.clone(), None, None);
+        assert!(first.cancel.is_cancelled(), "the oldest one is closed");
+        assert!(!second.cancel.is_cancelled() && !third.cancel.is_cancelled());
+        assert!(!other.cancel.is_cancelled());
+        assert_eq!(third.index, first.index, "its range goes to the newcomer");
+        assert!(init.size > 0);
+        // However many sockets the address opens, it never holds more ranges.
+        for _ in 0..ServerTransportConfig::default().max_client_slots() {
+            let (_, init) = scene.add_connection(a.into(), tx.clone(), None, None);
+            assert!(init.size > 0);
+        }
+        assert_eq!(scene.client_count(), 1 + MAX_CONNECTIONS_PER_ADDRESS);
+        let (late, init) = scene.add_connection(
+            "0xcccccccccccccccccccccccccccccccccccccccc".into(),
+            tx,
+            None,
+            None,
+        );
+        assert!(init.size > 0 && !late.cancel.is_cancelled());
     }
 
     #[test]

@@ -1367,6 +1367,50 @@ async fn only_an_admitted_client_loads_a_scene_and_only_one_that_opts_in() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wallet_opening_more_sockets_keeps_its_newest_ones() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyReconnect",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+
+    let (mut first, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (_other, _) = join(addr, &world, STRANGER_KEY, "{}").await.unwrap();
+    let mut kept = Vec::new();
+    for _ in 0..crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS {
+        kept.push(join(addr, &world, VISITOR_KEY, "{}").await.unwrap());
+    }
+    assert!(closed(&mut first).await, "its oldest socket is closed");
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    assert!(
+        crate::shared::test_wait::until(async || {
+            scene.client_count() == 1 + crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS
+        })
+        .await
+    );
+    // Relayed frames may arrive; a close must not.
+    for (ws, _) in &mut kept {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+        while let Ok(frame) = tokio::time::timeout_at(deadline, ws.next()).await {
+            assert!(
+                matches!(frame, Some(Ok(WsMessage::Binary(_)))),
+                "the newest sockets stay open: {frame:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sweep_unloads_scenes_left_without_clients() {
     let Some(h) = host_tuned(false, None, |raw| raw.idle_unload_secs = 1).await else {
         return;
