@@ -493,6 +493,19 @@ describe("the settings page (authorizations)", () => {
     expect(demo.wallet.sent).toHaveLength(0);
   });
 
+  it("doesn't say it didn't go through, nor ask the wallet to send it, when the connection goes while the relay is asked", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = renderSettings({ relay: "down" }, (d) => {
+      allow(d, 137, MARKET);
+      const { fetchImpl } = d.services;
+      d.services.fetchImpl = async (...args) => (onlineManager.setOnline(false), fetchImpl!(...args));
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't tell whether this was turned off.");
+    expect(demo.relay.posts).toHaveLength(1);
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
   it("links the relay's transaction when its receipt never came, and sends no other", async () => {
     const demo = renderSettings({ confirm: "none" }, (d) => {
       approve(d, 137, BOOK.collection, MARKET);
