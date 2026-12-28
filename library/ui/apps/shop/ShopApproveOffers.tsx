@@ -6,6 +6,7 @@ import { Button } from '../../components/Button/Button'
 import { Modal } from '../../components/Modal/Modal'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import { shopEthereumChecks } from './shopEthereumFunds'
+import { ShopManaText } from './ShopManaText'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -41,7 +42,7 @@ export function ShopOffersUnauthorized({ total, sent = false, onOpen }: ShopOffe
         </Button>
       }
     >
-      Your open offers on Ethereum add up to {total} MANA, more than you have authorized now.
+      Your open offers on Ethereum add up to <ShopManaText network="ethereum" amount={total} />, more than you have authorized now.
     </Alert>
   )
 }
@@ -53,7 +54,7 @@ export function ShopApproveOffers({ total, contract, funds, onConfirm, onClose, 
     <Modal layout="titled" title="Authorize your offers again" onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="approve-offers">
         <p className={dialog.lead}>
-          Your open offers on Ethereum add up to {total} MANA, more than{' '}
+          Your open offers on Ethereum add up to <ShopManaText network="ethereum" amount={total} />, more than{' '}
           {contract.href ? (
             <a className={styles.inlineLink} href={contract.href} target="_blank" rel="noopener noreferrer" aria-label={`${contract.name} (opens in a new tab)`}>
               {contract.name}
@@ -61,7 +62,7 @@ export function ShopApproveOffers({ total, contract, funds, onConfirm, onClose, 
           ) : (
             contract.name
           )}{' '}
-          may take now. Authorize it to take up to {total} MANA, so that sellers can accept them all. It costs a network fee in ETH.
+          may take now. Authorize it to take up to <ShopManaText network="ethereum" amount={total} />, so that sellers can accept them all. It costs a network fee in ETH.
         </p>
         <ShopEthereumFundsCheck feeOnly funds={funds} {...check} />
         <Alert tone="info">Your MANA stays in your account until a seller accepts an offer.</Alert>

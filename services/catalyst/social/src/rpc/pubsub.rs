@@ -77,6 +77,10 @@ pub enum SocialEvent {
     CommunityMemberStatus(CommunityMemberConnectivityUpdate),
 }
 
+fn has_live(queues: &parking_lot::Mutex<Vec<std::sync::Weak<queue::Queue>>>) -> bool {
+    queues.lock().iter().any(|queue| queue.strong_count() > 0)
+}
+
 #[derive(Clone, Default)]
 pub struct PubSub {
     channels: Arc<DashMap<String, broadcast::Sender<Arc<SocialEvent>>>>,
@@ -236,6 +240,22 @@ impl PubSub {
         }
     }
 
+    /// Whether a stream of this replica takes the events of `address`, in lower case.
+    pub fn is_subscribed(&self, address: &str) -> bool {
+        self.channels
+            .get(address)
+            .is_some_and(|channel| channel.receiver_count() > 0)
+            || self
+                .streams
+                .get(address)
+                .is_some_and(|queues| has_live(&queues))
+    }
+
+    pub fn has_subscribers(&self) -> bool {
+        self.channels.iter().any(|c| c.value().receiver_count() > 0)
+            || self.streams.iter().any(|queues| has_live(queues.value()))
+    }
+
     pub fn subscribed_addresses(&self) -> Vec<String> {
         let mut addresses: std::collections::HashSet<_> = self
             .channels
@@ -246,13 +266,7 @@ impl PubSub {
         addresses.extend(
             self.streams
                 .iter()
-                .filter(|entry| {
-                    entry
-                        .value()
-                        .lock()
-                        .iter()
-                        .any(|queue| queue.strong_count() > 0)
-                })
+                .filter(|entry| has_live(entry.value()))
                 .map(|entry| entry.key().clone()),
         );
         addresses.into_iter().collect()
@@ -273,6 +287,19 @@ impl PubSub {
             status: status as i32,
         })
         .await;
+    }
+    /// The member's own update alone.
+    pub async fn community_member_joined(&self, community: Uuid, member: &str) {
+        let update = CommunityMemberConnectivityUpdate {
+            stream_closed: None,
+            community_id: community.to_string(),
+            member: Some(User {
+                address: member.to_lowercase(),
+            }),
+            status: ConnectivityStatus::Online as i32,
+        };
+        self.publish_mutation(member, SocialEvent::CommunityMemberStatus(update))
+            .await;
     }
     pub(crate) async fn deliver_community_member(
         &self,

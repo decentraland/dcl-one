@@ -10,7 +10,6 @@
 
 pub mod admin;
 pub mod authorize;
-pub mod captcha;
 pub mod charge;
 pub mod history;
 pub mod iap;
@@ -25,11 +24,8 @@ pub mod studio_operators;
 pub mod studios;
 pub mod users;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use axum::extract::OriginalUri;
 use axum::http::HeaderMap;
-use sha2::{Digest, Sha256};
 
 use super::SharedState;
 use super::errors::ApiError;
@@ -65,18 +61,37 @@ pub(crate) fn require_card(state: &SharedState) -> Result<(), ApiError> {
     }
 }
 
-static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Runs the reservation of a card purchase and its call to Stripe in a task of its own and waits for it: a client that
+/// goes away meanwhile cannot leave the reservation without the id of its payment.
+pub(crate) async fn finish_in_task<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.unwrap_or_else(|e| {
+        Err(ApiError::Internal(format!(
+            "a card purchase did not finish: {e}"
+        )))
+    })
+}
 
-pub(crate) fn random_32_hex() -> String {
-    let mut h = Sha256::new();
-    h.update(std::process::id().to_le_bytes());
-    h.update(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-            .to_le_bytes(),
+pub(crate) fn random_32_hex() -> Result<String, ApiError> {
+    encode_random(super::batch::getrandom_32())
+}
+
+fn encode_random(entropy: Option<[u8; 32]>) -> Result<String, ApiError> {
+    entropy
+        .map(hex::encode)
+        .ok_or_else(|| ApiError::service_unavailable("randomness unavailable"))
+}
+
+#[test]
+fn checkout_order_entropy_is_required_and_encoded_without_loss() {
+    assert!(encode_random(None).is_err());
+    assert_eq!(encode_random(Some([0xab; 32])).unwrap(), "ab".repeat(32));
+    let id = random_32_hex().unwrap();
+    assert_eq!(id.len(), 64);
+    assert!(
+        id.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     );
-    h.update(RANDOM_COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-    hex::encode(h.finalize())
+    assert_ne!(id, random_32_hex().unwrap());
 }

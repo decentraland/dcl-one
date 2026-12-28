@@ -364,7 +364,7 @@ function ActivityScreen() {
           subtitle="Your purchases and sales show up here once you sign in."
           actions={
             onSignIn ? (
-              <Button size="md" onClick={onSignIn}>
+              <Button size="md" onClick={() => onSignIn?.()}>
                 Sign in
               </Button>
             ) : null
