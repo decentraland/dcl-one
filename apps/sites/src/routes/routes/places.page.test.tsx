@@ -1065,12 +1065,87 @@ describe("Places page", () => {
         });
       });
 
+      describe.each([
+        ["favourites", { only_favorites: true }],
+        ["my", { owner: MEMBER }],
+      ])("and the %s section holds more places than one read brings", (tab, asks) => {
+        const place = (n: number) => destination({ id: `place-${n}`, title: `Place ${n}` });
+        const offsets = () => vi.mocked(fetchDestinations).mock.calls.flatMap(([params]) => (params?.only_favorites || params?.owner ? [params.offset ?? 0] : []));
+        const more = () => screen.queryByRole("button", { name: "Load more places" });
+        let next: Destination[];
+        let failing: boolean;
+
+        beforeEach(async () => {
+          next = [place(100), place(102)];
+          failing = false;
+          vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
+            if (!params.only_favorites && !params.owner) return { data: [], total: 0, received: 0, copy: null };
+            if (params.offset === 100 && failing) throw new Error("503");
+            // A full first page, of which the page could read two rows.
+            return params.offset === 100 ? { data: next, total: 103, received: 3, copy: null } : { data: [place(0), place(99)], total: 103, received: 100, copy: null };
+          });
+          ({ user, client } = renderPage(`/places?tab=${tab}`));
+          await screen.findByRole("link", { name: "Place 0" });
+        });
+
+        it("should read on with Load more, asking for the member's list from where the first page ended", async () => {
+          fireEvent.click(more()!);
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(fetchDestinations).toHaveBeenLastCalledWith(expect.objectContaining({ ...asks, limit: 100, offset: 100 }), expect.objectContaining({ identity: auth.current.identity }));
+          expect(offsets()).toEqual([0, 100]);
+          expect(more()).toBeNull();
+        });
+
+        it("should show a place that moved onto the next page once", async () => {
+          next = [place(99), place(102)];
+          fireEvent.click(more()!);
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(screen.getAllByRole("link", { name: "Place 99" })).toHaveLength(1);
+        });
+
+        it("should keep the places read when the next page fails, and try that page again", async () => {
+          failing = true;
+          fireEvent.click(more()!);
+          const alert = await screen.findByText(LOAD_ERROR);
+          expect(alert).toBeTruthy();
+          expect(screen.getByRole("link", { name: "Place 99" })).toBeTruthy();
+          failing = false;
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(offsets()).toEqual([0, 100, 100]);
+        });
+
+        it("should keep the places read when reading them again fails", async () => {
+          vi.mocked(fetchDestinations).mockRejectedValue(new Error("503"));
+          await act(async () => {
+            await client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          });
+          expect(client.getQueriesData({ queryKey: ["private", MEMBER, "places"] }).map(([key]) => client.getQueryState(key)?.status)).toContain("error");
+          expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
+          expect(screen.queryByText(LOAD_ERROR)).toBeNull();
+        });
+
+        it("should update the approval of a place on a later page after a like", async () => {
+          vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: true });
+          vi.mocked(savePlaceLike).mockResolvedValue(undefined as never);
+          vi.mocked(loadPlaceRating).mockResolvedValue(0.42);
+          fireEvent.click(more()!);
+          const link = await screen.findByRole("link", { name: "Place 102" });
+          fireEvent.pointerEnter(link);
+          await waitFor(() => expect(loadPlaceViewer).toHaveBeenCalled());
+          await act(async () => {});
+          fireEvent.click(screen.getByLabelText("Like Place 102"));
+          await waitFor(() => expect(screen.getByText("42%")).toBeTruthy());
+        });
+      });
+
       describe("and the account switches and then signs out", () => {
         beforeEach(async () => {
           serve({ member: [destination({ title: "Old account scene" })] });
           ({ user, client } = renderPage("/places?tab=favourites"));
           await screen.findByRole("link", { name: "Old account scene" });
-          client.setQueryData(["private", MEMBER, "places", "mine"], { data: [destination({ title: "Private mine" })] });
+          client.setQueryData(["private", MEMBER, "places", "mine"], { pages: [{ data: [destination({ title: "Private mine" })], total: 1, copy: null }], pageParams: [0] });
           auth.current = { isConnected: true, identity: { signer: "0x00000000000000000000000000000000000000dd" } };
           serve({ member: [destination({ title: "New account scene" })] });
         });

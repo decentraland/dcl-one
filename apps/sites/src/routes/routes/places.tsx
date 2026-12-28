@@ -316,8 +316,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const sectionRows = view.section === "all" ? exploreRows : member.rows;
   const visible = useMemo(() => [...liveRail, ...sectionRows], [liveRail, sectionRows]);
   const creatorGroups = useMemo(
-    () => [liveRail, ...(view.section === "all" ? browse.pageRows : [member.rows])],
-    [liveRail, view.section, browse.pageRows, member.rows],
+    () => [liveRail, ...(view.section === "all" ? browse.pageRows : member.pageRows)],
+    [liveRail, view.section, browse.pageRows, member.pageRows],
   );
   const profiles = usePlaceCreators(creatorGroups);
 
@@ -523,11 +523,27 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
         />
       );
     }
-    if (member.isError) {
+    if (member.isError && !member.data) {
       return <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.refetch() }} />;
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
-    if (!sectionCards.length) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
-    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
+    if (!sectionCards.length && !member.hasNextPage) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
+    return (
+      <>
+        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />
+        {member.isFetchNextPageError ? (
+          <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.fetchNextPage() }} />
+        ) : (
+          <LoadMore
+            hasMore={member.hasNextPage}
+            // Not while the pages are read again, as after a place is taken out: the next one starts where they end.
+            loading={member.hasNextPage && member.isFetching}
+            onLoadMore={() => void member.fetchNextPage()}
+            loadingLabel={COPY.loadingMore}
+            loadMoreLabel={COPY.loadMore}
+          />
+        )}
+      </>
+    );
   }
 }
