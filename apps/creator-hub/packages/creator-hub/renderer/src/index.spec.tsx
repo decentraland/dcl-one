@@ -17,8 +17,6 @@ async function boot(search: string) {
   vi.resetModules();
   const { editor, settings } = await import('#preload');
   await import('./index');
-  // The start up actions wait for the version and the user id first.
-  await new Promise(resolve => setTimeout(resolve, 50));
   return { editor, settings };
 }
 
@@ -41,6 +39,8 @@ describe('when a window loads the renderer', () => {
   ])('and it is the detached %s window', (_name, search) => {
     beforeEach(async () => {
       preload = await boot(search);
+      // Time for any start up action to run: they wait for the version and the user id first.
+      await new Promise(resolve => setTimeout(resolve, 50));
     }, 60_000);
 
     it('should render without running the start up actions', () => {
@@ -57,12 +57,14 @@ describe('when a window loads the renderer', () => {
       preload = await boot('');
     }, 60_000);
 
-    it('should run the start up actions once', () => {
-      expect(mocks.render).toHaveBeenCalledTimes(1);
-      expect(preload.editor.startInspector).toHaveBeenCalledTimes(1);
-      expect(preload.editor.install).toHaveBeenCalledTimes(1);
-      expect(preload.settings.setupUpdaterEvents).toHaveBeenCalledTimes(1);
-      expect(preload.settings.checkForUpdates).toHaveBeenCalledTimes(1);
+    it('should run the start up actions once', async () => {
+      await vi.waitFor(() => {
+        expect(mocks.render).toHaveBeenCalledTimes(1);
+        expect(preload.editor.startInspector).toHaveBeenCalledTimes(1);
+        expect(preload.editor.install).toHaveBeenCalledTimes(1);
+        expect(preload.settings.setupUpdaterEvents).toHaveBeenCalledTimes(1);
+        expect(preload.settings.checkForUpdates).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });
