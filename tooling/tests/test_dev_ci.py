@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +114,47 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(workflow.count(
             "github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos')"
             " && '[\"ubuntu-26.04\"]' || '[\"ubuntu-26.04\", \"macos-15\"]'"), 3)
+
+    def test_index_replay_rebuilds_the_workspace_and_only_seeds_from_main(self):
+        source = (dev.ROOT / '.github/workflows/index-verification.yml').read_text()
+        proofs, replay = source.split('\n  replay:\n')
+        self.assertNotIn('Swatinem/rust-cache@', proofs)
+        self.assertEqual(replay.count('Swatinem/rust-cache@'), 1)
+        cache, suites = replay.split('      - name: Exercise production readers')
+        self.assertIn("shared-key: index-replay-${{ hashFiles('services/catalyst/Cargo.lock', "
+                      "'services/catalyst/rust-toolchain.toml') }}", cache)
+        self.assertIn("save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                      "&& github.run_attempt == '1' }}", cache)
+        for option in ('cache-bin', 'cache-workspace-crates', 'cache-on-failure'):
+            self.assertIn(f'{option}: false', cache)
+        self.assertIn('cargo test --locked', suites)
+        self.assertIn('tooling/index-proof/differential.py --seed', suites)
+
+        script = textwrap.dedent(cache.rsplit('        run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cargo = root / 'cargo'
+            cargo.write_text("""#!/bin/bash
+if [ "$1" = metadata ]; then
+    echo '{"packages":[{"name":"first"},{"name":"second"}]}'
+    exit "$STATUS"
+fi
+echo "$*" > cleaned
+""")
+            cargo.chmod(0o755)
+            env = dict(os.environ, RUNNER_TEMP=temp, PATH=temp + os.pathsep + os.environ['PATH'])
+
+            def run(status):
+                return subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=temp,
+                                      env=dict(env, STATUS=str(status)), capture_output=True).returncode
+
+            self.assertEqual(run(1), 0)  # A cache miss needs no cleanup.
+            self.assertFalse((root / 'cleaned').exists())
+            (root / 'target/debug').mkdir(parents=True)
+            self.assertNotEqual(run(1), 0)
+            self.assertFalse((root / 'cleaned').exists())
+            self.assertEqual(run(0), 0)
+            self.assertEqual((root / 'cleaned').read_text().strip(), 'clean --locked -p first -p second')
 
     def test_main_runs_are_not_cancelled_by_the_next_push(self):
         # PRs test source on Linux only; finished main runs are its macOS check.

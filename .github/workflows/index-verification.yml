@@ -111,6 +111,28 @@ jobs:
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/pages.py
           python3 tooling/index-proof/mutations.py
+      - name: Restore Rust dependencies for index replay
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: services/catalyst
+          shared-key: index-replay-${{ hashFiles('services/catalyst/Cargo.lock', 'services/catalyst/rust-toolchain.toml') }}
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
+      - name: Rebuild workspace packages even after a partial restore
+        working-directory: services/catalyst
+        shell: bash
+        run: |
+          if [ -d target/debug ]; then
+            cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[].name' > "$RUNNER_TEMP/index-members"
+            args=()
+            while read -r member; do
+              args+=(-p "$member")
+            done < "$RUNNER_TEMP/index-members"
+            test "${#args[@]}" -gt 0
+            cargo clean --locked "${args[@]}"
+          fi
       - name: Exercise production readers, writers and PostgreSQL triggers
         working-directory: services/catalyst
         shell: bash
