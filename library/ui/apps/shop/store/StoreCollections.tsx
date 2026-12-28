@@ -19,7 +19,7 @@ import {
   rarityLabel,
   rarityMedia
 } from '../../../../shop/discovery/lib/rarity'
-import { weiOf } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf } from '../../../../shop/market/sales'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import { nextSort, sortRows, type ColumnSort, type SortDir } from '../../../../shop/market/tableSort'
 import type { StoreCurrency } from '../../../../shop/market/manaUsd'
@@ -145,6 +145,7 @@ function DiscountCell({ discount }: { discount: StoreCollectionDiscount | null }
 
 function ItemRow({
   item,
+  network,
   href,
   saves,
   onIssue,
@@ -152,6 +153,8 @@ function ItemRow({
   Link
 }: {
   item: StoreItem
+  /** Its collection's. */
+  network?: string
   href: string
   saves: number
   onIssue?: () => void
@@ -187,7 +190,7 @@ function ItemRow({
               <>
                 <span className={styles.onSaleFor}>{t('myStore.onSaleFor')}</span>
                 {item.manaWei ? (
-                  <StoreMana wei={weiOf(item.manaWei)} size={12} />
+                  <StoreMana wei={weiOf(item.manaWei)} size={12} network={saleNetwork(network)} />
                 ) : (
                   <ShopCreditsAmount credits={item.priceCredits ?? 0} size={12} />
                 )}
@@ -321,7 +324,7 @@ function CollectionRow({
           {collection.claimed.toLocaleString('en-US')}/{collection.runTotal.toLocaleString('en-US')}
         </span>
         <span className={styles.earned} data-testid="store-collection-earned">
-          <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} />
+          <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
         </span>
         <span className={styles.sparkCell}>
           <StoreSparkline series={collection.trend} />
@@ -343,7 +346,7 @@ function CollectionRow({
           <div className={styles.collStats} data-testid="store-collection-stats">
             <span>
               <b>
-                <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} />
+                <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
               </b>
               {t('myStore.collEarned')}
             </span>
@@ -364,6 +367,7 @@ function CollectionRow({
             <ItemRow
               key={item.key}
               item={item}
+              network={collection.network}
               href={hrefs.item(collection, item)}
               saves={savesByKey.get(item.key) ?? 0}
               onIssue={onIssue && writable(item) ? () => onIssue(item) : undefined}

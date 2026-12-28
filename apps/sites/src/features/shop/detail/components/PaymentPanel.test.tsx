@@ -17,7 +17,7 @@ import type { OffersStatus } from "@shop/checkout/offer-source";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import PaymentPanel, { type ListingPrice, type WalletView } from "./PaymentPanel";
 
-const WALLET: WalletView = { account: BOOK.buyer, walletAccount: BOOK.buyer, chainId: 137, pendingChainId: null, accountMismatch: false };
+const WALLET: WalletView = { account: BOOK.buyer, walletAccount: BOOK.buyer, accountMismatch: false };
 
 function show(
   offer: PurchaseOffer | null,

@@ -18,6 +18,7 @@
 //! to the thresholds it should meet; a cell lists the measures the current receiver misses, each
 //! with its recorded value, so every cell runs, and a new miss, a fixed one or a listed one grown
 //! worse fails it.
+//! The tests in `gait` hold the clip to the speed the avatar is drawn at.
 //! The tests in `bad_network` hold the very bad networks (N7 to N10 and a weak sender) to how
 //! gracefully the avatar degrades instead: no frame jump, a bounded catch-up, no hang in the air.
 //!
@@ -28,6 +29,7 @@
 mod bad_network;
 mod cells;
 mod current;
+mod gait;
 mod metrics;
 mod rig;
 mod sender;
@@ -123,6 +125,8 @@ pub struct RemotePose {
     /// The clip the avatar plays and the transition it takes into it ([`Clip::Other`] when the
     /// selection names none of the source's clips); `None` while it has no selection.
     pub anim: Option<(Clip, f32)>,
+    /// The speed the clip plays at, as a multiple of its own; zero while it has no selection.
+    pub clip_speed: f32,
     /// The playback's account of the frame: its playhead (server seconds), its delay and whether
     /// it jumped or ran past what arrived. `None` from a receiver without a playhead.
     pub playback: Option<PlaybackProbe>,

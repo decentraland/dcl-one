@@ -369,13 +369,14 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
         ledger::start(pool, s.live, at, s.activation),
     )
     .await??;
-    let ledger = ledger::intake(pool, s, start, at).await;
+    let ledger = ledger::intake_phase(pool, s, start, at, true).await;
     // Dispatch already due work before potentially slow receipt reconciliation.
     let sent = delivery::dispatch(pool, s, http).await?;
     if !scan {
         ledger?;
         return Ok(sent);
     }
+    let mut ready = false;
     for (i, net) in [
         crate::market::chain_walk::ChainNet::Ethereum,
         crate::market::chain_walk::ChainNet::Matic,
@@ -384,25 +385,32 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
     .enumerate()
     {
         let rpc = crate::chain_index::rpc::Rpc::at(http, &s.endpoints[i]);
-        if !matches!(
-            tokio::time::timeout(
-                chain::SCAN_LIMIT,
-                chain::scan(
-                    pool,
-                    s,
-                    net,
-                    &rpc,
-                    &crate::chain_index::rpc::Rpc::at(http, &s.endpoints[1]),
-                    start
-                )
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
-            tracing::warn!(network = net.db_name(), "Shop activity scan deferred");
+        match tokio::time::timeout(
+            chain::SCAN_LIMIT,
+            chain::scan(
+                pool,
+                s,
+                net,
+                &rpc,
+                &crate::chain_index::rpc::Rpc::at(http, &s.endpoints[1]),
+                start,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(due)) => ready |= due,
+            _ => tracing::warn!(network = net.db_name(), "Shop activity scan deferred"),
         }
     }
-    ledger?;
+    let recap = ledger?;
+    if recap {
+        ledger::intake(pool, s, start, Utc::now().timestamp()).await?;
+    }
+    // A finalized Ethereum purchase can already be due. Reuse normal
+    // reservation, cooldown, header and publication checks this pass.
+    if ready || recap {
+        return Ok(sent + delivery::dispatch(pool, s, http).await?);
+    }
     Ok(sent)
 }
 

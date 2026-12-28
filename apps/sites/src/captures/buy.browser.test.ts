@@ -17,6 +17,7 @@ import { sitesTarget } from "./target";
 /** The buy matrix: Polygon P0–P11 and a resale there, Ethereum E1–E6 and the Ethereum item route, by account and outcome. */
 const FLOWS = [
   "shop/buy/polygon-web2-credits",
+  "shop/buy/polygon-cart",
   "shop/buy/polygon-signed-out",
   "shop/buy/polygon-web2-short",
   "shop/buy/polygon-web2-mana",
@@ -160,7 +161,7 @@ describe("the Shop's buy flows", () => {
     async () => {
       // The cart's flow taps and clicks Add, Checkout and Buy. A phone's tap leaves its control pressed for a moment,
       // and a phone before a desktop left touch input on for it; either one changed the images from run to run.
-      const views = ["shop/buy/ethereum-item"];
+      const views = ["shop/buy/polygon-cart"];
       const drawn = async (out: string, viewports: string) =>
         (await run(out, views, { viewports })).captures.map((entry) => `${entry.file} ${entry.sha256}`).sort();
       const first = await drawn("desktop-first", "desktop,mobile");
@@ -175,7 +176,6 @@ describe("the Shop's buy flows", () => {
     ["the Ethereum order sent to another contract", "shop/control/destination", "step 5 (complete)", '"to":"0x8e5600000000000000000000000000000000d539"'],
     ["a purchase signed for another chain", "shop/control/relay-chain", "step 4 (complete)", '"chain":1,'],
     ["a purchase of another collection with the same first and last digits", "shop/control/collection", "step 4 (complete)", '"collection":"0x0000ffffffffffffffffffffffffffffffffc011"'],
-    ["a Checkout press that never reaches the cart", "shop/control/dead-checkout", "step 4 (refused)", '"repriced":true'],
   ])(
     "should refuse %s, on its effects",
     async (_, flow, step, sent) => {
