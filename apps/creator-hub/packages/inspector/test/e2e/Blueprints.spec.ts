@@ -132,6 +132,26 @@ test.describe('Blueprints', () => {
     await expect.poll(() => countNamed('Lever')).toBe(2);
   });
 
+  test('rename a blueprint, and leave the names of its copies alone', async () => {
+    await Blueprints.chooseOnCard('Wall', 'rename');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Fence');
+    await page.keyboard.press('Enter');
+
+    await expect.poll(() => Blueprints.names()).toEqual(['Fence', 'Gate']);
+    await expect.poll(() => countNamed('Wall')).toBe(1);
+  });
+
+  test('duplicate a blueprint, and delete the duplicate', async () => {
+    await Blueprints.chooseOnCard('Gate', 'duplicate');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => Blueprints.names()).toEqual(['Fence', 'Gate', 'Gate copy']);
+
+    await Blueprints.chooseOnCard('Gate copy', 'delete');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await expect.poll(() => Blueprints.names()).toEqual(['Fence', 'Gate']);
+  });
+
   test('turn a copy into ordinary entities', async () => {
     await Hierarchy.select(await Hierarchy.getId('Gate'));
     await Blueprints.choose('Unlink from blueprint');

@@ -31,6 +31,16 @@ class BlueprintsPageObject {
     await page.getByText(item, { exact: true }).click();
   }
 
+  /** Picks an item of the menu of a blueprint's card. */
+  async chooseOnCard(name: string, itemId: string) {
+    await Assets.selectTab(AssetsTab.Blueprints);
+    await page
+      .locator('.Assets [data-test-id="blueprint-tile"]')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click({ button: 'right' });
+    await page.locator(`.contexify_item[itemid="${itemId}"]`).click();
+  }
+
   async names() {
     await Assets.selectTab(AssetsTab.Blueprints);
     return page.locator('.Assets [data-test-id="blueprint-name"]').allTextContents();
