@@ -1871,6 +1871,16 @@ describe("when the relay's minimum is above a MANA line's price", () => {
       expect(signatures(h)).toEqual([]);
     });
 
+    it("should say that the wallet can't pay the network fee, and nothing of Credits", async () => {
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_sendTransaction") throw new Error("insufficient funds for gas * price + value: have 0 want 1");
+        return original(args as never);
+      }) as typeof h.wallet.request;
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.noFundsForFee } });
+      expect(h.wallet.sent).toEqual([]);
+    });
+
     it("should not wait on the chain's checkpoint, which only a relayed payment needs", async () => {
       const manaEvidence = createFakeEvidence(h.chain);
       const finalized = vi.spyOn(manaEvidence, "finalized");

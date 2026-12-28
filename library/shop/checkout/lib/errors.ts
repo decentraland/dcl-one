@@ -103,6 +103,7 @@ export const ERROR_COPY = {
   otherAccount: "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.",
   walletUnauthorized: "Your wallet did not allow this request. Unlock it, reconnect this site and try again.",
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
+  noFundsForFee: "Your wallet doesn't have enough for the network fee: POL on Polygon, ETH on Ethereum. Add some and try again.",
   soldOrRemoved: "This listing was sold or removed.",
   cantBuyOwn: "You can't buy your own listing.",
   reported: "This item was reported as stolen, so this can't be completed.",
@@ -131,8 +132,10 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return ERROR_COPY.otherAccount;
   if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
-    if (isInsufficient(e)) return ERROR_COPY.insufficient;
     const msg = ((e as ErrLike | null)?.message ?? "").toLowerCase();
+    // A wallet's or an RPC's words for a transaction whose fee it can't pay: not about the price.
+    if (!isShopApiError(e) && msg.includes("insufficient funds")) return ERROR_COPY.noFundsForFee;
+    if (isInsufficient(e)) return ERROR_COPY.insufficient;
     if (/not for sale|not found|no active listing|404/.test(msg) || (isShopApiError(e) && e.status === 404)) return ERROR_COPY.soldOrRemoved;
     if (msg.includes("your own listing")) return ERROR_COPY.cantBuyOwn;
   }

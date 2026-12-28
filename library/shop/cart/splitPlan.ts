@@ -1,6 +1,7 @@
 // How Credits and MANA pay one cart together: which lines Credits pay whole (K), which one line, if any, Credits and MANA
-// pay together (S), and which lines MANA pays (M). Deterministic and in cart order; it is not the best split, only a stable
-// one. The host runs the parts and works out S's MANA amounts from the sale's exact price; this module only places lines.
+// pay together (S), and which lines MANA pays (M). Deterministic and in cart order, except that lines MANA can't pay whole
+// (below) are placed first, the cheapest first; it is not the best split, only a stable one. The host runs the parts and
+// works out S's MANA amounts from the sale's exact price; this module only places lines.
 //
 // A line's cost in Credits is what partitionCart charges for it: each unit's quote up to the next whole credit, times its
 // units. S's Credits part is the whole credits left, against the line's unit quote as quoted (not rounded up).
