@@ -4,6 +4,8 @@ import { useNavigate, useSearchParams, useRouteLoaderData } from "react-router";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 import {
+  Alert,
+  Button,
   ExploreBand,
   type ExploreBandLabels,
   JumpInModal,
@@ -57,6 +59,7 @@ import { includeQuietScenes } from "../lib/live-min-users";
 import { PLACES_SECTION, destinationMeta, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places";
+import styles from "./places.module.css";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
@@ -106,6 +109,8 @@ const COPY = {
   signIn: "Sign In",
   error: "Something went wrong loading places.",
   retry: "Retry",
+  refreshFailed: "Couldn't refresh this list",
+  outOfDate: "What you see may be out of date.",
   loading: "Loading places…",
   loadingMore: "Loading more places…",
   loadMore: "Load more places",
@@ -535,11 +540,28 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
       return <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.refetch() }} />;
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
-    if (!sectionCards.length && !member.hasNextPage) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
+    const refresh = { label: COPY.retry, onClick: () => void member.refetch() };
+    const refreshNotice = member.refreshFailed ? (
+      <Alert className={styles.notice} tone="warning" title={COPY.refreshFailed} control={<Button size="sm" variant="secondary" onClick={refresh.onClick}>{refresh.label}</Button>}>
+        {COPY.outOfDate}
+      </Alert>
+    ) : null;
+    if (!sectionCards.length && !member.hasNextPage) {
+      return (
+        <>
+          {refreshNotice}
+          <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />
+        </>
+      );
+    }
     return (
       <>
+        {refreshNotice}
         <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />
-        {member.isFetchNextPageError ? (
+        {member.refreshFailed && member.hasNextPage ? (
+          // The next page starts where the pages shown end, and only a refresh tells where that is.
+          <PlacesMessage message={COPY.error} action={refresh} />
+        ) : member.isFetchNextPageError ? (
           <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.fetchNextPage() }} />
         ) : (
           <LoadMore

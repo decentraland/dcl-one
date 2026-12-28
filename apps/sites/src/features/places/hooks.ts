@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { skipToken, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 
+import { useRefreshFailed } from "@/core/lib/query/useRefreshFailed";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import {
@@ -52,9 +53,10 @@ export function useMemberPlaces(section: ExploreSection, identity: AuthIdentity 
     getNextPageParam: options?.getNextPageParam ?? (() => undefined),
     staleTime: PLACES_STALE_MS,
   });
+  const refreshFailed = useRefreshFailed(query);
   const pageRows = useMemo(() => distinctPageRows(query.data?.pages ?? []), [query.data]);
   const rows = useMemo(() => pageRows.flat(), [pageRows]);
-  return { ...query, rows, pageRows };
+  return { ...query, rows, pageRows, refreshFailed };
 }
 
 /**

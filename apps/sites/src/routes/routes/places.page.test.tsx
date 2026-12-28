@@ -1049,6 +1049,20 @@ describe("Places page", () => {
         });
       });
 
+      describe("and reading an empty section again fails", () => {
+        beforeEach(async () => {
+          serve({ member: [] });
+          ({ client } = renderPage("/places?tab=favourites"));
+          await screen.findByText("You haven't favourited any places yet.");
+          serve({ member: new Error("503") });
+          await act(() => client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] }));
+        });
+
+        it("should say it may be out of date", async () => {
+          expect(await screen.findByText("Couldn't refresh this list")).toBeTruthy();
+        });
+      });
+
       describe("and a favourite with people in it is opened on desktop", () => {
         beforeEach(async () => {
           serve({ member: [destination({ title: "Busy favourite", user_count: 7 })] });
@@ -1074,6 +1088,7 @@ describe("Places page", () => {
         const more = () => screen.queryByRole("button", { name: "Load more places" });
         let next: Destination[];
         let failing: boolean;
+        let down: boolean;
 
         beforeEach(async () => {
           next = [place(100), place(102)];
@@ -1115,15 +1130,56 @@ describe("Places page", () => {
           expect(offsets()).toEqual([0, 100, 100]);
         });
 
-        it("should keep the places read when reading them again fails", async () => {
-          vi.mocked(fetchDestinations).mockRejectedValue(new Error("503"));
-          await act(async () => {
-            await client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] });
-            await new Promise((resolve) => setTimeout(resolve, 0));
+        describe("and reading them again fails", () => {
+          const notice = () => screen.queryByText("Couldn't refresh this list");
+          let read: DestinationParams[];
+
+          beforeEach(async () => {
+            const answer = vi.mocked(fetchDestinations).getMockImplementation()!;
+            read = [];
+            down = true;
+            vi.mocked(fetchDestinations).mockImplementation(async (params = {}, options) => {
+              if (down) throw new Error("503");
+              if (params.only_favorites || params.owner) read.push(params);
+              return answer(params, options);
+            });
+            await act(() => client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] }));
+            await waitFor(() => expect(notice()).toBeTruthy());
           });
-          expect(client.getQueriesData({ queryKey: ["private", MEMBER, "places"] }).map(([key]) => client.getQueryState(key)?.status)).toContain("error");
-          expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
-          expect(screen.queryByText(LOAD_ERROR)).toBeNull();
+
+          it("should keep the places read, with a way to try again instead of the next page", () => {
+            expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
+            expect(within(screen.getByText("Couldn't refresh this list").closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "Retry" })).toBeTruthy();
+            expect(more()).toBeNull();
+          });
+
+          it("should offer the next page after a retry that works", async () => {
+            down = false;
+            fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
+            await waitFor(() => expect(notice()).toBeNull());
+            fireEvent.click(more()!);
+            await screen.findByRole("link", { name: "Place 102" });
+            expect(read.map(({ offset }) => offset)).toEqual([0, 100]);
+          });
+
+          it("should also try again from the end of the list", async () => {
+            down = false;
+            fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[1]!);
+            await waitFor(() => expect(more()).toBeTruthy());
+            expect(notice()).toBeNull();
+          });
+
+          it("should still wait for a refresh after a like changes a card", async () => {
+            vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: true });
+            vi.mocked(savePlaceLike).mockResolvedValue(undefined as never);
+            vi.mocked(loadPlaceRating).mockResolvedValue(0.42);
+            fireEvent.pointerEnter(screen.getByRole("link", { name: "Place 0" }));
+            await waitFor(() => expect(screen.getByLabelText("Like Place 0").getAttribute("aria-pressed")).toBe("false"));
+            fireEvent.click(screen.getByLabelText("Like Place 0"));
+            await waitFor(() => expect(screen.getByText("42%")).toBeTruthy());
+            expect(notice()).toBeTruthy();
+            expect(more()).toBeNull();
+          });
         });
 
         it("should update the approval of a place on a later page after a like", async () => {
@@ -1133,8 +1189,7 @@ describe("Places page", () => {
           fireEvent.click(more()!);
           const link = await screen.findByRole("link", { name: "Place 102" });
           fireEvent.pointerEnter(link);
-          await waitFor(() => expect(loadPlaceViewer).toHaveBeenCalled());
-          await act(async () => {});
+          await waitFor(() => expect(screen.getByLabelText("Like Place 102").getAttribute("aria-pressed")).toBe("false"));
           fireEvent.click(screen.getByLabelText("Like Place 102"));
           await waitFor(() => expect(screen.getByText("42%")).toBeTruthy());
         });
