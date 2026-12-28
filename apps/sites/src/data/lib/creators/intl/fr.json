@@ -442,9 +442,9 @@
     },
     "error": {
       "title": "Impossible de publier votre collection",
-      "description_generic": "Un problème est survenu lors de la publication de votre collection. Pas d’inquiétude : vos crédits sont en sécurité et reviendront automatiquement sur votre solde d’ici 5 à 10 minutes.",
+      "description_generic": "Un problème est survenu lors de la publication de votre collection. Si vous payiez avec des crédits, ils sont en sécurité et reviendront automatiquement sur votre solde dans environ 30 minutes.",
       "description_credits_unavailable": "Les crédits ne peuvent pas servir à payer les frais de publication pour le moment. Rien n’a été débité : réessayez en payant en MANA.",
-      "description_insufficient_credits": "Vous n’avez pas assez de crédits pour couvrir les frais de publication. Si vous venez d’essayer de publier, les crédits de cette tentative restent bloqués jusqu’à son expiration, dans quelques minutes : attendez et réessayez, achetez des crédits ou payez les frais en MANA.",
+      "description_insufficient_credits": "Vous n’avez pas assez de crédits pour couvrir les frais de publication. Si vous venez d’essayer de publier, les crédits de cette tentative restent bloqués jusqu’à son expiration, dans 30 minutes au plus : attendez et réessayez, achetez des crédits ou payez les frais en MANA.",
       "description_credits_expired": "L’autorisation de cette publication a expiré avant l’envoi de la transaction : rien n’a été débité. Réessayez.",
       "description_locked": "Cette collection est déjà en cours de publication. Patientez quelques minutes, puis actualisez la page.",
       "description_unsynced": "Les objets de cette collection ont changé pendant la publication. Fermez cette fenêtre et recommencez.",
@@ -1143,7 +1143,7 @@
   "manage_roles_modal": {
     "senders": {
       "title": "Expéditeurs",
-      "description": "Les expéditeurs peuvent envoyer des exemplaires des objets de cette collection à n’importe quel portefeuille et les mettre en vente. En tant que propriétaire, vous seul pouvez modifier cette liste.",
+      "description": "Les expéditeurs peuvent envoyer des exemplaires des objets de cette collection à n’importe quel portefeuille. En tant que propriétaire, vous seul pouvez mettre les objets en vente ou modifier cette liste.",
       "placeholder": "Sélectionnez ou collez l’ID utilisateur de l’expéditeur",
       "add": "Ajouter un expéditeur",
       "remove": "Retirer l’expéditeur",
@@ -1152,7 +1152,7 @@
     },
     "collaborators": {
       "title": "Collaborateurs",
-      "description": "Les collaborateurs peuvent modifier les objets de cette collection et les mettre en vente, mais pas envoyer d’exemplaires. En tant que propriétaire, vous seul pouvez modifier cette liste.",
+      "description": "Les collaborateurs peuvent modifier les objets de cette collection, mais pas envoyer d’exemplaires. En tant que propriétaire, vous seul pouvez mettre les objets en vente ou modifier cette liste.",
       "placeholder": "Sélectionnez ou collez l’ID utilisateur du collaborateur",
       "add": "Ajouter un collaborateur",
       "remove": "Retirer le collaborateur",

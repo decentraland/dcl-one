@@ -442,9 +442,9 @@
     },
     "error": {
       "title": "No pudimos publicar tu colección",
-      "description_generic": "Algo salió mal al publicar tu colección. No te preocupes, tus créditos están a salvo y volverán automáticamente a tu saldo en 5 a 10 minutos.",
+      "description_generic": "Algo salió mal al publicar tu colección. Si estabas pagando con créditos, están a salvo y volverán automáticamente a tu saldo en unos 30 minutos.",
       "description_credits_unavailable": "Los créditos no se pueden usar para la tarifa de publicación en este momento. No se cobró nada: inténtalo de nuevo y paga con MANA.",
-      "description_insufficient_credits": "No tienes suficientes créditos para cubrir la tarifa de publicación. Si acabas de intentar publicar, los créditos de ese intento quedan retenidos hasta que venza, en unos minutos: espera e inténtalo de nuevo, obtén más créditos o paga la tarifa con MANA.",
+      "description_insufficient_credits": "No tienes suficientes créditos para cubrir la tarifa de publicación. Si acabas de intentar publicar, los créditos de ese intento quedan retenidos hasta que venza, en 30 minutos como máximo: espera e inténtalo de nuevo, obtén más créditos o paga la tarifa con MANA.",
       "description_credits_expired": "La autorización de esta publicación venció antes de que se enviara la transacción, así que no se cobró nada. Inténtalo de nuevo.",
       "description_locked": "Esta colección ya se está publicando. Espera unos minutos y actualiza la página.",
       "description_unsynced": "Los ítems de esta colección cambiaron mientras publicabas. Cierra este diálogo y vuelve a empezar.",
@@ -1143,7 +1143,7 @@
   "manage_roles_modal": {
     "senders": {
       "title": "Emisores",
-      "description": "Los emisores pueden enviar copias de los ítems de esta colección a cualquier wallet y ponerlos en venta. Solo tú, como dueño, puedes cambiar esta lista.",
+      "description": "Los emisores pueden enviar copias de los ítems de esta colección a cualquier wallet. Solo tú, como dueño, puedes poner los ítems en venta o cambiar esta lista.",
       "placeholder": "Selecciona o pega el ID de usuario del emisor",
       "add": "Agregar emisor",
       "remove": "Quitar emisor",
@@ -1152,7 +1152,7 @@
     },
     "collaborators": {
       "title": "Colaboradores",
-      "description": "Los colaboradores pueden editar los ítems de esta colección y ponerlos en venta, pero no enviar copias. Solo tú, como dueño, puedes cambiar esta lista.",
+      "description": "Los colaboradores pueden editar los ítems de esta colección, pero no enviar copias. Solo tú, como dueño, puedes poner los ítems en venta o cambiar esta lista.",
       "placeholder": "Selecciona o pega el ID de usuario del colaborador",
       "add": "Agregar colaborador",
       "remove": "Quitar colaborador",

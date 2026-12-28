@@ -268,7 +268,7 @@ describe('World ScenesTab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Unpublish Plaza' }));
 
       expect(screen.getByRole('dialog').textContent).toContain(
-        'This is the last scene in plaza.dcl.eth. Unpublishing it takes the World offline and deletes its title, description, thumbnail and settings.',
+        'This is the last scene in plaza.dcl.eth. Unpublishing it takes the World offline. Its title, description, thumbnail and settings are kept.',
       );
     });
 
