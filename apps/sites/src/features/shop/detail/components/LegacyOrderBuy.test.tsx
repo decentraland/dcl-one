@@ -292,17 +292,32 @@ function LocationProbe() {
   return null;
 }
 
+/** The wallet of the dialog last opened. */
+let asked: ReturnType<typeof createDemo>["wallet"] | null = null;
+/** Nothing was asked of the wallet: no purchase started, and no transaction or signature. */
+function asksNothing() {
+  expect(executeLegacyOrder).not.toHaveBeenCalled();
+  expect(asked!.sent).toEqual([]);
+}
+
 const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 };
 
 /**
  * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
- * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
+ * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on; `mana`
+ * its balance, or what each read of it waits for.
  */
-function open({ display, walletChainId, quoted = null, mana, chainId = ORDER.chainId }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint | "unread"; chainId?: number } = {}) {
-  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana === "unread" ? undefined : mana);
+function open({ display, walletChainId, quoted = null, mana, chainId = ORDER.chainId }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint | (() => Promise<void>); chainId?: number } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, typeof mana === "function" ? undefined : mana);
+  asked = demo.wallet;
   const { chain } = demo;
   const call = chain.call.bind(chain);
-  if (mana === "unread") chain.call = async (on, to, data) => (data.startsWith(BALANCE_OF) ? Promise.reject(new Error("The network is busy.")) : call(on, to, data));
+  if (typeof mana === "function") {
+    chain.call = async (on, to, data) => {
+      if (data.startsWith(BALANCE_OF)) await mana();
+      return call(on, to, data);
+    };
+  }
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
@@ -466,11 +481,65 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(screen.getByTestId("order-buy")).toBeDisabled();
   });
 
-  it("a balance that can't be read is never told as too little", async () => {
-    const dialog = open({ mana: "unread" });
-    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  it("Buy waits while the MANA balance is read, and asks the wallet for nothing", async () => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    let answer!: () => void;
+    const dialog = open({ mana: () => new Promise<void>((resolve) => (answer = resolve)) });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Checking your MANA balance…"));
     expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+
+    await act(async () => answer());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("legacy-order-buy-status")).toBeEmptyDOMElement();
+    asksNothing();
+  });
+
+  it("a MANA balance that can't be read keeps Buy off and asks the wallet for nothing, until Try again reads it", async () => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    let busy = true;
+    const dialog = open({ mana: async () => { if (busy) throw new Error("The network is busy."); } });
+    const unread = await screen.findByTestId("mana-unread");
+    expect(unread).toHaveAttribute("role", "alert");
+    expect(unread).toHaveAttribute("data-tone", "warning");
+    expect(unread).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
+    // Never told as too little, nor as how it is paid.
     expect(screen.queryByTestId("mana-short")).toBeNull();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+
+    // Still unread: the same, again.
+    await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    expect(await screen.findByTestId("mana-unread")).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    busy = false;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("mana-unread")).toBeNull();
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    // The lost button's focus came back to the dialog.
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    asksNothing();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
+  });
+
+  it("a balance read before, then failing to be read again, stops covering the price", async () => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    let busy = false;
+    open({ mana: async () => { if (busy) throw new Error("The network is busy."); } });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    busy = true;
+    await act(async () => pageQueries!.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.manaBalance] }));
+    expect(await screen.findByTestId("mana-unread")).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    asksNothing();
   });
 
   it("just enough MANA buys it", async () => {

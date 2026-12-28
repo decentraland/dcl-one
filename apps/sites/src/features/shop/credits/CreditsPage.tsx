@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditMark, ShopCreditsCardArt, ShopManaLine, Skeleton } from "@dcl/one-ui";
+import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditsAdded, ShopManaLine, Skeleton, shopCheckCircleUrl } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
@@ -28,7 +28,6 @@ import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/pac
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { clearTopUpHandoffs, keepHandoffsOf, takeTopUpReturn } from "./returns";
 import { bundledArtFor, grantedPackArt } from "./packArt";
-import checkCircle from "./assets/check-circle.svg?url";
 import loaderLogo from "./assets/loader-logo.svg?url";
 import accessibility from "../ShopAccessibility.module.css";
 import "./creditspage.css";
@@ -445,7 +444,7 @@ function CreditsScreen() {
         <section className="shop-credits__outcome">
           <div className="shop-credits__success" data-testid="credits-success">
             {/* The only live region: it says the amount too, which is drawn below for the eye. */}
-            <Alert tone="success" size="lg" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
+            <Alert tone="success" size="lg" icon={<img src={shopCheckCircleUrl} alt="" width={44} height={44} />}>
               <strong>Your purchase was successful!</strong>
               {granted != null ? (
                 <span className={accessibility.visuallyHidden}>
@@ -456,18 +455,7 @@ function CreditsScreen() {
               You can find your {CURRENCY.name} in your balance.
             </Alert>
             {granted != null ? (
-              <div className="shop-credits__granted" aria-hidden="true">
-                <span className="shop-credits__granted-art">
-                  <ShopCreditsCardArt plain image={grantedPackArt(granted, packs)} />
-                </span>
-                <ShopCreditMark size={25} className="shop-credits__granted-mark" />
-                <p>
-                  <strong>
-                    {granted.toLocaleString("en-US")} {CURRENCY.name}
-                  </strong>{" "}
-                  <span>Added to your account</span>
-                </p>
-              </div>
+              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs)} aria-hidden="true" />
             ) : null}
             <div className="shop-credits__actions">
               <Button variant="secondary" size="xl" onClick={reset}>
@@ -489,7 +477,7 @@ function CreditsScreen() {
             role="status"
             aria-live="polite"
             data-testid="credits-pending"
-            icon={phase === "pending" ? <img src={checkCircle} alt="" width={64} height={64} /> : undefined}
+            icon={phase === "pending" ? <img src={shopCheckCircleUrl} alt="" width={64} height={64} /> : undefined}
             title={phase === "pending" ? `Your ${CURRENCY.name} are on the way!` : "Payment confirmation unavailable"}
             subtitle={
               phase === "pending"

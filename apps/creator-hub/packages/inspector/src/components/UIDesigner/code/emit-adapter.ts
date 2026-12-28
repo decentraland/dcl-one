@@ -1,4 +1,5 @@
 import { keyName, unparen } from './ast-utils';
+import { isNameTaken } from './identifiers';
 import type { CodeUINode } from './types';
 
 interface AstNode {
@@ -418,23 +419,56 @@ export function afterImports(program: { body?: AstNode[] }): number {
   return at;
 }
 
+export const SDK_REACT_ECS = '@dcl/sdk/react-ecs';
+const REACT_ECS_SPECIFIERS = new Set([SDK_REACT_ECS, '@dcl/react-ecs']);
+
+/** The `{ … }` imports of the module that bring in values, one list per statement; `import type` and `type` specifiers can't be used as one. */
+function valueImports(program: { body?: AstNode[] }): { from: string; names: AstNode[] }[] {
+  return ((program.body ?? []) as AstNode[])
+    .filter(s => s.type === 'ImportDeclaration' && s.importKind !== 'type')
+    .map(d => ({
+      from: String(d.source?.value),
+      names: ((d.specifiers ?? []) as AstNode[]).filter(
+        s => s.type === 'ImportSpecifier' && s.importKind !== 'type',
+      ),
+    }));
+}
+
+/** Whether `name` is `name` of one of the modules `from`, under that very name: `Label as Text` doesn't make `<Label />` work. */
+function importsValue(program: { body?: AstNode[] }, name: string, from: Set<string>): boolean {
+  return valueImports(program).some(
+    d => from.has(d.from) && d.names.some(s => s.imported?.name === name && s.local?.name === name),
+  );
+}
+
+/** Whether importing `name` from `from` would clash: the module already uses the name for something else. */
+export function importClashes(
+  program: { body?: AstNode[] },
+  name: string,
+  from: string = SDK_REACT_ECS,
+): boolean {
+  const specifiers = REACT_ECS_SPECIFIERS.has(from) ? REACT_ECS_SPECIFIERS : new Set([from]);
+  return !importsValue(program, name, specifiers) && isNameTaken(program as any, name);
+}
+
+/** `ensureNamedImport` for a react-ecs name, under the react-ecs specifier the file already imports: a second import of the same name from the other one would declare it twice. */
+export function ensureReactEcsImport(program: { body?: AstNode[] }, name: string): Edit[] {
+  if (importsValue(program, name, REACT_ECS_SPECIFIERS)) return [];
+  const imports = valueImports(program).filter(d => REACT_ECS_SPECIFIERS.has(d.from));
+  const used = imports.find(d => d.names.length > 0) ?? imports[0];
+  return ensureNamedImport(program, name, used?.from ?? SDK_REACT_ECS);
+}
+
 export function ensureNamedImport(
   program: { body?: AstNode[] },
   name: string,
   from: string,
 ): Edit[] {
-  const namedGroups = ((program.body ?? []) as AstNode[])
-    .filter(s => s.type === 'ImportDeclaration' && s.source?.value === from)
-    .map(d => ((d.specifiers ?? []) as AstNode[]).filter(s => s.type === 'ImportSpecifier'));
+  if (importsValue(program, name, new Set([from]))) return [];
 
-  const isImported = namedGroups.some(specs =>
-    specs.some(s => (s.imported?.name ?? s.local?.name) === name),
-  );
-  if (isImported) return [];
-
-  const group = namedGroups.find(specs => specs.length > 0);
+  const group = valueImports(program).find(d => d.from === from && d.names.length > 0);
   if (group) {
-    const last = group[group.length - 1];
+    const last = group.names[group.names.length - 1];
     return [{ start: last.end, end: last.end, text: `, ${name}` }];
   }
 
