@@ -14,8 +14,8 @@ const PAYLOAD_CAPACITY: i64 = 1_073_741_824;
 pub(in crate::gatekeeper) const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 // The deferred room fact is stored as [Vec<u8>, bool], not as event strings.
 // PostgreSQL JSON text uses at most three digits plus comma/space per byte.
-// The remaining 64 bytes cover both array envelopes, boolean and the seven
-// possible empty checkpoint payloads. All other payloads exist at intake.
+// The remaining 64 bytes cover both array envelopes, boolean, six empty
+// checkpoints and the room handoff (including a retired Credits timestamp).
 const DEFERRED_EFFECT_BYTES: usize = crate::protocol::bus::room_events::MAX_BYTES * 5 + 64;
 pub(in crate::gatekeeper) const PROCESS_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(40);
@@ -625,15 +625,37 @@ pub(in crate::gatekeeper) async fn start_effect_on(
     Ok((updated != 0).then_some(attempt))
 }
 
-/// A receiver's durable acceptance is recorded only by the still-owned attempt.
-pub(in crate::gatekeeper) async fn accept_receiver(
+pub(super) enum ReceiverOutcome {
+    Stored(RoomEventReceiver),
+    CreditsRetired,
+}
+
+/// Only the still-owned attempt can advance a receiver's checkpoint.
+pub(super) async fn checkpoint_receiver(
     pool: &PgPool,
     receipt: &Receipt,
     attempt: Uuid,
-    receiver: RoomEventReceiver,
+    outcome: ReceiverOutcome,
 ) -> Result<(), ApiError> {
     let mut tx = begin(pool).await?;
     ensure_owned_on(&mut tx, receipt).await?;
+    let receiver = match outcome {
+        ReceiverOutcome::Stored(receiver) => receiver,
+        ReceiverOutcome::CreditsRetired => {
+            // A pre-upgrade admission can still require Credits. Record its disposition
+            // once on the owned handoff, independently of any outstanding badge work.
+            let changed = sqlx::query(
+                "UPDATE social.livekit_webhook_effects
+                 SET payload=jsonb_build_object('commsRetiredCredits',floor(extract(epoch FROM clock_timestamp()))::bigint)
+                 WHERE event_id=$1 AND effect='room_handoff' AND attempt=$2
+                   AND NOT completed AND payload='{}'::jsonb",
+            ).bind(&receipt.event.id).bind(attempt).execute(&mut *tx).await?.rows_affected();
+            if changed != 1 {
+                return Err(ApiError::http(503, "Webhook handoff attempt changed"));
+            }
+            RoomEventReceiver::Credits
+        }
+    };
     let updated = sqlx::query("UPDATE social.livekit_webhook_events SET accepted_receivers=accepted_receivers | $3 WHERE event_id=$1 AND (required_receivers & $3)=$3 AND EXISTS(SELECT 1 FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='room_handoff' AND attempt=$2 AND NOT completed)")
         .bind(&receipt.event.id).bind(attempt).bind(receiver.bits()).execute(&mut *tx).await?.rows_affected();
     if updated != 1 {
@@ -1239,6 +1261,7 @@ mod tests {
                 .await
                 .unwrap();
         }
+        sqlx::query("UPDATE social.livekit_webhook_effects SET payload=jsonb_build_object('commsRetiredCredits',9223372036854775807::bigint) WHERE event_id=$1 AND effect='room_handoff'").bind(&e.id).execute(&mut *tx).await.unwrap();
         let used:i64=sqlx::query_scalar("SELECT sum(octet_length(payload::text))::bigint FROM social.livekit_webhook_effects WHERE event_id=$1").bind(&e.id).fetch_one(&mut *tx).await.unwrap();
         assert!(
             used <= i64::try_from(DEFERRED_EFFECT_BYTES).unwrap(),
@@ -2818,6 +2841,95 @@ mod tests {
         server.abort();
     }
 
+    /// Somebody who stopped moderating may be let speak after they join; a join of their earlier
+    /// session, delivered late with the token's old role, leaves that alone.
+    #[tokio::test]
+    async fn only_the_join_of_the_current_session_brings_the_stored_role() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let room = community(&pool).await;
+        sqlx::query("UPDATE social.community_voice_chat_users SET is_moderator=false")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let participant = |sid: &str| {
+            serde_json::json!({
+                "identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "sid": sid,
+                "state": "ACTIVE",
+                "metadata": r#"{"role":"moderator"}"#,
+            })
+        };
+        let at = chrono::Utc::now().timestamp_millis();
+        let join = |id: &str, sid: &str| {
+            serde_json::json!({
+                "id": id,
+                "event": "participant_joined",
+                "createdAt": at,
+                "room": {"name": room, "sid": "RM_test"},
+                "participant": participant(sid),
+            })
+        };
+        let shown = participant("PA_current");
+        let listed = serde_json::json!({"participants": [shown]});
+        let updates = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+        let captured = updates.clone();
+        let app = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/ListParticipants",
+                axum::routing::post(move || async move { axum::Json(listed) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/GetParticipant",
+                axum::routing::post(move || async move { axum::Json(shown) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/UpdateParticipant",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    captured.lock().push(body);
+                    axum::Json(serde_json::json!({}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut worker = state(pool.clone());
+        worker.livekit.api_url = url.clone();
+        worker.settings.livekit_live_participants_api_url = Some(url);
+        let worker = Arc::new(worker);
+
+        let current = join("current", "PA_current");
+        assert_eq!(
+            post(worker.clone(), &current).await,
+            axum::http::StatusCode::OK
+        );
+        let told = std::mem::take(&mut *updates.lock());
+        let publish = told
+            .iter()
+            .map(|update| update.pointer("/permission/canPublish"));
+        assert_eq!(
+            Vec::from_iter(publish),
+            [Some(&serde_json::json!(false))],
+            "{told:?}"
+        );
+
+        let late = join("late", "PA_earlier");
+        assert_eq!(
+            post(worker.clone(), &late).await,
+            axum::http::StatusCode::OK
+        );
+        let superseded: bool = sqlx::query_scalar(
+            "SELECT superseded AND completed FROM social.livekit_webhook_events WHERE event_id='late'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(superseded);
+        assert_eq!(*updates.lock(), Vec::<Value>::new());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn departed_short_session_delivers_both_facts_without_replacing_authority() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
@@ -3377,7 +3489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admitted_receivers_survive_none_and_complementary_replica_configuration() {
+    async fn old_credits_checkpoints_retire_without_acknowledging_missing_badges() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -3385,11 +3497,13 @@ mod tests {
         let room = crate::rooms::worlds_service_world_room(
             &crate::world_identity::WorldName::parse("checkpoint.dcl.eth").unwrap(),
         );
-        for (n, initial) in [
-            RoomEventReceivers::ALL,
-            RoomEventReceivers::BADGES,
-            RoomEventReceivers::CREDITS,
-            RoomEventReceivers::default(),
+        for (n, (initial, prior)) in [
+            (RoomEventReceivers::ALL, RoomEventReceivers::default()),
+            (RoomEventReceivers::BADGES, RoomEventReceivers::default()),
+            (RoomEventReceivers::CREDITS, RoomEventReceivers::default()),
+            (RoomEventReceivers::default(), RoomEventReceivers::default()),
+            (RoomEventReceivers::ALL, RoomEventReceivers::BADGES),
+            (RoomEventReceivers::ALL, RoomEventReceivers::CREDITS),
         ]
         .into_iter()
         .enumerate()
@@ -3410,13 +3524,42 @@ mod tests {
             admit(&first, &event, crate::casts::unix_secs() + 300)
                 .await
                 .unwrap();
-            // Restart before the first effect; a changed configuration cannot replace the obligation.
+            sqlx::query(
+                "UPDATE social.livekit_webhook_events SET accepted_receivers=$2 WHERE event_id=$1",
+            )
+            .bind(&id)
+            .bind(prior.bits())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let pending_badges = initial.badges && !prior.badges;
+            let pending_credits = initial.credits && !prior.credits;
+            let checkpoint = || {
+                sqlx::query_scalar::<_, i64>("SELECT (payload->>'commsRetiredCredits')::bigint FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='room_handoff' AND payload ? 'commsRetiredCredits'").bind(&id)
+            };
             let none = lobby_state(replica(&pool).await);
             admit(&none, &event, crate::casts::unix_secs() + 300)
                 .await
                 .unwrap();
             let result = super::super::process_event(&none, &id).await;
-            assert_eq!(result.is_ok(), initial == RoomEventReceivers::default());
+            assert_eq!(result.is_ok(), !pending_badges);
+            let retired = checkpoint().fetch_optional(&pool).await.unwrap();
+            assert_eq!(retired.is_some_and(|at| at > 0), pending_credits);
+            let accepted: i16 = sqlx::query_scalar(
+                "SELECT accepted_receivers FROM social.livekit_webhook_events WHERE event_id=$1",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                accepted,
+                RoomEventReceivers {
+                    badges: prior.badges,
+                    credits: initial.credits
+                }
+                .bits()
+            );
             let required: i16 = sqlx::query_scalar(
                 "SELECT required_receivers FROM social.livekit_webhook_events WHERE event_id=$1",
             )
@@ -3433,7 +3576,7 @@ mod tests {
             ));
             make_due(&pool, &id).await;
             let first_attempt = super::super::process_event(&badges, &id).await;
-            assert_eq!(first_attempt.is_ok(), !initial.credits);
+            first_attempt.unwrap();
             let credits = lobby_state(replica(&pool).await).with_room_event_store(receiver_set(
                 &pool,
                 RoomEventReceivers::CREDITS,
@@ -3450,13 +3593,12 @@ mod tests {
             ));
             super::super::process_event(&all, &id).await.unwrap();
             let actual:Vec<String>=sqlx::query_scalar("SELECT consumer FROM public.webhook_receiver_test WHERE event_id=$1 ORDER BY consumer").bind(&id).fetch_all(&pool).await.unwrap();
-            let expected: Vec<&str> = initial
-                .iter()
-                .map(|r| match r {
-                    RoomEventReceiver::Badges => "badge",
-                    RoomEventReceiver::Credits => "credit",
-                })
-                .collect();
+            assert_eq!(checkpoint().fetch_optional(&pool).await.unwrap(), retired);
+            let expected: Vec<&str> = if pending_badges {
+                vec!["badge"]
+            } else {
+                vec![]
+            };
             assert_eq!(
                 actual, expected,
                 "newly enabled receivers acquire no retrospective obligation"
@@ -4128,6 +4270,87 @@ mod tests {
         );
         assert!(sqlx::query_scalar::<_,bool>("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete'")
             .bind(&leave.id).fetch_one(&pool).await.unwrap());
+    }
+
+    /// The last moderator leaves while another member's role changes.
+    #[tokio::test]
+    async fn a_role_change_during_the_last_moderators_leave_decides_whether_the_call_goes_on() {
+        const MEMBER: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for promoted in [true, false] {
+            let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+                return;
+            };
+            let state = state(pool.clone());
+            let room = community(&pool).await;
+            let id = crate::rooms::community_id_from_room_name(&room).unwrap();
+            sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status) VALUES($1,$2,false,'connected')")
+                .bind(id).bind(MEMBER).execute(&pool).await.unwrap();
+            let deadline = crate::casts::unix_secs() + 300;
+            let at = chrono::Utc::now().timestamp_millis();
+            let join = event("moderator-join", &room, "PA_moderator", true, at, 0);
+            admit(&state, &join, deadline).await.unwrap();
+            let leave = event("moderator-leave", &room, "PA_moderator", false, at + 1, 1);
+            admit(&state, &leave, deadline).await.unwrap();
+            let receipt = claim(&pool, &leave.id).await.unwrap().unwrap();
+            // Demoting a member who does not moderate writes no seat.
+            assert_eq!(
+                state
+                    .voice_db
+                    .set_community_moderator(id, MEMBER, promoted)
+                    .await
+                    .unwrap(),
+                Some((room.clone(), false))
+            );
+            // Without a LiveKit server the authorized delete fails after its attempt is stored.
+            let applied = crate::gatekeeper::voice::apply_webhook_plan(&state, &receipt).await;
+            assert_eq!(applied.is_ok(), promoted);
+            let superseded: bool = sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete'")
+                .bind(&leave.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(superseded, promoted);
+            let seats: Vec<(String, bool, String)> = sqlx::query_as(
+                "SELECT address,is_moderator,status FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                seats
+                    .iter()
+                    .map(|(address, moderator, status)| (
+                        address.as_str(),
+                        *moderator,
+                        status.as_str()
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        true,
+                        "disconnected"
+                    ),
+                    (MEMBER, promoted, "connected"),
+                ],
+                "the member who left is not present"
+            );
+            if !promoted {
+                continue;
+            }
+            // The promoted member is now the last moderator: their leave ends the call.
+            let of_member = |id: &str, joined: bool, at: i64| {
+                let mut raw = raw_event(id, &room, "PA_member", joined, at, 1);
+                *raw.pointer_mut("/participant/identity").unwrap() = MEMBER.into();
+                ValidatedEvent::parse(&raw).unwrap()
+            };
+            admit(&state, &of_member("member-join", true, at + 2), deadline)
+                .await
+                .unwrap();
+            let last = of_member("member-leave", false, at + 3);
+            admit(&state, &last, deadline).await.unwrap();
+            let plan: Value = sqlx::query_scalar("SELECT payload FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_plan'")
+                .bind(&last.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(plan.get("delete_rows"), Some(&true.into()), "{plan}");
+        }
     }
 
     #[tokio::test]

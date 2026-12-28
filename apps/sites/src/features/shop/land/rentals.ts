@@ -24,10 +24,10 @@ import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from 
 import { parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { READ_TIMEOUT_MS } from "@web-core/bounded";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { fetchNftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
@@ -49,8 +49,9 @@ import type { ChainId } from "@shop/model/chain";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
-import { ReportedTokenError, sellsReported } from "../market/lib/reported";
+import { refuseReported, ReportedTokenError, sellsReported } from "../market/lib/reported";
 import { readContract as readMarketContract } from "../market/lib/rpc";
+import { walletAccount, WalletAccountChangedError } from "../market/lib/tx";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -200,6 +201,8 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? walletReader(provider, asset.chainId);
   const nonces = await readRentalNonces(reader, asset, input.account);
+  // The listing is the account's that confirmed it: on another one the wallet is asked nothing.
+  if ((await bounded(walletAccount(provider), READ_TIMEOUT_MS)) !== input.account.toLowerCase()) throw new WalletAccountChangedError();
   const creation = await signRental({ provider, account: input.account, asset, periods, expiresAt: input.expiresAt, nonces, review: input.review });
   return postRental(creation, input);
 }
@@ -208,7 +211,7 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
 export async function signRental({ provider, account, asset, periods, expiresAt, nonces, review }: Pick<UpsertRentalInput, "provider" | "account" | "asset" | "expiresAt" | "review"> & Pick<RentalListingCreation, "periods" | "nonces">): Promise<RentalListingCreation> {
   const typed = rentalTypedData(asset.chainId, { signer: account, contractAddress: asset.contractAddress, tokenId: asset.tokenId, expiration: expiresAt, nonces, periods });
   assertReviewLive(review);
-  const raw = await provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] });
+  const raw = await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] }, { review }));
   if (typeof raw !== "string" || !raw.startsWith("0x")) throw new Error("The wallet returned no signature.");
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(review);
@@ -466,7 +469,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review,
     beforePrompt: async () => {
-      await rentable("Nothing was sent.");
+      await Promise.all([rentable("Nothing was sent."), refuseReported(asset)]);
     },
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).

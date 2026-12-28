@@ -47,7 +47,7 @@ const again = () => screen.findByRole("button", { name: "Authorize again" });
 describe("OffersApproval", () => {
   it("should ask for the open offers alone, and send it only once confirmed", async () => {
     await mount();
-    expect(await screen.findByText(/add up to 180 MANA, more than you have authorized now/)).toBeInTheDocument();
+    expect(await screen.findByText(/add up to/)).toHaveTextContent("add up to 180 MANA, more than you have authorized now");
     expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 180n * MANA, price: 0n });
     fireEvent.click(await again());
     expect(did.confirm).not.toHaveBeenCalled();

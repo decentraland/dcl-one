@@ -97,7 +97,7 @@ describe("CancelEthereumOffer", () => {
     await mount({ ...BID, priceInUsd: true });
     const dialog = await screen.findByTestId("cancel-offer");
     expect(within(dialog).getByText("$120.00")).toBeInTheDocument();
-    expect(within(dialog).getByText("This offer is set in dollars. You pay that value in MANA.")).toBeVisible();
+    expect(within(dialog).getByText(/^This offer is set in dollars\./)).toHaveTextContent("This offer is set in dollars. You pay that value in MANA.");
     expect(dialog).not.toHaveTextContent("120 MANA");
     // Signed at another address than MANA's: what is cancelled is the trade as it was signed, and nothing can change it.
     const { trade } = s.seen.at(-1) as { trade: Trade };

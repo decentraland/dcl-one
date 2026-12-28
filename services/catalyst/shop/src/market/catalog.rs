@@ -21,7 +21,7 @@ use sqlx::Arguments;
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 
 use super::catalogue::{self, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
@@ -138,6 +138,39 @@ pub struct CatalogFilters {
 }
 
 impl CatalogFilters {
+    /// The heap the filters hold beyond their struct.
+    fn heap_bytes(&self) -> usize {
+        let lists = [
+            &self.creator,
+            &self.rarities,
+            &self.wearable_genders,
+            &self.emote_genders,
+            &self.emote_play_mode,
+            &self.contract_addresses,
+            &self.urns,
+            &self.ids,
+        ];
+        let texts = [
+            &self.search,
+            &self.wearable_category,
+            &self.emote_category,
+            &self.emote_outcome_type,
+            &self.item_id,
+            &self.max_price,
+            &self.min_price,
+            &self.mana_rate,
+        ];
+        let list = |list: &Vec<String>| {
+            list.capacity() * size_of::<String>() + list.iter().map(String::capacity).sum::<usize>()
+        };
+        lists.map(list).iter().sum::<usize>()
+            + texts
+                .iter()
+                .filter_map(|t| t.as_ref())
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+
     fn sorts_on_listings(&self) -> bool {
         matches!(
             self.sort_by,
@@ -422,6 +455,47 @@ pub struct CatalogItem {
     pub picks: Option<PickStats>,
 }
 
+impl CatalogItem {
+    /// The heap the item holds beyond its struct: its texts, and an emote's
+    /// JSON tree.
+    fn heap_bytes(&self) -> usize {
+        let some = |text: &Option<String>| text.as_ref().map_or(0, String::capacity);
+        let texts = [
+            &self.id,
+            &self.item_id,
+            &self.name,
+            &self.thumbnail,
+            &self.url,
+            &self.urn,
+            &self.contract_address,
+            &self.rarity,
+            &self.creator,
+            &self.price,
+        ];
+        let optional = [
+            &self.beneficiary,
+            &self.trade_id,
+            &self.min_price,
+            &self.max_listing_price,
+            &self.min_listing_price,
+        ];
+        let data = match &self.data {
+            ItemData::Wearable { wearable } => {
+                let shapes = &wearable.body_shapes;
+                some(&wearable.description)
+                    + some(&wearable.category)
+                    + wearable.rarity.capacity()
+                    + shapes.capacity() * size_of::<String>()
+                    + shapes.iter().map(String::capacity).sum::<usize>()
+            }
+            ItemData::Emote { emote } => json_bytes(emote),
+        };
+        texts.map(String::capacity).iter().sum::<usize>()
+            + optional.map(some).iter().sum::<usize>()
+            + data
+    }
+}
+
 /// `{"data": [...], "total": N}` with the caller's picks folded in; only the
 /// items carrying picks are cloned off the cached page.
 pub struct CatalogPage {
@@ -472,6 +546,23 @@ pub struct Cache {
 }
 
 const CACHE_ENTRIES: usize = 256;
+/// The heap the pages and their keys may hold (`DATABASE.md`, "Response memo
+/// bounds").
+const PAGES_BYTES: usize = 64 << 20;
+
+fn page_bytes((filters, read, book): &CatalogPageKey, page: &Page) -> usize {
+    let book = book.as_ref().map_or(0, |copies| {
+        copies.capacity() * size_of::<(String, i64, chrono::NaiveDateTime, Option<i64>)>()
+            + copies
+                .iter()
+                .map(|(name, ..)| name.capacity())
+                .sum::<usize>()
+    });
+    let items = &page.0;
+    2 * (filters.heap_bytes() + read.capacity() + book)
+        + items.capacity() * size_of::<CatalogItem>()
+        + items.iter().map(CatalogItem::heap_bytes).sum::<usize>()
+}
 
 impl Cache {
     pub fn new(ttl: Duration) -> Self {
@@ -482,7 +573,7 @@ impl Cache {
         };
         Self {
             enabled: !ttl.is_zero(),
-            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES).max_bytes(PAGES_BYTES, page_bytes),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
             next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
@@ -651,11 +742,47 @@ impl Builder {
         self.args.add(v).expect("add timestamp arg");
         self.placeholder()
     }
+    /// `name`, a CTE over [`text_columns`]' rows: `columns` names and types
+    /// them. The planner takes a bound array's length for its rows, in a plan
+    /// made for its value, where it takes an aggregate of trades for a few.
+    pub(super) fn bind_rows<const N: usize>(
+        &mut self,
+        name: &str,
+        columns: [(&str, &str); N],
+        rows: &[Vec<Option<String>>; N],
+    ) -> String {
+        let arrays = rows
+            .iter()
+            .zip(columns)
+            .map(|(values, (_, ty))| format!("{}::{ty}[]", self.bind_opt_strings(values)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = columns.map(|(column, _)| column).join(", ");
+        format!("{name} AS (SELECT * FROM unnest({arrays}) AS {name}({names}))")
+    }
     fn placeholder(&mut self) -> String {
         let p = format!("${}", self.next_index);
         self.next_index += 1;
         p
     }
+}
+
+/// The rows of a statement whose `N` columns are text, one array per column,
+/// to bind to the statements after it ([`Builder::bind_rows`]).
+pub(super) async fn text_columns<const N: usize>(
+    conn: &mut sqlx::PgConnection,
+    (sql, args): (String, PgArguments),
+) -> Result<[Vec<Option<String>>; N], sqlx::Error> {
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .fetch_all(conn)
+        .await?;
+    let mut columns = std::array::from_fn(|_| Vec::with_capacity(rows.len()));
+    for row in &rows {
+        for (i, column) in columns.iter_mut().enumerate() {
+            column.push(row.try_get(i)?);
+        }
+    }
+    Ok(columns)
 }
 
 /// The chains this node's trade readers serve, installed once by the binary.
@@ -919,49 +1046,24 @@ pub(super) fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64, fresh: bool)
     )
 }
 
-#[derive(Clone, Copy)]
-enum RankedMints {
-    All,
-    ByCategory,
-}
-
 /// An item order of `t` (sending `sent_contract`'s item `item_num`) is
 /// signed by the item's creator and sold through one of the collection's
 /// minters, on the trade's chain (testnets: verified collections only).
-fn item_order_checks_sql(
-    sent_contract: &str,
-    item_num: &str,
-    ranked: Option<RankedMints>,
-) -> String {
+fn item_order_checks_sql(sent_contract: &str, item_num: &str) -> String {
     use super::chain_walk::ChainNet;
-    // The primary arm already filters on the order type. A redundant OR
-    // prevents PostgreSQL from planning these EXISTS checks as semi-joins.
-    let guard = if ranked.is_some() {
-        ""
-    } else {
-        "t.type <> 'public_item_order' OR "
-    };
-    // On broad pages a collection can back many mints. OFFSET 0 lets
-    // PostgreSQL hash the minter rows once instead of probing the collection
-    // index for every order. Keep indexed lookups available for narrow reads.
-    let collections = if matches!(ranked, Some(RankedMints::All)) {
-        "(SELECT network, contract_address, chain_id, testnet_verified, minters FROM shop.collections OFFSET 0)"
-    } else {
-        "shop.collections"
-    };
     let mainnet = format!(
         "t.chain_id IN ({}, {})",
         ChainNet::Ethereum.chain_id(),
         ChainNet::Matic.chain_id()
     );
     format!(
-        "({guard}EXISTS ( \
+        "(t.type <> 'public_item_order' OR EXISTS ( \
                SELECT 1 FROM shop.items ci \
                WHERE ci.network = lower(t.network) AND ci.contract_address = lower({sent_contract}) \
                  AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
                  AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
-         AND ({guard}EXISTS ( \
-               SELECT 1 FROM {collections} mc \
+         AND (t.type <> 'public_item_order' OR EXISTS ( \
+               SELECT 1 FROM shop.collections mc \
                WHERE mc.network = lower(t.network) AND mc.contract_address = lower({sent_contract}) \
                  AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
                  AND lower(t.contract) = ANY(mc.minters)))"
@@ -1313,7 +1415,6 @@ pub(super) fn unified_trades_cte_for_items(
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
-    let cursors = trade_cursors_cte_sql(now_p);
     let time = TradeTime::Live {
         now: now_p,
         since: since_p,
@@ -1324,6 +1425,7 @@ pub(super) fn unified_trades_cte_for_items(
         ..TradeScope::default()
     };
     if !super::trade_listing::reads_enabled() {
+        let cursors = trade_cursors_cte_sql(now_p);
         return format!(
             "{cursors}, unified_trades AS ({})",
             unified_trades_live_scoped_sql(
@@ -1336,10 +1438,22 @@ pub(super) fn unified_trades_cte_for_items(
             )
         );
     }
+    trades_cte_from_legs(now_p, time, scope, listing_type, reads)
+}
+
+/// [`legs_composition_sql`] with every CTE it reads.
+fn trades_cte_from_legs(
+    now_p: &str,
+    time: TradeTime<'_>,
+    scope: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
     format!(
         "{gate}, {tail}, {cursors}, {trades}",
         gate = super::trade_listing::gate_ctes_sql(),
         tail = listing_nft_tail_ctes_sql(),
+        cursors = trade_cursors_cte_sql(now_p),
         trades = legs_composition_sql(time, scope, listing_type, reads),
     )
 }
@@ -1411,7 +1525,6 @@ pub(super) fn unified_trades_cte_for_offer_keys(
         contracts: Some(contracts_p),
         items: Some(items),
         accepted: true,
-        ..TradeScope::default()
     };
     format!(
         "{cursors}, {trades}",
@@ -1430,8 +1543,6 @@ struct TradeScope<'a> {
     /// The legs arm reads only the legs `trade_listing_legs_offer_item`
     /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
     accepted: bool,
-    /// Only ranked sale pages opt into reordering the item checks.
-    ranked_mints: Option<RankedMints>,
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1456,17 +1567,12 @@ pub(super) fn unified_trades_live_sql(
     unified_trades_live_scoped_sql(time, contracts, listing_type, trades_from, scope, reads)
 }
 
-/// [`unified_trades_live_sql`] over the trades of `sells`.
 /// `unified_trades` read live from `shop.trades` at `now_p` with the trades
 /// floor `since_p`, every open trade in scope, whatever the legs switch
 /// says, after its cursors' CTE: the item offers' oracle (never the legs,
 /// never the decision mode).
 #[cfg(test)]
 pub(super) fn unified_trades_live_cte_sql(now_p: &str, since_p: &str, reads: TradeReads) -> String {
-    live_trades_cte(now_p, since_p, TradeScope::default(), reads)
-}
-
-fn live_trades_cte(now_p: &str, since_p: &str, scope: TradeScope<'_>, reads: TradeReads) -> String {
     format!(
         "{cursors}, unified_trades AS ({live})",
         cursors = trade_cursors_cte_sql(now_p),
@@ -1475,7 +1581,7 @@ fn live_trades_cte(now_p: &str, since_p: &str, scope: TradeScope<'_>, reads: Tra
                 now: now_p,
                 since: since_p,
             },
-            scope,
+            TradeScope::default(),
             None,
             "shop.trades t",
             "TRUE",
@@ -1484,6 +1590,7 @@ fn live_trades_cte(now_p: &str, since_p: &str, scope: TradeScope<'_>, reads: Tra
     )
 }
 
+/// [`unified_trades_live_sql`] over the trades of `sells`.
 fn unified_trades_live_scoped_sql(
     time: TradeTime<'_>,
     sells: TradeScope<'_>,
@@ -1533,20 +1640,6 @@ fn unified_trades_live_kind_sql(
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
-    let ranked_items = sells
-        .ranked_mints
-        .filter(|_| matches!(listing_type, Some(super::shop::ShopListingType::Primary)));
-    // The ranked primary arm can visit every mint. OFFSET 0 keeps PostgreSQL
-    // from inlining the same regex and cast into the validity check, creator
-    // lookup and projected item key. A missing or invalid ID still yields NULL.
-    let (parse_item, item_num) = if ranked_items.is_some() {
-        (
-            format!("CROSS JOIN LATERAL (SELECT {item_num} AS item_num OFFSET 0) parsed "),
-            "parsed.item_num",
-        )
-    } else {
-        (String::new(), item_num.as_str())
-    };
     // The item offers' decision carries the token's `shop.nft` facts, as
     // the listing legs copy them (`listing_legs_select_sql`), and keeps only
     // the NFT arm's static clauses: the reader verifies the rest.
@@ -1584,7 +1677,7 @@ fn unified_trades_live_kind_sql(
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
            {nft_join}JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
-           {parse_item}WHERE {trade_kind} AND ({scope}) \
+           WHERE {trade_kind} AND ({scope}) \
              AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
@@ -1595,12 +1688,12 @@ fn unified_trades_live_kind_sql(
              AND (t.type <> 'public_nft_order' OR {backed}) \
              AND {item_checks}",
         served = served_chain_sql("t"),
-        item_key = sent_item_key_sql(item_num, &token_num),
+        item_key = sent_item_key_sql(&item_num, &token_num),
         listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         counted = time.counted_sql(),
         open = time.open_sql(),
         decision = time.decision_columns("sent.id", "recv.id", &nft_columns),
-        item_checks = item_order_checks_sql("sent.contract_address", item_num, ranked_items),
+        item_checks = item_order_checks_sql("sent.contract_address", &item_num),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
@@ -1647,11 +1740,16 @@ fn unified_trades_legs_sql(
     // (`trade_listing_legs_sent_asset` on dcl.dev).
     // The rows are the same: the drains write `network_key` as
     // `lower(t.network)` ([`listing_legs_select_sql`]), and nothing else
-    // writes the legs.
+    // writes the legs. A read of every leg names the networks as an array: with
+    // `IN`, the planner fetches the legs one by one through an index led by
+    // `network_key`, not in one pass over the table.
+    let current = "SELECT network FROM trade_listing_gate WHERE use_table";
     let network = if time.item_decision() {
-        "lower(l.network)"
+        format!("lower(l.network) IN ({current})")
+    } else if sells.contracts.is_none() && sells.items.is_none() {
+        format!("l.network_key = ANY(ARRAY({current}))")
     } else {
-        "l.network_key"
+        format!("l.network_key IN ({current})")
     };
     let (eth, matic) = served_chains();
     format!(
@@ -1666,7 +1764,7 @@ fn unified_trades_legs_sql(
                         l.amount_received, l.beneficiary, l.land_branch, l.nft_present, l.nft_owner, \
                         l.nft_transferred_block \
                  FROM shop.trade_listing_legs l \
-                 WHERE {network} IN (SELECT network FROM trade_listing_gate WHERE use_table) \
+                 WHERE {network} \
                    AND NOT EXISTS (SELECT 1 FROM trade_listing_dirty_ids d \
                                    WHERE d.network = l.network_key AND d.trade_id = l.trade_id){of}) t \
            CROSS JOIN LATERAL (SELECT t.received_asset_type AS asset_type, t.received_contract AS contract_address) recv \
@@ -1694,7 +1792,7 @@ fn unified_trades_legs_sql(
             "t.received_asset_id",
             "t.token_num, t.nft_present, t.nft_owner, t.nft_transferred_block"
         ),
-        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num", None),
+        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
@@ -1771,16 +1869,23 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
     // Ethereum v1 token IDs are sequential. The collection's Issue gives the
     // wearable name used by its item URN, even for a resale on a v3 venue.
     let (item, joins) = if let Some(books) = books.filter(|_| !f.only_minting) {
+        // Behind OFFSET 0 a Polygon trade looks nothing up, and the planner
+        // can't compare the trades with every collection.
         let joins = format!(
-            " LEFT JOIN shop.nft n ON lower(u.network) = 'ethereum' AND u.type = 'public_nft_order'
-                     AND n.network = 'ethereum' AND n.contract_address = u.contract_address_sent
-                     AND n.token_id = {token}
-              LEFT JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address
+            " LEFT JOIN LATERAL (
+                SELECT i.item_id FROM shop.nft n
+                JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address
                      AND c.chain_id = u.chain_id AND {collection_chain}
-              {wearable_item}",
+                JOIN shop.items i ON i.network = n.network AND i.contract_address = n.contract_address
+                     AND i.urn = c.urn || ':' || n.wearable_id AND {item_chain}
+                WHERE lower(u.network) = 'ethereum' AND u.type = 'public_nft_order'
+                  AND n.network = 'ethereum' AND n.contract_address = u.contract_address_sent
+                  AND n.token_id = {token}
+                OFFSET 0
+              ) i ON true",
             token = uint_or_null("u.token_id"),
             collection_chain = catalogue_chain_sql("c", books.catalogue),
-            wearable_item = legacy_wearable_item_join(books.catalogue),
+            item_chain = catalogue_chain_sql("i", books.catalogue),
         );
         (
             "CASE WHEN lower(u.network) = 'ethereum' AND u.type = 'public_nft_order' THEN i.item_id ELSE u.item_id END",
@@ -1864,16 +1969,114 @@ fn build_offchain_orders_cte(b: &mut Builder, f: &CatalogFilters, books: Option<
     b.push(" GROUP BY lower(u.network), u.chain_id, u.contract_address_sent, 4 )");
 }
 
+/// The columns of `offchain_orders` that a page reads, with their types.
+const GROUPED_OFFER_COLUMNS: [(&str, &str); 18] = [
+    ("network", "text"),
+    ("chain_id", "int4"),
+    ("contract_address_sent", "text"),
+    ("item_id", "numeric"),
+    ("nfts_listings_count", "int8"),
+    ("items_listings_count", "int8"),
+    ("min_order_amount_received", "numeric"),
+    ("max_order_amount_received", "numeric"),
+    ("min_order_asset_type", "int4"),
+    ("max_order_asset_type", "int4"),
+    ("min_order_mana", "numeric"),
+    ("max_order_mana", "numeric"),
+    ("max_created_at", "timestamp"),
+    ("open_item_trade_id", "text"),
+    ("open_item_trade_price", "numeric"),
+    ("open_item_trade_asset_type", "int4"),
+    ("open_item_trade_mana", "numeric"),
+    ("item_first_listed_at", "timestamp"),
+];
+
+/// `offchain_orders`' rows, read by [`build_grouped_offers_query`].
+type GroupedOffers = [Vec<Option<String>>; GROUPED_OFFER_COLUMNS.len()];
+
+/// Pushes `unified_trades` and `offchain_orders`, the open off-chain orders
+/// grouped by item. Without a contract to bound them, a catalogue page's
+/// trades come from the listing legs whatever `TRADE_LISTING_LEGS_READS` says:
+/// read live, each probes its token, and those pages may not be in memory.
+/// The price histogram (no `scope`) follows the switch: it leaves JIT on,
+/// which would compile the legs' plan.
+fn push_grouped_offers(
+    b: &mut Builder,
+    f: &CatalogFilters,
+    (now, since): (chrono::NaiveDateTime, Option<chrono::NaiveDateTime>),
+    scope: Option<&CatalogScope>,
+) {
+    let now_p = b.bind_time(now);
+    let since_p = b.bind_opt_time(since);
+    let contracts_p = bind_listing_contracts(b, f);
+    let trades = if contracts_p.is_some() || scope.is_none() {
+        unified_trades_cte_of(&now_p, &since_p, contracts_p.as_deref())
+    } else {
+        let time = TradeTime::Live {
+            now: &now_p,
+            since: &since_p,
+        };
+        trades_cte_from_legs(&now_p, time, TradeScope::default(), None, None)
+    };
+    b.push(&trades);
+    build_offchain_orders_cte(b, f, scope);
+}
+
+/// Whether a V2 page and its total take the grouped orders from a statement
+/// read before them. In the page's own statement the planner expects a few
+/// groups where every open trade gives thousands, and can then compare each
+/// with every item. A request that names contracts, items or URNs stays in
+/// one statement; with a contract or a URN it groups only their trades.
+fn reads_offers_first(f: &CatalogFilters) -> bool {
+    let names_item = f.item_id.as_deref().is_some_and(|id| !id.is_empty());
+    f.urns.is_empty() && !names_item && listing_contracts(f).is_empty()
+}
+
+/// The grouped orders [`reads_offers_first`] asks for, as
+/// [`GROUPED_OFFER_COLUMNS`].
+fn build_grouped_offers_query(
+    f: &CatalogFilters,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    scope: Option<&CatalogScope>,
+) -> (String, PgArguments) {
+    let mut b = Builder::new();
+    b.push("WITH ");
+    push_grouped_offers(&mut b, f, (now, since), scope);
+    let columns = GROUPED_OFFER_COLUMNS
+        .map(|(name, _)| format!("offchain_orders.{name}::text"))
+        .join(", ");
+    b.push(&format!(" SELECT {columns} FROM offchain_orders"));
+    (b.sql, b.args)
+}
+
+/// Whether any item passes the request's item filters. When none does, the
+/// page is empty, and nothing has to read the orders.
+async fn any_item_passes(
+    conn: &mut sqlx::PgConnection,
+    f: &CatalogFilters,
+    scope: Option<&CatalogScope>,
+) -> Result<bool, sqlx::Error> {
+    let mut b = Builder::new();
+    b.push("SELECT EXISTS (SELECT 1");
+    catalog_item_joins(&mut b, "");
+    build_item_where(&mut b, f, scope);
+    b.push(")");
+    sqlx::query_scalar_with(sqlx::AssertSqlSafe(b.sql), b.args)
+        .fetch_one(conn)
+        .await
+}
+
 struct CatalogScope {
     catalogue: Catalogue,
     nets: Vec<ChainNet>,
     reads_book: bool,
     /// The legacy listings come from the Account listing rows
-    /// (`shop.account_listing_token`), not `shop.legacy_order`: a `/v1` read
-    /// of the mainnet catalogue while they serve it
+    /// (`shop.account_listing_token`), not `shop.legacy_order`: a read of the
+    /// mainnet catalogue while they serve it
     /// (`account_listing::catalog_mode`).
     projected: bool,
-    /// A `/v1` read of the book the rows would have served, by the reason
+    /// A read of the book the rows would have served, by the reason
     /// they don't (`account_listing::catalog_mode`). Each page fetch that
     /// reads the book counts it (`catalyst_account_listing_exact_reads_total`);
     /// a page the cache answers reads nothing and counts nothing.
@@ -1902,16 +2105,6 @@ fn catalogue_chain_sql(alias: &str, catalogue: Catalogue) -> String {
         "({} OR {})",
         belongs(ChainNet::Ethereum),
         belongs(ChainNet::Matic)
-    )
-}
-
-/// Resolve an Ethereum v1 order's Issue wearable ID on the served chain.
-fn legacy_wearable_item_join(catalogue: Catalogue) -> String {
-    format!(
-        " LEFT JOIN shop.items i ON n.network = 'ethereum'
-          AND i.network = n.network AND i.contract_address = n.contract_address
-          AND i.urn = c.urn || ':' || n.wearable_id AND {}",
-        catalogue_chain_sql("i", catalogue),
     )
 }
 
@@ -2195,6 +2388,8 @@ fn projected_fold_sql() -> String {
 /// Rows are aggregated per catalogue key first, then each group resolves
 /// its item as `build_legacy_orders_cte` resolves an order's: Polygon by the
 /// key's item id, Ethereum by the collection URN and the key's wearable id.
+/// Both steps are materialized: a prepared statement's general plan would
+/// otherwise join the collections again for each item of a short page.
 fn build_projected_orders_cte(
     b: &mut Builder,
     f: &CatalogFilters,
@@ -2251,7 +2446,7 @@ fn build_projected_orders_cte(
                    max(q.legacy_created_at) AS latest
             FROM ({source}) q
             GROUP BY 1, 2, 3
-        ), legacy_orders AS ("
+        ), legacy_orders AS MATERIALIZED ("
     ));
     let (eth, matic) = (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id());
     for (idx, &net) in books.nets.iter().enumerate() {
@@ -2340,7 +2535,7 @@ fn build_catalog_projection_probe(
          legacy_orders.listings_count AS listing_count, legacy_orders.min_price AS listing_min,
          legacy_orders.max_price AS listing_max, legacy_orders.latest AS listing_latest",
     );
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     b.push(CATALOG_LEGACY_JOIN);
     build_where(&mut b, f, false, &listings, Some(scope));
     b.push(
@@ -2787,6 +2982,19 @@ fn build_where(
     b.push(&format!(" WHERE {} ", parts.join(" AND ")));
 }
 
+/// [`build_where`] without the filters that ask about an item's sales.
+fn build_item_where(b: &mut Builder, f: &CatalogFilters, books: Option<&CatalogScope>) {
+    let items = CatalogFilters {
+        is_on_sale: None,
+        min_price: None,
+        max_price: None,
+        only_listing: false,
+        only_minting: false,
+        ..f.clone()
+    };
+    build_where(b, &items, false, &ListingValues::new(false, false), books);
+}
+
 pub fn escape_like(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -2923,11 +3131,20 @@ pub fn build_catalog_query(
     build_catalog_page_query(f, is_v2, now, since, count, None, None)
 }
 
-fn catalog_item_joins(b: &mut Builder, is_v2: bool) {
+/// `offchain_orders` read in the same statement: a request's network also
+/// limits the trades it groups.
+const ORDERS_JOIN: &str = " LEFT JOIN offchain_orders ON offchain_orders.network = items.network AND offchain_orders.chain_id = items.chain_id AND offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id ";
+
+/// `offchain_orders` bound as arrays. The network and the chain hold one or
+/// two values, which the planner can't see there: `=` would let it merge on
+/// them alone.
+const BOUND_ORDERS_JOIN: &str = " LEFT JOIN offchain_orders ON offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id AND offchain_orders.network IS NOT DISTINCT FROM items.network AND offchain_orders.chain_id IS NOT DISTINCT FROM items.chain_id ";
+
+/// The items with their collection and `orders_join`, which is empty for a
+/// statement without `offchain_orders`.
+fn catalog_item_joins(b: &mut Builder, orders_join: &str) {
     b.push(" FROM shop.items items LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address AND c.chain_id = items.chain_id ");
-    if is_v2 {
-        b.push(" LEFT JOIN offchain_orders ON offchain_orders.network = items.network AND offchain_orders.chain_id = items.chain_id AND offchain_orders.contract_address_sent = items.contract_address AND offchain_orders.item_id = items.item_id ");
-    }
+    b.push(orders_join);
 }
 
 const CATALOG_LEGACY_JOIN: &str = " LEFT JOIN legacy_orders
@@ -2966,7 +3183,7 @@ fn build_catalog_price_prefix(f: &CatalogFilters, scope: &CatalogScope, now_ms: 
                 (price_bound.exhaustive OR COALESCE({min_price} < price_bound.frontier, false)) AS covered,
                 {min_price} AS min_price_num"
     ));
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     b.push(CATALOG_LEGACY_JOIN);
     b.push(" CROSS JOIN price_bound ");
     let listings = ListingValues::new(true, false);
@@ -2991,7 +3208,7 @@ fn build_catalog_listing_rank(
                    items.first_listed_at, items.sold_at,
                    {STORE_OFFER_SQL} AS sale_without_legacy, {mint_price} AS mint_price"
     ));
-    catalog_item_joins(&mut b, false);
+    catalog_item_joins(&mut b, "");
     let metadata = CatalogFilters {
         is_on_sale: None,
         ..f.clone()
@@ -3154,71 +3371,16 @@ impl RankedCatalogPage {
     }
 }
 
-/// Read live mints and resales in separate arms so each can start at its
-/// own open trades. Only mints carry a canonical sent item ID. In particular,
-/// an Ethereum resale needs the wearable lookup in `offchain_orders`.
-fn ranked_sale_trades(b: &mut Builder, f: &CatalogFilters, now: &str, since: &str) -> String {
-    use super::shop::ShopListingType;
-
-    // The listing legs have different aliases and their own read plan.
-    if super::trade_listing::reads_enabled() {
-        return unified_trades_cte(now, since);
-    }
-    let category = f
-        .wearable_category
-        .as_ref()
-        .or(f.emote_category.as_ref())
-        .map(|value| b.bind_string(value.clone()));
-    // Keep a superset across networks. The page still checks the exact
-    // network, type and metadata. OFFSET 0 keeps the category scan separate
-    // from the per-trade creator and minter checks.
-    let reads = |kind| match (kind, &category) {
-        (ShopListingType::Primary, Some(category)) => format!(
-            "(sent_item.contract_address, sent_item.item_id) IN (
-                SELECT items.contract_address, items.item_id::text
-                FROM shop.items items
-                WHERE items.search_is_collection_approved AND items.category = {category}
-                OFFSET 0)"
-        ),
-        // The creator check already requires this row. Make the inner
-        // join visible to the planner even without a category filter.
-        (ShopListingType::Primary, None) => "sent_item.asset_id IS NOT NULL".to_owned(),
-        // A Polygon resale outside the category need not probe NFT ownership.
-        // Keep the lookup on the item key even for a broad category. Ethereum
-        // token IDs are sequential, so keep its wearable resolution downstream.
-        (ShopListingType::Secondary, Some(category)) => format!(
-            "(lower(t.network) = 'ethereum' OR EXISTS (
-                SELECT 1 FROM shop.items ci
-                WHERE ci.network = 'matic' AND ci.contract_address = sent.contract_address
-                  AND ci.item_id = {item_key}
-                  AND ci.search_is_collection_approved AND ci.category = {category}
-                OFFSET 0))",
-            item_key = sent_item_key_sql(
-                &uint_or_null("sent_item.item_id"),
-                &uint_or_null("sent_erc721.token_id"),
-            )
-        ),
-        (ShopListingType::Secondary, None) => "TRUE".to_owned(),
-    };
-    live_trades_cte(
-        now,
-        since,
-        TradeScope {
-            ranked_mints: Some(if category.is_some() {
-                RankedMints::ByCategory
-            } else {
-                RankedMints::All
-            }),
-            ..TradeScope::default()
-        },
-        &reads,
-    )
-}
-
 /// V2 needs the off-chain mint timestamp even for a store offer. Share the
 /// off-chain aggregate with the final page. For these two sorts a legacy
 /// resale can only add membership, so one live order per item suffices.
-fn build_v2_sale_candidates(b: &mut Builder, f: &CatalogFilters, scope: &CatalogScope, now: &str) {
+fn build_v2_sale_candidates(
+    b: &mut Builder,
+    f: &CatalogFilters,
+    scope: &CatalogScope,
+    now: &str,
+    orders_join: &str,
+) {
     b.push(&format!(
         "catalog_candidates AS MATERIALIZED (
          WITH listing_rank_items AS MATERIALIZED (
@@ -3227,7 +3389,7 @@ fn build_v2_sale_candidates(b: &mut Builder, f: &CatalogFilters, scope: &Catalog
                     ({} OR COALESCE(offchain_orders.nfts_listings_count, 0) > 0) AS sale_without_legacy",
         mint_offer_sql(true)
     ));
-    catalog_item_joins(b, true);
+    catalog_item_joins(b, orders_join);
     let metadata = CatalogFilters {
         is_on_sale: None,
         ..f.clone()
@@ -3262,6 +3424,31 @@ fn catalog_limit(b: &mut Builder, f: &CatalogFilters) {
     }
 }
 
+/// Whether a V2 page ranks what is on sale before it reads the page's rows
+/// ([`build_v2_sale_candidates`]): only over the book. The Account listing
+/// rows are read whole in less.
+fn ranks_v2_sales(f: &CatalogFilters, scope: &CatalogScope) -> bool {
+    scope.reads_book
+        && !scope.projected
+        && scope.nets.contains(&ChainNet::Matic)
+        && f.is_on_sale == Some(true)
+        && f.can_rank_listings()
+        && f.urns.is_empty()
+        && matches!(
+            f.sort_by,
+            Some(CatalogSortBy::Newest | CatalogSortBy::RecentlySold)
+        )
+}
+
+/// What a page's statement takes from the statement read before it.
+#[derive(Clone, Copy)]
+enum ReadBefore<'a> {
+    /// The items of a V1 page ([`rank_catalog_page`]).
+    Ranked(&'a RankedCatalogPage),
+    /// The grouped orders of a V2 page ([`build_grouped_offers_query`]).
+    Offers(&'a GroupedOffers),
+}
+
 fn build_catalog_page_query(
     f: &CatalogFilters,
     is_v2: bool,
@@ -3269,22 +3456,20 @@ fn build_catalog_page_query(
     since: Option<chrono::NaiveDateTime>,
     count: bool,
     scope: Option<&CatalogScope>,
-    ranked: Option<&RankedCatalogPage>,
+    before: Option<ReadBefore<'_>>,
 ) -> (String, PgArguments) {
     let mut b = Builder::new();
-    let sale_rank = scope.filter(|s| {
-        is_v2
-            && !count
-            && s.reads_book
-            && s.nets.contains(&ChainNet::Matic)
-            && f.is_on_sale == Some(true)
-            && f.can_rank_listings()
-            && f.urns.is_empty()
-            && matches!(
-                f.sort_by,
-                Some(CatalogSortBy::Newest | CatalogSortBy::RecentlySold)
-            )
-    });
+    let (ranked, offers) = match before {
+        Some(ReadBefore::Ranked(ranked)) => (Some(ranked), None),
+        Some(ReadBefore::Offers(offers)) => (None, Some(offers)),
+        None => (None, None),
+    };
+    let orders_join = match offers {
+        _ if !is_v2 => "",
+        Some(_) => BOUND_ORDERS_JOIN,
+        None => ORDERS_JOIN,
+    };
+    let sale_rank = scope.filter(|s| is_v2 && !count && ranks_v2_sales(f, s));
     let page_first = ranked.is_some()
         || sale_rank.is_some()
         || !count
@@ -3296,23 +3481,19 @@ fn build_catalog_page_query(
         b.push("WITH ");
     }
     if is_v2 {
-        let now_p = b.bind_time(now);
-        let since_p = b.bind_opt_time(since);
-        let trades = if sale_rank.is_some() {
-            ranked_sale_trades(&mut b, f, &now_p, &since_p)
+        if let Some(offers) = offers {
+            let offers = b.bind_rows("offchain_orders", GROUPED_OFFER_COLUMNS, offers);
+            b.push(&offers);
         } else {
-            let contracts_p = bind_listing_contracts(&mut b, f);
-            unified_trades_cte_of(&now_p, &since_p, contracts_p.as_deref())
-        };
-        b.push(&trades);
-        build_offchain_orders_cte(&mut b, f, scope);
+            push_grouped_offers(&mut b, f, (now, since), scope);
+        }
         b.push(if books.is_some() { ", " } else { " " });
     }
     if let Some(ranked) = ranked {
         ranked.bind_candidates(&mut b);
     } else if let Some(scope) = sale_rank {
         let now = b.bind_i64(now.and_utc().timestamp_millis());
-        build_v2_sale_candidates(&mut b, f, scope, &now);
+        build_v2_sale_candidates(&mut b, f, scope, &now, orders_join);
     } else if page_first {
         let listings = ListingValues::new(false, is_v2);
         b.push(
@@ -3320,7 +3501,7 @@ fn build_catalog_page_query(
             SELECT items.network, items.chain_id, items.contract_address, items.item_id,
                    COUNT(*) OVER()::int8 AS total",
         );
-        catalog_item_joins(&mut b, is_v2);
+        catalog_item_joins(&mut b, orders_join);
         build_where(&mut b, f, is_v2, &listings, scope);
         build_order_by(&mut b, f, is_v2, &listings);
         catalog_limit(&mut b, f);
@@ -3387,7 +3568,7 @@ fn build_catalog_page_query(
             " COUNT(*) OVER()::int8 AS total "
         });
     }
-    catalog_item_joins(&mut b, is_v2);
+    catalog_item_joins(&mut b, orders_join);
     if books.is_some() {
         b.push(CATALOG_LEGACY_JOIN);
     }
@@ -3688,20 +3869,51 @@ async fn fetch_page_answering(
     {
         return Ok((Vec::new(), page.total));
     }
-    let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
+    if is_v2 {
+        // The listing legs' plan prices arms that rarely run: enough for
+        // PostgreSQL to compile it, which takes longer than the read.
+        sqlx::query("SET LOCAL jit = off")
+            .execute(&mut *read.tx)
+            .await
+            .map_err(page_error)?;
+    }
+    let offers: Option<GroupedOffers> = if is_v2 && reads_offers_first(f) {
+        let passes = any_item_passes(&mut read.tx, f, books);
+        if !crate::db::read_scope::named("catalog.items", passes)
+            .await
+            .map_err(page_error)?
+        {
+            return Ok((Vec::new(), 0));
+        }
+        let statement = build_grouped_offers_query(f, now, since, books);
+        let offers =
+            crate::db::read_scope::named("catalog.offers", text_columns(&mut read.tx, statement));
+        Some(offers.await.map_err(page_error)?)
+    } else {
+        None
+    };
+    // A cached plan takes a bound array for ten rows, so more are planned for.
+    let cached = offers.as_ref().is_none_or(|offers| offers[0].len() <= 10);
+    let offers = offers.as_ref().map(ReadBefore::Offers);
+    let before = ranked.as_ref().map(ReadBefore::Ranked).or(offers);
+    let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, before);
     let rows = crate::db::read_scope::named(
         "catalog.page",
-        sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_all(&mut *read.tx),
+        sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .persistent(cached)
+            .fetch_all(&mut *read.tx),
     )
     .await
     .map_err(page_error)?;
     let total: i64 = match rows.first() {
         Some(r) => r.get("total"),
         None if clamp_skip(f.skip) > 0 => {
-            let (sql, args) = build_catalog_page_query(f, is_v2, now, since, true, books, None);
+            let (sql, args) = build_catalog_page_query(f, is_v2, now, since, true, books, offers);
             crate::db::read_scope::named(
                 "catalog.total",
-                sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_one(&mut *read.tx),
+                sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                    .persistent(cached)
+                    .fetch_one(&mut *read.tx),
             )
             .await
             .map_err(super::readers::index_read_error)?
@@ -3712,18 +3924,17 @@ async fn fetch_page_answering(
     Ok((rows.iter().map(row_to_item).collect(), total))
 }
 
-/// A `/v1` read of the mainnet catalogue's legacy listings takes them from
+/// A read of the mainnet catalogue's legacy listings takes them from
 /// the Account listing rows while those serve with this binary's shape
 /// (`account_listing::catalog_mode`), on the read's snapshot. Otherwise it
-/// reads the book, and each page fetch counts the reason. `/v2`, a testnet
+/// reads the book, and each page fetch counts the reason. A testnet
 /// catalogue and a read without the book never ask.
 async fn project_listings(
     read: &mut CatalogueRead,
     scope: &mut CatalogScope,
-    is_v2: bool,
 ) -> Result<(), Response> {
     use super::account_listing::{Mode, catalog_mode};
-    if is_v2 || !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
+    if !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
         return Ok(());
     }
     match catalog_mode(&mut read.tx, read.now)
@@ -3769,25 +3980,11 @@ async fn catalog_scope(
     {
         let mut b = Builder::new();
         b.push("SELECT DISTINCT items.network");
-        catalog_item_joins(&mut b, false);
+        catalog_item_joins(&mut b, "");
         // Readiness is scoped to items that survive the request's metadata
         // filters. Sale state may decide which of those items make the page.
-        let candidates = CatalogFilters {
-            is_on_sale: None,
-            min_price: None,
-            max_price: None,
-            only_listing: false,
-            only_minting: false,
-            ..f.clone()
-        };
         let scope = CatalogScope::new(catalogue, nets.clone());
-        build_where(
-            &mut b,
-            &candidates,
-            false,
-            &ListingValues::new(false, false),
-            Some(&scope),
-        );
+        build_item_where(&mut b, f, Some(&scope));
         let contracts = listing_contracts(f);
         if !contracts.is_empty() {
             let contracts = b.bind_strings(&contracts);
@@ -3840,7 +4037,7 @@ async fn catalog_scope(
         }
     }
     scope.reads_book = book && collections.len() == scope.nets.len();
-    project_listings(read, &mut scope, is_v2).await?;
+    project_listings(read, &mut scope).await?;
     if is_v2 {
         scope.v3_mints = collections;
         if !f.only_minting {
@@ -4312,6 +4509,62 @@ mod tests {
         assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
         let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
         assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn the_page_memo_counts_the_items_it_keeps() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let held = |name: &str, items: Vec<CatalogItem>| {
+            let before = cache.pages.bytes();
+            let key = (CatalogFilters::default(), name.to_owned(), None);
+            cache.pages.insert(key, Arc::new((items, 1)));
+            cache.pages.bytes() - before
+        };
+        let empty = held("a", Vec::new());
+        let (texts, data) = (54 + 13, 8 + size_of::<String>() + 8);
+        let wearable = size_of::<CatalogItem>() + texts + data;
+        assert_eq!(
+            held("b", vec![wearable_item(); 100]),
+            empty + 100 * wearable
+        );
+
+        let ItemData::Emote { emote } = emote_item().data else {
+            panic!("an emote's data");
+        };
+        assert!(
+            held("c", vec![emote_item()]) > empty + size_of::<CatalogItem>() + json_bytes(&emote)
+        );
+    }
+
+    /// A request's lists are part of the key, which the map and its queue each keep.
+    #[tokio::test]
+    async fn the_page_memo_counts_its_keys() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let store = |n: usize| {
+            let filters = CatalogFilters {
+                urns: vec!["u".repeat(40); 1_000],
+                ids: vec![String::new(); 1_000],
+                search: Some(n.to_string()),
+                ..Default::default()
+            };
+            let book = Some(vec![("b".repeat(40), 1, Default::default(), None)]);
+            let key = (filters, "read".to_owned(), book);
+            cache.pages.insert(key, Arc::new((Vec::new(), 0)));
+        };
+        store(0);
+        let one = cache.pages.bytes();
+        let lists = 2 * (1_000 * (size_of::<String>() + 40) + 1_000 * size_of::<String>());
+        assert!((lists..lists + 2_000).contains(&one), "{one} of {lists}");
+        // Pages the entry count dropped stay counted, so the queue is bounded too.
+        for n in 1..=PAGES_BYTES / lists + 10 {
+            store(n);
+        }
+        let held = cache.pages.bytes();
+        assert!(
+            held > PAGES_BYTES - 2 * one && held <= PAGES_BYTES,
+            "{held}"
+        );
+        assert!(cache.pages.len() <= CACHE_ENTRIES);
     }
 
     #[tokio::test(start_paused = true)]
@@ -5010,7 +5263,136 @@ mod tests {
             );
         }
         check_ranked_resales(&state, &v2, contract).await;
+        check_offers_read_first(&state, &v2, contract).await;
         db.drop().await;
+    }
+
+    /// A broad V2 page takes its grouped orders from the statement before
+    /// it, with the rows, order and total of one statement that does both.
+    async fn check_offers_read_first(
+        state: &MarketplaceState,
+        scope: &CatalogScope,
+        contract: &str,
+    ) {
+        let mut read = catalogue::begin_unchecked(state).await;
+        let now = read.now.naive_utc();
+        let since = super::super::trades::mirrored_since(&state.settings, now);
+        // The pages and totals this connection has run that read the trades.
+        let reads_trades = "SELECT COUNT(*) FROM pg_prepared_statements \
+                            WHERE statement LIKE '%shop.trades%AS total%'";
+        let before: i64 = sqlx::query_scalar(reads_trades)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        for query in [
+            "",
+            "first=1&skip=1",
+            "skip=100",
+            "sortBy=newest",
+            "sortBy=cheapest",
+            "sortBy=most_expensive&first=2",
+            "sortBy=recently_listed",
+            "isOnSale=true",
+            "isOnSale=true&sortBy=newest",
+            "isOnSale=true&sortBy=recently_sold&skip=100",
+            "isOnSale=true&sortBy=newest&wearableCategory=hat",
+            "isOnSale=false",
+            "onlyListing=true",
+            "onlyMinting=true",
+            "minPrice=0&maxPrice=1000&sortBy=cheapest",
+            "network=ETHEREUM&sortBy=recently_listed",
+            "search=no-such-name",
+        ] {
+            let query: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+            let f = parse_catalog_filters(&query).unwrap();
+            assert!(reads_offers_first(&f), "{query:?}");
+            let offers = build_grouped_offers_query(&f, now, since, Some(scope));
+            let offers: GroupedOffers = text_columns(&mut read.tx, offers).await.unwrap();
+            // No mint order is open, and no item has the searched name.
+            assert_eq!(offers[0].is_empty(), f.only_minting, "{query:?}");
+            let passes = any_item_passes(&mut read.tx, &f, Some(scope)).await;
+            assert_eq!(passes.unwrap(), f.search.is_none(), "{query:?}");
+            let statement = |count: bool, before: Option<ReadBefore<'_>>| {
+                build_catalog_page_query(&f, true, now, since, count, Some(scope), before)
+            };
+            for count in [false, true] {
+                let (sql, _) = statement(count, Some(ReadBefore::Offers(&offers)));
+                assert!(!sql.contains("shop.trades"), "{sql}");
+            }
+            let (sql, args) = statement(false, None);
+            assert!(sql.contains(ORDERS_JOIN), "{sql}");
+            let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_all(&mut *read.tx)
+                .await
+                .unwrap();
+            let (sql, args) = statement(true, None);
+            let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_one(&mut *read.tx)
+                .await
+                .unwrap();
+            let expected: Vec<_> = rows.iter().map(row_to_item).collect();
+            let page = fetch_page(state, &mut read, &f, true, Some(scope))
+                .await
+                .unwrap();
+            assert_eq!(page, (expected, total), "{query:?}");
+        }
+        let after: i64 = sqlx::query_scalar(reads_trades)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        let jit: String = sqlx::query_scalar("SHOW jit")
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        assert_eq!(jit, "off");
+        let urn = format!("urn:decentraland:matic:collections-v2:{contract}:1");
+        for (name, value) in [
+            ("contractAddress", contract),
+            ("id", &format!("{contract}-1")),
+            ("urn", &urn),
+            ("itemId", "1"),
+        ] {
+            let f = parse_catalog_filters(&pairs(&[(name, value), ("isOnSale", "true")])).unwrap();
+            assert!(!reads_offers_first(&f), "{name}");
+        }
+        // The planner knows how many bound orders a page joins, also when the
+        // request fixes their network.
+        let many: GroupedOffers = std::array::from_fn(|column| {
+            let value = |n: i32| {
+                matches!(
+                    GROUPED_OFFER_COLUMNS[column].0,
+                    "contract_address_sent" | "item_id"
+                )
+                .then(|| n.to_string())
+            };
+            (0..3_000).map(value).collect()
+        });
+        let (sql, args) = build_catalog_page_query(
+            &parse_catalog_filters(&pairs(&[("network", "MATIC")])).unwrap(),
+            true,
+            now,
+            since,
+            false,
+            Some(scope),
+            Some(ReadBefore::Offers(&many)),
+        );
+        let plan: Vec<String> =
+            sqlx::query_scalar_with(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")), args)
+                .persistent(false)
+                .fetch_all(&mut *read.tx)
+                .await
+                .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("Function Scan on")
+                && line.contains("offchain_orders")
+                && line.contains("rows=3000 ")),
+            "{plan:#?}"
+        );
     }
 
     // Add a resale of item 1 on each network. The Ethereum token has a
@@ -5075,6 +5457,28 @@ mod tests {
                 .count();
             assert_eq!(listed, if category == "hat" { 2 } else { 0 });
         }
+        drop(read);
+        // Once the listing legs hold the resales, a page that names no
+        // contract doesn't read the trades, whatever the switch says.
+        for net in ChainNet::ALL {
+            super::super::trade_listing::drain(pool, net).await.unwrap();
+        }
+        let mut read = catalogue::begin_unchecked(state).await;
+        let trade_reads = "SELECT coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0)::int8
+             FROM pg_stat_xact_user_tables WHERE relid = 'shop.trades'::regclass";
+        let before: i64 = sqlx::query_scalar(trade_reads)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        let now = read.now.naive_utc();
+        let offers = build_grouped_offers_query(&Default::default(), now, None, Some(scope));
+        let offers: GroupedOffers = text_columns(&mut read.tx, offers).await.unwrap();
+        assert_eq!(offers[0].len(), 2);
+        let after: i64 = sqlx::query_scalar(trade_reads)
+            .fetch_one(&mut *read.tx)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
     }
 
     fn pairs(raw: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -5427,38 +5831,6 @@ mod tests {
             let err = parse_catalog_filters(&pairs(&[("minPrice", bad)])).unwrap_err();
             assert_eq!(err.message(), format!("Invalid minPrice value: {bad}"));
         }
-    }
-
-    #[test]
-    fn ranked_sale_pages_check_primary_item_ids_once() {
-        let _live = super::super::trade_listing::test_support::reads_on(false);
-        let sql = ranked_sale_trades(&mut Builder::new(), &CatalogFilters::default(), "$1", "$2");
-        let (items, nfts) = sql.rsplit_once(" UNION ALL ").unwrap();
-        assert!(items.contains("t.type = 'public_item_order'"));
-        assert!(items.contains("lower(ci.creator) = lower(t.signer)"));
-        assert!(items.contains("lower(t.contract) = ANY(mc.minters)"));
-        let minters = "FROM shop.collections OFFSET 0) mc";
-        assert!(items.contains(minters));
-        assert!(!nfts.contains(minters));
-        let filtered = CatalogFilters {
-            wearable_category: Some("hat".into()),
-            ..Default::default()
-        };
-        let filtered = ranked_sale_trades(&mut Builder::new(), &filtered, "$1", "$2");
-        assert!(!filtered.contains(minters));
-        assert!(filtered.contains("FROM shop.collections mc"));
-        let parse = uint_or_null("sent_item.item_id");
-        assert_eq!(items.matches(&parse).count(), 1);
-        assert!(nfts.contains(&parse));
-        let guard = "t.type <> 'public_item_order' OR EXISTS";
-        assert!(!items.contains(guard));
-        assert!(nfts.contains("t.type = 'public_nft_order'"));
-        assert_eq!(nfts.matches(guard).count(), 2);
-
-        let ordinary =
-            unified_trades_cte_for_listing("$1", "$2", None, None, Some(&|_| "TRUE".into()));
-        assert_eq!(ordinary.matches(guard).count(), 4);
-        assert!(!ordinary.contains(minters));
     }
 
     #[test]

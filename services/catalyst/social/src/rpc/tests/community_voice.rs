@@ -1450,11 +1450,12 @@ async fn a_start_that_crossed_a_suspension_notifies_nobody() {
     };
     let mut to_member = rig.ctx.pubsub().subscribe(&rig.member);
     *rig.voice.suspend_during_start.lock() = true;
-    assert_eq!(rig.start(&rig.owner).await, "Ok");
+    assert_eq!(rig.start(&rig.owner).await, "ForbiddenError");
     assert_eq!(notified().await, Vec::<String>::new());
     assert!(voice_updates(&mut to_member).is_empty());
 
-    assert_eq!(rig.end(&rig.owner).await, "Ok");
+    // the gatekeeper's call ends with its only seat; the fake's does not
+    rig.voice.live.lock().clear();
     sqlx::query("UPDATE social.communities SET suspended = FALSE, suspended_at = NULL, suspended_by = NULL WHERE id = $1")
         .bind(rig.community)
         .execute(&rig.pool)

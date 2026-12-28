@@ -297,6 +297,7 @@ mod tests {
 
     #[test]
     fn the_histogram_reads_the_on_sale_catalog_without_a_page() {
+        let _live = crate::market::trade_listing::test_support::reads_on(false);
         let f = parse_filters(&[
             ("category".to_string(), "wearable".to_string()),
             ("itemRarity".to_string(), "epic".to_string()),
@@ -321,6 +322,8 @@ mod tests {
                     .contains("LIMIT"),
             "{sql}"
         );
+        // Its trades follow `TRADE_LISTING_LEGS_READS`, unlike a catalogue page's.
+        assert!(!sql.contains("trade_listing_gate"));
         assert!(is_fetching_land(
             &parse_filters(&[("category".to_string(), "estate".to_string())]).unwrap()
         ));

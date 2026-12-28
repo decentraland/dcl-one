@@ -6,9 +6,8 @@ import type { Eip1193Provider } from "../../../web-core/auth/eip1193";
 import { isUserRejection, readChainId, requestChainSwitch } from "@shop/checkout/chain/wallet-network";
 import { subscribeWallet } from "../../../web-core/auth/wallet-events";
 
-import { pageLocalStorage, pageSessionStorage } from "../../../web-core/pageStorage";
+import { pageLocalStorage } from "../../../web-core/pageStorage";
 import { createCartStore as createStoredCart, type CartStorage, type CartSnapshot, type CartStore } from "../../../shop/cart/store";
-import { applyWalletReturn, stashWalletReturn as stashReturn, takeWalletReturn as takeReturn, type WalletReturn } from "../../../shop/wallet/returnTo";
 
 export function createCartStore(opts: { storage?: () => CartStorage | null; now?: () => number } = {}): CartStore {
   return createStoredCart({ ...opts, storage: opts.storage ?? pageLocalStorage });
@@ -18,14 +17,6 @@ export const shopCart = createCartStore();
 
 export function useCart<T>(select: (snapshot: CartSnapshot) => T, store: CartStore = shopCart): T {
   return select(useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot));
-}
-
-export function stashWalletReturn(entry: Omit<WalletReturn, "at">, now?: number): void {
-  stashReturn(pageSessionStorage(), entry, now);
-}
-
-export function takeWalletReturn(now?: number): WalletReturn | null {
-  return takeReturn(pageSessionStorage(), now);
 }
 
 export function useWalletAccount(provider: Eip1193Provider | null): string | null {
@@ -168,7 +159,6 @@ export function ShopWalletProvider({
 
   useEffect(() => {
     cart.scopeTo(account);
-    applyWalletReturn(pageSessionStorage(), account, cart);
   }, [cart, account, session.kind]);
 
   const accountMismatch = !!walletAccount && !!account && walletAccount !== account;

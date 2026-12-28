@@ -14,6 +14,8 @@ export type PublishableItem = {
   collectionId: string;
   collectionName: string;
   contractAddress: string;
+  /** Where the collection is, when the public catalogue lists it; the Builder's are all on Polygon. */
+  network?: string;
   /** The on-chain item index: what a primary listing's COLLECTION_ITEM names. */
   blockchainItemId: string;
   name: string;

@@ -1438,17 +1438,6 @@ impl Policy {
         .await
     }
 
-    /// Whether `actor` belongs to a community on `world`'s allow-list, as
-    /// the world's current owner listed it ([`Self::grants_stand`]).
-    pub async fn is_listed_community_member(
-        &self,
-        world: &WorldName,
-        actor: &Address,
-    ) -> Result<bool, sqlx::Error> {
-        let grant = self.community_grant(world, actor).await?;
-        Ok(self.grant_stands(None, world, grant).await)
-    }
-
     /// The ids among `communities` `actor` is a member of, by the same rule.
     pub async fn member_communities(
         &self,

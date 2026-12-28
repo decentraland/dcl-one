@@ -23,7 +23,7 @@ export type WalletGuidance = {
   account: EvmAddress | null;
 };
 
-/** `chainEndpoint`: the node's endpoint for the line's chain. Clients accept it before a server sends it. */
+/** `chainEndpoint`: the node's endpoint for the line's chain, which has not answered. */
 export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate" | "chainEndpoint";
 
 /**
