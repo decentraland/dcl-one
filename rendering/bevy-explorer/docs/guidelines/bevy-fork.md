@@ -86,9 +86,9 @@ across workers:
   `bc7_digest` before replacing the pixels: debug builds check it at upload. The renderer finds a
   live texture by size, format and digest; views and samplers stay per image. Its index holds up to
   `MAX_BC7_INDEX_ENTRIES` weak references, drops the expired ones first, and takes no new entry
-  while all are live. The copy that `image_processing` swaps in on a first visit keeps its
-  main-world pixels, so it isn't shared. `render/bc7_uploads_avoided` and
-  `render/bc7_bytes_avoided` count the uploads skipped since startup.
+  while all are live. The copy that `image_processing` swaps in on a first visit isn't shared: its
+  file loads with the default usage, so the loader gives it no digest. `render/bc7_uploads_avoided`
+  and `render/bc7_bytes_avoided` count the uploads skipped since startup.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures
