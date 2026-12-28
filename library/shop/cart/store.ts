@@ -67,7 +67,8 @@ export type CartStore = {
   changedElsewhere(lineIds?: readonly string[]): boolean;
   /**
    * The lines that a checkout of this cart is paying or bought, as this page holds it and as it is stored now: another page may
-   * have started it. One of them taken out would leave its purchase with no line to follow.
+   * have started it, or ended one this page still shows as being authorized. One of them taken out would leave its purchase
+   * with no line to follow.
    */
   linesUnderWay(): ReadonlySet<string>;
   /** Takes the stored cart and checkout when `changedElsewhere`, and says whether it did. */
@@ -351,8 +352,14 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     },
     linesUnderWay() {
       const { account, checkout } = current();
-      const groups = [checkout, readCheckout(storage(), account)].flatMap((c) => c?.groups ?? []);
-      return new Set(groups.filter(groupUnderWay).flatMap((g) => g.lineIds));
+      const stored = readCheckout(storage(), account)?.groups ?? [];
+      const readable = rawLines(account) !== undefined;
+      // Each group as it was last left, by whichever page. One no longer stored was given up, unless it was sent.
+      const mine = (checkout?.groups ?? []).filter((m) => {
+        const kept = stored.find((g) => g.keyId === m.keyId);
+        return kept ? kept.updatedAt < m.updatedAt : m.status !== "authorizing" || !readable;
+      });
+      return new Set([...mine, ...stored].filter(groupUnderWay).flatMap((g) => g.lineIds));
     },
     syncCheckout(lineIds) {
       if (!store.changedElsewhere(lineIds)) return false;

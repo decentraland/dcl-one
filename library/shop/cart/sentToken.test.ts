@@ -31,6 +31,15 @@ function saved(storage: CartStorage | null = null, account: string = BOOK.buyer)
   return { cart, item: item.id, token: token.id, ids: () => cart.getSnapshot().lines.map((l) => l.id) };
 }
 
+/** Starts the cart's own checkout in `cart` and answers the group that pays the resale. */
+function startCheckout(cart: ReturnType<typeof tab>, token: string) {
+  const lines = cart.getSnapshot().lines.map((line) => ({ line: { ...line, method: "mana" as const }, offer: line.seen }));
+  const groups = partitionCart(lines, { kind: "web3", address: BOOK.buyer } as never, { creditsBalance: 0 as never, report: () => {} }).groups;
+  return cart.startCheckout(groups).groups.find((g) => g.lineIds.includes(token))!.keyId;
+}
+
+const DECLINED = { type: "failed", failure: { kind: "rejected", message: "Declined" } } as const;
+
 describe("removeSentToken", () => {
   it("takes the token off the cart whatever listing it was saved from, and leaves the rest", () => {
     const { cart, item, ids } = saved();
@@ -82,11 +91,9 @@ describe("removeSentToken", () => {
       const { cart: page, item, token } = saved(storage);
       // Open since before the checkout started, so it holds none of it.
       const buying = where === "this page" ? page : tab(storage);
-      const lines = buying.getSnapshot().lines.map((line) => ({ line: { ...line, method: "mana" as const }, offer: line.seen }));
-      const groups = partitionCart(lines, { kind: "web3", address: BOOK.buyer } as never, { creditsBalance: 0 as never, report: () => {} }).groups;
-      const keyId = buying.startCheckout(groups).groups.find((g) => g.lineIds.includes(token))!.keyId;
+      const keyId = startCheckout(buying, token);
       buying.dispatch(keyId, { type: "authorize" });
-      if (status === "failed") buying.dispatch(keyId, { type: "failed", failure: { kind: "rejected", message: "Declined" } });
+      if (status === "failed") buying.dispatch(keyId, DECLINED);
       if (status === "submitted" || status === "confirmed") buying.dispatch(keyId, { type: "submit" });
       if (status === "confirmed") buying.dispatch(keyId, { type: "confirmed" });
       removeSentToken(page, BOOK.buyer, TOKEN);
@@ -97,5 +104,62 @@ describe("removeSentToken", () => {
       expect(reloaded.lines.map((l) => l.id)).toEqual(left);
       expect(reloaded.checkout!.groups.find((g) => g.keyId === keyId)!.status).toBe(status);
     });
+  });
+
+  describe("opened while another tab was authorizing it", () => {
+    type Tab = ReturnType<typeof tab>;
+    it.each<[string, (other: Tab, keyId: string) => void, boolean]>([
+      ["still authorizing there", () => {}, true],
+      ["declined there", (other, keyId) => other.dispatch(keyId, DECLINED), false],
+      [
+        "declined there twice",
+        (other, keyId) => {
+          other.dispatch(keyId, DECLINED);
+          other.dispatch(keyId, { type: "authorize" });
+          other.dispatch(keyId, DECLINED);
+        },
+        false,
+      ],
+      [
+        "declined there, then authorized again",
+        (other, keyId) => {
+          other.dispatch(keyId, DECLINED);
+          other.dispatch(keyId, { type: "authorize" });
+        },
+        true,
+      ],
+      ["sent there", (other, keyId) => other.dispatch(keyId, { type: "submit" }), true],
+      ["declined and closed there", (other) => other.replaceCheckout(null), false],
+    ])("%s: the line stays only while that purchase may still go through", (_, then, stays) => {
+      const storage = browser();
+      const { cart: other, item, token } = saved(storage);
+      const keyId = startCheckout(other, token);
+      other.dispatch(keyId, { type: "authorize" });
+      const page = tab(storage);
+      then(other, keyId);
+      removeSentToken(page, BOOK.buyer, TOKEN);
+      expect(tab(storage).getSnapshot().lines.map((l) => l.id)).toEqual(stays ? [item, token] : [item]);
+    });
+
+    it("keeps the lines of another purchase it is still authorizing", () => {
+      const storage = browser();
+      const { cart: other, item, token } = saved(storage);
+      const keyId = startCheckout(other, token);
+      const rest = other.getSnapshot().checkout!.groups.find((g) => g.keyId !== keyId)!;
+      other.dispatch(keyId, { type: "authorize" });
+      other.dispatch(rest.keyId, { type: "authorize" });
+      const page = tab(storage);
+      other.dispatch(keyId, DECLINED);
+      expect([...page.linesUnderWay()]).toEqual([item]);
+      removeSentToken(page, BOOK.buyer, TOKEN);
+      expect(page.getSnapshot().lines.map((l) => l.id)).toEqual([item]);
+    });
+  });
+
+  it("keeps a line this page is authorizing when the browser keeps no storage", () => {
+    const { cart, item, token, ids } = saved();
+    cart.dispatch(startCheckout(cart, token), { type: "authorize" });
+    removeSentToken(cart, BOOK.buyer, TOKEN);
+    expect(ids()).toEqual([item, token]);
   });
 });
