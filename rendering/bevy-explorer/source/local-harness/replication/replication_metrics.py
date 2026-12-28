@@ -196,9 +196,12 @@ new session, each `start_` line reads `"why": "too little live data"` and `live_
 and no margin, the cell and its window kept as they are. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch: it says nothing of what
-the ghost does while the player stands (M8 of `self-replica-table.py --perception` reads that), and the observer's
-frame rate decides nothing (`hitch_share`, `steady_s` and `b_fps` say how much motion was left out; `--min-fps`
-leaves slow observers out of the check as of the reference).
+the ghost does while the player stands (M8 of `self-replica-table.py --perception` reads that from a recording or a
+live pair), and the observer's frame rate decides nothing (`hitch_share`, `steady_s` and `b_fps`, printed without
+`--reference`, say how much motion was left out; `--min-fps` leaves slow observers out of the check as of the
+reference). The lag is judged by the runs' median, so fewer than half of them can be drawn later without a failure.
+Not detected yet, since the reference would need to keep more: a stall that begins as the player runs again after a
+stand (no hole) and a run that ended before its last repeat (not reported as stopped early).
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
