@@ -504,7 +504,7 @@ export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filter
 
 /**
  * What nothing sells on either network: Polygon's items, then Ethereum's with no copy on sale either. Every item on Ethereum
- * is older than Polygon's first one, so the newest still go first.
+ * is older than Polygon's first one, so the newest still go first. By price they go last: with no copy on sale, they have none.
  */
 export async function fetchItemsNotForSale({ first = 24, skip = 0, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale">, opts: Opts): Promise<ItemsPage> {
   const onEthereum = (first: number, skip: number) => fetchEthereumItems({ ...filters, first, skip, isOnSale: false, sortBy: "newest" }, opts);
