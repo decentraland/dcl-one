@@ -14,9 +14,10 @@
 //! [`Fills`] bounds it: one fill per key at a time (a second reader waits on the first), a
 //! fixed number of fills at once (a reader beyond that answers the miss), a reader waits at
 //! most the guard (the fill keeps going and a later read finds the copy), and a key the sources
-//! could not fill is not asked for again for [`NEGATIVE_TTL`]. [`Downloads`] bounds what every
-//! fill fetches at once, a world's too: files in flight and the bytes their bodies hold. Whatever
-//! goes wrong upstream, the reader answers what a miss answers.
+//! have nothing for is not asked for again for [`NEGATIVE_TTL`], one whose fill failed for
+//! [`FAILED_TTL`]. [`Downloads`] bounds what every fill fetches at once, a world's too: files in
+//! flight and the bytes their bodies hold. Whatever goes wrong upstream, the reader answers what a
+//! miss answers, except a client that asks for one entity ([`ReadThrough::active_docs_or_unknown`]).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -45,8 +46,10 @@ use super::validator::{Sources, SyncedContent};
 use crate::auth::is_canonical_cid;
 use crate::storage::{Denylist, Storage, gc};
 
-/// How long a key the sources could not fill stays unasked.
+/// How long a key the sources have nothing for stays unasked.
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
+/// How long a key whose fill failed stays unasked.
+pub const FAILED_TTL: Duration = Duration::from_secs(5);
 /// The longest a reader waits on a fill before it answers the miss.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(8);
 /// Fills running at once.
@@ -85,8 +88,15 @@ struct Counters {
     saturated: AtomicU64,
 }
 
+/// A key a fill left without an answer.
+struct Miss {
+    at: Instant,
+    /// The fill failed, so the sources may have it.
+    unknown: bool,
+}
+
 struct FillsInner {
-    negative: Mutex<HashMap<String, Instant>>,
+    negative: Mutex<HashMap<String, Miss>>,
     inflight: Mutex<HashMap<String, watch::Receiver<bool>>>,
     permits: Arc<Semaphore>,
     wait: Duration,
@@ -101,6 +111,15 @@ impl FillsInner {
         counter.fetch_add(1, Ordering::SeqCst);
         #[cfg(any(test, feature = "test-support"))]
         self.changed.notify_waiters();
+    }
+
+    fn stands(&self, miss: &Miss, now: Instant) -> bool {
+        let ttl = if miss.unknown {
+            FAILED_TTL.min(self.negative_ttl)
+        } else {
+            self.negative_ttl
+        };
+        now.duration_since(miss.at) < ttl
     }
 }
 
@@ -126,6 +145,8 @@ pub struct Fills {
 struct FillDone {
     inner: Arc<FillsInner>,
     keys: Vec<String>,
+    /// The keys the fill says nothing about: all of them until it ends.
+    unknown: HashSet<String>,
     done: watch::Sender<bool>,
     _permit: OwnedSemaphorePermit,
 }
@@ -136,15 +157,15 @@ impl Drop for FillDone {
         {
             let mut negative = self.inner.negative.lock();
             if negative.len() + self.keys.len() > NEGATIVE_MAX_ENTRIES {
-                let ttl = self.inner.negative_ttl;
-                negative.retain(|_, at| now.duration_since(*at) < ttl);
+                negative.retain(|_, miss| self.inner.stands(miss, now));
                 if negative.len() + self.keys.len() > NEGATIVE_MAX_ENTRIES {
                     negative.clear();
                 }
             }
             let mut inflight = self.inner.inflight.lock();
             for key in &self.keys {
-                negative.insert(negative_key(key), now);
+                let unknown = self.unknown.contains(key);
+                negative.insert(negative_key(key), Miss { at: now, unknown });
                 inflight.remove(key);
             }
         }
@@ -206,14 +227,30 @@ impl Fills {
         F: FnOnce(Vec<String>) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.fill_within(keys, self.inner.wait, fill).await
+        self.fill_within(keys, self.inner.wait, |own| {
+            let work = fill(own);
+            async move {
+                work.await;
+                HashSet::new()
+            }
+        })
+        .await
     }
 
-    /// [`fill`](Self::fill) with the reader's own guard instead of the default one.
-    pub async fn fill_within<F, Fut>(&self, keys: Vec<String>, wait: Duration, fill: F) -> bool
+    /// Whether the sources said, within [`NEGATIVE_TTL`], that they have nothing for `key`.
+    fn has_none(&self, key: &str) -> bool {
+        let negative = self.inner.negative.lock();
+        negative
+            .get(&negative_key(key))
+            .is_some_and(|miss| !miss.unknown && self.inner.stands(miss, Instant::now()))
+    }
+
+    /// [`fill`](Self::fill) with the reader's own guard instead of the default one, and a `fill`
+    /// that answers the keys it failed for.
+    async fn fill_within<F, Fut>(&self, keys: Vec<String>, wait: Duration, fill: F) -> bool
     where
         F: FnOnce(Vec<String>) -> Fut,
-        Fut: Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = HashSet<String>> + Send + 'static,
     {
         let inner = &self.inner;
         let mut waits: Vec<watch::Receiver<bool>> = Vec::new();
@@ -234,7 +271,7 @@ impl Fills {
                     joined = true;
                 } else if !negative
                     .get(&negative_key(&key))
-                    .is_some_and(|at| now.duration_since(*at) < inner.negative_ttl)
+                    .is_some_and(|miss| inner.stands(miss, now))
                 {
                     own.push(key);
                 }
@@ -251,6 +288,7 @@ impl Fills {
                             FillDone {
                                 inner: inner.clone(),
                                 keys: own.clone(),
+                                unknown: own.iter().cloned().collect(),
                                 done,
                                 _permit: permit,
                             },
@@ -268,9 +306,12 @@ impl Fills {
             inner.bump(&inner.counters.started);
             let work = fill(own);
             tokio::spawn(async move {
-                let _done = done;
-                if tokio::time::timeout(FILL_DEADLINE, work).await.is_err() {
-                    tracing::warn!("read-through fill exceeded its deadline; the miss stands");
+                let mut done = done;
+                match tokio::time::timeout(FILL_DEADLINE, work).await {
+                    Ok(unknown) => done.unknown = unknown,
+                    Err(_) => {
+                        tracing::warn!("read-through fill exceeded its deadline; the miss stands");
+                    }
                 }
             });
         }
@@ -508,13 +549,33 @@ impl ReadThrough {
         values: &[String],
         wait: Duration,
     ) -> Result<Vec<EntityDoc>, sqlx::Error> {
+        let (docs, _) = self.read(use_ids, values, wait).await?;
+        Ok(docs)
+    }
+
+    /// [`active_docs`](Self::active_docs), and whether one of `values` is missing from them
+    /// because its fill failed or has not ended, not because the sources have nothing for it.
+    pub async fn active_docs_or_unknown(
+        &self,
+        use_ids: bool,
+        values: &[String],
+    ) -> Result<(Vec<EntityDoc>, bool), sqlx::Error> {
+        self.read(use_ids, values, self.fills.inner.wait).await
+    }
+
+    async fn read(
+        &self,
+        use_ids: bool,
+        values: &[String],
+        wait: Duration,
+    ) -> Result<(Vec<EntityDoc>, bool), sqlx::Error> {
         let pool = &self.upstream.pool;
         let denylist = self.upstream.storage.denylist();
         let mut docs = local_docs(pool, use_ids, values).await?;
         let missing = missing_values(use_ids, values, &docs, denylist);
         if missing.is_empty() {
             queries::retain_non_denylisted(&mut docs, denylist);
-            return Ok(docs);
+            return Ok((docs, false));
         }
         let prefix = if use_ids { ID_KEY } else { POINTER_KEY };
         let keys = missing.iter().map(|v| format!("{prefix}{v}")).collect();
@@ -526,14 +587,18 @@ impl ReadThrough {
                     .iter()
                     .filter_map(|k| k.strip_prefix(prefix).map(str::to_string))
                     .collect();
-                upstream.fill_entities(use_ids, values).await;
+                let unknown = upstream.fill_entities(use_ids, values).await;
+                unknown.iter().map(|v| format!("{prefix}{v}")).collect()
             })
             .await;
         if filled {
             docs = local_docs(pool, use_ids, values).await?;
         }
+        let unknown = missing_values(use_ids, values, &docs, denylist)
+            .iter()
+            .any(|v| !self.fills.has_none(&format!("{prefix}{v}")));
         queries::retain_non_denylisted(&mut docs, denylist);
-        Ok(docs)
+        Ok((docs, unknown))
     }
 
     /// Fetches a content file this node does not hold; `true` when the caller should look
@@ -616,6 +681,23 @@ fn entity_pointers(entity: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the entity `id` with `pointers` answers `value`.
+fn names(use_ids: bool, id: &str, pointers: &[String], value: &String) -> bool {
+    if use_ids {
+        value == id
+    } else {
+        pointers.contains(value)
+    }
+}
+
+/// Whether a copy failed for good: this node would not hold the entity, whoever serves it.
+fn refused(error: &SyncError) -> bool {
+    matches!(
+        error,
+        SyncError::DeploymentRejected(_) | SyncError::Overtaken { .. }
+    )
+}
+
 async fn read_json(resp: reqwest::Response) -> Result<Value, SyncError> {
     let mut sink = BufferSink::new(None, None);
     stream_body(resp, MAX_JSON_BYTES, &mut sink)
@@ -644,14 +726,19 @@ impl Upstream {
             .is_none_or(|types| types.contains(entity_type))
     }
 
-    async fn fill_entities(&self, use_ids: bool, values: Vec<String>) {
-        let mut wanted = match self.not_held(use_ids, values).await {
+    /// Copies what the sources hold of `values`. Answers those that are unknown, not absent: every
+    /// source failed, or one named an entity for them that this node could not get or store.
+    async fn fill_entities(&self, use_ids: bool, values: Vec<String>) -> HashSet<String> {
+        let mut wanted = match self.not_held(use_ids, &values).await {
             Ok(wanted) => wanted,
             Err(e) => {
                 tracing::warn!(error = %e, "read-through: local lookup failed; the miss stands");
-                return;
+                return values.into_iter().collect();
             }
         };
+        let mut unknown = HashSet::new();
+        let mut copied = Vec::new();
+        let mut answered = false;
         let mut queued = false;
         for (index, source) in self.sources.iter().enumerate() {
             if wanted.is_empty() {
@@ -664,6 +751,7 @@ impl Upstream {
                     continue;
                 }
             };
+            answered = true;
             let mut seen = HashSet::new();
             for doc in &docs {
                 let (Some(id), Some(entity_type)) = (doc["id"].as_str(), doc["type"].as_str())
@@ -679,52 +767,58 @@ impl Upstream {
                 match self.copy_entity(index, id, entity_type).await {
                     Ok(pointers) => {
                         queued = true;
-                        wanted.retain(|v| {
-                            if use_ids {
-                                v != id
-                            } else {
-                                !pointers.contains(v)
-                            }
-                        });
+                        copied.extend(wanted.extract_if(.., |v| names(use_ids, id, &pointers, v)));
                     }
-                    Err(e) => tracing::warn!(
-                        %source,
-                        entity_id = id,
-                        error = %e,
-                        "read-through: entity refused, nothing stored"
-                    ),
+                    Err(e) => {
+                        tracing::warn!(
+                            %source,
+                            entity_id = id,
+                            error = %e,
+                            "read-through: entity refused, nothing stored"
+                        );
+                        if !refused(&e) {
+                            let pointers = entity_pointers(doc);
+                            let named = wanted.iter().filter(|v| names(use_ids, id, &pointers, v));
+                            unknown.extend(named.cloned());
+                        }
+                    }
                 }
             }
         }
         if queued && let Err(e) = self.deployer.flush().await {
             tracing::warn!(error = %e, "read-through: flush failed");
         }
+        // A flush does not say which rows it could not write.
+        if !copied.is_empty() {
+            unknown.extend(self.not_held(use_ids, &copied).await.unwrap_or(copied));
+        }
+        if !answered {
+            unknown.extend(wanted);
+        }
+        unknown
     }
 
     /// `values` minus what a fill that finished first (or sync) has stored meanwhile: ids
     /// with any deployment row, pointers with an active entity.
-    async fn not_held(
-        &self,
-        use_ids: bool,
-        values: Vec<String>,
-    ) -> Result<Vec<String>, sqlx::Error> {
+    async fn not_held(&self, use_ids: bool, values: &[String]) -> Result<Vec<String>, sqlx::Error> {
         let held: Vec<String> = if use_ids {
             sqlx::query_scalar(
                 "SELECT entity_id FROM content.deployments WHERE entity_id = ANY($1)",
             )
-            .bind(&values)
+            .bind(values)
             .fetch_all(&self.pool)
             .await?
         } else {
             sqlx::query_scalar(
                 "SELECT pointer FROM content.active_pointers WHERE pointer = ANY($1)",
             )
-            .bind(&values)
+            .bind(values)
             .fetch_all(&self.pool)
             .await?
         };
         let held: HashSet<String> = held.into_iter().collect();
-        Ok(values.into_iter().filter(|v| !held.contains(v)).collect())
+        let lacking = values.iter().filter(|v| !held.contains(*v));
+        Ok(lacking.cloned().collect())
     }
 
     async fn active_upstream(
@@ -797,7 +891,9 @@ impl Upstream {
         entity_type: &str,
     ) -> Result<Vec<String>, SyncError> {
         if !is_canonical_cid(id) {
-            return Err(SyncError::Other(format!("{id} is not a content id")));
+            return Err(SyncError::DeploymentRejected(format!(
+                "{id} is not a content id"
+            )));
         }
         let deployed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM content.deployments WHERE entity_id = $1)",
@@ -807,9 +903,10 @@ impl Upstream {
         .await
         .map_err(|e| SyncError::Storage(e.to_string()))?;
         if deployed {
-            return Err(SyncError::Other(format!(
-                "{id} is already deployed here; a later one supersedes it"
-            )));
+            // A later one supersedes it.
+            return Err(SyncError::Overtaken {
+                entity_id: id.to_string(),
+            });
         }
         let servers = self.servers_from(source);
         let chain = self.audit_chain(&servers, entity_type, id).await?;

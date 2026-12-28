@@ -14,7 +14,7 @@ use super::query_params::{
     QueryParams, parse_content_pagination, parse_entity_type, parse_query_string,
     qs_get_filter_array, qs_get_string,
 };
-use super::read_through::active_entity_docs;
+use super::read_through::{FAILED_TTL, active_entity_docs};
 use super::validation::{
     BodyRefusal, ENTITIES_SELECTOR_MESSAGE, MAX_IDS_OR_POINTERS, active_entities_body,
     ordered_refusal_json, too_many_ids_or_pointers,
@@ -52,14 +52,20 @@ async fn lookup(
     use_ids: bool,
     values: &[String],
 ) -> AppResult<Vec<EntityDoc>> {
-    Ok(active_entity_docs(
-        &state.pool,
-        state.read_through().map(|r| r.as_ref()),
-        use_ids,
-        values,
-        Some(&state.denylist),
-    )
-    .await?)
+    let Some(read_through) = state.read_through() else {
+        let denylist = Some(state.denylist.as_ref());
+        return Ok(active_entity_docs(&state.pool, None, use_ids, values, denylist).await?);
+    };
+    let (mut docs, unknown) = read_through.active_docs_or_unknown(use_ids, values).await?;
+    // A list may be short: the Explorer asks for a hundred parcels at a time and loads what it gets.
+    if unknown && values.len() == 1 {
+        return Err(AppError::RetryLater {
+            message: "The entity could not be looked up; retry shortly".into(),
+            after_secs: FAILED_TTL.as_secs(),
+        });
+    }
+    retain_non_denylisted(&mut docs, &state.denylist);
+    Ok(docs)
 }
 
 /// `fields=` (empty) is no mask, as upstream's `if (fields)` reads it.
@@ -103,8 +109,9 @@ async fn lookup_masked(
 }
 
 /// POST /entities/active[?fields=content,pointers,metadata]: missing entities are silently
-/// filtered, so an unknown id or pointer is `200 []`, never a 404. The body is
-/// read as JSON whatever its `Content-Type`.
+/// filtered, so an unknown id or pointer is `200 []`, never a 404. With read-through, a request
+/// for one id or pointer is a 503 with `Retry-After` while the sources can't tell whether it
+/// exists; one for several leaves it out. The body is read as JSON whatever its `Content-Type`.
 pub async fn get_active_entities(
     State(state): State<SharedState>,
     RawQuery(query): RawQuery,

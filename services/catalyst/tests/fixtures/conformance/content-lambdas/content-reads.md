@@ -132,7 +132,9 @@ Success example (both trees; values fake):
 **Data dependency**: `content.deployments`, `content.active_pointers`, `content.content_files`, synced
 from peers by the sync worker for the types in `SYNC_ENTITY_TYPES`; with `READ_THROUGH_ENABLED` a
 miss is filled from `SYNC_SOURCE` (`services/catalyst/content/src/read_through.rs:466-506`). A node
-that does not sync a type answers `[]` for it (upstream full nodes hold every type).
+that does not sync a type answers `[]` for it (upstream full nodes hold every type). While the fill
+of one id or pointer has failed or has not ended, a request for it alone is a 503 with `Retry-After`,
+and one for several leaves it out.
 
 ---
 

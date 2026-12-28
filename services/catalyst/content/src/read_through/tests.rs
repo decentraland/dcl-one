@@ -35,6 +35,8 @@ struct Upstream {
     docs: Vec<Value>,
     chains: HashMap<String, Value>,
     blobs: HashMap<String, Vec<u8>>,
+    /// `/entities/active` answers a 500.
+    down: bool,
     total_calls: usize,
     active_calls: usize,
     audit_calls: usize,
@@ -54,7 +56,10 @@ struct Fake {
     source: String,
 }
 
-async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Json<Value> {
+async fn fake_active(
+    State(f): State<FakeState>,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
     f.upstream.lock().active_calls += 1;
     f.entered.notify_waiters();
     let _ = f.gate.subscribe().wait_for(|open| *open).await;
@@ -64,6 +69,9 @@ async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Jso
         .filter_map(|v| v.as_str().map(str::to_lowercase))
         .collect();
     let st = f.upstream.lock();
+    if st.down {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let docs: Vec<Value> = st
         .docs
         .iter()
@@ -73,7 +81,7 @@ async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Jso
         })
         .cloned()
         .collect();
-    Json(Value::Array(docs))
+    Json(Value::Array(docs)).into_response()
 }
 
 async fn fake_audit(
@@ -309,8 +317,8 @@ impl Node {
         })
     }
 
-    async fn active(&self, body: Value) -> Vec<String> {
-        let resp = build_router(self.state.clone())
+    async fn post_active(&self, body: Value) -> axum::response::Response {
+        build_router(self.state.clone())
             .oneshot(
                 Request::post("/content/entities/active")
                     .header("content-type", "application/json")
@@ -318,7 +326,24 @@ impl Node {
                     .unwrap(),
             )
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// A lookup of one entity that can't tell whether it exists.
+    async fn assert_unknown(&self, body: Value) {
+        let resp = self.post_active(body).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key("retry-after"));
+    }
+
+    /// Lets the failed fills be tried again now, not after [`FAILED_TTL`].
+    fn forget_failed_fills(&self) {
+        let mut negative = self.read_through.fills.inner.negative.lock();
+        negative.retain(|_, miss| !miss.unknown);
+    }
+
+    async fn active(&self, body: Value) -> Vec<String> {
+        let resp = self.post_active(body).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -533,11 +558,8 @@ async fn an_entity_file_that_does_not_hash_to_its_id_is_refused_and_nothing_is_s
         .blobs
         .insert(fx.id.clone(), serde_json::to_vec(&forged).unwrap());
 
-    assert!(
-        node.active(json!({"pointers": [fx.pointer]}))
-            .await
-            .is_empty()
-    );
+    // The source has an entity there, which this node could not copy.
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
     assert_eq!(fake.active_calls(), 1);
     assert_eq!(node.deployments(&fx.id).await, 0);
     assert!(!node.holds(&fx.id).await);
@@ -734,11 +756,7 @@ async fn a_content_file_that_does_not_hash_to_its_name_is_refused() {
         .blobs
         .insert(fx.file_hash.clone(), b"not the model".to_vec());
 
-    assert!(
-        node.active(json!({"pointers": [fx.pointer]}))
-            .await
-            .is_empty()
-    );
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
     assert_eq!(node.deployments(&fx.id).await, 0);
     assert!(!node.holds(&fx.file_hash).await);
     let (status, _) = node
@@ -911,6 +929,92 @@ async fn a_miss_the_sources_cannot_fill_is_not_asked_again_while_cached() {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     assert_eq!(fake.content_calls(), 1);
+}
+
+/// Only a source that answers can say that an entity does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_of_one_entity_fails_while_the_source_cannot_tell() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("unknown", &fake, HANG_GUARD, true).await);
+    let held = Fixture::new("wearable", &pointer(), now_ms());
+    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    fake.publish(&held, &signed_chain(&held.id).await);
+    assert_eq!(node.active(json!({"ids": [held.id]})).await.len(), 1);
+    fake.publish(&fx, &signed_chain(&fx.id).await);
+    fake.state.upstream.lock().down = true;
+
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    node.assert_unknown(json!({"ids": [fx.id]})).await;
+    let by_pointer = format!(
+        "/content/entities/wearable?pointer={}",
+        urlencoding::encode(&fx.pointer)
+    );
+    assert_eq!(
+        node.get(&by_pointer).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // What this node holds is answered, also in a list with an entity that is unknown.
+    assert_eq!(
+        node.active(json!({"pointers": [held.pointer]})).await,
+        vec![held.id.clone()]
+    );
+    assert_eq!(
+        node.active(json!({"pointers": [held.pointer, fx.pointer]}))
+            .await,
+        vec![held.id.clone()]
+    );
+
+    // The source names the entity, but its file can't be had.
+    fake.state.upstream.lock().down = false;
+    let file = fake.state.upstream.lock().blobs.remove(&fx.id).unwrap();
+    node.forget_failed_fills();
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+
+    // Every slot is taken by other fills.
+    fake.state.upstream.lock().blobs.insert(fx.id.clone(), file);
+    node.forget_failed_fills();
+    let slots = node.read_through.fills.inner.permits.clone();
+    let taken = slots.acquire_many(4).await.unwrap();
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    drop(taken);
+
+    // The database takes no new row.
+    let deployments = |change: &str| format!("ALTER TABLE content.deployments {change}");
+    let refuse = deployments("ADD CONSTRAINT no_new_row CHECK (false) NOT VALID");
+    let accept = deployments("DROP CONSTRAINT no_new_row");
+    let run = async |sql| {
+        let ran = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&node.pool)
+            .await;
+        ran.unwrap();
+    };
+    run(refuse).await;
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    run(accept).await;
+    node.forget_failed_fills();
+
+    assert_eq!(
+        node.active(json!({"pointers": [fx.pointer]})).await,
+        vec![fx.id.clone()]
+    );
+}
+
+/// An id this node holds as replaced is not active, whatever the source can tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_entity_is_absent_and_not_unknown() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("replaced", &fake, HANG_GUARD, true).await);
+    let pointer = pointer();
+    let old = Fixture::new("wearable", &pointer, now_ms() - 1_000);
+    let new = Fixture::new("wearable", &pointer, now_ms());
+    fake.publish(&old, &signed_chain(&old.id).await);
+    assert_eq!(node.active(json!({"ids": [old.id]})).await.len(), 1);
+    fake.state.upstream.lock().docs.clear();
+    fake.publish(&new, &signed_chain(&new.id).await);
+    assert_eq!(node.active(json!({"ids": [new.id]})).await.len(), 1);
+
+    fake.state.upstream.lock().down = true;
+    assert!(node.active(json!({"ids": [old.id]})).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1135,7 +1239,7 @@ async fn two_readers_of_one_miss_make_one_upstream_call_and_store_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reader_answers_the_miss_at_the_guard_and_the_fill_still_lands() {
+async fn a_reader_does_not_wait_past_the_guard_and_the_fill_still_lands() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("guard", &fake, Duration::from_millis(50), true).await);
     let fx = Fixture::new("wearable", &pointer(), now_ms());
@@ -1143,11 +1247,7 @@ async fn a_reader_answers_the_miss_at_the_guard_and_the_fill_still_lands() {
     fake.state.gate.send_replace(false);
 
     // The upstream holds until after this answer, so the answer is the guard's.
-    assert!(
-        node.active(json!({"pointers": [fx.pointer]}))
-            .await
-            .is_empty()
-    );
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
     fake.state.gate.send_replace(true);
     tokio::time::timeout(
         HANG_GUARD,
@@ -1182,6 +1282,42 @@ async fn a_negative_entry_expires_after_its_ttl() {
     assert!(fills.fill(vec!["k".into()], fill(runs.clone())).await);
     fills.until(|c| c.finished == 2).await;
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_fill_is_tried_again_sooner_than_an_empty_one() {
+    let fills = Fills::new(1, Duration::from_secs(1));
+    let ask = |failed: bool| {
+        fills.fill_within(vec!["k".into()], Duration::from_secs(1), move |own| {
+            let unknown = if failed { own } else { Vec::new() };
+            async move { unknown.into_iter().collect() }
+        })
+    };
+
+    assert!(ask(true).await);
+    assert!(!fills.has_none("k"));
+    assert!(!ask(true).await, "not asked again at once");
+    tokio::time::advance(FAILED_TTL).await;
+    assert!(ask(false).await);
+    assert!(fills.has_none("k"));
+    tokio::time::advance(FAILED_TTL).await;
+    assert!(!ask(false).await);
+    tokio::time::advance(NEGATIVE_TTL).await;
+    assert!(!fills.has_none("k"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fill_that_panics_or_never_ends_says_nothing_about_its_key() {
+    let fills = Fills::new(2, Duration::from_secs(1));
+    let wait = Duration::from_secs(1);
+    let panics = |_| async { panic!("the fill failed") };
+    assert!(fills.fill_within(vec!["a".into()], wait, panics).await);
+    let hangs = |_| std::future::pending();
+    assert!(fills.fill_within(vec!["b".into()], wait, hangs).await);
+    assert!(!fills.has_none("a") && !fills.has_none("b"));
+    tokio::time::advance(FILL_DEADLINE).await;
+    fills.until(|c| c.finished == 2).await;
+    assert!(!fills.has_none("b"));
 }
 
 #[tokio::test]
