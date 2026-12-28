@@ -47,6 +47,12 @@ export const PERIOD_LABEL: Record<PeriodOption, string> = {
 };
 
 /** Upstream's `RENTAL_MIN_PRICE`: a day of LAND costs at least one MANA. */
+/** A listing's signature with the v the Rentals contract takes: some wallets sign with v = 0/1, and it wants 27/28. */
+export function generateECDSASignatureWithValidV(signature: string): string {
+  const last = Number.parseInt(signature.slice(-2), 16);
+  return last === 27 || last === 28 ? signature : signature.slice(0, -2) + (last + 27).toString(16);
+}
+
 export const RENTAL_MIN_PRICE_MANA = 1;
 export const DAY_MS = 86_400_000;
 

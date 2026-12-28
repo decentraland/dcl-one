@@ -675,6 +675,28 @@ export class Worlds {
     return result.status === 204;
   };
 
+  /**
+   * Adds or removes one wallet or community of the World's invites; the rest of the list stays as the server has it.
+   * Answers the status: 204 when it is stored, 400 when the server refuses this invite, with its reason.
+   */
+  public writeInvite = async (
+    method: 'PUT' | 'DELETE',
+    address: string,
+    worldName: string,
+    kind: 'wallet' | 'community',
+    id: string,
+  ): Promise<{ status: number; reason?: string }> => {
+    const encodedWorldName = encodeURIComponent(worldName);
+    const path = `${kind === 'community' ? 'communities/' : ''}${encodeURIComponent(id)}`;
+    const result = await fetch(`${this.url}/world/${encodedWorldName}/permissions/access/${path}`, {
+      method,
+      identity: this.withIdentity(address),
+    });
+    if (result.status !== 400) return { status: result.status };
+    const { message } = await result.json().catch(() => ({ message: undefined }));
+    return { status: 400, reason: message };
+  };
+
   public fetchParcelsPermission = async (
     worldName: string,
     worldPermissionName: WorldPermissionName,

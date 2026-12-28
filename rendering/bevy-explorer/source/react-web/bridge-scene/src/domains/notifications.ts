@@ -1,6 +1,6 @@
 // Notifications: the notifications list, persisting "mark as read", and a poll for new ones.
 //   from: notifications service via BevyApi.kernelFetch (signed GET list / PUT read).
-//   The service has no push channel, so like unity-explorer this scene polls every 5 s for unread
+//   The service has no push channel, so this scene polls every POLL_INTERVAL_S for new
 //   notifications and pushes the ones it has not sent yet as `notificationsNew`. The poll reads from
 //   a look-back before the newest timestamp it has seen: a notification carries its event's time,
 //   and one about a transaction (a gift, a sale) is stored minutes after the block it names.
@@ -11,13 +11,13 @@ import type { Ctx } from '../bridge'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 
-/** unity-explorer's NotificationsRequestController polls at the same rate. */
-export const POLL_INTERVAL_S = 5
-/** A failing service is retried with doubling waits up to this cap, not every 5 s. */
+/** How often each open Explorer asks, so a toast may come this much later than its notification. The panel
+ *  reads the list as it opens, and friends and calls have streams of their own. */
+export const POLL_INTERVAL_S = 30
+/** A failing service is retried with doubling waits up to this cap. */
 export const POLL_BACKOFF_MAX_S = 60
-/** How far before the newest timestamp seen the poll reads. A Polygon transfer's notification is
- *  stamped with its block's time and stored once the index has published that block (64
- *  confirmations and up to 150 more blocks, about 8 minutes) and the producer's 60 s pass ran. */
+/** How far before the newest timestamp seen the poll reads. A sale carries its block's
+ *  timestamp even when publication and the notification job store it much later. */
 export const POLL_LOOKBACK_MS = 15 * 60_000
 /** Use a scheduled poll to check the panel's page for older events that arrived late. */
 const PAGE_REFRESH_S = 60
@@ -68,6 +68,12 @@ export function registerNotifications(ctx: Ctx): void {
   // generation belongs to the previous account and is dropped.
   let generation = 0
 
+  // The first poll comes at a random point of the interval, so clients that entered together don't ask together.
+  const arm = (): void => {
+    if (!armed) elapsedS = Math.random() * POLL_INTERVAL_S
+    armed = true
+  }
+
   const advance = (list: AppNotification[]): void => {
     if (!listed && list.length === PAGE_SIZE) {
       const last = list[PAGE_SIZE - 1]
@@ -78,6 +84,14 @@ export function registerNotifications(ctx: Ctx): void {
       const t = notificationTimeMs(n.timestamp)
       if (t != null && (cursor == null || t > cursor)) cursor = t
     }
+  }
+
+  // Automatic and manual page reads can both expose older history when a broadcast expires.
+  const newOnPage = (n: AppNotification): boolean => {
+    if (n.read || seen.has(n.id)) return false
+    if (oldest == null) return true
+    const time = notificationTimeMs(n.timestamp)
+    return time != null && (time > oldest.time || (time === oldest.time && n.id > oldest.id))
   }
 
   const disarm = (): void => {
@@ -102,15 +116,18 @@ export function registerNotifications(ctx: Ctx): void {
     } catch (e) {
       // Poll anyway, from no cursor: the backed-off poll keeps retrying, so a failed fetch at
       // world entry doesn't leave toasts off for the session.
-      if (gen === generation) armed = true
+      if (gen === generation) arm()
       throw e
     }
     if (gen !== generation) return
     sincePageS = 0
     advance(notifications)
+    // One the panel reads before the next poll is new all the same: its toast and its popup are due.
+    const fresh = listed ? notifications.filter(newOnPage) : []
     for (const n of notifications) seen.add(n.id)
     listed = true
-    armed = true
+    arm()
+    if (fresh.length > 0) ctx.send({ kind: 'notificationsNew', notifications: fresh })
     ctx.send({ kind: 'notifications', notifications })
   })
 
@@ -133,12 +150,7 @@ export function registerNotifications(ctx: Ctx): void {
     if (gen !== generation || !armed) return
     if (refresh) sincePageS = 0
     advance(unread)
-    const fresh = unread.filter((n) => {
-      if (seen.has(n.id)) return false
-      if (!refresh || oldest == null) return true
-      const time = notificationTimeMs(n.timestamp)
-      return time != null && (time > oldest.time || (time === oldest.time && n.id > oldest.id))
-    })
+    const fresh = refresh ? unread.filter(newOnPage) : unread.filter((n) => !seen.has(n.id))
     for (const n of fresh) seen.add(n.id)
     const backlog = !listed
     listed = true
