@@ -182,6 +182,8 @@ describe("when an email account sells its token on Ethereum", () => {
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    // The form before it shows the parcel, so the step doesn't name it.
+    expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("when you sell them. Nothing is sold yet: you only pay the network fee.");
     expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet.");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
     confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
@@ -192,6 +194,7 @@ describe("when an email account sells its token on Ethereum", () => {
     const listing = within(await screen.findByTestId("shop-sell-confirm"));
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to put .+ on sale for 8 MANA until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(listing.getByTestId("shop-sell-price")).toHaveTextContent("8");
     expect(sign).not.toHaveBeenCalled();
     await press();
@@ -271,7 +274,7 @@ describe("when an email account sells its token on Ethereum", () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     show({ review: null, send: { kind: "sending", steps: [{ step: "allow", state: "waiting" }] }, mustStayOpen: true });
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(await screen.findByRole("dialog", { name: /^Allowing/ })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Authorizing/ })).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
     show();
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false, "example-other": true }));
@@ -281,7 +284,7 @@ describe("when an email account sells its token on Ethereum", () => {
   it.each<[string, () => void, string]>([
     ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
     ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
-    ["the permission was taken back", () => (allowed = false), "The Marketplace isn't allowed to move this item yet."],
+    ["the permission was taken back", () => (allowed = false), "The Marketplace isn't authorized to move this item yet."],
   ])("should sign nothing when %s", async (_, change, text) => {
     mount();
     await fill();

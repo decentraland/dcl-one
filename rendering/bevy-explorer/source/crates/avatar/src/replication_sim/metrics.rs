@@ -682,6 +682,7 @@ mod tests {
             pos: Vec3::new(0.0, 0.0, -4.0 * moving),
             yaw: 0.0,
             selection: Some((clip, 0.0)),
+            clip_speed: 1.0,
             t_play: None,
             playback: None,
         }
@@ -771,6 +772,7 @@ mod tests {
         // the jog, back to `Idle` at 4 s, while the eased lag is still falling (about 140 ms)
         let jog_then_idle = |t: f64| Sample {
             selection: Some((if t < 4.0 { Clip::Run } else { Clip::Idle }, 0.0)),
+            clip_speed: 1.0,
             ..jog_at(t)
         };
         let recording = Recording {

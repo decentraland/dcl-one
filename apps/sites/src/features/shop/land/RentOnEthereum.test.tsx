@@ -255,6 +255,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await screen.findByTestId("shop-rent-out-confirm");
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to list .+ for rent at [\d,.]+ MANA per day until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     // Said by the step's own line, and by the step before.
     expect([screen.queryByTestId("shop-rent-out-price"), screen.queryByTestId("shop-rent-out-older")]).toEqual([null, null]);
     expect(screen.getByTestId("shop-rent-out-warning")).toHaveTextContent("Anyone can rent it at this price.");
@@ -359,7 +360,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["somebody else rents it out", () => (s.held = { ...s.held, lessor: TENANT }), /isn't in your account anymore/],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented/],
     ["its indexes moved", () => (s.nonces = ["0", "1", "3"]), /just changed/],
-    ["the permission was taken back", () => (s.allowed = false), /isn't allowed to move your LAND yet/],
+    ["the permission was taken back", () => (s.allowed = false), /isn't authorized to move your LAND yet/],
   ])("should sign nothing when %s since", async (_, change, why) => {
     manage();
     await fill();

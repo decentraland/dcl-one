@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Alert, Button, GeneralExternalLink, Modal, ShopManaMark, Step } from "@dcl/one-ui";
+import { Alert, Button, GeneralExternalLink, Modal, ShopContractLink, ShopManaMark, Step } from "@dcl/one-ui";
 import { CHAIN, chainLabel } from "@shop/model/chain";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -33,6 +33,7 @@ import {
 import type { DirectApproval } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import { USD_PEGGED_ALLOWANCE_BUFFER_PCT } from "@shop/checkout/lib/allowance";
 import { friendlyError, isRejection, wrongNetworkText } from "@shop/checkout/lib/errors";
+import { shopPath } from "@shop/route-pages";
 import styles from "./AuthorizeStep.module.css";
 
 export type AuthorizeStepProps = {
@@ -354,7 +355,7 @@ export default function AuthorizeStep({ auth, step, requiredWei, direct, grant, 
               rate moves before the sale.
             </p>
           ) : null}
-          <p className={styles.note}>You can revoke it any time from the Shop settings.</p>
+          <p className={styles.note}>You can turn it off any time in the <ShopContractLink name="Shop settings" href={shopPath("settings")} />.</p>
           <div aria-live="polite" data-testid="authorize-step-live" className={styles.visuallyHidden}>
             {busy && progress ? (
               <p data-testid="authorize-step-progress">
