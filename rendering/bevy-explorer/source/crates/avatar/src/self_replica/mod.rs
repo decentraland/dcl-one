@@ -2896,15 +2896,25 @@ mod tests {
         };
         let picks: [fn(&(Drawn, Drawn)) -> Drawn; 2] = [|f| f.0, |f| f.1];
         for pick in picks {
-            let held: Vec<Drawn> = frames.iter().map(pick).filter(|d| past_newest(d)).collect();
+            // the frame that reaches the newest state moves for its part before it, by where the
+            // state's time falls in the frame: the frames after it are held whole
+            let held: Vec<(Drawn, Drawn)> = frames
+                .windows(2)
+                .map(|pair| (pick(&pair[0]), pick(&pair[1])))
+                .filter(|(before, drawn)| past_newest(before) && past_newest(drawn))
+                .collect();
             assert!(
                 held.len() > 10,
                 "{} frames past the newest state",
                 held.len()
             );
-            // the last millimetres of a correction may still close under it
+            // a held avatar moves only by the correction that still closes under it
             assert!(
-                held.iter().all(|drawn| drawn.vel.length() < 0.1),
+                held.iter().all(|(before, drawn)| {
+                    let closed = before.probe.correction.unwrap_or(0.0)
+                        - drawn.probe.correction.unwrap_or(0.0);
+                    (drawn.pos - before.pos).length() <= closed.max(0.0) + 1e-4
+                }),
                 "{held:?}"
             );
         }
