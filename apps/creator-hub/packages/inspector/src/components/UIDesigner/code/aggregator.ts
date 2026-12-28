@@ -90,19 +90,28 @@ ${children}
 `;
 }
 
-/** Whether `source` is an aggregator `generateUiIndex` wrote (or blank), as opposed to a `src/ui/index.tsx` someone wrote by hand. */
+/** `source` without what a formatter may change: spacing, semicolons, the kind of quotes and trailing commas. */
+const unformatted = (source: string): string =>
+  source
+    .replace(/[\s;]+/g, '')
+    .replace(/"/g, "'")
+    .replace(/,(?=[)}])/g, '');
+
+/** Whether `source` is an aggregator `generateUiIndex` wrote (or blank), however it is formatted, as opposed to a `src/ui/index.tsx` someone wrote by hand. */
 export function isGeneratedUiIndex(source: string): boolean {
-  const text = source.replace(/\r\n/g, '\n');
-  if (text.trim() === '') return true;
-  const insets = readRootInsets(text);
+  const text = unformatted(source);
+  if (text === '') return true;
+  const insets = readRootInsets(source);
   const roots: UiRoot[] = [];
-  for (const m of text.matchAll(/^import \{ ([A-Za-z_]\w*) \} from '\.\/([A-Za-z_]\w*)'$/gm)) {
+  for (const m of source.matchAll(
+    /^import \{ ([A-Za-z_]\w*) \} from ['"]\.\/([A-Za-z_]\w*)['"];?\r?$/gm,
+  )) {
     if (m[1] === m[2]) {
       roots.push({ component: m[1], from: `./${m[2]}`, screenInset: insets[m[1]] ?? 'none' });
     }
   }
-  return (
-    text === generateUiIndex(roots) || text === generateUiIndex(roots, { besideSceneUi: true })
+  return [false, true].some(
+    besideSceneUi => text === unformatted(generateUiIndex(roots, { besideSceneUi })),
   );
 }
 

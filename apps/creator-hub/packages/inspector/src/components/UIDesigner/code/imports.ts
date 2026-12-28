@@ -1,5 +1,9 @@
+import { usesOfName } from './identifiers';
+
 interface AstNode {
   type: string;
+  start: number;
+  end: number;
   [k: string]: any;
 }
 
@@ -57,6 +61,29 @@ export function importsFile(
       typeof stmt.source?.value === 'string' &&
       (resolveModuleCandidates(filename, stmt.source.value)?.includes(target) ?? false),
   );
+}
+
+/**
+ * The relative modules whose components this one may render: each it re-exports from, and each it
+ * imports a capitalized name (or a whole namespace) from and uses it. An import of a lowercase
+ * name, such as another file's `state`, renders nothing.
+ */
+export function componentModules(program: AstNode | undefined): string[] {
+  const out: string[] = [];
+  for (const stmt of (program?.body ?? []) as AstNode[]) {
+    const from = stmt.source?.value;
+    if (typeof from !== 'string' || !from.startsWith('.')) continue;
+    const renders =
+      stmt.type !== 'ImportDeclaration' ||
+      (stmt.importKind !== 'type' &&
+        ((stmt.specifiers ?? []) as AstNode[]).some(s => {
+          const local = String(s.local?.name);
+          const component = s.type === 'ImportNamespaceSpecifier' || /^[A-Z]/.test(local);
+          return component && s.importKind !== 'type' && usesOfName(program, local).length > 0;
+        }));
+    if (renders) out.push(from);
+  }
+  return out;
 }
 
 /** The relative import specifier that reaches the scene file `to` from the scene file `from`, without its extension: the inverse of `resolveModuleCandidates`. */

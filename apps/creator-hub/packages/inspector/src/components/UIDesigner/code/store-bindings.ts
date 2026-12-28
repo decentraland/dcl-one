@@ -13,6 +13,7 @@ import {
 } from './state-convention';
 import {
   addPropsProperty,
+  canUseProps,
   ensurePropsParamEdit,
   propTypeToTs,
   removePropsProperty,
@@ -33,6 +34,7 @@ import {
 import {
   addInteractionState,
   findInteractionForSpread,
+  INTERACTION_HELPER,
   type InteractionAst,
   type InteractionStateKey,
   removeInteractionState,
@@ -49,12 +51,14 @@ import {
   componentStatements,
   findPlatformConst,
   parsePlatformConditional,
+  PLATFORM_HELPER,
   type PlatformVariantAst,
   unwrapPlatformEdits,
   wrapInPlatformEdits,
 } from './platform-convention';
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
+import { isNameTaken } from './identifiers';
 import { relativeImport } from './imports';
 import { findComponentFn, findComponentName, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
@@ -64,13 +68,14 @@ import {
   callbackVars,
   lastComments,
   readFromDisk,
+  set,
   state,
   UI_INTERACTION,
   UI_PLATFORM,
   writeToDisk,
 } from './store-core';
 import { astNodeFor, findCodeNode, guardElementWrite } from './store-nodes';
-import { widgetJsx } from './store-splices';
+import { guardImportName, widgetJsx } from './store-splices';
 
 export function interactionTargetFor(entityId: number, attrName: string): InteractionAst | null {
   const node = findCodeNode(state.parsed?.root, entityId);
@@ -253,7 +258,9 @@ export async function addInteractionStatesUnlocked(entityId: number): Promise<vo
   const node = findCodeNode(state.parsed?.root, entityId);
   if (!node || node.interaction) return;
   if (!guardElementWrite(entityId, 'addInteractionStates')) return;
-  if (!state.program) return;
+  if (!state.program || !state.filename) return;
+  const helperFrom = relativeImport(state.filename, UI_INTERACTION);
+  if (!guardImportName(INTERACTION_HELPER, helperFrom)) return;
 
   await ensureInteractionHelper();
 
@@ -268,8 +275,7 @@ export async function addInteractionStatesUnlocked(entityId: number): Promise<vo
 
   const el = astNodeFor(entityId) as Record<string, any> | undefined;
   const fn = findComponentFn(state.program as Parameters<typeof findComponentFn>[0], componentName);
-  const filename = state.filename;
-  if (!el || !fn || !filename) return;
+  if (!el || !fn) return;
 
   await applySourceEdits(
     wrapInInteractionEdits({
@@ -281,7 +287,7 @@ export async function addInteractionStatesUnlocked(entityId: number): Promise<vo
         `${node.type.charAt(0).toLowerCase()}${node.type.slice(1)}Styles`,
         state.source,
       ),
-      importFrom: relativeImport(filename, UI_INTERACTION),
+      importFrom: helperFrom,
       isLayerable: attrName => isLayerableProp(node.type, attrName),
     }),
   );
@@ -411,7 +417,9 @@ export function guardPlatformBranch(entityId: number, opName: string): boolean {
 export async function addPlatformVariantUnlocked(entityId: number): Promise<void> {
   const node = findCodeNode(state.parsed?.root, entityId);
   if (!node || node.platform || node.platformVariant) return;
-  if (!state.program) return;
+  if (!state.program || !state.filename) return;
+  const helperFrom = relativeImport(state.filename, UI_PLATFORM);
+  if (!guardImportName(PLATFORM_HELPER, helperFrom) || !guardImportName('UiEntity')) return;
 
   await ensurePlatformHelper();
 
@@ -426,8 +434,7 @@ export async function addPlatformVariantUnlocked(entityId: number): Promise<void
 
   const el = astNodeFor(entityId) as Record<string, any> | undefined;
   const fn = findComponentFn(state.program as Parameters<typeof findComponentFn>[0], componentName);
-  const filename = state.filename;
-  if (!el || !fn || !filename) return;
+  if (!el || !fn) return;
   const existing = findPlatformConst(platformStatements());
 
   await applySourceEdits([
@@ -438,7 +445,7 @@ export async function addPlatformVariantUnlocked(entityId: number): Promise<void
       source: state.source,
       varName: existing?.name ?? uniqueLocalName('platform', state.source),
       declare: !existing,
-      importFrom: relativeImport(filename, UI_PLATFORM),
+      importFrom: helperFrom,
       seedJsx: widgetJsx('UiEntity'),
       braced: entityId !== (state.parsed?.root.entity as unknown as number),
     }),
@@ -451,7 +458,7 @@ export async function addPlatformBranchUnlocked(
   platform: DeviceKind,
 ): Promise<void> {
   const variant = platformVariantOf(entityId)?.variant;
-  if (!variant || !state.program) return;
+  if (!variant || !state.program || !guardImportName('UiEntity')) return;
   const ast = platformAstFor(variant.entity as unknown as number);
   if (!ast) return;
   const edits = addPlatformBranchEdits(ast, platform, widgetJsx('UiEntity'));
@@ -491,6 +498,18 @@ export function platformBranchesWithContent(entityId: number): {
   return { desktop: !!branchElement(ast.desktop), mobile: !!branchElement(ast.mobile) };
 }
 
+/** The editor declares its variables in a `state` object of this file, typed `State`: refuse to add one where either name already means something else, and say why. */
+function guardStateNames(what: string): boolean {
+  if (!state.program) return false;
+  if (findStateNodes(state.program as any).object) return true;
+  const taken = ['state', 'State'].find(n => isNameTaken(state.program as any, n));
+  if (!taken) return true;
+  set({
+    error: `Can't add ${what}: this file already uses the name ${taken} for something else. Rename it in the code first.`,
+  });
+  return false;
+}
+
 export async function ensureStateScaffold(): Promise<void> {
   if (!state.program) return;
   if (findStateNodes(state.program as any).object) return;
@@ -504,11 +523,13 @@ export async function addBindVariableUnlocked(
   name: string,
   type: string,
   rawDefault?: string,
-): Promise<void> {
+): Promise<boolean> {
+  if (!guardStateNames('a variable')) return false;
   await ensureStateScaffold();
-  if (!state.program) return;
+  if (!state.program) return false;
   const edits = addStateProperty(state.program as any, name, type, rawDefault);
   if (edits.length) await applySourceEdits(edits);
+  return edits.length > 0;
 }
 
 export async function setStateVariableValueUnlocked(
@@ -533,15 +554,48 @@ export async function ensureUiActionScaffold(): Promise<void> {
   if (edits.length) await applySourceEdits(edits);
 }
 
-export async function addBindActionUnlocked(name: string): Promise<void> {
-  // The scaffold declares `UiAction` and the `props` parameter the action and its call use.
-  if (!activeComponentName()) {
-    console.warn('[code-mode] no component in this file to add an event to');
-    return;
+/** `props` reaches a component's inputs, and an event call passes it on, only where the parameter has that name: refuse `what` in any other component and say why. */
+function guardProps(what: string): boolean {
+  const cn = activeComponentName();
+  if (state.program && cn && canUseProps(state.program as any, cn)) return true;
+  set({
+    error: cn
+      ? `Can't add ${what}: the parameter of ${cn} must be named props. Change it in the code first.`
+      : `Can't add ${what}: this file has no component to add it to.`,
+  });
+  return false;
+}
+
+/** Bind an event to a call that passes `state` and `props`, declaring the component's `props` parameter when it has none. */
+export async function bindEventUnlocked(
+  entityId: number,
+  name: string,
+  expr: string,
+): Promise<void> {
+  if (!guardProps('an event')) return;
+  const cn = activeComponentName() as string;
+  const propsEdit = ensurePropsParamEdit(state.program as any, state.source, cn);
+  if (propsEdit) await applySourceEdits([propsEdit]);
+  await bindAttributeUnlocked(entityId, name, expr);
+}
+
+export async function addBindActionUnlocked(name: string): Promise<boolean> {
+  // The scaffold declares `state`, `UiAction` and the `props` parameter the action and its call use.
+  if (!guardProps('an event') || !guardStateNames('an event')) return false;
+  const program = state.program as any;
+  if (
+    uiActionTypeEdit(program, activeComponentName() as string) &&
+    isNameTaken(program, 'UiAction')
+  ) {
+    set({
+      error:
+        "Can't add an event: this file already uses the name UiAction for something else. Rename it in the code first.",
+    });
+    return false;
   }
   await ensureStateScaffold();
   await ensureUiActionScaffold();
-  if (!state.program) return;
+  if (!state.program) return false;
   const at = afterImports(state.program as any);
   await applySourceEdits([
     {
@@ -550,6 +604,7 @@ export async function addBindActionUnlocked(name: string): Promise<void> {
       text: `\n\n/** @ui-action */\nfunction ${name}({ state, props, value }: UiAction) {}`,
     },
   ]);
+  return true;
 }
 
 export async function removeActionUnlocked(name: string): Promise<void> {
@@ -594,9 +649,14 @@ export function activeComponentName(): string | undefined {
 
 export async function addBindPropUnlocked(name: string, type: string): Promise<void> {
   const cn = activeComponentName();
-  if (!state.program || !cn) return;
+  if (!guardProps('an input') || !cn) return;
   const edits = addPropsProperty(state.program as any, state.source, cn, name, propTypeToTs(type));
   if (edits.length) await applySourceEdits(edits);
+  else {
+    set({
+      error: `Can't add an input: the type of ${cn}'s props is not written in its parameter. Add it in the code.`,
+    });
+  }
 }
 
 export async function removePropUnlocked(name: string): Promise<void> {

@@ -242,7 +242,7 @@ export function uiActionTypeEdit(program: AstNode, componentName: string): Edit 
   return {
     start: at,
     end: at,
-    text: `\n\ntype UiAction = { state: State; props: Parameters<typeof ${componentName}>[0]; value?: unknown }`,
+    text: `\n\ntype UiAction = { state: State; props: NonNullable<Parameters<typeof ${componentName}>[0]>; value?: unknown }`,
   };
 }
 

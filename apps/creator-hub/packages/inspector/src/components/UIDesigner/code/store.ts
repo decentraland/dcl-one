@@ -53,6 +53,7 @@ import {
   addPlatformBranchUnlocked,
   addPlatformVariantUnlocked,
   bindAttributeUnlocked,
+  bindEventUnlocked,
   removeActionUnlocked,
   removeInteractionLayerUnlocked,
   removeInteractionStatesUnlocked,
@@ -92,6 +93,7 @@ export const spliceMove = exclusive(spliceMoveUnlocked);
 export const spliceDuplicate = exclusive(spliceDuplicateUnlocked);
 export const spliceRenameNode = exclusive(spliceRenameNodeUnlocked);
 export const bindAttribute = exclusive(bindAttributeUnlocked);
+export const bindEvent = exclusive(bindEventUnlocked);
 export const unbindAttribute = exclusive(unbindAttributeUnlocked);
 export const setMixedContentAttribute = exclusive(setMixedContentAttributeUnlocked);
 export const addBindVariable = exclusive(addBindVariableUnlocked);

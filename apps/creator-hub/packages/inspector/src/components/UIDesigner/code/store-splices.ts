@@ -9,13 +9,13 @@ import { getNodeElement } from '../shared/node-registry';
 import { type UINodeType, type WidgetKind, type WidgetPreset } from '../shared/tree-model';
 import { type UiScreenInset } from './aggregator';
 import { nodeNameEdit, renumberNodeNames, sanitizeNodeName, withNodeName } from './name-marker';
-import { collectComponentRefNames, wouldCycle } from './component-graph';
 import { componentMarkerEdit } from './component-marker';
 import {
   applyEdits,
   type Edit,
   ensureNamedImport,
   ensureReactEcsImport,
+  importClashes,
   insertChild,
   insertSibling,
   moveElement,
@@ -36,7 +36,7 @@ import {
   uiTransformPatchFields,
 } from './transform-patch';
 import { findComponentFn, UI_BUTTON } from './parse-adapter';
-import { importsFile, relativeImport } from './imports';
+import { componentModules, relativeImport } from './imports';
 import { uniqueName } from './root-naming';
 import {
   applySourceEdits,
@@ -46,6 +46,7 @@ import {
   pushUndoSnapshot,
   readFromDisk,
   regenerateAggregator,
+  resolveModulePath,
   set,
   state,
   TSX,
@@ -60,7 +61,6 @@ import {
   guardElementWrite,
 } from './store-nodes';
 import {
-  activeRootName,
   guardPlatformBranch,
   interactionAstFor,
   removePlatformVariantUnlocked,
@@ -243,6 +243,15 @@ export function widgetJsx(
   return withNodeName(jsx, uniqueName(kind, collectNodeLabels(state.parsed?.root)));
 }
 
+/** An edit that needs `name` imported can't be made where the file uses that name for something else: refuse it and say why. */
+export function guardImportName(name: string, from?: string): boolean {
+  if (!state.program || !importClashes(state.program as any, name, from)) return true;
+  set({
+    error: `Can't add ${name} here: this file already uses that name for something else. Rename it in the code first.`,
+  });
+  return false;
+}
+
 export async function spliceAddChildUnlocked(
   parentEntityId: number,
   type: UINodeType,
@@ -251,6 +260,7 @@ export async function spliceAddChildUnlocked(
 ): Promise<void> {
   const ast = astNodeFor(parentEntityId) as Parameters<typeof insertChild>[0] | undefined;
   if (!ast || !guardElementWrite(parentEntityId, 'spliceAddChild')) return;
+  if (!guardImportName(type)) return;
   const parent = findCodeNode(state.parsed?.root, parentEntityId);
   const jsx = widgetJsx(type, preset, true, parentIsFree(parent), pos);
   const edits = [...insertChild(ast, state.source, jsx)];
@@ -267,7 +277,7 @@ export async function spliceAddWidgetUnlocked(
   preset?: WidgetPreset,
 ): Promise<void> {
   const ast = astNodeFor(anchorEntityId) as Parameters<typeof insertChild>[0] | undefined;
-  if (!ast || !state.program) return;
+  if (!ast || !state.program || !guardImportName(type)) return;
   const parent =
     dropType === 'inside'
       ? findCodeNode(state.parsed?.root, anchorEntityId)
@@ -292,7 +302,7 @@ export async function spliceSetRootChildUnlocked(
   const activeName = state.roots.find(r => r.filename === state.filename)?.name;
   if (!activeName) return;
   const fn = findComponentFn(state.program as Parameters<typeof findComponentFn>[0], activeName);
-  if (!fn) return;
+  if (!fn || !guardImportName(type)) return;
   const jsx = widgetJsx(type, preset, false, true);
   const edits = [
     ...setReturnJsx(fn as Parameters<typeof setReturnJsx>[0], state.source, jsx),
@@ -301,56 +311,29 @@ export async function spliceSetRootChildUnlocked(
   await applySourceEdits(edits);
 }
 
-export async function buildReferenceGraph(): Promise<Map<string, string[]>> {
-  const parser = getCodeParser();
-  const known = new Set(state.roots.map(r => r.name));
-  const graph = new Map<string, string[]>();
-  if (!parser) return graph;
-  for (const root of state.roots) {
-    const source =
-      root.filename === state.filename ? state.source : await readFromDisk(root.filename);
-    if (!source) {
-      graph.set(root.name, []);
-      continue;
-    }
-    try {
-      const result = await parser.parse(root.filename, source);
-      if (result.errors && result.errors.length > 0) graph.set(root.name, []);
-      else graph.set(root.name, collectComponentRefNames(result.program as any, known));
-    } catch {
-      graph.set(root.name, []);
-    }
-  }
-  return graph;
-}
-
-/** Whether root `name`, or a root it renders, imports the scene file `filename`: nesting it there would recurse. */
+/** Whether root `name` may render the scene file `filename`, itself or through any file it takes components from: nesting it there would recurse. */
 export async function rendersFile(name: string, filename: string): Promise<boolean> {
-  const refs = await buildReferenceGraph();
+  const parser = getCodeParser();
   const seen = new Set<string>();
-  const queue = [name];
-  while (queue.length) {
+  const queue = [`${UI_DIR}/${name}${TSX}`];
+  while (parser && queue.length) {
     const current = queue.pop() as string;
+    if (current === filename) return true;
     if (seen.has(current)) continue;
     seen.add(current);
-    queue.push(...(refs.get(current) ?? []));
-    const root = state.roots.find(r => r.name === current);
-    if (!root) continue;
-    const source = await readFromDisk(root.filename);
+    const source = current === state.filename ? state.source : await readFromDisk(current);
+    if (!source) continue;
     try {
-      const result = await getCodeParser()?.parse(root.filename, source);
-      if (result && importsFile(result.program as any, root.filename, filename)) return true;
+      const { program } = await parser.parse(current, source);
+      for (const from of componentModules(program as any)) {
+        const path = await resolveModulePath(current, from);
+        if (path) queue.push(path);
+      }
     } catch {
       continue;
     }
   }
   return false;
-}
-
-export async function canNest(parentRootName: string, childName: string): Promise<boolean> {
-  if (parentRootName === childName) return false;
-  const refs = await buildReferenceGraph();
-  return !wouldCycle(refs, parentRootName, childName);
 }
 
 /** The positioning wrapper a nested `<Component />` instance is placed in; free parents get a pinned wrapper like any palette widget. */
@@ -369,23 +352,17 @@ export async function spliceInsertComponentUnlocked(
   const ast = astNodeFor(parentEntityId) as Parameters<typeof insertChild>[0] | undefined;
   const filename = state.filename;
   if (!ast || !state.program || !filename) return;
-  const activeName = activeRootName();
-  const cycle = activeName
-    ? !(await canNest(activeName, componentName))
-    : await rendersFile(componentName, filename);
-  if (cycle) {
+  if (await rendersFile(componentName, filename)) {
     console.warn('[code-mode] refused to nest', componentName, '(would create a cycle)');
     return;
   }
+  const from = relativeImport(filename, `${UI_DIR}/${componentName}${TSX}`);
+  if (!guardImportName(componentName, from)) return;
   const parent = findCodeNode(state.parsed?.root, parentEntityId);
   const childJsx = componentWrapperJsx(componentName, parentIsFree(parent), pos);
   const edits = [
     ...insertChild(ast, state.source, childJsx),
-    ...ensureNamedImport(
-      state.program as any,
-      componentName,
-      relativeImport(filename, `${UI_DIR}/${componentName}${TSX}`),
-    ),
+    ...ensureNamedImport(state.program as any, componentName, from),
   ];
   await applySourceEdits(edits);
 }

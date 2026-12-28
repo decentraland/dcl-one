@@ -191,6 +191,15 @@ describe('when telling a generated aggregator from a hand-written src/ui/index.t
     expect(isGeneratedUiIndex(generateUiIndex(roots).replace(/\n/g, '\r\n'))).toBe(true);
   });
 
+  it('should recognise its own aggregator after a formatter ran on it', () => {
+    const formatted = generateUiIndex(roots)
+      .replace(/'/g, '"')
+      .replace(/^(import .*|\}\)\))$/gm, '$1;');
+
+    expect(formatted).not.toBe(generateUiIndex(roots));
+    expect(isGeneratedUiIndex(formatted)).toBe(true);
+  });
+
   it('should not take an edited aggregator or other code for its own', () => {
     expect(isGeneratedUiIndex(`${generateUiIndex(roots)}\nexport const extra = 1\n`)).toBe(false);
     expect(

@@ -29,12 +29,20 @@ import {
 } from './bindings';
 import { collectNamedImports, importsFile, resolveModuleCandidates } from './imports';
 import { readStateVariables } from './state-convention';
-import { type PropVar, readPropsVariables } from './props-convention';
+import { canUseProps, type PropVar, readPropsVariables } from './props-convention';
 import { referencesRoot, renameComponentRefEdits } from './component-graph';
 import { hasComponentMarker } from './component-marker';
 import { applyEdits, type Edit } from './emit-adapter';
+import {
+  exportsSetupUi,
+  type ParsedModule,
+  type ParseModule,
+  type WiredEntry,
+  wireSetupGuis,
+  wireSetupUi,
+} from './entry-wiring';
 import { formatUiSource } from './formatting';
-import { codeToUINodes, findComponentIdSpan } from './parse-adapter';
+import { codeToUINodes, findComponentIdSpan, findComponentName } from './parse-adapter';
 import { toComponentName, uniqueFileName } from './root-naming';
 import type { CodeUINode, ParsedUI } from './types';
 import { discoverUiFiles, type UiFile, uiFilesKey } from './ui-files';
@@ -134,17 +142,20 @@ export function warnNoStorage(op: string, path: string): void {
   console.warn(`[code-mode] cannot ${op} ${path}: no scene storage on this data layer`);
 }
 
-export async function writeToDisk(path: string, source: string): Promise<void> {
+/** Write the file; false when it could not be written. */
+export async function writeToDisk(path: string, source: string): Promise<boolean> {
   const storage = getStorage();
   if (!storage) {
     warnNoStorage('write', path);
-    return;
+    return false;
   }
   markOwnWrite(path);
   try {
     await storage.writeFile(path, new TextEncoder().encode(source) as unknown as Buffer);
+    return true;
   } catch (e) {
     console.error('[code-mode] failed to write', path, e);
+    return false;
   }
 }
 
@@ -175,7 +186,9 @@ export function buildBindingSurface(
     value: v.value,
   }));
   const seenState = new Set(stateVars.map(v => v.name));
-  const propVars: BindVariable[] = componentName
+  // `props.x` reaches an input only through a parameter named `props`.
+  const reachesProps = !!componentName && canUseProps(program as any, componentName);
+  const propVars: BindVariable[] = reachesProps
     ? readPropsVariables(program as any, componentName)
         .filter(v => !seenState.has(v.name))
         .map(v => ({ name: v.name, type: v.type, expr: `props.${v.name}` }))
@@ -379,6 +392,18 @@ export function reanchorNodeState(prev: ParsedUI | null, next: ParsedUI | null):
   if (changed) reduxStore.dispatch(selectNodes({ nodes: reanchored }));
 }
 
+/** What `state` holds for a file whose source has no parse: nothing of the file open before it, whose nodes would place edits by the wrong offsets. */
+const UNPARSED = {
+  parsed: null,
+  program: undefined,
+  bindingSurface: { variables: [], actions: [] },
+  actions: [],
+  componentTrees: {},
+  emptyRoot: false,
+  parsing: false,
+} satisfies Partial<CodeState>;
+
+/** Parse `source` as the open file. With `persist: false` the source is what the disk holds; otherwise it is an edit, saved once it parses. */
 export async function loadAndParse(
   filename: string,
   source: string,
@@ -387,9 +412,9 @@ export async function loadAndParse(
   const parser = getCodeParser();
   if (!parser) {
     set({
+      ...UNPARSED,
       filename,
       source,
-      parsing: false,
       error: 'Code parser unavailable (Creator Hub / Electron only)',
     });
     return;
@@ -398,11 +423,26 @@ export async function loadAndParse(
   try {
     const result = await parser.parse(filename, source);
     if (result.errors && result.errors.length > 0) {
-      set({ filename, parsing: false, error: 'Syntax error — change not saved' });
+      if (opts.persist === false) {
+        lastComments = [];
+        set({
+          ...UNPARSED,
+          filename,
+          source,
+          error: 'This file has a syntax error. Fix it in the code to edit it here.',
+        });
+        reduxStore.dispatch(resetNodeState());
+        // An undo would write an older text over the one being worked on.
+        clearHistory(filename);
+      } else {
+        set({ parsing: false, error: 'Syntax error — change not saved' });
+      }
       return;
     }
     const program = result.program as Parameters<typeof codeToUINodes>[0];
     const activeName = state.roots.find(r => r.filename === filename)?.name;
+    // In a UI file outside the roots, the bindings are those of the component the canvas shows.
+    const componentName = activeName ?? findComponentName(program);
     const knownComponents = state.roots.map(r => r.name).filter(n => n !== activeName);
     if (activeName && opts.persist !== false) {
       const migration = migrateActionsToArgsObject(
@@ -418,7 +458,12 @@ export async function loadAndParse(
     }
     const parsed = codeToUINodes(program, source, { knownComponents });
     lastComments = (result.comments as unknown[]) ?? [];
-    const bindingSurface = buildBindingSurface(program, result.comments as any, source, activeName);
+    const bindingSurface = buildBindingSurface(
+      program,
+      result.comments as any,
+      source,
+      componentName,
+    );
     const actions = readActions(
       program as any,
       result.comments as any,
@@ -432,7 +477,7 @@ export async function loadAndParse(
       filename,
       source,
       parsing: false,
-      parsed: parsed ?? (emptyRoot ? null : state.parsed),
+      parsed,
       bindingSurface,
       actions,
       program,
@@ -440,7 +485,7 @@ export async function loadAndParse(
       emptyRoot,
     });
     if (sameFile && parsed) reanchorNodeState(prevParsed, parsed);
-    else if (!sameFile) reduxStore.dispatch(resetNodeState());
+    else if (!sameFile || (!parsed && !emptyRoot)) reduxStore.dispatch(resetNodeState());
     publishHistory();
     void augmentWithImports(filename, source, program, result.comments);
     void augmentComponentRefs(filename, source);
@@ -650,17 +695,30 @@ async function readIfExists(storage: Storage, path: string): Promise<string> {
   return decodeUtf8(await storage.readFile(path));
 }
 
+/** Keep a copy of a hand-written `src/ui/index.tsx` under a name no other copy has; null when it could not be kept. */
+async function backUpUiIndex(storage: Storage, content: string): Promise<string | null> {
+  try {
+    for (let n = 1; ; n++) {
+      const path = n === 1 ? UI_INDEX_BACKUP : `${UI_INDEX_BACKUP}${n}`;
+      if (!(await storage.exists(path))) return (await writeToDisk(path, content)) ? path : null;
+      if ((await readFromDisk(path)) === content) return path;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The form the aggregator and the entry were last left in, both of them; see `generateUiIndex`. */
 let besideSceneUi: boolean | undefined;
 
 export async function regenerateAggregator(roots: CodeRoot[]): Promise<void> {
   const top = roots.filter(r => r.topLevel);
   const storage = getStorage();
   if (!storage) return;
-  const was = besideSceneUi;
-  besideSceneUi = await hasSceneUiModule();
+  const beside = await hasSceneUiModule();
   const src = generateUiIndex(
     top.map(r => ({ component: r.name, from: `./${r.name}`, screenInset: r.screenInset })),
-    { besideSceneUi },
+    { besideSceneUi: beside },
   );
   let existing: string;
   try {
@@ -672,130 +730,67 @@ export async function regenerateAggregator(roots: CodeRoot[]): Promise<void> {
   if (existing !== src) {
     if (!isGeneratedUiIndex(existing)) {
       // Someone wrote this `src/ui/index.tsx`; the aggregator needs its path, so their code is kept beside it.
-      console.warn(
-        `[code-mode] ${UI_INDEX} was written by hand; kept a copy at ${UI_INDEX_BACKUP}`,
-      );
-      await writeToDisk(UI_INDEX_BACKUP, existing);
+      const backup = await backUpUiIndex(storage, existing);
+      if (!backup) {
+        console.warn(
+          `[code-mode] ${UI_INDEX} was written by hand and could not be copied; left as it is`,
+        );
+        return;
+      }
+      console.warn(`[code-mode] ${UI_INDEX} was written by hand; kept a copy at ${backup}`);
     }
-    await writeToDisk(UI_INDEX, src);
+    if (!(await writeToDisk(UI_INDEX, src))) return;
   }
-  if (!besideSceneUi) await removeBlankSceneUiModule();
+  if (!beside) await removeBlankSceneUiModule();
   // The aggregator changed form (`src/ui.tsx` appeared or went away), so the entry calls the wrong export.
-  if (was !== undefined && was !== besideSceneUi) await ensureMainWired();
+  // Until both files are in the new form the change stays due, and the next call makes it.
+  if (besideSceneUi !== undefined && besideSceneUi !== beside && !(await ensureMainWired())) return;
+  besideSceneUi = beside;
 }
 
-const SETUP_GUIS_IMPORT = './ui/index';
-const SETUP_GUIS_IMPORT_LINE = new RegExp(
-  `(^|\\n)import\\s*\\{\\s*${SETUP_GUIS}\\s*\\}\\s*from\\s*['"]\\./ui/index['"][^\\n]*\\n?`,
-);
-const SETUP_GUIS_CALL = new RegExp(`\\b${SETUP_GUIS}\\s*\\(\\s*\\)`);
-const SETUP_GUIS_CALL_LINE = new RegExp(`(^|\\n)[ \\t]*${SETUP_GUIS}\\s*\\(\\s*\\)[^\\n]*`);
-const SETUP_UI_CALL_LINE = /(^|\n)([ \t]*)setupUi\s*\(\s*\)[^\n]*/;
-const MAIN_OPEN =
-  /export\s+(?:async\s+)?function\s+main\s*\([^)]*\)\s*(?::[^{=]+?)?\{|export\s+const\s+main\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+?)?=>\s*\{/;
+const parseModule =
+  (filename: string): ParseModule =>
+  async source => {
+    const result = await getCodeParser()?.parse(filename, source);
+    if (!result || (result.errors && result.errors.length > 0)) return null;
+    return {
+      program: result.program as ParsedModule['program'],
+      comments: (result.comments as ParsedModule['comments']) ?? [],
+    };
+  };
 
-/** `source` with every comment blanked out, at the same length: a match in it is at the same place in `source`, and is code. */
-export function maskComments(source: string): string {
-  return source.replace(
-    /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-    (match, literal) => (literal ? match : match.replace(/[^\n]/g, ' ')),
-  );
-}
-const SETUP_UI_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"]\.\/ui['"][^\n]*\n?/;
-// `export *` may re-export it from another module, which only that module can say.
-const EXPORTS_SETUP_UI =
-  /export\s+(?:async\s+)?function\s+setupUi\b|export\s+(?:const|let|var)\s+setupUi\b|export\s*\{[^}]*\bsetupUi\b[^}]*\}|export\s*\*/;
-
-/**
- * The entry's `setupUi` import and call that the editor wired while the aggregator was `./ui`.
- * A `src/ui.tsx` that now holds that path without exporting `setupUi` leaves them unresolved, so
- * the import is dropped and the call becomes the `setupGuis()` call.
- */
-export function retargetStaleSetupUi(source: string): string {
-  const imported = SETUP_UI_IMPORT.exec(source);
-  if (!imported) return source;
-  const names = imported[1]
-    .split(',')
-    .map(n => n.trim())
-    .filter(Boolean);
-  if (!names.includes('setupUi')) return source;
-  const rest = names.filter(n => n !== 'setupUi');
-  const line = rest.length ? `import { ${rest.join(', ')} } from './ui'\n` : '';
-  const next =
-    source.slice(0, imported.index) + line + source.slice(imported.index + imported[0].length);
-  const code = maskComments(next);
-  const call = /\bsetupUi\s*\(\s*\)/.exec(code);
-  if (!call) return next;
-  if (!SETUP_GUIS_CALL.test(code)) {
-    return `${next.slice(0, call.index)}${SETUP_GUIS}()${next.slice(call.index + call[0].length)}`;
+/** Make the scene entry call the aggregator's setup function, in the form the aggregator has. False when that has to be tried again: the entry can't be read, parsed or written now. */
+export async function ensureMainWired(): Promise<boolean> {
+  const storage = getStorage();
+  if (!storage) return false;
+  let source: string;
+  try {
+    source = await readIfExists(storage, SCENE_ENTRY);
+  } catch {
+    return false;
   }
-  const own = SETUP_UI_CALL_LINE.exec(code);
-  return own ? next.slice(0, own.index) + next.slice(own.index + own[0].length) : next;
-}
-
-/** Call `setupGuis()` from the scene entry: after the scene's own `setupUi()` call, else first thing in `main`. The scene's `./ui` import and calls are left alone. */
-export function wireSetupGuis(source: string): string {
-  let next = source;
-  const code = maskComments(source);
-  if (!SETUP_GUIS_CALL.test(code)) {
-    const own = SETUP_UI_CALL_LINE.exec(code);
-    const main = own ? null : MAIN_OPEN.exec(code);
-    if (own) {
-      const at = own.index + own[0].length;
-      next = `${next.slice(0, at)}\n${own[2]}${SETUP_GUIS}()${next.slice(at)}`;
-    } else if (main) {
-      const at = main.index + main[0].length;
-      // A `main` written on one line has its body after the brace: the call gets a line of its own.
-      const restOfLine = /^[^\n]*/.exec(code.slice(at))?.[0] ?? '';
-      const after = restOfLine.trim() === '' ? '' : '\n';
-      next = `${next.slice(0, at)}\n  ${SETUP_GUIS}()${after}${next.slice(at)}`;
+  if (!source) return true;
+  const beside = await hasSceneUiModule();
+  let entry: WiredEntry | null;
+  try {
+    if (beside) {
+      const sceneUi = await parseModule(LEGACY_UI_FILE)(await readFromDisk(LEGACY_UI_FILE));
+      // A `src/ui.tsx` that can't be read or parsed says nothing about its exports: the scene's own import stays.
+      const keepsSetupUi = !sceneUi?.program.body.length || exportsSetupUi(sceneUi.program);
+      entry = await wireSetupGuis(source, parseModule(SCENE_ENTRY), keepsSetupUi);
     } else {
-      return source;
+      entry = await wireSetupUi(source, parseModule(SCENE_ENTRY));
     }
+  } catch {
+    return false;
   }
-  if (!SETUP_GUIS_IMPORT_LINE.test(next)) {
-    next = `import { ${SETUP_GUIS} } from '${SETUP_GUIS_IMPORT}'\n${next}`;
+  if (!entry) return false;
+  if (beside && !entry.used) {
+    console.warn(
+      `[code-mode] no \`main\` found in ${SCENE_ENTRY}; call ${SETUP_GUIS}() from './ui/index' there to show the editor's GUIs`,
+    );
   }
-  return next;
-}
-
-/** Undo `wireSetupGuis`, for a scene whose `src/ui.tsx` is gone and whose aggregator exports `setupUi` again: its call becomes the `setupUi()` call, unless the scene already has one. */
-export function unwireSetupGuis(source: string): string {
-  const next = source.replace(SETUP_GUIS_IMPORT_LINE, '$1');
-  return SETUP_UI_CALL_LINE.test(next)
-    ? next.replace(SETUP_GUIS_CALL_LINE, '')
-    : next.replace(SETUP_GUIS_CALL, 'setupUi()');
-}
-
-export async function ensureMainWired(): Promise<void> {
-  const source = await readFromDisk(SCENE_ENTRY);
-  if (!source) return;
-  if (await hasSceneUiModule()) {
-    const sceneUi = await readFromDisk(LEGACY_UI_FILE);
-    // An unreadable `src/ui.tsx` says nothing about its exports: the scene's own import stays.
-    const keepsSetupUi = !sceneUi || EXPORTS_SETUP_UI.test(maskComments(sceneUi));
-    const wired = wireSetupGuis(keepsSetupUi ? source : retargetStaleSetupUi(source));
-    if (!SETUP_GUIS_CALL.test(maskComments(wired))) {
-      console.warn(
-        `[code-mode] no \`main\` found in ${SCENE_ENTRY}; call ${SETUP_GUIS}() from './ui/index' there to show the editor's GUIs`,
-      );
-      return;
-    }
-    if (wired !== source) await writeToDisk(SCENE_ENTRY, wired);
-    return;
-  }
-  let next = unwireSetupGuis(source);
-
-  if (!/(^|\n)[ \t]*setupUi\s*\(\s*\)/.test(next)) {
-    next = next.replace(/\/\/[ \t]*setupUi\s*\(\s*\)/, 'setupUi()');
-  }
-  const callsSetup = /(^|\n)[ \t]*setupUi\s*\(\s*\)/.test(next);
-  const importsSetup = /import\s*\{[^}]*\bsetupUi\b[^}]*\}\s*from\s*['"]\.\/ui['"]/.test(next);
-  if (callsSetup && !importsSetup) {
-    next = `import { setupUi } from './ui'\n${next}`;
-  }
-
-  if (next !== source) await writeToDisk(SCENE_ENTRY, next);
+  return entry.source === source || (await writeToDisk(SCENE_ENTRY, entry.source));
 }
 
 /** A blank `src/ui.tsx` has nothing to keep and would shadow the aggregator as `./ui`, so it is removed. */

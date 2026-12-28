@@ -6,6 +6,9 @@ import { createInMemoryStorage } from '../../../lib/logic/storage/in-memory';
 import type { Storage } from '../../../lib/logic/storage/types';
 import {
   addBindAction,
+  addBindProp,
+  addBindVariable,
+  bindEvent,
   removeRoot,
   renameRoot,
   spliceAddWidget,
@@ -62,9 +65,144 @@ describe('when adding an event in a UI file outside the roots', () => {
     const source = await read(PANEL);
 
     expect(source).toContain('function onOpen({ state, props, value }: UiAction) {}');
-    expect(source).toContain('props: Parameters<typeof Panel>[0]');
-    expect(source).toMatch(/export const Panel = \(props[^)]*\) =>/);
+    expect(source).toContain('props: NonNullable<Parameters<typeof Panel>[0]>');
+    // Optional, so `setUiRenderer(Panel)` still takes it.
+    expect(source).toContain('export const Panel = (props: {} = {}) =>');
     expect(await errorsIn(PANEL)).toEqual([]);
+  });
+});
+
+describe('when the component of a UI file takes a parameter that is not named props', () => {
+  const TITLED = `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'
+
+/** @ui-action */
+function onPress() {}
+
+export const Panel = ({ title }: { title: string }) => <UiEntity key={title} />
+`;
+
+  it('should refuse a new event and say why, leaving the file as it was', async () => {
+    await write(PANEL, TITLED);
+    const entity = await open(PANEL);
+
+    await addBindAction('onOpen');
+    await bindEvent(entity, 'onMouseDown', '() => onOpen({ state, props })');
+
+    expect(await read(PANEL)).toBe(TITLED);
+    expect(state.error).toMatch(/Panel.*props/);
+  });
+
+  it('should refuse to bind a handler the file already has', async () => {
+    await write(PANEL, TITLED);
+
+    await bindEvent(await open(PANEL), 'onMouseDown', '() => onPress({ state, props })');
+
+    expect(await read(PANEL)).toBe(TITLED);
+    expect(state.error).toMatch(/Panel.*props/);
+  });
+});
+
+describe('when binding a handler in a component that takes no parameter', () => {
+  it('should declare the props parameter the call uses', async () => {
+    await write(PANEL, component('Panel'));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', '() => onPress({ state, props })');
+    const source = await read(PANEL);
+
+    expect(source).toMatch(/export const Panel = \(props[^)]*\) =>/);
+    expect(source).toContain('onMouseDown={() => onPress({ state, props })}');
+    expect(await errorsIn(PANEL)).toEqual([]);
+  });
+});
+
+describe('when a UI file already uses the name state for something else', () => {
+  it.each([
+    ['imports it', `import { state } from '../state'\n`, `() => <UiEntity key={state.id} />`],
+    [
+      'has it as a local',
+      '',
+      `() => {\n  const [state] = useThing()\n  return <UiEntity key={state} />\n}`,
+    ],
+  ])('should refuse an event and a variable when it %s', async (_, imports, body) => {
+    const text = `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n${imports}\nexport const Panel = ${body}\n`;
+    await write(PANEL, text);
+    await open(PANEL);
+
+    expect(await addBindAction('onOpen')).toBe(false);
+    expect(await addBindVariable('score', 'number')).toBe(false);
+
+    expect(await read(PANEL)).toBe(text);
+    expect(state.error).toContain('state');
+  });
+});
+
+describe('when adding an input to a UI file', () => {
+  it('should list it, so it can be bound and is not added twice', async () => {
+    await write(PANEL, component('Panel'));
+    await open(PANEL);
+
+    await addBindProp('title', 'string');
+
+    expect(await read(PANEL)).toContain('(props: { title?: string } = {}) =>');
+    expect(state.bindingSurface.variables).toContainEqual(
+      expect.objectContaining({ name: 'title', expr: 'props.title' }),
+    );
+  });
+
+  it('should not offer the fields of a destructured parameter, which props.x does not reach', async () => {
+    await write(
+      PANEL,
+      `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\nexport const Panel = ({ title }: { title: string }) => <UiEntity key={title} />\n`,
+    );
+    await open(PANEL);
+
+    await addBindProp('size', 'number');
+
+    expect(state.bindingSurface.variables).toEqual([]);
+    expect(await read(PANEL)).not.toContain('size');
+    expect(state.error).toMatch(/Panel.*props/);
+  });
+});
+
+describe('when a widget name means something else in the file', () => {
+  const file = (imports: string, rest = '') =>
+    `import ReactEcs from '@dcl/sdk/react-ecs'\n${imports}\n${rest}\nexport const Panel = () => <UiEntity uiTransform={{ width: 300 }} />\n`;
+
+  it('should not add the widget to a type-only import', async () => {
+    await write(
+      PANEL,
+      file(
+        `import type { EntityPropTypes } from '@dcl/sdk/react-ecs'\nimport { UiEntity } from '@dcl/sdk/react-ecs'`,
+      ),
+    );
+
+    await spliceAddWidget(await open(PANEL), 'inside', 'Label');
+
+    expect(await read(PANEL)).toContain(
+      "import type { EntityPropTypes } from '@dcl/sdk/react-ecs'",
+    );
+    expect(await read(PANEL)).toContain("import { UiEntity, Label } from '@dcl/sdk/react-ecs'");
+  });
+
+  it('should import the widget under its own name when the file only has an alias of it', async () => {
+    await write(PANEL, file(`import { Label as Text, UiEntity } from '@dcl/sdk/react-ecs'`));
+
+    await spliceAddWidget(await open(PANEL), 'inside', 'Label');
+
+    expect(await read(PANEL)).toContain('import { Label as Text, UiEntity, Label } from');
+  });
+
+  it('should refuse a widget when the file has its own component by that name', async () => {
+    const text = file(
+      `import { UiEntity } from '@dcl/sdk/react-ecs'`,
+      `const Button = () => <UiEntity />`,
+    ).replace('export const Panel', 'const x = 1\nexport const Panel');
+    await write(PANEL, text);
+
+    await spliceAddWidget(await open(PANEL), 'inside', 'Button');
+
+    expect(await read(PANEL)).toBe(text);
+    expect(state.error).toContain('Button');
   });
 });
 
@@ -161,6 +299,102 @@ export const Hud = () => <UiEntity><Panel /></UiEntity>
       '(would create a cycle)',
     );
     warn.mockRestore();
+  });
+});
+
+describe('when renaming a GUI that a UI file passes by value', () => {
+  it('should keep the name the rest of the file uses', async () => {
+    await write(HUD, component('Hud'));
+    await write(
+      PANEL,
+      `import ReactEcs, { ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs'
+import { Hud } from '../../ui/Hud'
+
+export const Panel = () => <UiEntity><Hud /></UiEntity>
+ReactEcsRenderer.setUiRenderer(Hud)
+`,
+    );
+    await open(HUD);
+
+    await renameRoot(HUD, 'Status');
+    const source = await read(PANEL);
+
+    expect(source).toContain("import { Status as Hud } from '../../ui/Status'");
+    expect(source).toContain('setUiRenderer(Hud)');
+    expect(source).toContain('<Hud />');
+  });
+
+  it('should alias it when the file has its own component by the new name', async () => {
+    await write(HUD, component('Hud'));
+    await write(
+      PANEL,
+      `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'
+import { Hud } from '../../ui/Hud'
+
+const Status = 1
+export const Panel = () => <UiEntity key={Status}><Hud /></UiEntity>
+`,
+    );
+    await open(HUD);
+
+    await renameRoot(HUD, 'Status');
+
+    expect(await read(PANEL)).toContain("import { Status as Hud } from '../../ui/Status'");
+  });
+});
+
+describe('when dropping a GUI that only shares data with the open one', () => {
+  it('should allow it', async () => {
+    const SHOP = 'src/ui/Shop.tsx';
+    await write(SHOP, `${component('Shop')}export const state = {}\n`);
+    await write(
+      HUD,
+      component('Hud').replace(
+        '\n\n',
+        "\nimport { state } from './Shop'\nconst shared = state\n\n",
+      ),
+    );
+
+    await spliceInsertComponent(await open(SHOP), 'Hud');
+
+    expect(await read(SHOP)).toContain('<Hud />');
+  });
+});
+
+describe('when dropping a GUI would loop through another UI file', () => {
+  const MID = 'src/client/Mid.tsx';
+  const uses = (name: string, child: string, from: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\nimport { ${child} } from '${from}'\n\nexport const ${name} = () => <UiEntity><${child} /></UiEntity>\n`;
+
+  it('should refuse it in a UI file', async () => {
+    await write(HUD, uses('Hud', 'Mid', '../client/Mid'));
+    await write(MID, uses('Mid', 'Panel', './ui/Panel'));
+    await write(PANEL, component('Panel'));
+
+    await spliceInsertComponent(await open(PANEL), 'Hud');
+
+    expect(await read(PANEL)).toBe(component('Panel'));
+  });
+
+  it('should refuse it through a file that only re-exports the component', async () => {
+    await write(HUD, uses('Hud', 'Panel', '../client'));
+    await write('src/client/index.ts', `export { Panel } from './ui/Panel'\n`);
+    await write(PANEL, component('Panel'));
+
+    await spliceInsertComponent(await open(PANEL), 'Hud');
+
+    expect(await read(PANEL)).toBe(component('Panel'));
+  });
+
+  it('should refuse it in a GUI', async () => {
+    const SHOP = 'src/ui/Shop.tsx';
+    await write(HUD, uses('Hud', 'Mid', '../client/Mid'));
+    await write(MID, uses('Mid', 'Shop', '../ui/Shop'));
+    await write(SHOP, component('Shop'));
+
+    await spliceInsertComponent(await open(SHOP), 'Hud');
+
+    expect(await read(SHOP)).toBe(component('Shop'));
   });
 });
 
