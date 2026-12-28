@@ -50,7 +50,7 @@ import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
 import ImportAsset from '../ImportAsset';
-import { BlueprintsTab, useBlueprints } from '../Blueprints';
+import { BlueprintPreview, BlueprintsTab, useBlueprints } from '../Blueprints';
 import { CustomAssets } from '../CustomAssets';
 import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
@@ -299,6 +299,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;
+  const hasPreviewPane = isBrowsing || tab === AssetsTab.Blueprints;
 
   return (
     <div className="Assets">
@@ -430,6 +431,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             >
               <div className={cx({ underlined: tab === AssetsTab.Blueprints })}>
                 <EditorNodeTypePrefab
+                  className="blueprints-icon"
                   size={24}
                   aria-hidden
                 />
@@ -463,7 +465,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
           )}
         </div>
         <div className="Assets-buttons-right">
-          {(isBrowsing || tab === AssetsTab.Blueprints) && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <label className="Assets-size">
               <span className="visually-hidden">Thumbnail size</span>
               <input
@@ -478,7 +480,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               />
             </label>
           )}
-          {isBrowsing && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <InfoTooltip
               text={showPreview ? 'Hide preview' : 'Show preview'}
               trigger={
@@ -581,6 +583,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 avatar frame running out of sight. The selection lives above, so it comes back. */}
             {isBrowsing && showPreview && selectionHasPreview && !isAssetsPanelCollapsed && (
               <PreviewPane />
+            )}
+            {tab === AssetsTab.Blueprints && showPreview && !isAssetsPanelCollapsed && (
+              <BlueprintPreview />
             )}
           </div>
         </ImportAsset>

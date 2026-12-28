@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askToSaveBlueprint, hasUnsavedBlueprint } from '../../lib/logic/unsaved-blueprint';
 import type { Documents, DocumentsState } from '../../lib/sdk/blueprints';
-import { EMPTY_STATE } from '../../lib/sdk/blueprints';
 import { BlueprintsContext } from './context';
 import { DocumentBar } from './DocumentBar';
 import { TabBar } from './TabBar';
+import { createContextValue } from './Blueprints.testing';
 import { useTabs } from './useTabs';
 
 vi.mock('../../hooks/sdk/useSdk', () => ({ useSdk: () => undefined }));
+vi.mock('../../hooks/sdk/useSceneSdk', () => ({ useSceneSdk: () => undefined }));
 vi.mock('./useSceneName', () => ({ useSceneName: () => 'Castle' }));
 // The panels that are hidden, of which the UI designer is one.
 vi.mock('../../redux/hooks', () => ({ useAppSelector: () => ({ ui_designer: true }) }));
@@ -36,6 +37,7 @@ function createFakeDocuments(state: Partial<DocumentsState>) {
     restore: vi.fn(async () => {}),
     open: vi.fn(async (_id: string, _top?: Entity) => {}),
     activate: vi.fn(async (active: string | null) => update({ active })),
+    discard: vi.fn((_id: string) => {}),
     save: vi.fn(async (id: string) =>
       update({ tabs: current.tabs.map(tab => (tab.id === id ? { ...tab, isDirty: false } : tab)) }),
     ),
@@ -52,9 +54,7 @@ function Editor({ documents }: { documents: ReturnType<typeof createFakeDocument
     run,
   });
   return (
-    <BlueprintsContext.Provider
-      value={{ session: null, state: EMPTY_STATE, tabs, startCreating: () => {}, run }}
-    >
+    <BlueprintsContext.Provider value={{ ...createContextValue(), tabs, run }}>
       <TabBar />
       <DocumentBar />
       <input aria-label="Height" />
@@ -97,7 +97,39 @@ describe('the tabs of open blueprints', () => {
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Gate');
     expect(screen.getByRole('button', { name: 'Close Gate, not saved' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Close Door' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Back to Door' })).toBeTruthy();
+  });
+
+  it('should say how the one on screen was opened, and go back that way', async () => {
+    const documents = open('gate');
+    const path = screen.getByRole('navigation');
+    expect(
+      within(path)
+        .getAllByRole('button')
+        .map(step => step.textContent),
+    ).toEqual(['', 'Castle', 'Door']);
+    expect(path.querySelector('[aria-current="page"]')?.textContent).toBe('Gate');
+
+    await click('Castle');
+    expect(documents.activate).toHaveBeenCalledWith(null);
+    expect(documents.close).not.toHaveBeenCalled();
+  });
+
+  it('should close the one on screen on the way to the one it was opened from', async () => {
+    open('gate');
+    await click('Door');
+    expect(screen.getByRole('dialog').textContent).toContain('Save changes to Gate?');
+  });
+
+  it('should offer to discard only what is not saved', async () => {
+    const documents = open('gate');
+    expect(screen.getByRole('status').textContent).toContain('Not saved');
+    await click('Discard');
+    expect(documents.discard).toHaveBeenCalledWith('gate');
+
+    cleanup();
+    open('door');
+    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
   });
 
   it('should be reachable with the arrow keys', () => {

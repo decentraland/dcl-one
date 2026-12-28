@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect } from 'react';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import { VscArrowLeft as BackIcon } from 'react-icons/vsc';
 
 import { ENTER, useHotkey } from '../../hooks/useHotkey';
 import { useSdk } from '../../hooks/sdk/useSdk';
-import { getSelectedCopy } from '../../lib/sdk/blueprints';
+import { countCopies, getSelectedCopy } from '../../lib/sdk/blueprints';
 import { isTransformInputArmed } from '../../lib/logic/transform-input';
+import { cx } from '../../lib/utils/cx';
 import { useAppSelector } from '../../redux/hooks';
 import { getHiddenPanels, isAssetExplorerActive } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
-import { Button } from '../Button';
+import type { BlueprintTabs } from './context';
 import { useBlueprintTabs } from './context';
+import { countCopiesLabel } from './labels';
+import { SmallButton } from './SmallButton';
 import { useOpenCopies } from './useOpenCopies';
+import { useSceneOverview } from './useOverview';
 import { useSceneName } from './useSceneName';
 
 import styles from './DocumentBar.module.css';
@@ -18,7 +23,23 @@ import styles from './DocumentBar.module.css';
 /** Where Enter does something of its own. */
 const USES_ENTER = 'button, a, input, textarea, select, [role="tab"], [role="menuitem"], .Modal';
 
-/** The way back and the save button, over the viewport while a blueprint is open. */
+const SAVE_KEY = /Mac|iPhone|iPod|iPad/.test(navigator.userAgent) ? '⌘S' : 'Ctrl+S';
+
+type Tab = BlueprintTabs['tabs'][number];
+
+/** The tabs that lead to this one, from the first that was opened. The scene is before them. */
+function getPath(tabs: readonly Tab[], active: Tab): Tab[] {
+  const path: Tab[] = [];
+  let tab: Tab | undefined = active;
+  while (tab && !path.includes(tab)) {
+    path.unshift(tab);
+    const { from }: Tab = tab;
+    tab = tabs.find(({ id }) => id === from);
+  }
+  return path;
+}
+
+/** Where the open blueprint is, whether it is saved, and what to do with it, over the viewport. */
 export function DocumentBar() {
   const tabs = useBlueprintTabs();
   const sdk = useSdk();
@@ -27,7 +48,7 @@ export function DocumentBar() {
   const isUIDesigner = !useAppSelector(getHiddenPanels)[PanelName.UI_DESIGNER];
   const isExplorerActive = useAppSelector(isAssetExplorerActive);
   const active = tabs?.tabs.find(({ id }) => id === tabs.active);
-  const origin = tabs?.tabs.find(({ id }) => id === active?.from)?.name ?? sceneName;
+  const overview = useSceneOverview();
 
   const closeActive = useCallback(() => {
     if (active) tabs?.close(active.id);
@@ -69,28 +90,92 @@ export function DocumentBar() {
     enabled: !!tabs && !isUIDesigner && !isExplorerActive,
   });
 
-  if (!active) return null;
+  if (!tabs || !active) return null;
+  const path = getPath(tabs.tabs, active);
+  const origin = path[path.length - 2];
+  const count = countCopies(overview, active.id);
+  const goTo = (tab: Tab | null) =>
+    tab === (origin ?? null) ? closeActive() : tabs.show(tab?.id ?? null);
+
   return (
-    <div className={styles.bar}>
-      <Button
-        variant="secondary"
-        size="sm"
-        className={styles.button}
-        onClick={closeActive}
+    <div
+      className={styles.bar}
+      role="toolbar"
+      aria-label="Open blueprint"
+    >
+      <nav
+        className={styles.path}
+        aria-label="Where this blueprint was opened from"
       >
-        <BackIcon aria-hidden />
-        Back to {origin}
-      </Button>
-      <Button
+        <button
+          type="button"
+          className={styles.step}
+          aria-label={`Back to ${origin?.name ?? sceneName}`}
+          title={`Back to ${origin?.name ?? sceneName}`}
+          onClick={closeActive}
+        >
+          <BackIcon aria-hidden />
+        </button>
+        {[null, ...path.slice(0, -1)].map(tab => (
+          <React.Fragment key={tab?.id ?? ''}>
+            <button
+              type="button"
+              className={styles.step}
+              onClick={() => goTo(tab)}
+            >
+              <span className={styles.ellipsis}>{tab?.name ?? sceneName}</span>
+            </button>
+            <span
+              className={styles.separator}
+              aria-hidden
+            >
+              ›
+            </span>
+          </React.Fragment>
+        ))}
+        <strong
+          className={styles.current}
+          aria-current="page"
+        >
+          <EditorNodeTypePrefab
+            size={16}
+            aria-hidden
+          />
+          <span className={styles.ellipsis}>{active.name}</span>
+        </strong>
+      </nav>
+      <span
+        className={cx(styles.message, { [styles.dirty]: active.isDirty })}
+        role="status"
+      >
+        {active.isDirty
+          ? `Not saved. ${count ? `Saving updates ${countCopiesLabel(count)}` : 'It has no copies yet'}`
+          : count
+            ? `You’re editing the original of ${countCopiesLabel(count)}`
+            : 'You’re editing the original. It has no copies yet'}
+      </span>
+      {active.isDirty && (
+        <SmallButton
+          title="Go back to what was last saved"
+          onClick={tabs.discard}
+        >
+          Discard
+        </SmallButton>
+      )}
+      <SmallButton
         variant="primary"
-        size="sm"
-        className={styles.button}
         disabled={!active.isDirty}
         title="Updates every copy in the scene"
-        onClick={tabs?.save}
+        onClick={tabs.save}
       >
         Save
-      </Button>
+        <kbd
+          className={styles.key}
+          aria-hidden
+        >
+          {SAVE_KEY}
+        </kbd>
+      </SmallButton>
     </div>
   );
 }

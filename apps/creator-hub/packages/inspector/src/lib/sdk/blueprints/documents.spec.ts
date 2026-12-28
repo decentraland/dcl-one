@@ -158,9 +158,7 @@ describe('the open blueprints', () => {
     await editor.documents.save(id);
     expect(heights()).toEqual([3, 3]);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
-    expect(editor.events).toEqual([
-      { kind: 'saved', name: 'Gate', updated: [first, second], kept: [] },
-    ]);
+    expect(editor.events).toEqual([{ kind: 'saved', name: 'Gate', updated: 2, kept: [] }]);
 
     await editor.documents.close(id);
     await settle();
@@ -273,7 +271,12 @@ describe('the open blueprints', () => {
     const present = vi.fn(async (_move: Move, swap: () => Promise<void>) => swap());
     const takePicture = vi.fn(async () => new Uint8Array([1, 2, 3]));
     vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:1', revokeObjectURL: () => {} });
-    const editor = await openEditor(createStorage(), { present, takePicture, forget: () => {} });
+    const editor = await openEditor(createStorage(), {
+      present,
+      takePicture,
+      forget: () => {},
+      showChanged: () => {},
+    });
     const { id, first, second } = await addGates(editor);
     await editor.documents.open(id, first);
     expect(present.mock.lastCall![0]).toMatchObject({ from: null, to: id, way: 'in', changed: [] });
@@ -463,7 +466,7 @@ describe('what is done with a blueprint', () => {
     await editor.documents.open(copy);
     await moveWheel(editor, 3);
     await editor.documents.save(copy);
-    expect(editor.events).toMatchObject([{ kind: 'saved', updated: [] }]);
+    expect(editor.events).toMatchObject([{ kind: 'saved', updated: 0 }]);
   });
 
   it('should delete it, keep its copies as ordinary entities, and undo both at once', async () => {
@@ -511,7 +514,12 @@ describe('what is done with a blueprint', () => {
       },
     );
     const present = async (_move: Move, swap: () => Promise<void>) => swap();
-    const editor = await openEditor(createStorage(), { present, takePicture, forget: () => {} });
+    const editor = await openEditor(createStorage(), {
+      present,
+      takePicture,
+      forget: () => {},
+      showChanged: () => {},
+    });
     const lamp = editor.operations.addChild(ROOT, 'Lamp');
     await editor.operations.dispatch();
     const draft = editor.session.draft([lamp], 'Lamp');

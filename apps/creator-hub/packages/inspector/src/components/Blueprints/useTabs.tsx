@@ -64,6 +64,13 @@ export function useTabs({ documents, isLoaded, run }: Options) {
         const { active } = documents.getState();
         if (active !== null) void run(() => documents.save(active));
       },
+      discard: () => {
+        const { active } = documents.getState();
+        if (active !== null) void run(async () => documents.discard(active));
+      },
+      takePicture: documents.takePicture,
+      setPicture: documents.setPicture,
+      showChanged: documents.showChanged,
       close: id => askToSave(id, () => documents.close(id)),
       leaveToPlay: play => {
         const { active } = documents.getState();
@@ -117,6 +124,7 @@ export function useTabs({ documents, isLoaded, run }: Options) {
 
   const dialog = question && (
     <UnsavedChangesModal
+      id={question.id}
       name={question.name}
       onSave={() => answer(true)}
       onDiscard={() => answer(false)}

@@ -1,66 +1,136 @@
 .bar {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  top: 2px;
+  right: 2px;
+  left: 2px;
   z-index: 8;
   display: flex;
-  gap: var(--s-2);
-  animation: arrive 250ms ease-out;
-}
-
-/* The buttons stand over any scene, so nothing of it shows through them. */
-.bar .button:global(.btn) {
-  background-color: var(--base-19);
-}
-
-.bar .button:global(.btn--primary) {
-  background-color: var(--primary-main);
-}
-
-.bar .button:global(.btn--primary):disabled {
-  background-color: var(--base-19);
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  background-color: color-mix(in srgb, #12263a 96%, transparent);
   color: var(--palette-neutral-gray4);
-  opacity: 1;
+  font-size: 12px;
+  animation: arrive 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  container-type: inline-size;
 }
 
-.bar svg {
+.bar > :global(.btn) {
   flex: none;
 }
 
-/* Looks like the readout of a value that is typed for a move, and gives way to it. */
-.hint {
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  z-index: 2;
-  max-width: calc(100% - 240px);
-  padding: 6px 12px;
+.bar > :global(.btn):disabled {
+  opacity: 0.45;
+}
+
+.path {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 80px;
+  margin-right: auto;
   overflow: hidden;
-  border: 1px solid var(--base-13);
-  border-radius: 6px;
-  background-color: var(--base-19);
-  color: var(--base-03);
-  font-size: 12px;
-  line-height: 16px;
+  white-space: nowrap;
+}
+
+.step {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 28px;
+  height: 26px;
+  margin: 0;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.step:first-child {
+  flex: none;
+}
+
+.step svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.step:hover {
+  background-color: var(--white-10);
+  color: var(--white);
+}
+
+.step:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.separator {
+  flex: none;
+  color: var(--blueprint-muted);
+}
+
+.current {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 60px;
+  padding: 0 6px;
+  color: var(--white);
+  font-weight: 600;
+}
+
+.current svg {
+  flex: none;
+  color: var(--blueprint);
+}
+
+.ellipsis,
+.message {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
-  transform: translateX(-50%);
 }
 
-:global(.TransformInput) ~ .hint {
-  display: none;
+.message {
+  flex: 0 1 auto;
+  color: var(--blueprint-text-soft);
 }
 
-.hint kbd {
-  color: var(--base-01);
+.dirty::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background-color: var(--warning);
+}
+
+.key {
   font: inherit;
+  opacity: 0.65;
+}
+
+@container (width < 620px) {
+  .message,
+  .key {
+    display: none;
+  }
 }
 
 @keyframes arrive {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-44px);
   }
 }
 

@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { Item, Submenu, Separator } from 'react-contexify';
-import { EditorNodeTypePrefab } from '@dcl/one-ui';
+import { EditorHexagons, EditorLink, EditorNodeTypePrefab } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
 import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
@@ -14,7 +14,7 @@ import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { stageCustomAsset } from '../../../redux/data-layer';
 import { getSelectedAssetsTab, selectAssetsTab } from '../../../redux/ui';
 import { AssetsTab } from '../../../redux/ui/types';
-import { canRearrange } from '../../../lib/sdk/blueprints';
+import { canRearrange, findCopy } from '../../../lib/sdk/blueprints';
 import { useBlueprints } from '../../Blueprints';
 import { useTree } from '../../../hooks/sdk/useTree';
 
@@ -32,6 +32,9 @@ const ContextMenu = (value: Entity) => {
   const blueprints = useBlueprints();
   const canCreateBlueprint =
     !!blueprints && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
+  const found = blueprints && sdk ? findCopy(sdk.engine, value) : null;
+  const copy = found?.top === value && !hasMultipleSelection ? found : null;
+  const blueprint = copy && blueprints?.state.blueprints.get(copy.link.blueprint);
 
   const handleCreateCustomAsset = useCallback(async () => {
     if (!sdk) return;
@@ -75,6 +78,44 @@ const ContextMenu = (value: Entity) => {
 
   return (
     <>
+      {copy && (
+        <>
+          {blueprint && blueprints?.tabs && (
+            <Item
+              itemID="open-blueprint"
+              onClick={() => blueprints.tabs?.open(blueprint.id, copy.top)}
+            >
+              <EditorNodeTypePrefab
+                size={16}
+                color="var(--blueprint)"
+                aria-hidden
+              />
+              Open {blueprint.name}
+            </Item>
+          )}
+          <Item
+            itemID="select-copies"
+            onClick={() => void blueprints?.actions.selectAll(copy.link.blueprint)}
+          >
+            <EditorHexagons
+              size={16}
+              aria-hidden
+            />
+            Select all copies
+          </Item>
+          <Item
+            itemID="unlink-copy"
+            onClick={() => void blueprints?.actions.unlink(copy)}
+          >
+            <EditorLink
+              size={16}
+              aria-hidden
+            />
+            Unlink from blueprint
+          </Item>
+          <Separator />
+        </>
+      )}
       <Item onClick={handleAction(handleCreateCustomAsset)}>
         <CustomAssetIcon />
         Create Custom Item

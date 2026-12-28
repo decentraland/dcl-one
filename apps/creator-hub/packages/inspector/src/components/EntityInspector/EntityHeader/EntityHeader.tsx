@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { type Entity } from '@dcl/ecs';
-import { EditorHexagon, GeneralAdd, GeneralDelete, GeneralEdit } from '@dcl/one-ui';
+import {
+  EditorHexagon,
+  EditorNodeTypePrefab,
+  GeneralAdd,
+  GeneralDelete,
+  GeneralEdit,
+} from '@dcl/one-ui';
 
 import { type WithSdkProps, withSdk } from '../../../hoc/withSdk';
 import { useChange } from '../../../hooks/sdk/useChange';
@@ -15,7 +21,7 @@ import { useAppSelector } from '../../../redux/hooks';
 import { selectCustomAssets } from '../../../redux/app';
 
 import { Edit as EditInput } from '../../Tree/Edit';
-import { CopyDetails } from '../../Blueprints';
+import { CopyDetails, useIsBlueprint } from '../../Blueprints';
 import CustomAssetIcon from '../../Icons/CustomAsset';
 import { Dropdown } from '../../ui';
 
@@ -50,6 +56,7 @@ export default React.memo(
     const { addComponent, getAvailableComponents } = useEntityComponent();
     const [label, setLabel] = useState<string | null>();
     const [editMode, setEditMode] = useState(false);
+    const isBlueprint = useIsBlueprint(entity);
     const [instanceOf, setInstanceOf] = useState<string | null>(null);
     const customAssets = useAppSelector(selectCustomAssets);
 
@@ -404,6 +411,11 @@ export default React.memo(
             >
               {instanceOf ? (
                 <CustomAssetIcon />
+              ) : isBlueprint ? (
+                <EditorNodeTypePrefab
+                  size={16}
+                  color="var(--blueprint)"
+                />
               ) : (
                 // The glyph sits in the middle of a 24px box; crop the box so it fills 16px.
                 <EditorHexagon

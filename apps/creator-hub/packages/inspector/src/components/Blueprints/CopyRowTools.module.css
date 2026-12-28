@@ -1,0 +1,80 @@
+/* The number of changes and the button share the end of the row: one goes when the other comes. */
+.tools {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  height: 20px;
+  margin-left: 4px;
+}
+
+:global(.item):hover .canOpen,
+.canOpen:has(.open:focus-visible) {
+  min-width: 40px;
+}
+
+.tools + :global(.action-area) {
+  flex: none;
+  column-gap: 4px;
+  margin-left: 4px;
+}
+
+/* The name gets the room of the lock and the eye while neither of them shows. */
+:global(.item):not(:hover)
+  .tools
+  + :global(.action-area):not(:has(:global(.lock-icon), :global(.invisible-icon))) {
+  display: none;
+}
+
+.changes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--blueprint-text);
+  font-size: 11px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--blueprint);
+}
+
+.open {
+  position: absolute;
+  right: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background-color: var(--blueprint-tint-strong);
+  color: var(--blueprint-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.open:hover {
+  background-color: var(--blueprint);
+  color: var(--base-20);
+}
+
+:global(.item):hover .open,
+.open:focus-visible {
+  opacity: 1;
+}
+
+:global(.item):hover .canOpen .changes,
+.changes:has(+ .open:focus-visible) {
+  visibility: hidden;
+}
+
+.open:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}

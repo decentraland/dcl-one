@@ -1,9 +1,17 @@
 import React from 'react';
 
+import { countCopies } from '../../lib/sdk/blueprints';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
+import { BlueprintPicture } from './BlueprintPicture';
+import { countCopiesLabel } from './labels';
+import { useSceneName } from './useSceneName';
+import { useSceneOverview } from './useOverview';
+
+import styles from './Dialogs.module.css';
 
 type Props = {
+  id: string;
   name: string;
   onSave: () => void;
   onDiscard: () => void;
@@ -11,17 +19,35 @@ type Props = {
 };
 
 /** Asks what to do with the edits of a blueprint that are not saved. */
-export function UnsavedChangesModal({ name, onSave, onDiscard, onCancel }: Props) {
+export function UnsavedChangesModal({ id, name, onSave, onDiscard, onCancel }: Props) {
+  const count = countCopies(useSceneOverview(), id);
+  const sceneName = useSceneName();
+  const title = `Save changes to ${name}?`;
   return (
     <Modal
       isOpen
       onRequestClose={onCancel}
-      className="Modal--glow"
-      contentLabel={`Save changes to ${name}?`}
+      className={`Modal--glow ${styles.dialog}`}
+      contentLabel={title}
     >
-      <div className="ModalBody ModalBody--message">
-        <h2 className="ModalTitle">Save changes to {name}?</h2>
-        <p className="ModalText">Saving updates every copy in your scene.</p>
+      <div className={`ModalBody ${styles.body}`}>
+        <h2 className="ModalTitle">{title}</h2>
+        <div className={styles.about}>
+          <BlueprintPicture
+            id={id}
+            className={styles.picture}
+          />
+          <p className={styles.text}>
+            {count === 0 ? (
+              'It has no copies in the scene yet.'
+            ) : (
+              <>
+                Saving updates its <strong>{countCopiesLabel(count)}</strong> in {sceneName}. What
+                you changed on a single copy stays.
+              </>
+            )}
+          </p>
+        </div>
         <div className="ModalActions">
           <Button
             variant="secondary"

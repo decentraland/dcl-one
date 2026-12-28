@@ -31,13 +31,18 @@ import {
 } from '../../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../../redux/hooks';
 import { selectEngines } from '../../redux/sdk';
-import { stopScenePreview } from '../../redux/ui';
+import { selectAssetsTab, stopScenePreview } from '../../redux/ui';
+import { AssetsTab } from '../../redux/ui/types';
 import { SdkContext, SdkScope } from '../SdkProvider';
+import type { CardState } from './context';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
 import { describeEvent } from './labels';
 import { createMotion } from './motion';
+import { useActions } from './useActions';
 import { useTabs } from './useTabs';
+
+const NO_CARD: CardState = { selected: null, fresh: null, renaming: null };
 
 type SessionProps = {
   onSession: (session: BlueprintSession | null) => void;
@@ -132,6 +137,13 @@ function Provider({ children }: React.PropsWithChildren) {
   const [state, setState] = useState(EMPTY_STATE);
   const [documents, setDocuments] = useState<Documents | null>(null);
   const [creating, setCreating] = useState<readonly Entity[] | null>(null);
+  const [card, setCardState] = useState(NO_CARD);
+  const dispatch = useAppDispatch();
+
+  const setCard = useCallback(
+    (change: Partial<CardState>) => setCardState(state => ({ ...state, ...change })),
+    [],
+  );
 
   const run = useCallback(
     async (edit: () => Promise<unknown>) => {
@@ -168,10 +180,42 @@ function Provider({ children }: React.PropsWithChildren) {
   const { tabs, dialog } = useTabs({ documents, isLoaded: state.isLoaded, run });
   const document = tabs?.document ?? null;
   const active = document?.session ?? session;
+  const shown = document && scene ? document.sdk : outer;
+  const { actions, dialog: deleteDialog } = useActions({
+    sdk: shown,
+    session: active,
+    documents,
+    state,
+    setCard,
+    run,
+  });
+
+  const showCreated = useCallback(
+    (id: string, name: string) => {
+      setCreating(null);
+      setCard({ selected: id, fresh: id });
+      dispatch(selectAssetsTab({ tab: AssetsTab.Blueprints }));
+      void pushNotification(
+        'success',
+        `${name} is now a blueprint`,
+        'Drag its card into the scene to place more',
+      );
+    },
+    [dispatch, pushNotification, setCard],
+  );
 
   const value = useMemo(
-    () => ({ session: active, state, tabs, startCreating: setCreating, run }),
-    [active, state, tabs, run],
+    () => ({
+      session: active,
+      state,
+      tabs,
+      actions,
+      card,
+      setCard,
+      startCreating: setCreating,
+      run,
+    }),
+    [active, state, tabs, actions, card, setCard, run],
   );
 
   return (
@@ -183,12 +227,14 @@ function Provider({ children }: React.PropsWithChildren) {
         onDocumentEvent={showEvent}
         onLoadError={showLoadError}
       />
-      <SdkScope sdk={document && scene ? document.sdk : outer}>
+      <SdkScope sdk={shown}>
         {children}
         {dialog}
+        {deleteDialog}
         {creating && (
           <CreateBlueprintModal
             entities={creating}
+            onCreate={showCreated}
             onClose={() => setCreating(null)}
           />
         )}

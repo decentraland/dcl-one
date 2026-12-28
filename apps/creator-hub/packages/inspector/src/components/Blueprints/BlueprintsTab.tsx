@@ -1,48 +1,66 @@
 import React, { useMemo, useState } from 'react';
-import { useDrag } from 'react-dnd';
-import { EditorNodeTypePrefab } from '@dcl/one-ui';
+import { useDrop } from 'react-dnd';
+import type { Entity } from '@dcl/ecs';
+import { GeneralAdd } from '@dcl/one-ui';
 
-import type { Blueprint } from '../../lib/sdk/blueprints';
-import { DropTypesEnum } from '../../lib/sdk/drag-drop';
+import { useSdk } from '../../hooks/sdk/useSdk';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { canRearrange, countCopies, findCreateProblem } from '../../lib/sdk/blueprints';
+import { cx } from '../../lib/utils/cx';
 import { AssetSearchField } from '../AssetSearchField';
 import { Alert } from '../ui';
-import { useBlueprints, useBlueprintTabs } from './context';
+import { BlueprintCard } from './BlueprintCard';
+import { BlueprintMenu } from './BlueprintMenu';
+import { useBlueprints } from './context';
+import { SmallButton } from './SmallButton';
+import { useCreateSelection } from './useCreateSelection';
+import { useSceneOverview } from './useOverview';
 
-import styles from './Blueprints.module.css';
+import styles from './Panel.module.css';
 
-function BlueprintTile({ id, name }: Pick<Blueprint, 'id' | 'name'>) {
-  const tabs = useBlueprintTabs();
-  const picture = tabs?.pictures.get(id);
-  const [, drag] = useDrag(
-    () => ({ type: DropTypesEnum.Blueprint, item: { value: id, context: {} } }),
-    [id],
+/** What a row of the entity tree carries while it is dragged. */
+const TREE_DND_TYPE = 'tree';
+type TreeItem = { items?: readonly Entity[] };
+
+/** Makes a blueprint of the entities that are dropped on it, or of the selected ones on a click. */
+function DropTile() {
+  const sdk = useSdk();
+  const blueprints = useBlueprints();
+  const selection = useCreateSelection();
+  const { pushNotification } = useSnackbar();
+  const [{ isOver }, drop] = useDrop(
+    () => ({
+      accept: TREE_DND_TYPE,
+      canDrop: ({ items = [] }: TreeItem) =>
+        !!sdk &&
+        !findCreateProblem(sdk.engine, items) &&
+        items.every(entity => canRearrange(sdk.engine, entity)),
+      drop: ({ items = [] }: TreeItem) => blueprints?.startCreating(items),
+      collect: monitor => ({ isOver: monitor.isOver() && monitor.canDrop() }),
+    }),
+    [sdk, blueprints],
   );
   return (
-    <li className={styles.tile}>
+    <li className={styles.dropItem}>
       <button
         type="button"
-        className={styles.picture}
-        ref={drag}
-        aria-label={tabs ? `Open the ${name} blueprint` : name}
-        title={`Drag “${name}” into the scene${tabs ? ', or double-click to open it' : ''}`}
-        data-test-id="blueprint-tile"
-        onDoubleClick={() => tabs?.open(id)}
-        onClick={event => {
-          // From the keyboard or a screen reader, which have no double click.
-          if (event.detail === 0) tabs?.open(id);
+        ref={drop}
+        className={cx(styles.drop, { [styles.over]: isOver })}
+        onClick={() => {
+          if (selection) return blueprints?.startCreating(selection);
+          void pushNotification(
+            'info',
+            'Select entities in the scene first',
+            'Then drop them here, or right-click them',
+          );
         }}
       >
-        {picture ? (
-          <img
-            src={picture}
-            alt=""
-            draggable={false}
-          />
-        ) : (
-          <EditorNodeTypePrefab aria-hidden />
-        )}
+        <GeneralAdd
+          size={20}
+          aria-hidden
+        />
+        Drop entities here to create one
       </button>
-      <span className={styles.name}>{name}</span>
     </li>
   );
 }
@@ -50,6 +68,8 @@ function BlueprintTile({ id, name }: Pick<Blueprint, 'id' | 'name'>) {
 /** The blueprints of the scene, to drag into it. */
 export function BlueprintsTab() {
   const blueprints = useBlueprints();
+  const overview = useSceneOverview();
+  const selection = useCreateSelection();
   const [search, setSearch] = useState('');
   const state = blueprints?.state;
 
@@ -71,15 +91,24 @@ export function BlueprintsTab() {
 
   return (
     <div className={styles.browser}>
-      {sorted.length > 0 && (
-        <div className="Assets-toolbar">
-          <AssetSearchField
-            value={search}
-            placeholder="Search blueprints"
-            onChange={setSearch}
+      <div className={cx('Assets-toolbar', styles.toolbar)}>
+        <AssetSearchField
+          value={search}
+          placeholder="Search blueprints"
+          onChange={setSearch}
+        />
+        <SmallButton
+          disabled={!selection}
+          title={selection ? undefined : 'Select the entities to make one of'}
+          onClick={() => selection && blueprints?.startCreating(selection)}
+        >
+          <GeneralAdd
+            size={12}
+            aria-hidden
           />
-        </div>
-      )}
+          New from selection
+        </SmallButton>
+      </div>
       {problems.map(problem => (
         <Alert
           key={problem}
@@ -88,24 +117,36 @@ export function BlueprintsTab() {
           {problem}
         </Alert>
       ))}
-      {sorted.length === 0 ? (
-        <p className={styles.empty}>
-          Select one or more entities, then choose <strong>Create Blueprint</strong> from the
-          right-click menu.
-        </p>
-      ) : visible.length === 0 ? (
+      {sorted.length > 0 && visible.length === 0 ? (
         <p className={styles.empty}>No blueprints match your search.</p>
       ) : (
-        <ul className={styles.tiles}>
-          {visible.map(({ id, name }) => (
-            <BlueprintTile
-              key={id}
-              id={id}
-              name={name}
-            />
-          ))}
+        <ul
+          className={styles.cards}
+          onClick={event => {
+            if (event.target === event.currentTarget) blueprints?.setCard({ selected: null });
+          }}
+        >
+          {visible.map(({ id, name }) => {
+            const count = countCopies(overview, id);
+            return (
+              <BlueprintCard
+                key={id}
+                id={id}
+                name={name}
+                usage={count ? `${count} in scene` : 'Not placed yet'}
+              />
+            );
+          })}
+          {!term && <DropTile />}
+          {sorted.length === 0 && (
+            <li className={styles.intro}>
+              Group a gate, an enemy or a whole level once and place it many times. Edit the
+              original, and every copy follows.
+            </li>
+          )}
         </ul>
       )}
+      <BlueprintMenu />
     </div>
   );
 }

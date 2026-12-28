@@ -12,6 +12,7 @@ import { createDrafts } from './drafts';
 import { createPictures } from './pictures';
 import type { OpenDocument } from './open-document';
 import { openDocument } from './open-document';
+import { countCopies, readOverview } from './overview';
 import { getNames } from './parts';
 import type { BlueprintSession } from './session';
 import { contains } from './sync';
@@ -37,7 +38,7 @@ export const NO_DOCUMENTS: DocumentsState = { tabs: [], active: null, pictures: 
 
 /** What the creator is told. */
 export type DocumentEvent =
-  | { kind: 'saved'; name: string; updated: Entity[]; kept: string[] }
+  | { kind: 'saved'; name: string; updated: number; kept: string[] }
   /** It opened with the edits that were not saved when the editor closed. */
   | { kind: 'restored'; name: string; isOutdated: boolean }
   /** The edits that were not saved when the editor closed can't be read. */
@@ -80,6 +81,8 @@ export type Motion = {
     show: () => Promise<void>,
     restore: () => Promise<void>,
   ) => Promise<Uint8Array | null>;
+  /** Shows which copies in the scene just changed. */
+  showChanged: (copies: readonly Entity[]) => void;
   forget: (id: string) => void;
 };
 
@@ -287,7 +290,7 @@ export function createDocuments(options: Options) {
     onEvent({
       kind: 'saved',
       name: blueprint.name,
-      updated: copies.map(({ top }) => top),
+      updated: countCopies(readOverview(scene.engine), id),
       kept,
     });
     if (active === id) await updatePicture(document);
@@ -484,6 +487,10 @@ export function createDocuments(options: Options) {
     async setPicture(id: string, picture: Uint8Array) {
       await pictures.write(id, picture);
       refresh();
+    },
+    /** Shows which copies just changed, while the scene is on screen. */
+    showChanged(copies: readonly Entity[]) {
+      if (active === null) motion?.showChanged(copies);
     },
     settle: () => enqueue(async () => {}),
     async dispose() {

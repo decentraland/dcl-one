@@ -17,7 +17,6 @@ import { useRenderer } from '../../hooks/sdk/useRenderer';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { getConfig } from '../../lib/logic/config';
 import { setViewportElement } from '../../lib/logic/viewport-rect';
-import { snapPositionValue } from '../../lib/babylon/decentraland/snap-manager';
 import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
 import {
@@ -71,7 +70,7 @@ import {
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
 import { duplicateEntities } from '../../lib/logic/duplicate-entities';
-import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
+import { findDropPosition } from '../../lib/logic/drop-position';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
@@ -90,12 +89,10 @@ import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
 import { SdkScope } from '../SdkProvider';
-import { DocumentBar, OpenHint, useBlueprints } from '../Blueprints';
+import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
-
-const fixedNumber = (val: number) => Math.round(val * 1e2) / 1e2;
 
 const SINGLE_TILE_HINT_OFFSET = 30;
 
@@ -275,14 +272,7 @@ const Renderer: React.FC = () => {
             y: -(((clientOffset.y - rect.top) / rect.height) * 2 - 1),
           }
         : undefined;
-    const ray = (await sdk!.renderer.getPointerRay?.(ndc)) ?? null;
-    const hit = ray ? raycastGround(ray) : null;
-    const point = hit ?? (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
-    // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
-    const snapped = snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
-    // Snapping moves the item off the hit, so it stands on the ground where it lands.
-    const ground = groundHeightAt(snapped.x, snapped.z);
-    return { ...snapped, y: ground === null ? 0 : fixedNumber(ground) };
+    return findDropPosition(sdk!.renderer, ndc);
   };
 
   const addAsset = async (
@@ -409,12 +399,8 @@ const Renderer: React.FC = () => {
 
   const placeBlueprint = async (id: string) => {
     const position = await getDropPosition();
-    await blueprints?.run(async () => {
-      if (!sdk || !blueprints.session) return;
-      blueprints.session.place(id, position);
-      await sdk.operations.dispatch();
-      canvasRef.current?.focus();
-    });
+    await blueprints?.actions.place(id, position);
+    canvasRef.current?.focus();
   };
 
   // A dropped image, sound or video spawns the matching catalog item pointed at that
@@ -578,10 +564,11 @@ const Renderer: React.FC = () => {
       {isLoading && <Loading />}
       <PreviewStatus />
       <DocumentBar />
+      <ViewportFrame />
       <Warnings />
       <CameraSpeed />
       <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
-      <OpenHint />
+      <SelectionBar />
       <SdkScope sdk={scene}>
         {!hiddenPanels[PanelName.METRICS] && <Metrics />}
         <SceneMinimap />

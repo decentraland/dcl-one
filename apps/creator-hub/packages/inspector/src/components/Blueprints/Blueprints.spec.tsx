@@ -6,19 +6,36 @@ import { createEngineContext } from '../../lib/data-layer/host/utils/engine';
 import type { BlueprintInstanceComponent } from '../../lib/sdk/components';
 import type { Blueprint, BlueprintSession, CopyStatus } from '../../lib/sdk/blueprints';
 import { EMPTY_STATE } from '../../lib/sdk/blueprints';
+import type { SdkContextValue } from '../../lib/sdk/context';
 import { createOperations } from '../../lib/sdk/operations';
 import { ROOT } from '../../lib/sdk/tree';
 import { BlueprintsTab, CopyDetails } from '.';
-import type { BlueprintsContextValue } from './context';
+import type { BlueprintsContextValue, BlueprintTabs } from './context';
 import { BlueprintsContext } from './context';
 import { CreateBlueprintModal } from './CreateBlueprintModal';
+import { createContextValue } from './Blueprints.testing';
 
 const mocks = vi.hoisted(() => ({
   sdk: null as unknown,
+  dropped: null as null | {
+    canDrop: (item: { items: number[] }) => boolean;
+    drop: (item: { items: number[] }) => void;
+  },
 }));
 
 vi.mock('../../hooks/sdk/useSdk', () => ({ useSdk: () => mocks.sdk }));
-vi.mock('react-dnd', () => ({ useDrag: () => [{}, () => {}] }));
+vi.mock('../../hooks/sdk/useSceneSdk', () => ({ useSceneSdk: () => mocks.sdk }));
+vi.mock('../../lib/sdk/blueprints/switch', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  areBlueprintsEnabled: () => true,
+}));
+vi.mock('react-dnd', () => ({
+  useDrag: () => [{ isDragging: false }, () => {}],
+  useDrop: (getSpec: () => typeof mocks.dropped) => {
+    mocks.dropped = getSpec();
+    return [{ isOver: false }, () => {}];
+  },
+}));
 
 function setUp(link: Partial<BlueprintInstanceComponent> = {}) {
   const { engine, components } = createEngineContext();
@@ -41,7 +58,7 @@ function setUp(link: Partial<BlueprintInstanceComponent> = {}) {
   mocks.sdk = {
     engine,
     operations,
-    components: { Name: engine.getComponent('core-schema::Name') },
+    components,
     events: { on: vi.fn(), off: vi.fn() },
   };
   return { top, part };
@@ -49,7 +66,10 @@ function setUp(link: Partial<BlueprintInstanceComponent> = {}) {
 
 const makeSession = (status: CopyStatus = 'ok') => ({
   getStatus: () => status,
-  create: vi.fn(async () => 1 as Entity),
+  getState: () => EMPTY_STATE,
+  create: vi.fn(async ([entity]: readonly Entity[]) => entity),
+  draft: vi.fn(() => blueprint('new', 'New')[1]),
+  canPlace: () => true,
   update: vi.fn(async () => {}),
   reset: vi.fn(async () => {}),
   applyToBlueprint: vi.fn(async () => {}),
@@ -58,7 +78,12 @@ const makeSession = (status: CopyStatus = 'ok') => ({
 
 const blueprint = (id: string, name: string): [string, Blueprint] => [
   id,
-  { id, name } as Blueprint,
+  {
+    id,
+    name,
+    engine: createEngineContext().engine,
+    parts: new Map([[512, { name }]]),
+  } as unknown as Blueprint,
 ];
 
 function show(
@@ -69,11 +94,9 @@ function show(
   render(
     <BlueprintsContext.Provider
       value={{
+        ...createContextValue(),
         session: session as unknown as BlueprintSession,
         state: { ...EMPTY_STATE, isLoaded: true, blueprints: new Map([blueprint('door', 'Door')]) },
-        tabs: null,
-        startCreating: () => {},
-        run: async edit => void (await edit()),
         ...value,
       }}
     >
@@ -98,10 +121,11 @@ describe('the details of a copy', () => {
     const { top } = setUp({ overrides });
     show(<CopyDetails entity={top} />, {});
 
-    expect(screen.getByText('Copy of:')).toBeTruthy();
+    expect(screen.getByText('Copy · 1 in this scene')).toBeTruthy();
+    expect(screen.getByRole('heading').textContent).toBe('2 changes on this copy only');
     expect(screen.getAllByRole('listitem').map(item => item.firstChild?.textContent)).toEqual([
-      'Transform › Scale',
-      'Handle: Name',
+      'Scale',
+      'Handle › Name',
     ]);
   });
 
@@ -109,19 +133,20 @@ describe('the details of a copy', () => {
     const { part } = setUp({ overrides });
     show(<CopyDetails entity={part} />, {});
 
-    expect(screen.getByText('Part of:')).toBeTruthy();
+    expect(screen.getByText('Part of Door')).toBeTruthy();
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.queryByText('Unlink from blueprint')).toBeNull();
   });
 
   it('should reset and apply one change', () => {
     const { top } = setUp({ overrides });
     const session = show(<CopyDetails entity={top} />, {});
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset Transform › Scale' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Handle: Name to the blueprint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Scale' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Handle › Name to all copies' }));
 
-    expect(session.reset).toHaveBeenCalledWith(top, expect.objectContaining(overrides[0]));
+    expect(session.reset).toHaveBeenCalledWith(top, [expect.objectContaining(overrides[0])]);
     expect(session.applyToBlueprint).toHaveBeenCalledWith(
       top,
       expect.objectContaining(overrides[1]),
@@ -140,27 +165,88 @@ describe('the details of a copy', () => {
 
   it('should still let go of a blueprint that is gone', () => {
     const { top } = setUp({ blueprint: 'other' });
-    show(<CopyDetails entity={top} />, { status: 'missing' });
+    const { actions } = createContextValue();
+    show(<CopyDetails entity={top} />, { status: 'missing', actions });
 
     expect(screen.getByRole('alert').textContent).toContain('is not in the scene');
-    expect(screen.getByRole('button', { name: 'Unlink' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByText('Unlink from blueprint'));
+    expect(actions.unlink).toHaveBeenCalledWith(expect.objectContaining({ top }));
+  });
+
+  it('should go to the part of a change', () => {
+    const { top, part } = setUp({ overrides });
+    show(<CopyDetails entity={top} />, {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Handle › Name' }));
+
+    expect((mocks.sdk as SdkContextValue).operations.getSelectedEntities()).toEqual([part]);
   });
 });
 
 describe('the blueprints tab', () => {
   beforeEach(() => void setUp());
+  const getCards = () => screen.queryAllByTitle(/^Drag/);
+
+  it('should select a card with a click and open it with a double click or Enter', () => {
+    const setCard = vi.fn();
+    const open = vi.fn();
+    const tabs = { open, pictures: new Map(), tabs: [], active: null } as unknown as BlueprintTabs;
+    show(<BlueprintsTab />, { setCard, tabs });
+    const [card] = getCards();
+
+    fireEvent.click(card);
+    expect(setCard).toHaveBeenCalledWith({ selected: 'door' });
+    expect(open).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(card);
+    fireEvent.keyDown(card, { key: 'Enter' });
+    expect(open.mock.calls).toEqual([['door'], ['door']]);
+  });
+
+  it.each([
+    ['Enter', 'Portal'],
+    ['Escape', null],
+  ])('should rename a card in place: %s', (key, expected) => {
+    const { actions } = createContextValue();
+    const setCard = vi.fn();
+    show(<BlueprintsTab />, {
+      actions,
+      setCard,
+      card: { selected: 'door', fresh: null, renaming: 'door' },
+    });
+    const field = screen.getByLabelText('Blueprint name');
+    fireEvent.change(field, { target: { value: 'Portal' } });
+    fireEvent.keyDown(field, { key });
+
+    expect(setCard).toHaveBeenCalledWith({ renaming: null });
+    if (expected) expect(actions.rename).toHaveBeenCalledWith('door', expected);
+    else expect(actions.rename).not.toHaveBeenCalled();
+  });
+
+  it('should make a blueprint of what is dropped from the tree, but not of the part of a copy', () => {
+    const { top, part } = setUp();
+    const startCreating = vi.fn();
+    show(<BlueprintsTab />, { startCreating });
+
+    expect(mocks.dropped?.canDrop({ items: [part] })).toBe(false);
+    expect(mocks.dropped?.canDrop({ items: [top] })).toBe(true);
+    mocks.dropped?.drop({ items: [top] });
+
+    expect(startCreating).toHaveBeenCalledWith([top]);
+  });
 
   it('should list the blueprints that match the search by name', () => {
     const blueprints = new Map([blueprint('b', 'Tree'), blueprint('a', 'Door')]);
     show(<BlueprintsTab />, { state: { ...EMPTY_STATE, isLoaded: true, blueprints } });
-    const names = () => screen.getAllByRole('listitem').map(item => item.textContent);
-    expect(names()).toEqual(['Door', 'Tree']);
+    const names = () => getCards().map(card => card.textContent);
+    expect(names()).toEqual(['DoorNot placed yet', 'TreeNot placed yet']);
 
     fireEvent.change(screen.getByPlaceholderText('Search blueprints'), {
       target: { value: 'tr' },
     });
 
-    expect(names()).toEqual(['Tree']);
+    expect(names()).toEqual(['TreeNot placed yet']);
   });
 
   it('should name the files it can’t use and the blueprints that contain themselves', () => {
@@ -179,20 +265,26 @@ describe('the blueprints tab', () => {
 describe('the dialog that names a blueprint', () => {
   it('should start from the name of the entity and create it', async () => {
     const { top } = setUp();
-    const onClose = vi.fn();
+    const onCreate = vi.fn();
+    const picture = new Uint8Array([1]);
+    const setPicture = vi.fn(async () => {});
+    const takePicture = vi.fn(async () => picture);
+    const tabs = { takePicture, setPicture, pictures: new Map() } as unknown as BlueprintTabs;
     const session = show(
       <CreateBlueprintModal
         entities={[top]}
-        onClose={onClose}
+        onCreate={onCreate}
+        onClose={() => {}}
       />,
-      {},
+      { tabs },
     );
     expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('Door');
 
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('door', 'Door'));
     expect(session.create).toHaveBeenCalledWith([top], 'Door');
+    expect(setPicture).toHaveBeenCalledWith('door', picture);
   });
 
   it('should stay open and say why when it can’t be created', async () => {
@@ -201,6 +293,7 @@ describe('the dialog that names a blueprint', () => {
     const session = show(
       <CreateBlueprintModal
         entities={[part]}
+        onCreate={() => {}}
         onClose={onClose}
       />,
       {},

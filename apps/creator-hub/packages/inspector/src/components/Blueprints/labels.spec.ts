@@ -3,12 +3,8 @@ import { getOverrideLabel } from './labels';
 describe('getOverrideLabel', () => {
   it.each([
     ['core-schema::Name', [], 'Name'],
-    ['core::Transform', ['scale'], 'Transform › Scale'],
-    [
-      'core::Material',
-      ['material', 'pbr', 'albedoColor'],
-      'Material › Material › Pbr › Albedo Color',
-    ],
+    ['core::Transform', ['scale'], 'Scale'],
+    ['core::Material', ['material', 'pbr', 'albedoColor'], 'Material › Albedo Color'],
     [
       'asset-packs::Actions-v1',
       ['value', 'action:Open door', 'jsonPayload'],

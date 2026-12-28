@@ -12,10 +12,10 @@ import { withSdk } from '../../hoc/withSdk';
 import './Hierarchy.css';
 import { useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
-import { areBlueprintsEnabled, findCopy } from '../../lib/sdk/blueprints';
+import { findCopy } from '../../lib/sdk/blueprints';
 import { getTop } from '../../lib/sdk/stage';
-import { OpenCopyButton } from '../Blueprints/OpenCopyButton';
-import { useBlueprintTabs } from '../Blueprints/context';
+import { cx } from '../../lib/utils/cx';
+import { CopyRowTools, useBlueprintTabs, useCopyRow, useIsBlueprint } from '../Blueprints';
 import ActionArea from '../Tree/ActionArea/ActionArea';
 import { TextField } from '../ui';
 import { ContextMenu } from './ContextMenu';
@@ -54,7 +54,10 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
     return node && node.children.length > 0;
   }, [value]);
 
-  const isCopy = areBlueprintsEnabled() && sdk.components.BlueprintInstance.has(value);
+  const row = useCopyRow(value);
+  const isBlueprint = useIsBlueprint(value);
+  const isPart = !!row && !row.isCopy;
+  const isInnerCopy = isPart && sdk.components.BlueprintInstance.has(value);
 
   if (value === ROOT) {
     return <span style={{ marginRight: '4px' }}></span>;
@@ -62,24 +65,24 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
     return <span className="tree-icon player-icon"></span>;
   } else if (value === CAMERA) {
     return <span className="tree-icon camera-icon"></span>;
-  } else if (isCopy) {
+  } else if (isBlueprint || isInnerCopy) {
     return (
       <EditorNodeTypePrefab
-        className="tree-icon"
+        className={cx('tree-icon', isBlueprint ? 'copy-icon' : 'part-icon')}
         size={16}
         aria-hidden
       />
     );
   } else if (isCustom) {
-    return <span className="tree-icon custom-icon"></span>;
+    return <span className={cx('tree-icon custom-icon', { 'part-icon': isPart })}></span>;
   } else if (isGroup) {
-    return <span className="tree-icon group-icon"></span>;
+    return <span className={cx('tree-icon group-icon', { 'part-icon': isPart })}></span>;
   } else if (isSmart) {
-    return <span className="tree-icon smart-icon"></span>;
+    return <span className={cx('tree-icon smart-icon', { 'part-icon': isPart })}></span>;
   } else if (isTile) {
-    return <span className="tree-icon tile-icon"></span>;
+    return <span className={cx('tree-icon tile-icon', { 'part-icon': isPart })}></span>;
   } else {
-    return <span className="tree-icon entity-icon"></span>;
+    return <span className={cx('tree-icon entity-icon', { 'part-icon': isPart })}></span>;
   }
 });
 
@@ -336,7 +339,7 @@ const Hierarchy = withSdk(({ sdk }) => {
   const renderActionArea = useCallback(
     (entity: Entity) => (
       <>
-        <OpenCopyButton entity={entity} />
+        <CopyRowTools entity={entity} />
         <ActionArea entity={entity} />
       </>
     ),

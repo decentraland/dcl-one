@@ -1,19 +1,23 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import type { Entity } from '@dcl/ecs';
-import { EditorNodeTypePrefab, GeneralReset } from '@dcl/one-ui';
+import { EditorHexagons, EditorLink, EditorNodeTypePrefab, GeneralReset } from '@dcl/one-ui';
 
 import { withSdk } from '../../hoc/withSdk';
 import { useChange } from '../../hooks/sdk/useChange';
-import type { CopyStatus } from '../../lib/sdk/blueprints';
-import { findCopy, getPart } from '../../lib/sdk/blueprints';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import type { CopyStatus, Override } from '../../lib/sdk/blueprints';
+import { countCopies, findCopy, getPart } from '../../lib/sdk/blueprints';
 import { debounce } from '../../lib/utils/debounce';
-import { Button } from '../Button';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { Alert } from '../ui';
+import { BlueprintPicture } from './BlueprintPicture';
 import { useBlueprints } from './context';
-import { getOverrideLabel } from './labels';
+import { countCopiesLabel, countOf, getOverrideLabel } from './labels';
+import { SmallButton } from './SmallButton';
+import { useCreateSelection } from './useCreateSelection';
+import { useOverview } from './useOverview';
 
-import styles from './Blueprints.module.css';
+import styles from './CopyDetails.module.css';
 
 const REFRESH_MS = 100;
 
@@ -23,10 +27,33 @@ const WARNINGS: Record<Exclude<CopyStatus, 'ok'>, string> = {
   missing: 'The blueprint of this copy is not in the scene, so the copy no longer follows it.',
 };
 
+/** Makes a blueprint of the entity that is selected, when that is an ordinary group. */
+function CreateButton() {
+  const blueprints = useBlueprints();
+  const selection = useCreateSelection();
+  if (!blueprints || !selection) return null;
+  return (
+    <div className={styles.create}>
+      <SmallButton
+        tinted
+        onClick={() => blueprints.startCreating(selection)}
+      >
+        <EditorNodeTypePrefab
+          size={14}
+          aria-hidden
+        />
+        Create blueprint
+      </SmallButton>
+    </div>
+  );
+}
+
 /** What blueprint the entity is a copy of, or in a copy of, and what was changed on the copy. */
 export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
   const blueprints = useBlueprints();
   const session = blueprints?.session;
+  const overview = useOverview();
+  const { pushNotification } = useSnackbar();
   const [, setVersion] = useState(0);
   // The values change in place, so a new render is what reads them again.
   const refresh = useMemo(() => debounce(() => setVersion(value => value + 1), REFRESH_MS), []);
@@ -37,131 +64,189 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
     [blueprints],
   );
 
+  if (!session || !blueprints.state.isLoaded) return null;
   const copy = findCopy(sdk.engine, entity);
-  if (!copy || !session || !blueprints.state.isLoaded) return null;
+  if (!copy) return sdk.engine.RootEntity === entity ? null : <CreateButton />;
 
+  const { Name, BlueprintInstance } = sdk.components;
   const { top, link } = copy;
-  const blueprint = blueprints.state.blueprints.get(link.blueprint);
   const status = session.getStatus(copy);
   const isTop = top === entity;
+  const topName = Name.getOrNull(top)?.value ?? '';
+  // A copy inside this one is of a blueprint of its own.
+  const inner = isTop ? null : BlueprintInstance.getOrNull(entity);
+  const id = inner?.blueprint ?? link.blueprint;
+  const blueprint = blueprints.state.blueprints.get(id);
+  const count = countCopies(overview, id);
+  const place = blueprints.tabs?.active == null ? 'in this scene' : 'in this blueprint';
+
   const part = getPart(link, entity);
   const entities = new Map(link.parts.map(item => [item.part, item.entity as Entity]));
   // The parts show their own changes, the copy all of them.
   const overrides = link.overrides.filter(item => isTop || item.part === part);
-  const getLabel = (item: (typeof overrides)[number]) => {
+  const getLabel = (item: Override) => {
     const owner = entities.get(item.part);
-    const name = owner === undefined ? undefined : sdk.components.Name.getOrNull(owner)?.value;
+    const name = owner === undefined ? undefined : Name.getOrNull(owner)?.value;
     const label = getOverrideLabel(item);
-    return isTop && owner !== top && name ? `${name}: ${label}` : label;
+    return isTop && owner !== top && name ? `${name} › ${label}` : label;
   };
+
+  const select = (target: Entity) => {
+    sdk.operations.updateSelectedEntity(target);
+    void sdk.operations.dispatch();
+  };
+  const apply = (item?: Override) =>
+    edit(async () => {
+      await session.applyToBlueprint(top, item);
+      const all = countCopies(overview, link.blueprint);
+      const changed = session.getState().blueprints.get(link.blueprint);
+      const name = changed?.name;
+      void pushNotification(
+        'success',
+        `Every ${name} has it now`,
+        `${countCopiesLabel(all)} updated`,
+      );
+      const picture = changed && (await blueprints.tabs?.takePicture(changed));
+      if (picture) await blueprints.tabs?.setPicture(link.blueprint, picture);
+      const tops = overview.copies.get(link.blueprint)?.map(item => item.top) ?? [];
+      blueprints.tabs?.showChanged(tops);
+    });
+
+  const options = [
+    ...(isTop
+      ? []
+      : [
+          {
+            label: `Select ${topName}`,
+            leftIcon: <EditorNodeTypePrefab size={16} />,
+            onClick: () => select(top),
+          },
+        ]),
+    {
+      label: 'Select all copies',
+      leftIcon: <EditorHexagons size={16} />,
+      onClick: () => void blueprints.actions.selectAll(id),
+    },
+    ...(isTop
+      ? [
+          {
+            label: 'Unlink from blueprint',
+            leftIcon: <EditorLink size={16} />,
+            onClick: () => void blueprints.actions.unlink(copy),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <section
-      className={styles.copy}
+      className={styles.card}
       aria-label="Blueprint"
     >
-      <div className={styles.source}>
-        <span className={styles.sourceLabel}>{isTop ? 'Copy of:' : 'Part of:'}</span>
-        <span className={styles.chip}>
-          <EditorNodeTypePrefab
-            size={16}
-            aria-hidden
-          />
-          <span className={styles.chipName}>{blueprint?.name ?? 'Missing blueprint'}</span>
-        </span>
+      <div className={styles.head}>
+        <BlueprintPicture
+          id={id}
+          className={styles.picture}
+        />
+        <div className={styles.about}>
+          <strong
+            className={styles.name}
+            title={blueprint?.name}
+          >
+            {blueprint?.name ?? 'Missing blueprint'}
+          </strong>
+          <span className={styles.role}>
+            {isTop
+              ? `Copy · ${count} ${place}`
+              : inner
+                ? `Inside ${topName}`
+                : `Part of ${topName}`}
+          </span>
+        </div>
+      </div>
+      <div className={styles.actions}>
         {blueprint && blueprints.tabs && (
-          <Button
-            variant="secondary"
-            size="sm"
-            aria-label={`Open the ${blueprint.name} blueprint`}
+          <SmallButton
+            tinted
             title="Edit the original, which changes every copy"
-            onClick={() => blueprints.tabs?.open(blueprint.id, top)}
+            onClick={() => blueprints.tabs?.open(id, entity)}
           >
-            Open
-          </Button>
+            Open blueprint
+          </SmallButton>
         )}
-        {isTop && (
-          <Button
-            variant="secondary"
-            size="sm"
-            title="Turn this copy into ordinary entities"
-            onClick={edit(() => session.unlink(top))}
-          >
-            Unlink
-          </Button>
-        )}
+        <MoreOptionsMenu options={options} />
       </div>
       {status !== 'ok' && (
-        <Alert severity="warning">
-          {WARNINGS[status]}
-          {isTop && status !== 'missing' && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className={styles.fix}
-              onClick={edit(() => session.update(top))}
-            >
-              {status === 'changed' ? 'Repair' : 'Update'}
-            </Button>
-          )}
-        </Alert>
+        <div className={styles.warning}>
+          <Alert severity="warning">
+            {WARNINGS[status]}
+            {isTop && status !== 'missing' && (
+              <SmallButton
+                className={styles.fix}
+                onClick={edit(() => session.update(top))}
+              >
+                {status === 'changed' ? 'Repair' : 'Update'}
+              </SmallButton>
+            )}
+          </Alert>
+        </div>
       )}
       {blueprint && status !== 'changed' && overrides.length > 0 && (
-        <>
+        <div className={styles.changes}>
           <div className={styles.changesHeader}>
-            <h3 className={styles.changesTitle}>Changed here ({overrides.length})</h3>
-            {isTop && (
+            <h3 className={styles.changesTitle}>
+              {countOf(overrides.length, 'change')} on this copy only
+            </h3>
+            {isTop && overrides.length > 1 && (
               <MoreOptionsMenu
                 options={[
-                  {
-                    label: 'Reset all changes',
-                    onClick: edit(() => session.reset(top)),
-                  },
-                  {
-                    label: 'Apply all changes to the blueprint',
-                    onClick: edit(() => session.applyToBlueprint(top)),
-                  },
+                  { label: 'Apply all of them to all copies', onClick: apply() },
+                  { label: 'Reset all of them', onClick: edit(() => session.reset(top)) },
                 ]}
               />
             )}
           </div>
-          <ul className={styles.changes}>
+          <ul className={styles.list}>
             {overrides.map(item => {
               const label = getLabel(item);
+              const owner = entities.get(item.part);
               return (
                 <li key={JSON.stringify([item.part, item.component, item.path])}>
-                  <span
+                  <button
+                    type="button"
                     className={styles.change}
                     title={label}
+                    disabled={owner === undefined || owner === entity}
+                    onClick={() => owner !== undefined && select(owner)}
                   >
                     {label}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    aria-label={`Apply ${label} to the blueprint`}
-                    title="Apply to the blueprint and its other copies"
-                    onClick={edit(() => session.applyToBlueprint(top, item))}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.link}
+                    aria-label={`Apply ${label} to all copies`}
+                    title="Change the blueprint, and with it every copy"
+                    onClick={apply(item)}
                   >
-                    Apply
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
+                    Apply to all
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.link}
                     aria-label={`Reset ${label}`}
-                    title="Reset to the blueprint's value"
-                    onClick={edit(() => session.reset(top, item))}
+                    title="Go back to the blueprint’s value"
+                    onClick={edit(() => session.reset(top, [item]))}
                   >
                     <GeneralReset
                       size={14}
                       aria-hidden
                     />
-                  </Button>
+                  </button>
                 </li>
               );
             })}
           </ul>
-        </>
+        </div>
       )}
     </section>
   );

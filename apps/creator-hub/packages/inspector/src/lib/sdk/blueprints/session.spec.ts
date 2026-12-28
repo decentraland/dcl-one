@@ -284,7 +284,7 @@ describe('blueprints', () => {
       scene.TextShape.getMutable(childOf(scene, copy)).fontSize = 9;
       await scene.operations.dispatch();
       const [override] = scene.Link.get(copy).overrides;
-      await scene.session.reset(copy, override as never);
+      await scene.session.reset(copy, [override as never]);
       expect(scene.TextShape.get(childOf(scene, copy))).toMatchObject({
         text: 'Pull',
         fontSize: 9,

@@ -4,7 +4,7 @@ import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { SdkScope } from '../SdkProvider';
 import { useBlueprintTabs } from './context';
 
-import styles from './Blueprints.module.css';
+import styles from './EachDocument.module.css';
 
 /**
  * Renders the children once for the scene and once for each open blueprint, and shows the ones of

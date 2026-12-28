@@ -378,12 +378,14 @@ export function createBlueprintSession(
       return top;
     },
 
-    /** Gives the copy the blueprint's value back, for one override or for all of them. */
-    reset: (top: Entity, override?: Override) =>
+    /** Gives the copy the blueprint's values back, for these overrides or for all of them. */
+    reset: (top: Entity, reverted?: readonly Override[]) =>
       enqueue(async () => {
         const { copy, blueprint } = getIntactCopy(top);
-        const overrides = override
-          ? copy.link.overrides.filter(item => !isSameOverride(item, override))
+        const overrides = reverted
+          ? copy.link.overrides.filter(
+              item => !reverted.some(override => isSameOverride(item, override)),
+            )
           : [];
         writeCopies(engine, [{ top, blueprint, link: { ...copy.link, overrides } }]);
         await operations.dispatch();

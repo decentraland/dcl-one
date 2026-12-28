@@ -1,11 +1,12 @@
 import { getComponentName } from '../../hooks/sdk/useEntityComponent';
 import type { DocumentEvent, Override } from '../../lib/sdk/blueprints';
 import type { NotificationType } from '../../hooks/useSnackbar';
+import { CoreComponents } from '../../lib/sdk/components';
 import { NAME } from '../../lib/sdk/blueprints';
 import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 
 /** Steps that lead to a value but say nothing about it. */
-const SILENT = new Set(['value', 'layout', 'params', '$case']);
+const SILENT = new Set(['value', 'layout', 'params', '$case', 'material', 'pbr', 'unlit']);
 
 /** `action:Open` is the entry "Open" of a list, `script:assets/door.ts` the script `door.ts`. */
 function getStepLabel(step: string): string {
@@ -24,17 +25,24 @@ function getStepLabel(step: string): string {
   }
 }
 
-/** What an override changes, such as "Material › Albedo Color". */
+/** What an override changes, such as "Material › Albedo Color", or "Position" for a place. */
 export function getOverrideLabel({
   component,
   path,
 }: Pick<Override, 'component' | 'path'>): string {
   if (component === NAME) return 'Name';
   const steps = path.filter(step => !SILENT.has(step)).map(getStepLabel);
+  if (component === CoreComponents.TRANSFORM && steps.length) return steps.join(' › ');
   // A component whose format changed has a version in its name.
   const name = getComponentName(component).replace(/-v\d+$/, '');
   return [name, ...steps].join(' › ');
 }
+
+/** "1 copy", "4 copies". */
+export const countOf = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+export const countCopiesLabel = (count: number) => countOf(count, 'copy', 'copies');
 
 type Notice = { severity: NotificationType; message: string; description?: string };
 
@@ -44,17 +52,16 @@ export function describeEvent(event: DocumentEvent): Notice {
   switch (event.kind) {
     case 'saved': {
       const { updated, kept } = event;
-      const copies = updated.length === 1 ? '1 copy' : `${updated.length} copies`;
       const changes =
         kept.length === 0
           ? ''
           : kept.length === 1
-            ? ` ${kept[0]} keeps its own changes.`
-            : ` ${kept.length} of them keep their own changes.`;
+            ? `. ${kept[0]} keeps its own changes`
+            : `. ${kept.length} of them keep their own changes`;
       return {
         severity: 'success',
         message: `${name} saved`,
-        description: updated.length ? `${copies} updated.${changes}` : undefined,
+        description: updated ? `${countCopiesLabel(updated)} updated${changes}` : undefined,
       };
     }
     case 'restored':
