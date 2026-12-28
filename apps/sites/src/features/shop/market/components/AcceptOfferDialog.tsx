@@ -232,6 +232,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   /** The permission was given in this dialog: it stays, also while a listing holds the offer back. */
   const [stays, setStays] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
+  /** Whether an email account pressed: how it ended keeps its words, whoever is signed in by then. */
+  const [byEmail, setByEmail] = useState(relaysOnly);
   const [typed, setTyped] = useState("");
   const { prepared, again } = usePreparedOffer(managed && !moved, bid, openedAs);
   const preparing = managed && (prepared.kind === "off" || prepared.kind === "reading");
@@ -283,6 +285,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
     if (managed && !reviewed) return;
     if (reviewed && !reviewed.signedIn()) return again();
+    setByEmail(relaysOnly);
     // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferAccept(tokenKey(token));
     if (!hold) {
@@ -421,15 +424,15 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             ? "Accepting the offer…"
             : "Confirm the sale in your wallet…";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.
-  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
+  const viaRelay = byEmail || (phase.kind === "unknown" && !!phase.relayed);
   // A wallet's owner pressed Authorize; an email account, whose dialog has no such step, reads of a permission.
-  const asked = relaysOnly ? "the Marketplace's permission" : "the authorization";
+  const asked = byEmail ? "the Marketplace's permission" : "the authorization";
   const title: Record<Phase["kind"], string> = {
     review: "Accept offer",
     steps: "Accept offer",
     working: "Accept offer",
     pending: "Still confirming",
-    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? (relaysOnly ? "Permission not confirmed" : "Authorization not confirmed") : "Check My items",
+    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? (byEmail ? "Permission not confirmed" : "Authorization not confirmed") : "Check My items",
     error: "Oops! Something went wrong",
     gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
@@ -569,7 +572,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       ) : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {relaysOnly ? "account" : "wallet"}.</>}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {byEmail ? "account" : "wallet"}.</>}>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items
