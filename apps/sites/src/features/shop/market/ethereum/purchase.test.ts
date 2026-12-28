@@ -11,7 +11,7 @@ import { RpcError } from "../lib/rpc";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { ethereumWalletNow, walletHeld } from "./capability";
-import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
+import { EthereumPurchaseStore, readEthereumFee, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
@@ -617,6 +617,109 @@ describe("an email account's Ethereum purchase", () => {
       const s = store(purchase);
       await s.refresh();
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] });
+    });
+  });
+
+  describe("when a wallet's fee for an order or a trade is read", () => {
+    const SELLER = `0x${"b2".repeat(20)}`;
+    const MARKET = latestOffChainMarketplace(TEST_CHAIN).address;
+    const STATE = parseAbi(["function paused() view returns (bool)", "function cancelledSignatures(bytes32) view returns (bool)", "function signatureUses(bytes32) view returns (uint256)", "function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
+    const LISTED = {
+      order: (): Extract<EthereumPurchase, { kind: "legacy" }> => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
+      trade: () =>
+        ({
+          kind: "trade",
+          trade: {
+            id: "t", contract: MARKET, signer: SELLER, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN,
+            checks: { uses: 1, expiration: Number(chain.time + 3_600n) * 1000, effective: Number(chain.time) * 1000, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+            sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }],
+            received: [{ assetType: 1, contractAddress: MANA, amount: "5", extra: "", beneficiary: SELLER }],
+          },
+          manaQuote: null,
+          item: { name: "Parcel", kind: "LAND" },
+        }) as unknown as Extract<EthereumPurchase, { kind: "trade" }>,
+    };
+    const read = (purchase: Extract<EthereumPurchase, { kind: "legacy" | "trade" }>) => readEthereumFee(purchase, signer.address, TEST_CHAIN, async () => {});
+
+    beforeEach(() => {
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+    });
+
+    it("should count an approve's estimate and the purchase's ceiling when the allowance is short, against the ETH held", async () => {
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    it("should estimate the purchase itself once the allowance covers it", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 21n);
+      expect(await read(LISTED.order())).toEqual({ likelyFee: 200_000n * 11_000_000_000n, maxFee: 240_000n * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    describe.each([
+      ["no allowance", 0n],
+      ["an allowance to clear first", 3n],
+      ["an allowance that covers it", 10n ** 21n],
+    ])("with %s", (_, allowance) => {
+      it.each(["order", "trade"] as const)("should read for a %s what an email account's review counts", async (kind) => {
+        scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
+        const s = store(LISTED[kind]());
+        await s.refresh();
+        const funds = s.snapshot().funds;
+        const shown = funds && funds !== "checking" ? funds.eth : null;
+        expect(shown).toBeTruthy();
+        expect(await read(LISTED[kind]())).toEqual(shown);
+      });
+    });
+
+    it("should tell nothing when the purchase's estimate fails", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 21n);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      expect(await read(LISTED.trade())).toBeNull();
+    });
+
+    it("should tell nothing when the allowance can't be read", async () => {
+      chain.calls.delete([...chain.calls.keys()].find((k) => k.startsWith(`${MANA.toLowerCase()}:0xdd62ed3e`))!);
+      expect(await read(LISTED.order())).toBeNull();
+    });
+
+    describe("with an account that has code", () => {
+      const holding = (code: string) => (address: string) => (address.toLowerCase() === signer.address.toLowerCase() ? code : "0x");
+
+      it.each([
+        ["a contract (a Safe, a smart wallet)", `0x6080604052${"00".repeat(40)}`],
+        ["a key delegated to a contract (EIP-7702)", `0xef0100${"aa".repeat(20)}`],
+      ])("should tell nothing for %s with no ETH, so it can buy as it does today", async (_what, code) => {
+        chain.ethBalance = 0n;
+        chain.code = holding(code);
+        expect(await read(LISTED.order())).toBeNull();
+        expect(await read(LISTED.trade())).toBeNull();
+      });
+
+      it("should tell nothing when the account's code can't be read", async () => {
+        chain.ethBalance = 0n;
+        chain.code = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await read(LISTED.order())).toBeNull();
+      });
+
+      it("should still count a plain account with no ETH as short of the fee, so it can't buy", async () => {
+        chain.ethBalance = 0n;
+        chain.code = holding("0x");
+        const told = await read(LISTED.order());
+        expect(told).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 0n });
+        expect(told!.balance! < told!.likelyFee).toBe(true);
+      });
+    });
+
+    it("should keep the fee and leave the balance untold when only the ETH can't be read", async () => {
+      chain.ethBalanceAt = () => {
+        throw new RpcError("header not found", -32000);
+      };
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: null });
     });
   });
 
