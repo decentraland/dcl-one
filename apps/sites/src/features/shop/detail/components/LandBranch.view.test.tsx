@@ -143,11 +143,12 @@ describe("the LAND page", () => {
 
   describe("the activity", () => {
     it("shows what a LAND is for, and, once the reads answer with nothing, the empty offers with a way to make one, then the empty rentals", async () => {
-      renderLand();
+      renderLand({ account: BOOK.buyer });
       expect(await screen.findByRole("heading", { name: "What can you do with a Land?" })).toBeInTheDocument();
       expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
       const activity = screen.getByTestId("land-activity");
       expect(within(activity).getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
+      expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
     });
@@ -353,6 +354,24 @@ describe("the LAND page", () => {
   it("sends its tenant to the Creator Hub while the rental runs", async () => {
     renderLand({ nft: parcel({ owner: RENTALS, rental: listing("executed", LESSOR) }), account: BOOK.buyer });
     expect(await screen.findByRole("link", { name: "Manage in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
+  });
+
+  it.each(["the sale box", "the offers list"] as const)("should ask a signed-out visitor to sign in when they make an offer from %s, without leaving the LAND", async (from) => {
+    const onSignIn = vi.fn();
+    const client = catalogClient("ok", { "/v1/nfts": { data: [parcel()], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...NO_ACTIVITY });
+    render(
+      <ShopHarness session="signedOut" client={client} host={fixtureHost("signedOut", undefined, { onSignIn })}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={BOOK.land} tokenId="77" />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    const place = await screen.findByTestId(from === "the sale box" ? "land-sale-box" : "land-activity");
+    const offer = await within(place).findByRole("button", { name: "Make an offer" });
+    expect(screen.queryAllByRole("link").filter((a) => a.getAttribute("href")?.endsWith("/77/bid"))).toHaveLength(0);
+    fireEvent.click(offer);
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Corner Lot" })).toBeInTheDocument();
   });
 
   it("a LAND reported as stolen says so and takes no offers", async () => {

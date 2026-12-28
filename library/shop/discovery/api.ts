@@ -540,7 +540,7 @@ export async function fetchCreatorCollections(
   return { collections, total: json.total ?? skip + collections.length };
 }
 
-export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionMeta | null> {
+export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionSummary | null> {
   const json = await opts.client.market.collections<DataTotal<RawCollection>>({ contractAddress, first: 1 }, o(opts));
   const row = json.data?.[0];
   return row && row.contractAddress ? toCollection(row) : null;
