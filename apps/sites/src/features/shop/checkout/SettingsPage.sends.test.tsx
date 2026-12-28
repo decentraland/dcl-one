@@ -205,24 +205,25 @@ describe("a node that is behind", () => {
   });
 });
 
-describe("a tab that waited, once the first one turned it off, with a node that is behind", () => {
-  /** What the node answers as of a block is off once the first one is mined; "latest" there still says it is on. */
-  function lagging(scenario: Partial<DemoScenario>, chain: number, spender: string) {
-    const state = { mined: false, head: 1n, next: 1n };
-    const demo = open(scenario, (d) => {
+/** What the node answers as of a block is off once the first one is mined; "latest" there still says it is on. */
+function lagging(scenario: Partial<DemoScenario>, chain: number, spender: string) {
+  const state = { mined: false, head: 1n, next: 1n };
+  const demo = open(scenario, (d) => {
+    allow(d, chain, spender);
+    const callAt = d.chain.callAt!.bind(d.chain);
+    d.chain.blockNumber = async () => state.head;
+    d.chain.callAt = async (...args) => {
+      allow(d, chain, spender, state.mined ? 0n : 10n ** 30n);
+      const answer = await callAt(...args);
       allow(d, chain, spender);
-      const callAt = d.chain.callAt!.bind(d.chain);
-      d.chain.blockNumber = async () => state.head;
-      d.chain.callAt = async (...args) => {
-        allow(d, chain, spender, state.mined ? 0n : 10n ** 30n);
-        const answer = await callAt(...args);
-        allow(d, chain, spender);
-        if (state.mined) state.head = state.next;
-        return answer;
-      };
-    });
-    return { ...demo, state };
-  }
+      if (state.mined) state.head = state.next;
+      return answer;
+    };
+  });
+  return { ...demo, state };
+}
+
+describe("a tab that waited, once the first one turned it off, with a node that is behind", () => {
   /** Both tabs pressed, the first one's prompt open. */
   async function pressBoth(demo: Demo, name: RegExp) {
     page(demo);
@@ -257,6 +258,25 @@ describe("a tab that waited, once the first one turned it off, with a node that 
     expect(alert).not.toHaveTextContent(/still on/);
     expect(prompts(demo)).toBe(1);
   }, 20_000);
+});
+
+describe("a tab that still shows it on, pressed once another one is done", () => {
+  it.each(["web3", "web2"] as const)("reads it first, at the block where that one ended, and signs nothing (%s)", async (session) => {
+    const demo = lagging({ session }, 137, MARKET);
+    page(demo);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: V3 })).toHaveLength(2));
+    const tabs = screen.getAllByRole("button", { name: V3 });
+    demo.state.mined = true;
+    await press(tabs[0]!);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    await later();
+    expect([sentPermission(BOOK.buyer, id(137, MARKET)), demo.relay.posts.length]).toEqual([null, 1]);
+    const asked = prompts(demo);
+    await press(tabs[1]!);
+    await waitFor(() => expect(screen.getAllByText(NOTHING)).toHaveLength(2));
+    expect([prompts(demo), demo.relay.posts.length, demo.wallet.sent]).toEqual([asked, 1, []]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("a transaction the network rejected because another one had turned it off", () => {
@@ -440,17 +460,30 @@ describe("without a connection, or the page", () => {
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
-  it.each(["web3", "web2"] as const)("signs nothing when the permission can't be read after the wait (%s)", async (session) => {
+  it.each([
+    ["web3", "right after the press"],
+    ["web3", "after a wait"],
+    ["web2", "right after the press"],
+    ["web2", "after a wait"],
+  ] as const)("signs nothing when the permission can't be read, and can be tried again (%s, %s)", async (session, when) => {
     const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    const target = await button(V3);
+    await checked();
     let release = () => {};
     const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
-    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
-    await press(await button(V3));
-    await checked();
-    demo.services.reader!.call = async () => Promise.reject(new Error("down"));
+    if (when === "after a wait") void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    const reader = demo.services.reader!;
+    const call = reader.call;
+    reader.call = async () => Promise.reject(new Error("down"));
+    await press(target);
     release();
     expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+    reader.call = call;
+    await waitFor(() => expect(screen.queryByText("Turning it off…")).toBeNull());
+    await press(target);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts).toHaveLength(1);
   });
 
   it.each(["web3", "web2"] as const)("sends nothing when it goes while the one another tab sent is checked (%s)", async (session) => {

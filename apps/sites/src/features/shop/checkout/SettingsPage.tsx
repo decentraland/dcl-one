@@ -302,15 +302,17 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     setBusy(true);
     setError(null);
     await inTurn(services.locks, turn, async (waited) => {
-      const unread = waited && review.live() && (await readNow()) === null;
       // It may have gone during the wait too.
       if (!onlineManager.isOnline()) return stop();
       // Another tab may have sent it since this one looked.
-      if (!review.live() || (await qc.fetchQuery(sentQuery)) || qc.getQueryData(query.queryKey)?.on === false) return;
+      if (!review.live() || (await qc.fetchQuery(sentQuery))) return;
+      // Or turned it off, and be done by now: nothing is signed on what the page read before the press.
+      const on = await readNow();
+      if (on === false) return;
       // Or handed it to its wallet during the wait, which didn't say whether it was sent.
       const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
       sent.current ||= unknown;
-      if (unread || unknown || !onlineManager.isOnline()) stop();
+      if (on === null || unknown || !onlineManager.isOnline()) stop();
       else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
       // One that ended is let go, once the permission was read after it.
       await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
