@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,12 +9,15 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { setShopClient } from "@shop/api/document-client";
 import { landNetwork } from "@shop/land/contracts";
+import { myLandKey } from "@shop/land/my-land";
+import type { MyAsset } from "@shop/market/lib/api";
 import { BOOK } from "@shop/payment/fixtures";
 import type { EthereumPurchaseEnv, EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { memoryRecords, TEST_CHAIN } from "../ethereum/testing";
 import { purchaseKey } from "../ethereum/venue";
 import { nftRow } from "../fixtures";
+import { parcelResult } from "../../land/fixtures";
 import { fakeShop, fakeWallet } from "../testing";
 import type { TokenRecord } from "./TokenAction";
 
@@ -115,6 +118,8 @@ function open({ category = "ens", records = memoryRecords(), before, onSale = fa
     wallet,
     onClose,
     contract,
+    client,
+    tokenId,
     unmount,
     rerender: () => rerender(dialog()),
     // The page's token read again with `other` as its owner, as the person who switched accounts would have it.
@@ -800,20 +805,54 @@ describe("an email account's transfer on Ethereum", () => {
       expect(funding.free).toBe(false);
     });
 
-    it("should mark its token gone once, not again when the dialog opens on the same transfer before reading it again", async () => {
+    it("should mark its token gone once it goes through with the dialog open, and not again when the dialog opens on it", async () => {
       marked.gone = 0;
-      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
       const first = open();
-      await toAddress();
+      await toReview();
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      first.rerender();
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
-      expect(marked.gone).toBe(1);
+      await waitFor(() => expect(marked.gone).toBe(1));
       first.unmount();
+      did.refresh.mockClear();
       // The token came back since; the dialog opens on what the store last read, and reads it again.
       open();
       await toAddress();
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       await waitFor(() => expect(did.refresh).toHaveBeenCalled(), { timeout: 2000 });
       expect(marked.gone).toBe(1);
+    });
+
+    it("should leave the cached lists alone when it opens on a finished transfer, until reading it again says the token went", async () => {
+      marked.gone = 0;
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      const dialog = open({ category: "parcel" });
+      const account = dialog.wallet.address;
+      // The parcel came back since, and what was read of the account's tokens before still has it: its own page's record,
+      // My items, and My items › LAND, which isn't to be read again until it is stale.
+      const parcel = parcelResult({ owner: account });
+      const row = { ...parcel, nft: { ...parcel.nft, contractAddress: dialog.contract, tokenId: dialog.tokenId } };
+      const asset: MyAsset = { id: "p", contractAddress: dialog.contract, tokenId: dialog.tokenId, itemId: "", name: "Thing", category: "parcel", image: "", network: "ETHEREUM", chainId: 1, isOnSale: false, openRentalId: null };
+      const ownedKey = ["owned-token", dialog.contract, dialog.tokenId, account];
+      const itemsKey = ["my-assets", account, "land"];
+      const landKey = myLandKey(account, "owned");
+      dialog.client.setQueryData(ownedKey, asset);
+      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] }, { updatedAt: 1 });
+      const lands = () => dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results;
+      await toAddress();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(did.refresh).toHaveBeenCalled());
+      expect(marked.gone).toBe(0);
+      expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
+      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
+      expect([lands(), dialog.client.getQueryState(landKey)!.dataUpdatedAt]).toEqual([[row], 1]);
+      // Read again, it went: now the caches say so.
+      show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
+      dialog.rerender();
+      await waitFor(() => expect(marked.gone).toBe(1));
+      expect(dialog.client.getQueryData(ownedKey)).toBeNull();
+      expect(lands()).toEqual([]);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {
