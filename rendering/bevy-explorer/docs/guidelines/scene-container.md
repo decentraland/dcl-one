@@ -166,10 +166,11 @@ function back to the interpreter at the instruction it had reached.
 
 QuickJS keeps the text of every function for `Function.prototype.toString`, so a nested
 function's text is there again in each function around it: several times the script's size
-together. On a server the native host calls `dcl_set_function_text(0)` before the scene
-starts, and the guest keeps none. There `toString` gives `function name() { [native code] }`,
-as for a function that is not a script's. Names, line numbers and error stacks do not come
-from the text and stay. The clients, which do not call it, keep the text.
+together. On a server, the web preview's too, the host calls `dcl_set_function_text(0)`
+before the scene starts, and the guest keeps none. There `toString` gives
+`function name() { [native code] }`, as for a function that is not a script's. Names, line
+numbers and error stacks do not come from the text and stay. The clients, which do not call
+it, keep the text.
 
 ## What a client needs built
 
