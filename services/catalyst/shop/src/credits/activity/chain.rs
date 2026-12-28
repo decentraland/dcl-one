@@ -884,12 +884,12 @@ pub(super) async fn scan(
     rpc: &Rpc<'_>,
     polygon: &Rpc<'_>,
     start: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let origins = super::across::Pass::new(*polygon);
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
         let Some(tip) = live_tip(pool, s, net, rpc).await? else {
-            return Ok(());
+            return Ok(false);
         };
         tip
     } else {
@@ -1510,7 +1510,8 @@ async fn prove(
     rpc: &Rpc<'_>,
     mut origins: super::across::Pass<'_>,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut due_now = false;
     // Defer each attempt separately. A slow receipt cannot hold the next
     // transaction behind it, including after a cancelled worker pass.
     let pending = due_proofs(pool, s, net, now).await?;
@@ -1568,6 +1569,7 @@ async fn prove(
                     batch: None,
                 };
                 consume(pool, s, net, &value, now + 60, Some(&event)).await?;
+                due_now |= sale && due <= now && now - event.occurred < event.lifetime();
                 continue;
             } else {
                 tracing::warn!(
@@ -1586,7 +1588,7 @@ async fn prove(
     if recovery_due {
         recover_headers(pool, s, net, rpc, now, &mut reads).await?;
     }
-    Ok(())
+    Ok(due_now)
 }
 
 // The lease identifies the attempt, and the exact fact identifies its
@@ -1646,9 +1648,10 @@ pub(super) async fn recap_omissions(
     conn: &mut sqlx::PgConnection,
     live: bool,
     day: i64,
-) -> Result<(Vec<String>, bool)> {
+) -> Result<(Vec<String>, Vec<String>)> {
     let mut omit = Vec::new();
-    let mut incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity
+    let mut gaps = std::collections::BTreeSet::new();
+    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity
         WHERE live=$1 AND kind='sale' AND state='pending' AND batch IS NULL AND canonical IS NULL AND data?'block'
           AND coalesce(canonical_time,occurred)>=$2 AND coalesce(canonical_time,occurred)<$2 + 86400::bigint)
         OR EXISTS(SELECT FROM credits.shop_activity_proof q
@@ -1658,7 +1661,15 @@ pub(super) async fn recap_omissions(
             AND a.data->>'network'=q.network AND a.data->>'hash'=q.fact->>'tx_hash'
             AND coalesce(a.canonical_time,a.occurred)>=$2 AND coalesce(a.canonical_time,a.occurred)<$2 + 86400::bigint)))")
         .bind(live).bind(day).fetch_one(&mut *conn).await?;
+    if pending {
+        gaps.insert("receipt proofs".to_owned());
+    }
     for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        let network = if net == ChainNet::Matic {
+            "Polygon"
+        } else {
+            "Ethereum"
+        };
         let (sales, raw, collection, generation) = heights(conn, net).await?;
         // A publication can change between the last scan and recap. No
         // repair is queued yet in that snapshot, even for a moved sale.
@@ -1676,13 +1687,21 @@ pub(super) async fn recap_omissions(
             .bind(live)
             .bind(format!("{}:{lane}", net.db_name()))
             .fetch_optional(&mut *conn).await?;
-            incomplete |= height
+            if height
                 .zip(scanned)
                 .is_none_or(|(published, (position, seen))| {
                     position < published
                         || seen != revision
                         || (lane != "collection" && revision.is_none())
-                });
+                })
+            {
+                let source = match lane {
+                    "sale" => "sales",
+                    "raw" => "trades",
+                    _ => "collections",
+                };
+                gaps.insert(format!("{network} {source}"));
+            }
         }
         let events = sqlx::query_as::<_, Event>(
             "SELECT identity,kind,coalesce(canonical_time,occurred) AS occurred,due,data||coalesce(canonical,'{}'::jsonb) AS data,batch FROM credits.shop_activity
@@ -1696,7 +1715,7 @@ pub(super) async fn recap_omissions(
         .await?;
         for e in events {
             if e.data["pendingHeader"] == true {
-                incomplete = true;
+                gaps.insert(format!("{network} headers"));
                 omit.push(e.identity);
                 continue;
             }
@@ -1712,7 +1731,7 @@ pub(super) async fn recap_omissions(
             let mut found = false;
             for (lane, height) in lanes {
                 if height.is_none_or(|h| h < block) {
-                    incomplete = true;
+                    gaps.insert(format!("{network} blocks"));
                     continue;
                 }
                 for mut f in rows(conn, net, block - 1, block, lane).await? {
@@ -1742,7 +1761,7 @@ pub(super) async fn recap_omissions(
             }
         }
     }
-    Ok((omit, incomplete))
+    Ok((omit, gaps.into_iter().collect()))
 }
 
 // A page can commit while another page, or another publication, is
