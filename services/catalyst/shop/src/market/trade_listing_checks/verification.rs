@@ -707,6 +707,8 @@ async fn random_token_and_trade_writes_match_the_frozen_query() {
     const OTHER: &str = "0x00000000000000000000000000000000000000c1";
     let long = "9".repeat(78);
     let tokens = ["1", "2", "007", "7", long.as_str(), "x"];
+    // Trade ids are random, so one seed alone may meet no trade without a leg.
+    let (mut listed, mut legless) = (0, 0);
     for seed_value in [11u64, 4_099, 90_001] {
         let Some(pool) = seed().await else { return };
         let mut conn = pool.acquire().await.unwrap();
@@ -726,7 +728,6 @@ async fn random_token_and_trade_writes_match_the_frozen_query() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             usize::try_from((state >> 33) % u64::try_from(n).unwrap()).unwrap()
         };
-        let (mut listed, mut legless) = (0, 0);
         for step in 0..60 {
             let net = ChainNet::ALL[pick(2)];
             let contract = [CONTRACT, OTHER][pick(2)];
@@ -796,11 +797,8 @@ async fn random_token_and_trade_writes_match_the_frozen_query() {
             }
         }
         as_rebuilt(&pool, "the end").await;
-        assert!(
-            listed > 0 && legless > 0,
-            "seed {seed_value}: {listed}, {legless}"
-        );
     }
+    assert!(listed > 0 && legless > 0, "{listed}, {legless}");
 }
 
 #[tokio::test]

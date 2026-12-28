@@ -109,9 +109,14 @@
   }
 
   @media (max-width: 767px) {
+    /* The icon centred over the message, which keeps its start. */
     .root[data-size='lg'] {
-      gap: var(--dcl-space-12);
-      padding: calc(var(--dcl-space-16) - 2px);
+      flex-direction: column;
+    }
+
+    .root[data-size='lg'] .content {
+      flex: none;
+      width: 100%;
     }
 
     .root[data-size='lg'] .text {

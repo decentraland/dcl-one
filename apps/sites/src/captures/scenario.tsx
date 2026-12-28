@@ -37,6 +37,7 @@ import { ShopProviders, ShopTopBar } from "@/routes/shop/host";
 import ShopChromeHost from "@/routes/shop/frames/ShopChrome";
 import { ItemDetailRoute } from "@/features/shop/detail/ItemDetail";
 import CartPage from "@/features/shop/checkout/CartPage";
+import SuccessPage from "@/features/shop/history/SuccessPage";
 import { createDemo, type DemoScenario } from "@/features/shop/checkout/demo";
 import { catalogTransport, type CatalogAnswers, type SessionKind } from "@/features/shop/discovery/fixtures";
 
@@ -374,6 +375,7 @@ export function buyWorld(scenario: BuyScenario) {
                 <Route path="/shop/token/:contractAddress/:tokenId" element={<ItemDetailRoute />} />
                 {/* Where Buy goes for a line the page does not buy over itself: the cart's checkout. */}
                 <Route path="/shop/cart" element={<CartPage />} />
+                <Route path="/shop/success" element={<SuccessPage />} />
                 <Route path="*" element={<Elsewhere />} />
               </Routes>
             </ShopChromeHost>
