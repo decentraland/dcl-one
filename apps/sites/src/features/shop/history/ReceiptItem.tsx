@@ -2,6 +2,7 @@
 // what it cost.
 import { Link } from "react-router";
 import { CartItem, ItemLabel, ItemThumb, ShopCatalogueCreditsAmount, ShopManaText, cardRarity } from "@dcl/one-ui";
+import { SHOP_BASE } from "@shop/route-aliases";
 import { flapGlyph, useCartCreator } from "../checkout/components/itemRow";
 import type { ReceiptLine } from "./receipt";
 import accessibility from "../ShopAccessibility.module.css";
@@ -40,7 +41,19 @@ export function ReceiptItem({ item }: { item: ReceiptLine }) {
           {item.quantity > 1 ? <span className={accessibility.visuallyHidden}>{` × ${item.quantity}`}</span> : null}
         </span>
       }
-      creator={creator}
+      creator={
+        creator && {
+          ...creator,
+          name: (
+            <>
+              <span className={accessibility.visuallyHidden}>by </span>
+              <Link className={styles.link} to={`${SHOP_BASE}/items/creator/${item.creator}`}>
+                {creator.name}
+              </Link>
+            </>
+          ),
+        }
+      }
       price={<Paid item={item} />}
     />
   );
