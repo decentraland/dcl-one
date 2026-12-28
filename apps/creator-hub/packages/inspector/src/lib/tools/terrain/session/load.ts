@@ -14,6 +14,7 @@ import { lockOutline } from '../masks';
 import { STAMP_PRESETS } from '../stamps';
 import { GRASS_CARD_PATH } from '../grass';
 import { readHeightmap } from '../heightmap';
+import type { ScatterCopies } from '../scatter';
 import { WATER_NORMAL_PATH } from '../water';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../layers';
 import { fitTexture, readImageInfo, textureProblem } from '../image';
@@ -391,18 +392,17 @@ export function installLoad(shared: Shared): void {
     const transform = await ctx.scene.get<{ parent?: Entity }>(first.entity, TRANSFORM);
     shared.root = transform?.parent ?? null;
     const loaded = await loadField(layout);
-    shared.field = loaded.field;
-    shared.chunkTriangles.clear();
-    clampPaint(shared.field, shared.settings.layers.length);
-    shared.scatterCopies = new Map();
-    shared.scatterDirty.clear();
+    clampPaint(loaded.field, shared.settings.layers.length);
+    const copies: ScatterCopies = new Map();
     await Promise.all(
       layout.parcels.map(async parcel => {
         const bytes = await ctx.files.read(scatterPath(parcel));
         if (!bytes) return;
         try {
-          const copies = decodeScatter(bytes).filter(c => c.model < shared.settings.scatter.length);
-          shared.scatterCopies.set(parcelKey(parcel), copies);
+          copies.set(
+            parcelKey(parcel),
+            decodeScatter(bytes).filter(c => c.model < shared.settings.scatter.length),
+          );
         } catch (e) {
           loaded.problems.push(
             `${parcelKey(parcel)}: ${e instanceof Error ? e.message : String(e)}`,
@@ -410,6 +410,8 @@ export function installLoad(shared: Shared): void {
         }
       }),
     );
+    shared.chunkTriangles.clear();
+    shared.takeGround(loaded.field, copies);
     shared.setState({
       status: 'ready',
       ...common,

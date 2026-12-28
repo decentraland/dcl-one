@@ -20,6 +20,7 @@ import type { WaterProbe } from '../water';
 import type { ScatterCopies, ScatterSource } from '../scatter';
 import type { BiomeId } from '../biomes';
 import type { TerrainEngineClient } from '../engine-client';
+import type { GroundEdit } from './edits';
 import type {
   TerrainMode,
   SculptKind,
@@ -45,6 +46,8 @@ export type SaveSnapshot = {
   field: TerrainField;
   baked: TerrainField | null;
   bake: Promise<EngineBake>;
+  /** The edits not saved yet that the ground already had. */
+  edits: ReadonlySet<GroundEdit>;
 };
 
 /**
@@ -140,6 +143,8 @@ export interface Shared {
   strokeStart: { x: number; y: number; z: number } | null;
   /** The masks of the stroke under way, worked out when it starts. */
   strokeMasks: StrokeMask | null;
+  /** Work the stroke's masks out from the ground as it is now. */
+  readStrokeMasks: () => void;
   /** Where water lies as the stroke found it, for models that avoid it; worked out on demand. */
   strokeWet: WaterProbe | null;
   strokeWater: () => WaterProbe;
@@ -162,6 +167,25 @@ export interface Shared {
   lastFrame: number;
   frame: number;
   strokeDirty: Map<string, Coords>;
+  /** The stroke under way, as an edit the scene's files don't hold yet. */
+  heldEdit: GroundEdit | null;
+  /** Edits whose saves wait in the queue, oldest first. */
+  waitingEdits: GroundEdit[];
+  /** Remember the ground as it is before an edit changes it. */
+  beginEdit: () => GroundEdit;
+  /** Queue the save of an edit just made; `done` follows once it is saved. */
+  saveEdit: (edit: GroundEdit, done: (edit: GroundEdit) => Promise<void> | void) => Promise<void>;
+  /** Remember which saved ground a parcel file is made from. */
+  noteGroundFile: (bytes: Uint8Array, snapshot: SaveSnapshot, parcel: Coords) => void;
+  /** Note which edits the parcel files just written hold. */
+  noteWritten: (files: Uint8Array[]) => void;
+  /** After a failed save: note the parcel files that reached the scene all the same. */
+  noteLanded: (files: Record<string, Uint8Array>) => Promise<void>;
+  /**
+   * Take the ground and copies just read from the scene, with the edits not saved yet made on
+   * them again: their saves are still to come, and the ground must show what those write.
+   */
+  takeGround: (field: TerrainField, copies: ScatterCopies) => void;
   previewed: Map<string, Coords>;
   /** Per parcel, the handover in progress; a newer one, or clearing the previews, ends it. */
   handovers: Map<string, { cancelled: boolean }>;
@@ -277,10 +301,7 @@ export interface Shared {
    * them, a copy of the field, and the engine's bake of it. A save waits its turn in the
    * queue while the creator may already be on the next stroke; it writes this, not that.
    */
-  snapshotSave: (
-    parcels: Coords[],
-    what?: SaveWhat,
-  ) => { field: TerrainField; baked: TerrainField | null; bake: Promise<EngineBake> };
+  snapshotSave: (parcels: Coords[], what?: SaveWhat) => SaveSnapshot;
   /**
    * Files and edits that save the given parcels' current heights and paint, the copies
    * scattered on them, their grass, and the water (which may now hold more or less).
@@ -289,7 +310,7 @@ export interface Shared {
   saveParcels: (
     parcels: Coords[],
     what?: SaveWhat,
-    snapshot?: { field: TerrainField; baked: TerrainField | null; bake: Promise<EngineBake> },
+    snapshot?: SaveSnapshot,
   ) => Promise<{ files: Record<string, Uint8Array<ArrayBufferLike>>; ecs: EcsEdit[] }>;
   /**
    * Rebake the scatter and grass of the parcels the given bodies fill (as they were and as
@@ -318,6 +339,8 @@ export interface Shared {
   /** Show the analysis view as it is set now over every parcel, in either viewport. */
   showAnalysis: () => void;
   queueModelPreview: (parcels: Iterable<Coords>) => void;
+  /** Draw the saved models again on the parcels showing a preview model, except on `kept`. */
+  dropModelPreviews: (kept: ReadonlyMap<string, Coords>) => void;
   /** After a save: draw the saved models again and delete the preview files nothing uses. */
   endModelPreview: () => Promise<void>;
   /** Have the viewport load again a saved chunk model that could not load. */

@@ -131,19 +131,8 @@ export function groundActions(shared: Shared) {
     async sync(shape?: (field: TerrainField) => void) {
       if (!shared.field || shared.root === null) return;
       const layout = await ctx.scene.layout();
+      // Read from the files: the load after the save makes the edits still queued again.
       const loaded = await shared.loadField(layout);
-      // Heights of parcels still in the scene come from memory, newer than their files.
-      for (const parcel of layout.parcels) {
-        if (!shared.field.isOwned(parcel)) continue;
-        const from = shared.field.parcelOrigin(parcel);
-        const to = loaded.field.parcelOrigin(parcel);
-        for (let j = 0; j < shared.field.verticesPerParcel; j++) {
-          for (let i = 0; i < shared.field.verticesPerParcel; i++) {
-            loaded.field.heights[loaded.field.index(to.col + i, to.row + j)] =
-              shared.field.heightAt(from.col + i, from.row + j);
-          }
-        }
-      }
       const next = loaded.field;
       shape?.(next);
       quantizeParcels(next, layout.parcels);

@@ -266,7 +266,7 @@ export function installSave(shared: Shared): void {
    * them, a copy of the field, and the engine's bake of it. A save waits its turn in the
    * queue while the creator may already be on the next stroke; it writes this, not that.
    */
-  const snapshotSave = (parcels: Coords[], what: SaveWhat = {}) => {
+  const snapshotSave = (parcels: Coords[], what: SaveWhat = {}): SaveSnapshot => {
     const live = shared.field!;
     const ground = what.ground ?? true;
     const kept = parcels.filter(p => shared.chunks.has(parcelKey(p)));
@@ -287,6 +287,7 @@ export function installSave(shared: Shared): void {
       field: live.clone(),
       baked: scattered ? shared.bakedNow().clone() : null,
       bake,
+      edits: new Set([...shared.waitingEdits, ...(shared.heldEdit ? [shared.heldEdit] : [])]),
     };
   };
 
@@ -304,14 +305,19 @@ export function installSave(shared: Shared): void {
     const baked = await snap.bake;
     const chunkOf = new Map(baked.ground.map(c => [parcelKey(c.parcel), c]));
     const grassOf = new Map(baked.grass.map(g => [parcelKey(g.parcel), g.baked]));
+    const saveSource = (parcel: Coords) => {
+      const bytes = encodeParcel(snap.field, parcel);
+      files[sourcePath(parcel)] = bytes;
+      shared.noteGroundFile(bytes, snap, parcel);
+    };
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
       const chunk = shared.chunks.get(key);
       if (!chunk) continue;
-      if (!ground && what.source) files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+      if (!ground && what.source) saveSource(parcel);
       const made = chunkOf.get(key);
       if (ground && made) {
-        files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+        saveSource(parcel);
         files[made.path] = made.bytes;
         shared.keptFiles.add(made.path);
         shared.knownFiles.add(made.path);
@@ -445,9 +451,11 @@ export function installSave(shared: Shared): void {
     } catch (e) {
       // What the session took as saved (chunk files, models) may not be: read the scene
       // again, so the next edit writes everything it needs instead of skipping it.
+      await shared.noteLanded(edits.files ?? {});
       await shared.loadOrFail();
       throw e;
     }
+    shared.noteWritten(Object.values(edits.files ?? {}));
     if (edits.ecs?.some(e => e.op === 'createEntity')) {
       const baked = await shared.readBaked();
       for (const [key, found] of baked.ground) {

@@ -31,6 +31,18 @@ export function installInput(shared: Shared): void {
     return !shared.chunks.has(parcelKey(parcel));
   };
 
+  /** Masks follow the ground as the stroke found it, so a stroke can't fight itself. */
+  const readStrokeMasks = () => {
+    if (!shared.field) return;
+    const tab = shared.strokeMode as MaskTab;
+    const mask = shared.strokeLocks ? NO_MASK : (shared.state.masks[tab] ?? NO_MASK);
+    shared.strokeMasks = strokeMask(
+      shared.field,
+      mask,
+      mask.layers ? shared.bakedNow().paint : shared.field.paint,
+    );
+  };
+
   const onPointer = (event: ToolPointerEvent) => {
     if (!shared.field || shared.state.status !== 'ready') return;
     shared.modifiers = event.modifiers;
@@ -137,14 +149,8 @@ export function installInput(shared: Shared): void {
       shared.strokeLocks = locks;
       shared.strokeStart = null;
       shared.lastStamp = null;
-      // Masks follow the ground as the stroke found it, so a stroke can't fight itself.
-      const tab = shared.state.mode as MaskTab;
-      const mask = locks ? NO_MASK : (shared.state.masks[tab] ?? NO_MASK);
-      shared.strokeMasks = strokeMask(
-        shared.field,
-        mask,
-        mask.layers ? shared.bakedNow().paint : shared.field.paint,
-      );
+      readStrokeMasks();
+      shared.heldEdit = shared.beginEdit();
       shared.strokeWet = null;
       shared.lastApplied = null;
       shared.flattenTarget = undefined;
@@ -274,5 +280,5 @@ export function installInput(shared: Shared): void {
     return true;
   };
 
-  Object.assign(shared, { onPointer, onKey } satisfies Partial<Shared>);
+  Object.assign(shared, { onPointer, onKey, readStrokeMasks } satisfies Partial<Shared>);
 }

@@ -19,8 +19,10 @@ import {
   TERRAIN_DIR,
   TEXTURE_DIR,
   decodeParcelInto,
+  decodeScatter,
   decodeSettings,
   encodeScatter,
+  scatterPath,
   sourcePath,
 } from './codec';
 import { TerrainField } from './field';
@@ -751,20 +753,20 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  describe('when scattering', () => {
-    const bush = () =>
-      writeGlb([
-        {
-          name: 'bush',
-          mesh: {
-            positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0]),
-            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-            indices: new Uint32Array([0, 1, 2]),
-          },
-          material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
+  const bush = () =>
+    writeGlb([
+      {
+        name: 'bush',
+        mesh: {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2]),
         },
-      ]);
+        material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
+      },
+    ]);
 
+  describe('when scattering', () => {
     it('should paint a biome with one stroke: its layer, its models, one undo step', async () => {
       const names = ['Shore Grass', 'Wild Mushroom', 'Moody Dead Tree', 'Big Mossy Rock'];
       const catalog: ToolCatalog = {
@@ -1294,6 +1296,262 @@ describe('the terrain session with model previews', () => {
       expect(dataLayer.importAsset.mock.calls.length).toBe(before);
       expect(settings().layers).toHaveLength(1);
       session.dispose();
+    });
+  });
+
+  describe('when a save fails with later edits waiting behind it', () => {
+    const parcel = { x: 0, y: 0 };
+    const saved = () => {
+      const field = new TerrainField({ base: parcel, parcels: [parcel] }, undefined, 0.25);
+      const bytes = files.get(sourcePath(parcel));
+      if (bytes) decodeParcelInto(field, parcel, bytes);
+      return field;
+    };
+    const savedCopies = () => decodeScatter(files.get(scatterPath(parcel))!);
+
+    /** Make the next save wait; `fail` rejects it. */
+    const holdSave = () => {
+      let fail = () => {};
+      const calls = dataLayer.importAsset.mock.calls.length;
+      dataLayer.importAsset.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = () => reject(new Error('The disk is full')))),
+      );
+      return {
+        started: () => until(() => dataLayer.importAsset.mock.calls.length > calls),
+        fail: () => fail(),
+      };
+    };
+    const hold = async (x: number, z: number, ms: number) => {
+      pointer('move', x, z);
+      pointer('down', x, z);
+      await new Promise(r => setTimeout(r, ms));
+    };
+    const press = async (x: number, z: number, ms: number) => {
+      await hold(x, z, ms);
+      pointer('up', x, z);
+    };
+    /** Start a layer edit whose save waits, so what comes next is queued behind it. */
+    const failingEdit = async (session: Awaited<ReturnType<typeof start>>) => {
+      const save = holdSave();
+      void session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+      await save.started();
+      return save;
+    };
+    const raise = { kind: 'raise', radius: 3, strength: 1 } as const;
+
+    it('should keep a queued stroke in the ground the next stroke saves', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = await failingEdit(session);
+      await press(8, 8, 400);
+      save.fail();
+      await session.settled!();
+      const height = saved().sample(8, 8);
+      expect(height).toBeGreaterThan(0.5);
+
+      await stroke(session, 3, 3, 100);
+      expect(saved().sample(3, 3)).toBeGreaterThan(0);
+      expect(saved().sample(8, 8)).toBeCloseTo(height, 5);
+      await session.dispose();
+    });
+
+    it('should draw the queued stroke again after the reload took its preview away', async () => {
+      Object.assign(surface, { preview: 'mesh' });
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = await failingEdit(session);
+      await press(8, 8, 200);
+      const meshes = () =>
+        surface.setPreviewMesh.mock.calls.filter(([id]) => id === 'terrain:0,0').map(c => c[1]);
+      await until(() => meshes().at(-1) != null);
+      const second = dataLayer.importAsset.getMockImplementation()!;
+      let release = () => {};
+      dataLayer.importAsset.mockImplementationOnce(async (req: unknown) => {
+        await new Promise<void>(resolve => (release = resolve));
+        return second(req);
+      });
+      const calls = dataLayer.importAsset.mock.calls.length;
+      save.fail();
+      await until(() => dataLayer.importAsset.mock.calls.length > calls);
+      await until(() => meshes().at(-1) != null);
+      expect(meshes()).toContain(null);
+      release();
+      await session.dispose();
+    });
+
+    it('should keep only the queued stroke when it lies over the one that failed', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = holdSave();
+      await press(8, 8, 500);
+      await save.started();
+      await press(9, 8, 200);
+      save.fail();
+      await session.settled!();
+      // The failed stroke's far side is gone, and no step is left where the two met.
+      const ground = saved();
+      expect(ground.sample(5.5, 8)).toBe(0);
+      expect(ground.sample(9, 8)).toBeGreaterThan(0.1);
+      const alone = ground.sample(9, 8);
+
+      await stroke(session, 3, 3, 50);
+      expect(saved().sample(9, 8)).toBeCloseTo(alone, 5);
+      await session.dispose();
+    });
+
+    it('should not add a queued stroke twice when an earlier save already wrote it', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      // Waits, then succeeds: the stroke is released before the layer edit after it runs.
+      let release = () => {};
+      const write = dataLayer.importAsset.getMockImplementation()!;
+      dataLayer.importAsset.mockImplementationOnce(async (req: unknown) => {
+        await new Promise<void>(resolve => (release = resolve));
+        return write(req);
+      });
+      const calls = dataLayer.importAsset.mock.calls.length;
+      void session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+      await until(() => dataLayer.importAsset.mock.calls.length > calls);
+      void session.perform({ type: 'setLayerEdge', index: 0, edge: 0.5 });
+      void session.perform({ type: 'setLayerEdge', index: 0, edge: 0.8 });
+      await press(8, 8, 300);
+      let written = 0;
+      dataLayer.importAsset.mockImplementationOnce(async (req: unknown) => {
+        const result = await write(req);
+        written = saved().sample(8, 8);
+        return result;
+      });
+      dataLayer.importAsset.mockRejectedValueOnce(new Error('The disk is full'));
+      release();
+      await session.settled!();
+      expect(written).toBeGreaterThan(0.1);
+      expect(saved().sample(8, 8)).toBeCloseTo(written, 5);
+      await session.dispose();
+    });
+
+    it('should make a queued stroke once on ground read again after a save that worked', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = await failingEdit(session);
+      void session.perform({ type: 'sync' });
+      await session.perform({ type: 'setView', showReadout: true });
+      await press(8, 8, 300);
+      pointer('move', 8, 8);
+      const drawn = session.getState().readout!.height;
+      expect(drawn).toBeGreaterThan(0.1);
+      save.fail();
+      await session.settled!();
+      const height = saved().sample(8, 8);
+      expect(height).toBeCloseTo(drawn, 1);
+
+      await stroke(session, 3, 3, 50);
+      expect(saved().sample(8, 8)).toBeCloseTo(height, 5);
+      await session.dispose();
+    });
+
+    it('should keep a stroke still held while the scene is read again', async () => {
+      const session = await start();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = await failingEdit(session);
+      await hold(8, 8, 400);
+      pointer('move', 3, 3);
+      await new Promise(r => setTimeout(r, 100));
+      save.fail();
+      await until(() => session.getState().error === 'The disk is full');
+      await new Promise(r => setTimeout(r, 100));
+      pointer('up', 3, 3);
+      await session.settled!();
+      expect(saved().sample(8, 8)).toBeGreaterThan(0.5);
+      expect(saved().sample(3, 3)).toBeGreaterThan(0.1);
+      await session.dispose();
+    });
+
+    it('should keep a queued ramp', async () => {
+      const session = await start();
+      await session.perform({ type: 'fill', height: 2 });
+      await session.perform({ type: 'setBrush', brush: raise });
+      await stroke(session, 12, 8, 400);
+      await session.perform({ type: 'setBrush', brush: { kind: 'ramp', radius: 1 } });
+      const save = await failingEdit(session);
+      const before = saved().sample(8, 8);
+      for (const x of [4, 12]) {
+        pointer('move', x, 8);
+        pointer('down', x, 8);
+        pointer('up', x, 8);
+      }
+      save.fail();
+      await session.settled!();
+      expect(saved().sample(8, 8)).toBeGreaterThan(before + 0.1);
+      await session.dispose();
+    });
+
+    it('should keep queued paint, on the layer it was painted with', async () => {
+      const session = await start();
+      const layers = session.getState().layers.length;
+      const save = holdSave();
+      void session.perform({ type: 'removeLayer', index: 1 });
+      await save.started();
+      await session.perform({ type: 'setMode', mode: 'paint' });
+      // The third layer is the second one while the removal is being saved.
+      await session.perform({ type: 'setBrush', brush: { radius: 2, layer: 1 } });
+      await press(8, 8, 60);
+      save.fail();
+      await session.settled!();
+      expect(session.getState().layers).toHaveLength(layers);
+      expect(saved().paintAt(8, 8)).toBe(2);
+
+      await stroke(session, 3, 3, 60);
+      expect(saved().paintAt(8, 8)).toBe(2);
+      await session.dispose();
+    });
+
+    it('should keep queued copies once, and what a queued stroke erased gone', async () => {
+      files.set('assets/models/bush.glb', bush());
+      const session = await start();
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      await session.perform({ type: 'setMode', mode: 'scatter' });
+      await session.perform({ type: 'setBrush', brush: { radius: 2, strength: 1 } });
+      await stroke(session, 4, 4, 150);
+      const first = savedCopies();
+      expect(first.length).toBeGreaterThan(0);
+
+      let save = await failingEdit(session);
+      await press(12, 12, 150);
+      const placed = [...session.getState().scatter].length;
+      expect(placed).toBe(1);
+      save.fail();
+      await session.settled!();
+      const both = savedCopies();
+      expect(both.length).toBeGreaterThan(first.length);
+      expect(new Set(both.map(c => `${c.x},${c.z}`)).size).toBe(both.length);
+      expect(session.getState().scatter[0].copies).toBe(both.length);
+      expect(srcsMatching(/scatter\/0_0-bush\./)).toHaveLength(1);
+
+      save = await failingEdit(session);
+      const shift = { shift: true, ctrl: false, alt: false };
+      pointer('move', 4, 4, shift);
+      pointer('down', 4, 4, shift);
+      await new Promise(r => setTimeout(r, 80));
+      pointer('up', 4, 4, shift);
+      save.fail();
+      await session.settled!();
+      expect(savedCopies()).toHaveLength(both.length - first.length);
+      expect(session.getState().scatter[0].copies).toBe(both.length - first.length);
+      await session.dispose();
+    });
+
+    it('should stop showing the preview model of a stroke whose save failed', async () => {
+      const session = await start();
+      const save = holdSave();
+      pointer('move', 8, 8);
+      pointer('down', 8, 8);
+      await until(() => surface.setPreviewModel.mock.calls.length > 0);
+      pointer('up', 8, 8);
+      await save.started();
+      save.fail();
+      await session.settled!();
+      expect(surface.setPreviewModel.mock.calls.at(-1)![1]).toBeNull();
+      await session.dispose();
     });
   });
 });
