@@ -2594,7 +2594,7 @@ describe("Accept a bid", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(await within(confirm).findByTestId("shop-accept-approval")).toHaveTextContent(
-      "If you haven't approved it, your wallet will ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.",
+      "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it to transfer all your items in this collection. It stays authorized until you turn that off in Settings.",
     );
     expect(within(confirm).getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
     expect(wallet.sent).toEqual([]);

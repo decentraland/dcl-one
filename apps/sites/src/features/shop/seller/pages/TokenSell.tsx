@@ -177,14 +177,18 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     headline: "We couldn't change its price.",
     message: on ? (
       <>
-        {why} <TokenNameText token={token} /> is still for sale at its current price.
+        {why} <TokenNameText token={token} /> is still for sale at its current price.{stays}
       </>
     ) : (
-      why
+      <>
+        {why}{stays}
+      </>
     ),
   });
+  /** It stopped at `why`, before the listing on sale came down when its price was being changed. */
+  const stopped = (why: string, retry = true): Phase => (stillUp ? unchanged(why, retry) : failed(why, retry));
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
-  if (error instanceof EstateCheckError) return failed(error.why);
+  if (error instanceof EstateCheckError) return stopped(error.why);
   if (error instanceof EmailTradingOffError) {
     if (stillUp) return unchanged(EMAIL_TRADING_OFF, false);
     // The headline already says nothing was listed.
@@ -202,24 +206,22 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
   const throttle = relayThrottleText(error);
-  // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
-  if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
+  if (throttle) return stopped(throttle);
   // That listing may be sold or gone already: it isn't said to be on.
-  if (relaysOnly && stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />, true, false);
+  if (stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />, true, false);
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
     const limit = relayLimitText(error);
-    if (relaysOnly && stillUp) return unchanged(limit ?? (step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."), true);
-    return failed(limit ?? "The step with no network fee isn't available right now.");
+    return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
-  if (declined(error)) return failed("You cancelled the request in your wallet.");
-  if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
-  if (isTxReverted(error)) return relaysOnly && stillUp ? unchanged("The network rejected the Marketplace's permission.", true) : failed("The network rejected it.");
-  if (!relaysOnly) return failed(friendlyError(error, "Try again in a moment."));
+  if (declined(error)) return stopped("You cancelled the request in your wallet.");
+  if (noFundsForFee(error)) return stopped(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
+  if (isTxReverted(error)) return stopped(!stillUp ? "The network rejected it." : relaysOnly ? "The network rejected the Marketplace's permission." : "The network rejected the authorization.");
+  if (!relaysOnly) return stopped(friendlyError(error, "Try again in a moment."));
   const why = inAppFailureText(error, "Try again in a moment.");
   // A report doesn't end by trying again.
   const retry = reportedText(error) === null;
-  return stillUp ? unchanged(why, retry) : failed(why, retry);
+  return stopped(why, retry);
 }
 
 /**

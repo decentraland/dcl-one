@@ -178,7 +178,7 @@ function offerContract(bid: Bid): { name: string; address: string } | null {
 function ApprovalNotice({ asks }: { asks: boolean }) {
   return (
     <Alert tone="info" role="note" data-testid="shop-accept-approval">
-      {asks ? "Your wallet will first ask you" : "If you haven't approved it, your wallet will ask you"} to let the Marketplace transfer all your items in this collection until you revoke that permission.
+      {asks ? "Your wallet will first ask you to authorize the Marketplace" : "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it"} to transfer all your items in this collection. It stays authorized until you turn that off in Settings.
     </Alert>
   );
 }
