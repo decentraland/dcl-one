@@ -14223,7 +14223,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/collections.ts",
-      "sha256": "571dac206b4f3a3f4a1d259880397a59be176f82f3dccac9870d43f5f1a54d24"
+      "sha256": "abcfcebd8ce31356e0c64c2546b516aeb44b2285430ae716fb5a1c5156556f6a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
@@ -14367,7 +14367,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
-      "sha256": "364de9281e727e960359d5b154d8642d24d4c22518ae52d64455943cf3734e74"
+      "sha256": "604d3992e96ee7bd1fd8f397524078ebd138ed200e2bb358ba8d1b16ed27654b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/voice.ts",
@@ -14379,7 +14379,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "99262ab135ecf0ff6814dcadec9a12863112735621dd70e959921fc22646c10a"
+      "sha256": "098624497af24b16ad2d3feecdf8c562f24d82b9cce9575de0753be8914a6858"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14616,6 +14616,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeItemPurchase.test.ts",
       "sha256": "3b9c665ddb1f9a2920b2a3ebd0a367af94b98147b18562aa2088ed85e167bdf8"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
+      "sha256": "1fea2f7b8edd36b5fde5095cdfb4db28d695930fa4cab703e075545299e2bd6a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
@@ -14915,7 +14919,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "f2b79cbd680a659db1c7056ae22ca26bebe436558776a55ff1f1aa3c0c11b40d"
+      "sha256": "087382856a4ce0efe17c9b775385cf86f51edc71560ffe4a636bed693345a0cc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -14979,6 +14983,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeHashing.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeIdentity.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeItemPurchase.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeMinimap.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeNearbyMutes.test.ts",
@@ -98799,6 +98804,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeGallery.test.ts",
       "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
     {
