@@ -175,7 +175,9 @@ The lag is searched up to 0.9 s. A fit that ends there, or at 0 as when two wall
 measurement: the lag and every
 metric read at it are then left empty. One fresh frame inside a stall leaves it one hole when either side of
 it lasts 0.3 s or more; a joined hole joins no third, so that states arriving at their rate, each drawn on one
-frame, make no one long hole. A hole of 0.75 s or more is a hold, a link that delivers
+frame, make no one long hole. The observer may stay past the newest state through the player's stand:
+where the player runs again within such a stall, a hole of its own starts there, joined to the one before
+by the same rule. A hole of 0.75 s or more is a hold, a link that delivers
 nothing while the player runs on: the lag is fitted outside it and the catch-up after it, and the row
 adds how long the ghost froze (`freeze_s`), how fast it was drawn after the release (`rel_peak`,
 `rel_dv_max`), how long it ran faster than the player (`rel_fast_s`), how late it arrived
@@ -296,7 +298,8 @@ when a case is not in the reference, is played otherwise than there, has a metri
 few runs to decide it, or has too few runs to decide any
 metric, when one reference run holding most of the spread leaves position after the start undecided, when the reference
 lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
-early (under 80 % of the reference runs' length, 40 % on a pause), or when a case of the reference has no input
+early (under 80 % of the reference runs' length, 40 % on a pause, or fewer repeats of its case than
+the reference's run with the most), or when a case of the reference has no input
 (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
 another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
@@ -307,9 +310,7 @@ reads that from a recording or a live pair. Nor does the observer's frame rate d
 `hitch_share`, `steady_s` and `b_fps` say how much motion was left out (run the inputs once without
 `--reference` to see them), and `--min-fps` leaves slow observers out of the check as it does of the
 reference. The lag is judged by the runs' median, so fewer than half of them can be drawn later without
-a failure. Two cases are not detected yet, since the reference would need to keep more: a stall that
-begins as the player runs again after a stand is no hole, and a run that ended before its last repeat
-is not reported as stopped early.
+a failure.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:

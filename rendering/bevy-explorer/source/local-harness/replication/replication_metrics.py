@@ -94,7 +94,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  stall; a joined hole joins no third) that start while A,
                  B's median delay earlier (the lag when B records no delay), moves >= 1 m/s 0.05 s and
                  0.15 s in, cut where A slows below 1 m/s: >= 0.1 s and >= 0.3 s per minute of A's motion
-                 (>= 1 m/s at the lag), and the longest
+                 (>= 1 m/s at the lag), and the longest. B may stay past the newest state through A's stand: where A
+                 runs again within such a run, a run of its own starts, so a stall as A starts again counts as one
+                 that begins mid-run does
   extrap_moving  the share of B's frames drawn past the newest state while A moves (>= 0.5 m/s at the lag)
   corr025_pm, corr_max_m   B's correction offset rising past 0.25 m, per minute; its largest
   far_share      the share of B's frames that put A in the far band (frames that record it): A's measured
@@ -123,8 +125,9 @@ field that no frame of B records (extrapolation, correction, band, delay) is NaN
                  within one band, as 40-70 ms more after a jittery link, still counts as the case's own start
 
 A hold is a hole (as `hole_pm`) of 0.75 s or more, holes up to 0.25 s apart that B did not move between counting as
-one (a fresh frame inside a stall): the link delivered nothing while A ran on. Its length is A's running until A first
-slows below 1 m/s, so a stall in which A turns back through standing still is a hold only if A ran 0.75 s before. When
+one (a fresh frame inside a stall): the link delivered nothing while A ran on. Its length is A's running in it: until A
+first slows below 1 m/s, and again from where A runs again within it, so that a stall through a stand or a turn back
+through standing still adds A's running on both sides, as one hole across a fresh frame does. When
 B records no delay, A is read at a first lag here, fitted as `lag_ms` over B's frames that are not drawn past the newest state (0
 when that fit ends on either end of the search). A hold runs from the hole's start until B, moving again, next stands
 for 0.2 s (it has caught up) or the next hold starts; the lag is fitted on the rest. What is read at the lag still
@@ -166,7 +169,7 @@ label's case. `--min-fps <fps>` leaves out the runs whose observer drew fewer fr
 it, and lists them. The runs of a case are measured alike, all in two parts or all whole, as the reference's or,
 writing one, as most of the case's; the others are left out and listed.
 
-  {"format": "dcl-replication-reference/5",
+  {"format": "dcl-replication-reference/6",
    "sha": {"client": "...", "server": "..."},               from --sha, at least one
    "warmup_s": 25.0, "start_window_s": 50.0,                the start's length and the shortest window with one; a
                                                             file with others is refused
@@ -178,7 +181,8 @@ writing one, as most of the case's; the others are left out and listed.
                                                              them played it on a new session
      "spread": {"lag_ms": [197, 202], ...},                  smallest and largest of the runs' own values
      "plays": ["reverse"],                                   what runs named `<case>__<what>_s<seed>` play
-     "runs": [{"input": "<name>", "lag_ms": 199, ...}],      each run's own values
+     "runs": [{"input": "<name>", "repeats": 3,              each run's own values; `repeats`, how many repeats `#<n>`
+               "lag_ms": 199, ...}],                         of its case the input marks (null for none)
      "dropped": [{"input": "<name>", "b_fps": 57.1}]}}}      runs left out by --min-fps, or with a `why` in place
                                                              of `b_fps`, inputs that gave no window
 
@@ -189,7 +193,8 @@ not in the reference or is played otherwise (`<case>__<what>`), no metric of it 
 steady metric would fail but has too few runs to decide (`n<10: would fail`), one
 reference run holding most of the spread decides position after the start (`spread` in `Rule`), the reference's runs lack a value that the
 layer's have or neither has a lag, an input gave no window or stopped early (its
-shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
+shortest window under 80 % of the reference runs', 40 % on a pause, or fewer repeats `#<n>` of its case than the
+reference's run with the most, `repeats`), or a case of the reference has no input (`--subset`
 allows that); 2 when an input cannot be read or a case's recordings play different things; 0 otherwise. The `start_` metrics decide only with enough runs on a new
 session on each side, and never make the code 3. Where the reference's cell has a start but fewer than five runs on a
 new session, each `start_` line reads `"why": "too little live data"` and `live_runs`, those runs: no pass, no failure
@@ -200,8 +205,6 @@ the ghost does while the player stands (M8 of `self-replica-table.py --perceptio
 live pair), and the observer's frame rate decides nothing (`hitch_share`, `steady_s` and `b_fps`, printed without
 `--reference`, say how much motion was left out; `--min-fps` leaves slow observers out of the check as of the
 reference). The lag is judged by the runs' median, so fewer than half of them can be drawn later without a failure.
-Not detected yet, since the reference would need to keep more: a stall that begins as the player runs again after a
-stand (no hole) and a run that ended before its last repeat (not reported as stopped early).
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
@@ -729,7 +732,7 @@ def motion_parts(speed, va, n):
 def hole_runs(A, B, i0, i1, lag, gaps):
     """[(start, end, seconds)] of B's frames i0..i1 drawn past the newest state from while A runs, `lag` s earlier (see
     `hole_pm` in the docstring); `seconds` stops where A slows below 1 m/s, `end` does not. A
-    time undrawn (`gaps`) ends a run."""
+    time undrawn (`gaps`) ends a run, and A's running again within one starts another."""
     bt = B['t']
 
     def a_speed(q):
@@ -752,6 +755,10 @@ def hole_runs(A, B, i0, i1, lag, gaps):
         if start is not None and i in gaps:
             close(bt[start], bt[i - 1])
             start = None
+        # the flag may stay up through A's stand: where A runs again under it, a hole of its own starts
+        if start is not None and on and start < i - 1 and a_speed(bt[i - 1] - lag) < RUNNING <= a_speed(bt[i] - lag):
+            close(bt[start], bt[i - 1])
+            start = i
         if on and start is None:
             start = i
         if start is not None and (not on or i == i1 - 1):
@@ -1111,7 +1118,7 @@ def pool(raws):
         return None
     out = {}
     for key in raws[0]:
-        if key in ('shares', 'play'):  # one run's own, see `case_runs`
+        if key in ('shares', 'play', 'repeats'):  # one run's own, see `case_runs`
             continue
         if key == 'start':
             out[key] = pool([r[key] for r in raws])
@@ -1559,7 +1566,7 @@ def opens_in_band(B, t0, t1):
 # ----------------------------------------------------------------------------------------- the reference file
 
 # its number goes up when a metric's meaning changes: a file with the old values is refused, not compared
-REFERENCE_FORMAT = 'dcl-replication-reference/5'
+REFERENCE_FORMAT = 'dcl-replication-reference/6'
 NO_WINDOW = 'no window to measure'
 SESSION = ('resyncs', 'disconnect_share')  # what no recording carries
 
@@ -1592,6 +1599,10 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
     # enough to leave out its own settling: how that first one moves is the case before's, not that B draws no player
     again = {(n, case_of(n, s)) for n, s in [*((n, s) for n, s, _ in windows), *lost] if re.search(r'#[1-9]\d*$', s)}
     again -= {(n, case_of(n, s)) for n, s, raw in windows if raw['window_s'] >= SETTLE_WINDOW}
+    marked = {}  # the repeats `#<n>` of each input's case, with a window or not: one that ended between them has fewer
+    for n, s in [*((n, s) for n, s, _ in windows), *lost]:
+        if '#' in s:
+            marked.setdefault((n, case_of(n, s)), set()).add(s)
     firsts = {}
     for name, segment, raw in windows:
         if segment.endswith('#0') and (name, case_of(name, segment)) in again:
@@ -1619,7 +1630,8 @@ def case_runs(windows, aliases=None, min_fps=0.0, lost=(), split=None):
             rates = [summarize(r)['b_fps'] for r in (pool(raws), pool([r['start'] for r in raws])) if r]
             fps = min((r for r in rates if r == r), default=math.nan)
             raw = known_start({**pool(raws), 'shares': shares(raws),
-                               'play': play_of(name) if 'all' in segments[name] else None})
+                               'play': play_of(name) if 'all' in segments[name] else None,
+                               'repeats': len(marked.get((name, case), ())) or None})
             if (name, case) in firsts:
                 raw.update({k: raw[k] + firsts[name, case][k] for k in ('undrawn_s', 'whole_s')})
             if any(r['split'] != parts for r in raws):
@@ -1661,7 +1673,8 @@ def make_reference(runs, dropped, sha):
             spread[f] = [min(v), max(v)] if v else None
         cases[case] = {'n': values.pop('n'), 'values': values, 'spread': spread,
                        'plays': sorted({raw['play'] for _, raw in named if raw.get('play') is not None}),
-                       'runs': [{'input': name, **m} for (name, _), m in zip(named, own)], 'dropped': dropped[case]}
+                       'runs': [{'input': name, 'repeats': raw.get('repeats'), **m} for (name, raw), m in zip(named, own)],
+                       'dropped': dropped[case]}
     return finite({'format': REFERENCE_FORMAT, 'sha': sha, 'warmup_s': WARMUP, 'start_window_s': START_WINDOW,
                    'cases': cases})
 
@@ -1679,7 +1692,8 @@ def read_reference(path):
                    'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS},
                    'stop_runs': [(r.get('stop_over_max_cm'), r.get('stops_cut')) for r in c['runs']],
                    'start_stop_runs': [(r.get('start_stop_over_max_cm'), r.get('start_stops_cut')) for r in c['runs']],
-                   'plays': set(c.get('plays') or ())}
+                   'plays': set(c.get('plays') or ()),
+                   'repeats': max((r['repeats'] for r in c['runs'] if r.get('repeats')), default=None)}
             for case, c in ref['cases'].items()}
 
 
@@ -1720,7 +1734,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
     disagrees or more of the layer's repeats or holds lack it, 3 when a case could not be judged, a metric that both sides have
     runs enough for has too few values of the reference's (or neither side has a lag), an input gave no window or, unless
     `subset`, a case of the reference has no input, else 0. `dropped` and `runs` are `case_runs`'; a run that
-    stopped early beside the reference's (FULL_RUN) is named and makes the code 3 too."""
+    stopped early beside the reference's (FULL_RUN, or fewer repeats) is named and makes the code 3 too."""
     rows, failed, unjudged = [], False, not cells
     for case, left_out in sorted((dropped or {}).items()):
         for d in left_out:
@@ -1732,6 +1746,12 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
         for name, raw in named if full else ():
             if raw['window_s'] < (FULL_PAUSE if case in PAUSE_CASES else FULL_RUN) * full:
                 why = f"stopped early: {raw['window_s']:.1f} s of {full} s"
+                rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
+                unjudged = True
+        most = (reference.get(case) or {}).get('repeats')
+        for name, raw in named if most else ():
+            if raw.get('repeats') and raw['repeats'] < most:
+                why = f"stopped early: {raw['repeats']} of {most} repeats"
                 rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
                 unjudged = True
     played_otherwise = set()  # another scenario than the reference's: its metrics are not compared

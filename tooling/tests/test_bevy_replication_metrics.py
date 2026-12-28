@@ -527,6 +527,21 @@ class ReplicationMetricsTest(unittest.TestCase):
             (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
             self.assertAlmostEqual(m['hole_max_ms'], 480, delta=50, msg=str(start))
 
+    def test_a_stall_as_the_player_runs_again_after_a_stand_is_a_hole(self):
+        # B, past the newest state through A's stand (A stops at 4.5 s, seen at 4.7 s), gets no state as A runs again
+        # at 6 s + 0.2 s: the stall reads as long as one that begins mid-run, and from 0.75 s on it is a hold
+        def hole(extrap):
+            write_recording(self.dir / 'custom__run.jsonl', trajectory(hitch=(0, 0), extrap=extrap))
+            (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+            return m
+
+        for stall in (0.4, 0.6, 1.0):
+            with self.subTest(stall=stall):
+                restart, mid = hole((4.8, 6.2 + stall)), hole((6.5, 6.5 + stall))
+                self.assertGreater(restart['hole300_pm'], 0)
+                self.assertAlmostEqual(restart['hole_max_ms'], mid['hole_max_ms'], delta=30)
+                self.assertEqual((restart['holds'], mid['holds']), (int(stall >= rm.HOLD),) * 2)
+
     def test_a_trace_without_the_sources_wallet_draws_one_player(self):
         write_trace(self.dir / 'trace', trajectory())
         (self.dir / 'trace/meta.json').write_text('{}', encoding='utf-8')
@@ -1077,9 +1092,12 @@ class ReferenceTest(unittest.TestCase):
         (self.dir / 'old3.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/3'}), encoding='utf-8')
         # whole but for its format, whose pauses counted their first repeat
         (self.dir / 'old4.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/4'}), encoding='utf-8')
+        # whole but for its format, whose stalls as the player ran again were no holes and whose runs kept no repeats
+        (self.dir / 'old5.json').write_text(json.dumps(old | {'format': 'dcl-replication-reference/5'}), encoding='utf-8')
         for path, ref in (('trace', self.ref), ('nowhere', self.ref), ('cut.jsonl.gz', self.ref),
                           ('corrupt.jsonl.gz', self.ref), (good, 'nowhere.json'), (good, 'text.json'),
-                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json'), (good, 'old4.json')):
+                          (good, 'bare.json'), (good, 'old.json'), (good, 'old2.json'), (good, 'old3.json'), (good, 'old4.json'),
+                          (good, 'old5.json')):
             with self.subTest(path=path, ref=ref):
                 self.assertEqual(run_cli([str(self.dir / path), '--reference', str(self.dir / ref)], rm.cli)[0], 2)
 
@@ -1322,6 +1340,27 @@ class ReferenceTest(unittest.TestCase):
         run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
         rows = self.check(*self.repeats('partly', 'clean', late, good, good))[1]
         self.assertIs(rows['clean', 'lag_ms_med']['ok'], True, rows)
+
+    def test_a_run_that_ended_between_repeats_stopped_early(self):
+        # a client that dies after its first repeat leaves one whole window and no later marks: nothing looks short
+        good = [(k, t, a, b or {'pos': player(t - 0.2), 'extrap': False, 'corr': 0.0})  # drawn from each repeat's start
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))]
+        headed = self.repeats('headed-three', 'clean', good, good, good)
+        run_cli([*map(str, headed), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        whole = self.repeats('whole', 'clean', good, good, good)
+        self.assertEqual(self.check(*whole)[0], 0)
+        for name, inputs in (('one', self.repeats('one', 'clean', good)),
+                             ('mixed', [*whole, *self.repeats('one-more', 'clean', good)])):
+            with self.subTest(name):
+                code, text = run_cli([*map(str, inputs), '--reference', str(self.ref)])
+                early = [r for r in map(json.loads, text.splitlines()) if r['metric'] is None]
+                self.assertEqual(code, 3, text)
+                self.assertEqual({r['why'] for r in early}, {'stopped early: 1 of 3 repeats'})
+                self.assertEqual(len(early), rm.MIN_RUNS)
+        ref = json.loads(self.ref.read_text(encoding='utf-8'))
+        self.assertEqual({r['repeats'] for r in ref['cases']['clean']['runs']}, {3})
+        # a recording on its own plays its case once, as the rig does: no repeats to count
+        self.assertNotIn('repeats', str(self.check(self.headed)[1].get(('clean', None))))
 
     @unittest.skipUnless((SCRIPT.parent / 'cases.json').exists(), 'the shared case spec is not in this tree')
     def test_every_case_that_holds_a_hop_past_the_threshold_is_a_pause(self):
