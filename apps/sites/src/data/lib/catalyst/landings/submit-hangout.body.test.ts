@@ -61,7 +61,7 @@ describe("when an edited event is saved", () => {
 describe("when the start of a repeating event is moved", () => {
   const MON = 2, TUE = 4, WED = 8, THU = 16, FRI = 32, WEEKDAYS = 62;
   const EVERY_MONTH = 4095;
-  const JUNE = 1 << 5, JULY = 1 << 6, SEPTEMBER = 1 << 8;
+  const MAY = 1 << 4, JUNE = 1 << 5, JULY = 1 << 6, AUGUST = 1 << 7, SEPTEMBER = 1 << 8, NOVEMBER = 1 << 10, DECEMBER = 1 << 11;
   type Selectors = { weekdays?: number; months?: number; monthday?: number | null; position?: number | null };
 
   /** The selectors sent for the start moved from one day to another. 1 June 2099 is a Monday. */
@@ -88,6 +88,9 @@ describe("when the start of a repeating event is moved", () => {
     ["the last day of the month to another", "MONTHLY", "2099-06-30", "2099-07-15", { monthday: -1 }, { monthday: 15 }],
     ["the month", "YEARLY", "2099-06-01", "2099-07-01", { months: JUNE }, { months: JULY }],
     ["the month it started in, of several", "YEARLY", "2099-06-01", "2099-07-01", { months: JUNE | SEPTEMBER }, { months: JULY | SEPTEMBER }],
+    ["a weekly event's season to the month before", "WEEKLY", "2099-06-01", "2099-05-25", { weekdays: MON, months: JUNE | JULY | AUGUST }, { weekdays: MON, months: MAY | JUNE | JULY | AUGUST }],
+    ["the only month of a daily event", "DAILY", "2099-12-01", "2099-11-30", { months: DECEMBER }, { months: NOVEMBER | DECEMBER }],
+    ["the fourth Thursday of November to that of December", "YEARLY", "2099-11-26", "2099-12-24", { weekdays: THU, months: NOVEMBER, position: 4 }, { weekdays: THU, months: DECEMBER, position: 4 }],
   ])("should move %s", (_what, frequency, from, to, before, after) => {
     expect(moved(frequency, from, to, before)).toEqual({ ...none, ...after });
   });
@@ -99,6 +102,9 @@ describe("when the start of a repeating event is moved", () => {
     ["the next month's last working day", "MONTHLY", "2099-06-30", "2099-07-31", { weekdays: WEEKDAYS, position: -1, months: EVERY_MONTH }],
     ["the next month's last day", "MONTHLY", "2099-06-30", "2099-07-31", { monthday: -1 }],
     ["the same day of the next month", "MONTHLY", "2099-06-23", "2099-07-23", { monthday: 23 }],
+    ["the next year's fourth Thursday of November", "YEARLY", "2099-11-26", "2100-11-25", { weekdays: THU, months: NOVEMBER, position: 4 }],
+    ["the next year's last Monday", "YEARLY", "2099-12-28", "2100-12-27", { weekdays: MON, position: -1 }],
+    ["the next week's first day", "WEEKLY", "2099-06-01", "2099-06-08", { weekdays: MON | FRI, position: 1 }],
   ])("should keep the plan for %s, which it already has", (_what, frequency, from, to, selectors) => {
     expect(moved(frequency, from, to, selectors)).toEqual({ ...none, ...selectors });
   });
@@ -107,6 +113,7 @@ describe("when the start of a repeating event is moved", () => {
     ["the last working day", "MONTHLY", "2099-06-30", "2099-06-10", { weekdays: WEEKDAYS, position: -1 }],
     ["a weekday on one day of the month", "MONTHLY", "2099-11-13", "2099-11-17", { weekdays: FRI, monthday: 13 }],
     ["a position in the week", "WEEKLY", "2099-06-01", "2099-06-02", { weekdays: MON | FRI, position: 1 }],
+    ["a weekday's position in the year", "YEARLY", "2099-01-05", "2099-01-13", { weekdays: MON, position: 1 }],
   ])("should repeat from the new start alone when %s can't be moved", (_what, frequency, from, to, selectors) => {
     expect(moved(frequency, from, to, selectors)).toEqual(none);
   });

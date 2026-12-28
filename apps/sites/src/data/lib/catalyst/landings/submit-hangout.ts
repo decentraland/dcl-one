@@ -86,10 +86,26 @@ const NO_SELECTORS: Selectors = { recurrent_weekday_mask: 0, recurrent_month_mas
 
 const isSingle = (mask: number) => (mask & (mask - 1)) === 0;
 
+const DAY_MS = 86_400_000;
+
 /** A mask of days or months with the start's old one replaced by its new one, unless it has the new one already. */
 function movedMask(mask: number, from: number, to: number): number {
   if (!mask || mask & (1 << to)) return mask;
   return (isSingle(mask) ? 0 : mask & ~(1 << from)) | (1 << to);
+}
+
+const daysInMonth = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+
+/** The days a position is counted in, as the service's rule does: those of the date's year, month or week, else its own. */
+function positionDays(frequency: string | null, date: Date): Date[] {
+  const y = date.getUTCFullYear(), m = date.getUTCMonth(), d = date.getUTCDate();
+  const monday = d - ((date.getUTCDay() + 6) % 7);
+  const [first, length] =
+    frequency === "YEARLY" ? [Date.UTC(y, 0, 1), (Date.UTC(y + 1, 0, 1) - Date.UTC(y, 0, 1)) / DAY_MS]
+    : frequency === "MONTHLY" ? [Date.UTC(y, m, 1), daysInMonth(date)]
+    : frequency === "WEEKLY" ? [Date.UTC(y, m, monday), 7]
+    : [Date.UTC(y, m, d), 1];
+  return Array.from({ length }, (_, i) => new Date(first + i * DAY_MS));
 }
 
 /**
@@ -98,17 +114,18 @@ function movedMask(mask: number, from: number, to: number): number {
  * follow the start where that has one meaning, and are cleared where it hasn't, which repeats from the start alone.
  */
 function movedSelectors(selectors: Selectors, frequency: string | null, from: Date, to: Date): Selectors {
-  const { recurrent_weekday_mask: weekdays, recurrent_monthday: monthday, recurrent_setpos: position } = selectors;
-  const months = movedMask(selectors.recurrent_month_mask, from.getUTCMonth(), to.getUTCMonth());
+  const { recurrent_weekday_mask: weekdays, recurrent_month_mask: season, recurrent_monthday: monthday, recurrent_setpos: position } = selectors;
+  // A yearly event moves to its new month. For the others the months are a season, which grows to hold the start.
+  const months = frequency === "YEARLY" ? movedMask(season, from.getUTCMonth(), to.getUTCMonth()) : season && season | (1 << to.getUTCMonth());
   const day = to.getUTCDate();
-  const lastDay = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth() + 1, 0)).getUTCDate();
-  // The weekday of the month's first day, to find the other days'.
-  const first = (to.getUTCDay() + 35 - (day - 1)) % 7;
-  const chosen = Array.from({ length: lastDay }, (_, i) => i + 1).filter(
-    (d) => (!weekdays || weekdays & (1 << ((first + d - 1) % 7))) && (!monthday || d === monthday || d === lastDay + 1 + monthday),
+  const lastDay = daysInMonth(to);
+  const chosen = positionDays(frequency, to).filter((d) =>
+    (!months || months & (1 << d.getUTCMonth())) &&
+    (!weekdays || weekdays & (1 << d.getUTCDay())) &&
+    (!monthday || monthday === d.getUTCDate() || monthday === d.getUTCDate() - daysInMonth(d) - 1),
   );
-  const at = chosen.indexOf(day);
-  const inPosition = !position || (frequency === "MONTHLY" && (weekdays || monthday) && (position === at + 1 || position === at - chosen.length));
+  const at = chosen.findIndex((d) => d.getUTCMonth() === to.getUTCMonth() && d.getUTCDate() === day);
+  const inPosition = !position || ((weekdays || monthday) && (position === at + 1 || position === at - chosen.length));
   if (at >= 0 && inPosition) return { ...selectors, recurrent_month_mask: months };
 
   const moved = { ...NO_SELECTORS, recurrent_month_mask: months };
