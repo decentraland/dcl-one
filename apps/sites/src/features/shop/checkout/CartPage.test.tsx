@@ -2,6 +2,7 @@
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { lazy, type ReactElement } from "react";
 import { useLocation } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
@@ -320,6 +321,25 @@ describe("the cart page", () => {
     expect(demo.cart.getSnapshot().checkout).toBeNull();
     const auth = demo.shop.log.find((r) => r.name === "authorizeCreditBatch")!;
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([{ usdPriceCents: 115, contractAddress: BOOK.collection, itemId: "7" }]);
+  });
+
+  it("keeps the purchase on screen until the receipt's page has loaded, never an empty cart", async () => {
+    let open!: (page: { default: () => ReactElement }) => void;
+    const Success = lazy(() => new Promise<{ default: () => ReactElement }>((resolve) => (open = resolve)));
+    const demo = createDemo({ session: "web3", lines: [HAT_LINE] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <Success /> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(confirmButton);
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
+    await act(async () => {});
+    expect(screen.queryByTestId("cart-empty")).toBeNull();
+    expect(screen.getByTestId("cart-checkout")).toBeTruthy();
+    expect(screen.getByText("Rainbow Hat")).toBeTruthy();
+    await act(async () => open({ default: () => <p>SUCCESS PAGE</p> }));
+    expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
