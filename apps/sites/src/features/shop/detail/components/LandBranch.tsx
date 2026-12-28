@@ -37,7 +37,7 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { fetchRentalListings } from "@shop/land/rentalListings";
-import { fetchBidsByAsset } from "@shop/market/lib/api";
+import { fetchBidsOnToken } from "@shop/market/lib/api";
 import type { Bid, Sale } from "@shop/market/lib/api";
 import type { Tiles } from "@shop/land/tiles";
 import { fetchTiles } from "../../land/tiles";
@@ -51,6 +51,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
 import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import LegacyOrderBuy from "./LegacyOrderBuy";
@@ -327,7 +328,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -472,6 +473,7 @@ function LandActivity({
   partOfEstate,
   reported,
   name,
+  onSignIn,
 }: {
   chainId: number;
   contractAddress: string;
@@ -482,6 +484,7 @@ function LandActivity({
   partOfEstate: boolean;
   reported: boolean;
   name: string;
+  onSignIn?: () => void;
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
@@ -517,7 +520,15 @@ function LandActivity({
                 icon={<ShopOffer size={32} aria-hidden="true" />}
                 title="There are no offers yet"
                 subtitle={offersLine}
-                action={!invite ? null : <SpaButtonLink to={shopPath("tokenBid", params)}>Make an offer</SpaButtonLink>}
+                action={
+                  !invite ? null : account ? (
+                    <SpaButtonLink to={shopPath("tokenBid", params)}>Make an offer</SpaButtonLink>
+                  ) : (
+                    <Button size="md" variant="secondary" onClick={() => onSignIn?.()}>
+                      Make an offer
+                    </Button>
+                  )
+                }
               />
             }
             failed={(retry) => <ActivityFailed what="offers" onRetry={retry} />}
@@ -788,7 +799,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
               </div>
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
-            {!isOwner && web3 && !reported ? (
+            {/* An email account that can send on Ethereum rents it from its own address, on the rent page. */}
+            {!isOwner && (web3 || byEmail) && !reported ? (
               <LinkButton
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
                 testId="land-rent"
@@ -871,6 +883,17 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                         {lockedReason}
                       </span>
                     </>
+                  ) : !account ? (
+                    <Button
+                      className="shop-landtoken__wide"
+                      variant="secondary"
+                      contentLayout="center"
+                      startIcon={<img src={offerIcon} alt="" width={24} height={24} />}
+                      onClick={() => onSignIn?.()}
+                      data-testid="make-offer"
+                    >
+                      Make an offer
+                    </Button>
                   ) : (
                     <LinkButton to={shopPath("tokenBid", params)} testId="make-offer" variant="secondary" icon={<img src={offerIcon} alt="" width={24} height={24} />}>
                       Make an offer
@@ -1240,7 +1263,7 @@ function BidList({
   /** Shown when the read fails, given another try. */
   failed?: (retry: () => void) => ReactNode;
 }) {
-  const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
+  const bids = useShopQuery(["land-bids", contractAddress, tokenId], (signal) => fetchBidsOnToken(shopClient(), contractAddress, tokenId, { signal, sleep: defaultSleep }));
   // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
@@ -1250,7 +1273,7 @@ function BidList({
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
-  const rows: Bid[] = bids.data?.results ?? [];
+  const rows: Bid[] = bids.data ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
     return bids.data ? <>{empty}</> : null;

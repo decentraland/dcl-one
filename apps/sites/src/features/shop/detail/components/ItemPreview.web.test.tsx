@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 // The item preview on the web: the Bevy avatar preview Sites serves, mounted once with its final avatar, told later changes
 // in place, with wearable-preview's Unity only as a flagged fallback after Bevy failed, and trusted only for messages its
 // own frame sends.
@@ -147,16 +145,16 @@ describe("what the iframe mounts with", () => {
     expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
   });
 
-  test("the hidden preview's rule hides the frame, with no fade that would leave the box empty as the thumbnail goes", () => {
-    // jsdom applies no CSS modules: the rule is read from the stylesheet, next to this file's tree
-    const css = readFileSync(join(__dirname, "../../../../../../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
-    const rule = (selector: RegExp) => new RegExp(`${selector.source}[^{]*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-    expect(rule(/\[data-hidden\]/)).toMatch(/opacity:\s*0\b/);
-    // the thumbnail over the preview never takes the pointer from it
-    expect(rule(/\.thumb\[data-cover\]/)).toMatch(/pointer-events:\s*none\b/);
-    // PreviewFrame's own frame fades its opacity: under the thumbnail's overlay it is switched off
-    expect(rule(/\[data-overlay\] :is\(iframe, canvas\)/)).toMatch(/transition:\s*none\b/);
-    expect(css).not.toMatch(/transition:[^;]*opacity/);
+  test("keeps the same cover for the Bevy reveal and drops its accessible name when the frame takes over", () => {
+    render(<ItemPreview item={item()} renderer="full" />);
+    const surface = frame()!.closest(".shop-preview")!;
+    const cover = thumb();
+    expect(cover).not.toBeNull();
+    expect(surface.hasAttribute("data-reveal")).toBe(false);
+    bevyDraws();
+    expect(surface.hasAttribute("data-reveal")).toBe(true);
+    expect(surface.querySelector("img")).toBe(cover);
+    expect(cover!.getAttribute("alt")).toBe("");
   });
 
   test("Unity taking over after Bevy failed starts hidden with its own ceiling, not the failed one's", () => {
