@@ -13,7 +13,7 @@ export const props: CheckDefinition = {
   title: "Props",
   describe: "prop stays within the triangle, material, texture and bone budgets",
   explanation: "Emote props are limited to 3,000 triangles, 2 materials, 2 textures and 62 bones.",
-  fix: "Reduce the prop to 3,000 triangles, 2 materials and 2 textures, and parent it to an armature named 'Armature_Prop'.",
+  fix: "Reduce the prop to 3,000 triangles, 2 materials and 2 textures, and parent it to an armature named 'Armature_Prop'. If the file has meshes of the avatar, delete them.",
   details: "Measures every mesh the Explorer draws from the emote's file, whatever its node is named — triangles, materials, textures and the bones of its rig — against the prop budgets.",
   appliesTo: (ctx) => {
     const base = emoteOnly(ctx);
@@ -85,7 +85,7 @@ export const props: CheckDefinition = {
       }
       if (joints.size > propMaxBones) {
         findings.push(
-          finding(meta, "error", `The prop's rig has ${joints.size} bones — props are limited to ${propMaxBones}. Simplify the prop rig.`, {
+          finding(meta, "error", `The prop's rig has ${joints.size} bones — props are limited to ${propMaxBones}. Simplify the prop rig, and export only its deformation bones.`, {
             where,
             measured: joints.size,
             limit: propMaxBones,

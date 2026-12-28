@@ -35,6 +35,13 @@ describe("props (E-07)", () => {
     assert.equal(await triangles({ extraMaterials: 1 }), 8000);
   });
 
+  it("counts only the scene that the Explorer shows", async () => {
+    const result = await runProps({ prop: {}, otherSceneTriangles: 4000 });
+    assert.equal(of(result, "props").length, 0);
+    const none = await runProps({ prop: { triangles: 4000 }, defaultScene: false });
+    assert.equal(none.checks.length, 0);
+  });
+
   it("errors when the prop exceeds the triangle budget", async () => {
     const result = await runProps({ prop: { triangles: 4000 } });
     const errors = of(result, "props").filter((f) => f.data?.metric === "triangles");
