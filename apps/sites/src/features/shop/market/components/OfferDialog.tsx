@@ -30,9 +30,9 @@ import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, ty
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { approveBid, DEFAULT_BID_DAYS, isBidExpired, isBidTrade, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OffersUnreadError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, type OfferTerms } from "../purchase/offerAllowance";
-import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../pages/tokenActionUi";
 import { CancelOfferDialog } from "./CancelOfferDialog";
-import { LoadFailure, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
+import { LoadFailure, manaNetworkOf, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { OpenOffer } from "./OpenOffer";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -444,7 +444,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   </Alert>
                 ) : (
                   <Alert tone="info" data-testid="shop-offer-needs-wallet">
-                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
+                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetworkOf(chainId)} /> from a web3 wallet, which also pays the network fee.
                   </Alert>
                 ),
               action: session.kind !== "web2" && host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
@@ -479,7 +479,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
             : at !== null
             ? {
                 kind: "complete",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
                 reading: rereading,
@@ -491,7 +491,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
               }
             : {
                 kind: "form",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
                 onPrice: (typed) => {
