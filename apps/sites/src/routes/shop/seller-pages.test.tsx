@@ -269,6 +269,19 @@ describe("Store settings: the owner's own store", () => {
     expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
   });
 
+  it("says in words that the store couldn't be saved, and keeps the form", async () => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => (init?.method === "POST" && String(url).endsWith("/content/entities") ? new Response("busy", { status: 503 }) : answer(url, init))) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const said = (await screen.findByText("We couldn't save your store. Try again.")).closest("[role]");
+    expect(said).toHaveAttribute("role", "alert");
+    expect(said).toHaveAttribute("data-tone", "error");
+    expect(deployed).toHaveLength(0);
+    expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
+  });
+
   it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
     const wallet = fakeWallet();
     mountShop({ path: "/shop/store-settings", who: "web2", wallet });
