@@ -139,6 +139,13 @@ describe("an eligible primary wearable (a store mint)", () => {
     }
   });
 
+  it("web3: too little MANA for an item sold by its creator says so, and turns Buy off", () => {
+    show(storeMint(web3()), web3(), { manaBalance: 1n as ManaWei });
+    fireEvent.click(screen.getByTestId("pay-mana"));
+    expect(screen.getByTestId("state-insufficientMana")).toBeInTheDocument();
+    expect(screen.getByTestId("cta-buy")).toBeDisabled();
+  });
+
   it("web2: credits only, no MANA option", () => {
     show(storeMint(web2()), web2());
     expect(screen.queryByTestId("pay-mana")).toBeNull();
@@ -240,6 +247,13 @@ describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=off
 });
 
 describe("a resale offered on the item page (Figma pdp-buy-section, type=secondary)", () => {
+  it("keeps Buy on with too little MANA, with nothing said beside it: the dialog it opens says what the account holds", () => {
+    const { onBuy } = show(wearableResale(web3()), web3(), { manaBalance: 1n as ManaWei });
+    expect(screen.queryByTestId("state-insufficientMana")).toBeNull();
+    fireEvent.click(screen.getByTestId("cta-buy"));
+    expect(onBuy).toHaveBeenCalledWith("mana", expect.anything());
+  });
+
   it("should say Not for Sale and Sold out, label the MANA price as the resale's with its hint, and open the resellers", () => {
     const onViewAll = vi.fn();
     show(wearableResale(web3()), web3(), { resale: { soldOut: true, onViewAll }, onBuyNow: vi.fn() });

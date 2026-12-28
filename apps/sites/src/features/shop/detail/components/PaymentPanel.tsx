@@ -188,7 +188,10 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const current = rows.find((r) => r.method === selected) ?? rows[0]!;
   const manaQuote = presentation?.options.find((o) => o.method === "mana")?.quote;
   const requiredMana = manaQuote?.method === "mana" ? manaQuote.amount : (listing?.mana ?? null);
-  const ready = !!offer && current.state.kind === "ready" && !(current.method === "mana" && wallet.accountMismatch);
+  // A resale's Buy opens its own dialog, which says what the account holds: too little MANA doesn't turn it off, as too few
+  // Credits don't.
+  const short = current.state.kind === "insufficientMana" && offer?.sale === "secondary";
+  const ready = !!offer && (short || current.state.kind === "ready") && !(current.method === "mana" && wallet.accountMismatch);
   const buyLabel = current.method === "credits" ? t("itemDetail.buyWithCredits") : t("itemDetail.buyWithMana");
 
   const stock = props.stock ?? null;
@@ -354,7 +357,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
                 {t("itemDetail.retryPrice")}
               </Button>
             </div>
-          ) : current.state.kind !== "ready" && current.state.kind !== "walletRequired" && !(current.state.kind === "signInRequired" && wallet.onSignIn) && !deferToSignIn ? (
+          ) : current.state.kind !== "ready" && !short && current.state.kind !== "walletRequired" && !(current.state.kind === "signInRequired" && wallet.onSignIn) && !deferToSignIn ? (
             <p className="shop-pay__state" role="status" data-testid={`state-${current.state.kind}`}>
               {optionStateText(current.method, current.state)}
               {current.state.kind === "topUpRequired" ? ` ${t("itemDetail.topUpShort", { credits: t("assetCard.credits", { count: creditsCeil(current.state.short) }) })}` : ""}

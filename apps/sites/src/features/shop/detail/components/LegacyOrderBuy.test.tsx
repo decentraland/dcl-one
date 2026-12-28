@@ -50,6 +50,13 @@ const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
 /** The order's price. */
 const PRICE = 10n ** 18n;
+
+/** A web3 buyer whose wallet holds `mana` on Polygon, enough for the price unless a test says otherwise. */
+function buyerDemo(scenario: Partial<Parameters<typeof createDemo>[0]> = {}, mana = 10n ** 21n) {
+  const demo = createDemo({ session: "web3", ...scenario });
+  demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, mana);
+  return demo;
+}
 const SALE = `0x${"d".repeat(64)}`;
 
 /** The wallet's node knows what it sent, unless a test says otherwise. */
@@ -61,7 +68,7 @@ let onPending = vi.fn();
 /** Opens the dialog over a page holding a MANA balance, and presses Buy. */
 async function buy() {
   onPending = vi.fn();
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
@@ -246,8 +253,8 @@ const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price:
  * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
  * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
  */
-function open({ display, walletChainId, quoted = null }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null } = {}) {
-  const demo = createDemo({ session: "web3", ...(walletChainId ? { walletChainId } : {}) });
+function open({ display, walletChainId, quoted = null, mana }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
@@ -403,6 +410,21 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(await screen.findByTestId("order-price-moved")).toHaveAttribute("role", "alert");
   });
 
+  it("too little MANA says what the wallet holds, in place of how it is paid, and keeps Buy off", async () => {
+    const dialog = open({ mana: PRICE / 2n });
+    expect(await screen.findByTestId("mana-short")).toHaveTextContent(/^You have 0\.5 MANA on Polygon, which doesn't cover this price\.$/);
+    expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("just enough MANA buys it", async () => {
+    const dialog = open({ mana: PRICE });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    expect(screen.queryByTestId("mana-short")).toBeNull();
+  });
+
   it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {
     for (const [category, section] of [
       ["parcel", "land"],
@@ -438,7 +460,7 @@ function Page({ changed = false, reported = false }: { changed?: boolean; report
 
 /** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
 async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   const page = (now: { changed?: boolean; reported?: boolean }) => (
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
@@ -603,7 +625,7 @@ describe("LegacyOrderBuy of an Estate", () => {
     onClose.mockClear();
     vi.mocked(readEstateAsShown).mockReset().mockReturnValue(now);
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path={`/shop/token/${estate}/7`}>
+      <DemoShell demo={buyerDemo()} path={`/shop/token/${estate}/7`}>
         <LegacyOrderBuy
           name="Riverside"
           contractAddress={estate}

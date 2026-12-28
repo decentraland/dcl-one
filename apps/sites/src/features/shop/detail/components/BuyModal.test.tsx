@@ -175,7 +175,9 @@ describe("the dialog on a resale, which only MANA pays", () => {
   it.each(["web2", "web3"] as const)("too little MANA says what the buyer has, and Buy waits: no pack of Credits is offered (%s)", async (session) => {
     const { demo } = buyResale(session, 10n ** 18n);
     const dialog = await settledDialog();
-    expect(await within(dialog).findByTestId("buy-modal-mana-short")).toHaveTextContent("You have 1 MANA, which doesn't cover this price.");
+    expect(await within(dialog).findByTestId("mana-short")).toHaveTextContent("You have 1 MANA on Polygon, which doesn't cover this price.");
+    // Said once: the checkout's own line for it stays out.
+    expect(within(dialog).queryByTestId("buy-modal-held")).toBeNull();
     expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
     expect(phaseOf(dialog)).toBe("ready");
     expect(within(dialog).queryByTestId("credit-packs")).toBeNull();

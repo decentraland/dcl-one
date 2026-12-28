@@ -29,10 +29,10 @@ import {
   DialogButton,
   DialogCtas,
   DialogLinkButton,
-  DialogNote,
   DialogShell,
   DialogTextButton,
   DialogWarning,
+  ManaShortWarning,
   ErrorBody,
   LoadingBody,
   NoFundsBody,
@@ -48,9 +48,9 @@ import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
+import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
-import { creditsCeil, formatMana, manaWei, ZERO_MANA } from "@shop/model/money";
+import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -378,8 +378,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
   const selected = cartLine?.method ?? view?.primary ?? "credits";
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
-  // since a top-up is only a notice, so a wallet gone in the meantime is still said.
-  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined) ?? null) : null;
+  // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
+  // its own line.
+  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
   const pay = () => {
     if (changed) return;
     if (reviewRepriced) {
@@ -566,15 +567,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               priceMana={manaOnly ? { network: manaNetwork, wei: priceManaWei } : undefined}
               testId="buy-modal-asset"
             />
-            {manaOnly ? (
-              <DialogNote>
-                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.{co.session.kind === "web2" ? " There's no network fee." : ""}
-              </DialogNote>
-            ) : null}
             {manaShort ? (
-              <DialogWarning testId="buy-modal-mana-short">
-                You have <ShopManaText network={manaNetwork} amount={formatMana(manaShort.balance, { group: true })} />, which doesn&apos;t cover this price.
-              </DialogWarning>
+              <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
+            ) : manaOnly ? (
+              <Alert tone="info">
+                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.{co.session.kind === "web2" ? " There's no network fee." : ""}
+              </Alert>
             ) : null}
             {held ? (
               <DialogWarning testId="buy-modal-held">

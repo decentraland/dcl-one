@@ -42,6 +42,13 @@ function QueryProbe() {
 }
 
 const PRICE = 10n ** 18n;
+
+/** A web3 buyer whose wallet holds `mana` on Polygon, enough for the price unless a test says otherwise. */
+function buyerDemo(scenario: Partial<Parameters<typeof createDemo>[0]> = {}, mana = 10n ** 21n) {
+  const demo = createDemo({ session: "web3", ...scenario });
+  demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, mana);
+  return demo;
+}
 /** The LAND on sale, as its page keys it (contract in lowercase). */
 const LAND = { contractAddress: `0x${"ab".repeat(20)}`, tokenId: "77" };
 /** What a listing gives: that one token. */
@@ -78,7 +85,7 @@ let onPending = vi.fn();
 /** Opens the dialog over a page holding those queries, and presses Buy. */
 async function buy(land?: typeof LAND, listed = trade) {
   onPending = vi.fn();
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   render(
     <DemoShell demo={demo} path="/shop/lands">
       <QueryProbe />
@@ -207,7 +214,7 @@ describe("LandTradeBuy", () => {
   });
 
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
-    const demo = createDemo({ session: "web3" });
+    const demo = buyerDemo();
     const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
     let answerTrade2 = (_: Trade): void => {};
     const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>((r) => (answerTrade2 = r)));
@@ -236,7 +243,7 @@ describe("LandTradeBuy", () => {
       sent.push(opts.trade.id);
       return `0x${"e".repeat(64)}`;
     });
-    const demo = createDemo({ session: "web3" });
+    const demo = buyerDemo();
     const closed = vi.fn();
     const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>(() => {}));
     const dialog = (tradeId: string, changed: boolean) => (
@@ -352,8 +359,8 @@ function LocationProbe() {
  * The dialog over a LAND page that has a control of its own, which Tab must never reach while the dialog is open.
  * `quoted` is the price the page showed; `walletChainId` the network the wallet is on.
  */
-function open({ quoted = PRICE, walletChainId, category = "parcel" }: { quoted?: bigint; walletChainId?: number; category?: string } = {}) {
-  const demo = createDemo({ session: "web3", ...(walletChainId ? { walletChainId } : {}) });
+function open({ quoted = PRICE, walletChainId, category = "parcel", mana }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
   render(
     <DemoShell demo={demo} path="/shop/lands" routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
@@ -506,6 +513,21 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(await screen.findByTestId("order-price-moved")).toHaveAttribute("role", "alert");
   });
 
+  it("too little MANA says what the wallet holds, in place of how it is paid, and keeps Buy off", async () => {
+    const dialog = open({ mana: PRICE / 2n });
+    expect(await screen.findByTestId("mana-short")).toHaveTextContent(/^You have 0\.5 MANA on Polygon, which doesn't cover this price\.$/);
+    expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("just enough MANA buys it", async () => {
+    const dialog = open({ mana: PRICE });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    expect(screen.queryByTestId("mana-short")).toBeNull();
+  });
+
   it("My items after a LAND bought on a trade opens the LAND shelf, a parcel's or an Estate's", async () => {
     for (const category of ["parcel", "estate"]) {
       here = "";
@@ -537,7 +559,7 @@ function Page({ changed = false, reported = false }: { changed?: boolean; report
 
 /** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
 async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   const page = (now: { changed?: boolean; reported?: boolean }) => (
     <DemoShell demo={demo} path="/shop/lands">
       <QueryProbe />
@@ -693,7 +715,7 @@ describe("LandTradeBuy on a trade that isn't this LAND for one MANA price", () =
   ])("says so and keeps Buy off when it %s", async (_what, listed, message) => {
     vi.mocked(buyTradeWithMana).mockClear();
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
+      <DemoShell demo={buyerDemo()} path="/shop/lands">
         <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed as unknown as Trade} land={LAND} />
       </DemoShell>,
     );
@@ -714,7 +736,7 @@ describe("LandTradeBuy of an Estate", () => {
     const parcels = [{ x: 12, y: -4 }];
     const estate = landNetwork(1).estate;
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
+      <DemoShell demo={buyerDemo()} path="/shop/lands">
         <LandTradeBuy name="Riverside" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: estate, tokenId: "7" }) }) as unknown as Trade} land={{ contractAddress: estate, tokenId: "7" }} parcels={parcels} />
       </DemoShell>,
     );

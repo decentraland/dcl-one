@@ -398,12 +398,18 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         : !signs && !relayed
           ? {
               kind: "message",
-              message: (
-                <Alert tone="info" data-testid="shop-offer-needs-wallet">
-                  Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
-                </Alert>
-              ),
-              action: host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
+              message:
+                session.kind === "web2" ? (
+                  // Its page offers it nothing here: only a link to the offer leads to this.
+                  <Alert tone="info" data-testid="shop-offer-not-here">
+                    You can&apos;t make offers on {chainLabel(chainId)} from this account.
+                  </Alert>
+                ) : (
+                  <Alert tone="info" data-testid="shop-offer-needs-wallet">
+                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
+                  </Alert>
+                ),
+              action: session.kind !== "web2" && host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
             }
           : block
             ? { kind: "message", message: block }

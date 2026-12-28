@@ -1130,6 +1130,17 @@ describe("the token route (one existing copy)", () => {
       expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     });
 
+    it("isn't shown the offer where it can't send there, though it holds MANA on Polygon: only on that network", async () => {
+      const { view } = await visit({ holds: true, sends: false });
+      fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      expect(screen.queryByTestId("activity-make-offer")).toBeNull();
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+      view.unmount();
+      await visit({ holds: true, sends: false, chain: { chainId: 137, network: "MATIC" } });
+      expect(await screen.findByTestId("cta-make-offer")).toBeInTheDocument();
+    });
+
     it("takes an offer on a token on Ethereum, for 7 days unless another date is picked", async () => {
       await visit();
       fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));

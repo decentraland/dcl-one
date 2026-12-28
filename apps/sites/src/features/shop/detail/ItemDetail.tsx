@@ -933,9 +933,11 @@ export default function ItemDetail() {
   // the way to a copy's page, where its offer is made.
   const picksCopy = !offerOn && network === "ethereum";
   // Signed out, an offer asks to sign in first: what the account can offer with isn't known until then.
-  const openOffer = offerOn && marketplace && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
+  // An email account offers on Ethereum only where it can send there itself; elsewhere it isn't shown the offer, as on LAND.
+  const takesOffers = marketplace && (session.kind !== "web2" || network === "polygon" || sendsOnEthereum);
+  const openOffer = offerOn && takesOffers && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
   const makeOffer =
-    showActivity && marketplace && !owns && !reported && (openOffer || picksCopy) ? (
+    showActivity && takesOffers && !owns && !reported && (openOffer || picksCopy) ? (
       <div className="shop-pdp__make-offer">
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
@@ -1347,7 +1349,7 @@ export default function ItemDetail() {
           listingsRead={listingsRead}
           network={network}
           viewer={account}
-          bidHref={reported ? undefined : bidHref}
+          bidHref={reported || !takesOffers ? undefined : bidHref}
           reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
           // Signed out, an Ethereum item's offer route would only lead back here.
           onMakeOffer={picksCopy && session.kind === "signedOut" ? () => openActivity("owners") : openOffer}
