@@ -241,6 +241,20 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect(did.confirm).not.toHaveBeenCalled();
     });
 
+    it("should ask for nothing on its way back to the review, when it was listed while a transfer of it was awaited", async () => {
+      s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+      open(await offer());
+      await screen.findByRole("dialog", { name: "Another transaction is on its way" });
+      s.rival = null;
+      s.listed = () => [signed];
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      s.listed = () => [];
+      fireEvent.focus(window);
+      expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+      expect(names()).not.toContain("allowSales");
+    });
+
     it.each<[string, () => Promise<Bid>]>([
       ["is on sale", () => ((s.listed = () => [signed]), offer())],
       ["has an offer not in effect yet", () => offer((trade) => ({ ...trade, checks: { ...trade.checks, effective: Date.now() + EFFECTIVE_SKEW_MS / 2 } }))],
@@ -676,6 +690,23 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.rival = null;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByTestId("shop-allow-confirm")).toBeInTheDocument();
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["that the token left the account once the transfer went through", { kind: "ended", cause: "moved" }, "This isn't in your account anymore."],
+    ["that the offer couldn't be checked when it can't be read", { kind: "unknown" }, "We couldn't check this offer. Try again in a moment."],
+  ])("should say %s, not that it still waits for that transfer", async (_, state, says) => {
+    s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+    // An acceptance the network turned down: a refusal says no more that nothing was sent.
+    const reverted = { purchase: `1:action:acceptOffer:${MARKET.toLowerCase()}:${LAND.toLowerCase()}:7:0x${"cd".repeat(32)}`, step: "buy", attempt: "a-1", hash: `0x${"cd".repeat(32)}`, nonce: 3, maxFee: "1", sentAt: Date.now(), outcome: "reverted", settledAt: Date.now() };
+    open(await offer(), { records: { show: () => [reverted] } } as never);
+    expect(await screen.findByRole("dialog", { name: "Another transaction is on its way" })).toBeInTheDocument();
+    s.rival = null;
+    s.states = { acceptOffer: state };
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(says);
+    expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+    expect(s.seen).toEqual([]);
   });
 
   it("should say that another send goes first when the sender finds one", async () => {

@@ -71,15 +71,18 @@ async function shownOf(token: TokenRecord, account: string): Promise<Earlier | n
 
 /** On the page of the token's offers: an acceptance `account` sent from this browser, with its transaction, for as long as its record is kept. */
 export function EarlierAcceptance({ token, account, className }: { token: TokenRecord; account: string; className?: string }) {
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["earlier-acceptance", tokenKey(token), account.toLowerCase()],
     queryFn: () => shownOf(token, account),
     enabled: isEthereumChain(token.chainId),
     staleTime: 0,
+    // The page takes the notice away while a dialog is open, and the acceptance may end there: what it said before is no answer.
+    gcTime: 0,
     retry: false,
     refetchInterval: ({ state }) => (state.status === "error" || state.data?.kind === "out" ? LOOK_MS : false),
   });
-  if (!data || data.kind === "over") return null;
+  // A read fails only when none is on its way any more (`shownOf`), so one that still says so is old.
+  if (!data || data.kind === "over" || (isError && data.kind === "out")) return null;
   return (
     <div className={className}>
       <Alert

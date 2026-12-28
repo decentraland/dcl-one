@@ -144,7 +144,8 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
     </DialogButton>
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
-  if (offer?.behind) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  // A later read that fails says why instead, unless it is about to be done again.
+  if (offer?.behind && (read.status !== "error" || cleared)) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
   const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
     // Before whose token it is: once its sale went through it is somebody else's.

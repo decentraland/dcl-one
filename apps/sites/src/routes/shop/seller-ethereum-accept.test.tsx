@@ -28,7 +28,13 @@ vi.mock("@/features/shop/market/ethereum/resolve", async (original) => ({
     return records;
   },
 }));
-vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({ AcceptEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>accepting {bid.id}</p> }));
+vi.mock("@/features/shop/market/components/AcceptEthereumOffer", () => ({ 
+  AcceptEthereumOffer: ({ bid, onClose }: { bid: { id: string }; onClose: () => void }) => (
+    <p>
+      accepting {bid.id} <button onClick={onClose}>Close it</button>
+    </p>
+  ),
+}));
 vi.mock("@/features/shop/market/components/CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid }: { bid: { id: string } }) => <p>cancelling {bid.id}</p> }));
 vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>the overview</p> }));
 
@@ -225,6 +231,38 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
       expect(await notice()).toHaveTextContent("it may still go through");
       resolved.fails = false;
       keep(mined("success"));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+      expect(await notice()).toHaveTextContent("it went through");
+    });
+
+    it("should not go back to saying that it may still go through once it ended in a dialog", async () => {
+      listed = true;
+      keep();
+      mount((wallet) => wallet.address, () => OTHER);
+      await notice();
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+      // It ends while the dialog is open, and the chain doesn't answer once it closes.
+      keep(mined("success"));
+      resolved.fails = true;
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Close it" }));
+      expect(screen.queryByTestId("shop-earlier-acceptance")).toBeNull();
+      await settle();
+      expect(screen.queryByTestId("shop-earlier-acceptance")).toBeNull();
+    });
+
+    it("should stop saying that it may still go through once it ended, though the chain can't say how", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.now() });
+      onTestFinished(() => void vi.useRealTimers());
+      keep();
+      ownedBy(() => OTHER);
+      mount((wallet) => wallet.address, () => OTHER);
+      expect(await notice()).toHaveTextContent("it may still go through");
+      keep(mined("success"));
+      resolved.fails = true;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+      await waitFor(() => expect(screen.queryByTestId("shop-earlier-acceptance")).toBeNull());
+      resolved.fails = false;
       await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
       expect(await notice()).toHaveTextContent("it went through");
     });
