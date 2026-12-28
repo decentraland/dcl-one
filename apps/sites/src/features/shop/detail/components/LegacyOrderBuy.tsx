@@ -10,7 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { Alert, CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -36,20 +36,19 @@ import {
   DialogNote,
   DialogShell,
   DialogWarning,
-  ManaShortWarning,
   ErrorBody,
   PendingBody,
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useShopServices } from "../../checkout/services";
-import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
@@ -116,8 +115,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
-  const mana = useManaBalance(provider ? wallet.account : null, chainId);
-  const short = mana.data != null && mana.data < price ? (mana.data as ManaWei) : null;
+  const mana = useManaPayment(provider ? wallet.account : null, chainId, price);
   const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
   const close = () => {
     if (!busy) onClose();
@@ -132,7 +130,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
 
   async function buy() {
-    if (!ready || !provider || busy || !wallet.account) return;
+    if (!ready || !mana.covers || !provider || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
     let sent: string | null = null;
@@ -165,7 +163,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   const shown: CartLineDisplay = display ?? { name };
   const frame = phase.kind === "working" ? purchaseFrame(phase) : null;
-  const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
+  const balance: DialogBalance = { mana: mana.held, network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   useTxWatch(
     confirming && `${confirming.kind}:${confirming.txHash}`,
@@ -190,7 +188,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             ? `Purchase complete. ${name} is on its way to your wallet.`
             : phase.kind === "review" && phase.note
               ? phase.note
-              : "";
+              : phase.kind === "review" && ready && mana.reading
+                ? CHECKING_MANA
+                : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
@@ -228,13 +228,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          {short !== null ? (
-            <ManaShortWarning balance={short} chainId={chainId} />
-          ) : (
-            <Alert tone="info">
-              Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
-            </Alert>
-          )}
+          <ManaPaymentNote payment={mana} chainId={chainId} />
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
@@ -255,7 +249,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || short !== null} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers} loading={ready && mana.reading} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}

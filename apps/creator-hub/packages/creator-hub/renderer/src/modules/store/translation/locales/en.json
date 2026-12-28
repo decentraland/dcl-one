@@ -1427,7 +1427,9 @@
     "details": {
       "name": "World Name",
       "description_placeholder": "Write something about your world here",
-      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9)",
+      "length": "Use {min} to {max} characters.",
+      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9) | up to 1 MB",
+      "thumbnail_too_large": "This image is over 1 MB. Choose a smaller one.",
       "change_thumbnail": "Change thumbnail",
       "saved": "Changes saved",
       "categories": "Categories",
