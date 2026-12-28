@@ -22,6 +22,7 @@ import { usdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { BOOK, storeMint, wearableResale } from "@shop/payment/fixtures";
 import type { OfferFetcher } from "@shop/cart/revalidate";
+import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import BuyModal, { resetBuyNowCarts, splitReason } from "./BuyModal";
 import { readSplitHold, SPLIT_EXPIRY_CONFIRM_MS, SPLIT_HOLD_MS, splitHoldLine } from "@dcl/one-ui/apps/shop/checkout/purchase/splitHold";
 
@@ -194,9 +195,40 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await pressBuy(await settledDialog());
     fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
     const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
-    expect(demo.cart.getSnapshot().lines).toEqual([]);
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
     fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
     expect(closed()).toBe(1);
+  });
+
+  it.each([
+    ["accepts it", 200, 0],
+    ["refuses it", 400, 1],
+  ])("the page left while the sale is on its way: it is off that cart only once the relay %s", async (_what, status, left) => {
+    onTestFinished(marketplaceOn());
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let sales = 0;
+    const { demo, line, unmount } = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: (d) => {
+      holdMana(10n ** 21n)(d);
+      const post = d.services.fetchImpl!;
+      d.services.fetchImpl = (async (...args: Parameters<typeof post>) => {
+        if (relayedApproval(JSON.parse(String(args[1]?.body ?? "null")))) return post(...args);
+        sales++;
+        await answered;
+        return status === 200 ? post(...args) : new Response(JSON.stringify({ ok: false, error: "refused" }), { status, headers: { "content-type": "application/json" } });
+      }) as typeof post;
+    } });
+    act(() => void demo.cart.add(line));
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    await waitFor(() => expect(sales).toBe(1), { timeout: 5000 });
+    unmount();
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    await act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(demo.cart.getSnapshot().lines).toHaveLength(left);
   });
 
   it("doesn't wait for the Credits balance, which never pays it", async () => {
@@ -1071,6 +1103,28 @@ describe("Buy now's dialog", () => {
     expect(demo.chain.allowances.get(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`) ?? 0n).toBe(0n);
     expect(Object.keys(localStorage).filter((k) => k.startsWith("dcl-shop-exact-grant:"))).toEqual([]);
     expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+  });
+
+  it("confirmed only after the dialog closed, has the Shop's pages read again: they last read before it", async () => {
+    const { demo, unmount } = renderBuy({ session: "web2" });
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const read = demo.chain.receipt;
+    const asked = vi.fn();
+    demo.chain.receipt = async (...args) => {
+      asked();
+      await slow;
+      return read(...args);
+    };
+    await pressBuy(await settledDialog());
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    const readAgain = vi.fn();
+    onTestFinished(subscribeShopQueries(readAgain));
+    unmount();
+    await act(async () => {});
+    expect(readAgain).not.toHaveBeenCalled();
+    answer();
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
   });
 
   it("a split still being confirmed says so, with a Check again that reads its receipt, and can be closed", async () => {
