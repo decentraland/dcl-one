@@ -114,32 +114,79 @@ describe("what holds the payment, under its buttons", () => {
     return state;
   };
 
+  const summary = () => within(screen.getByRole("complementary", { name: "Purchase summary" }));
+  const DOWN: DemoScenario["handlers"] = { userCredits: () => ({ status: 500, body: { error: "down" } }) };
+  const BALANCE = "Your Credits balance can't be loaded right now. Try again in a moment.";
+
   it("gives every reason in one notice, as a list", async () => {
-    renderCart({ session: "web3", lines: [HAT_LINE], offers: "repriced", handlers: { userCredits: () => ({ status: 500, body: { error: "down" } }) } });
-    const balance = "Your Credits balance can't be loaded right now. Try again in a moment.";
-    const prices = "Prices changed since you added these items. Accept the new prices to continue.";
-    await waitFor(() => expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem").map((r) => r.textContent)).toEqual([balance, prices]));
-    expect(drawn(balance)).toEqual(["warning", "status"]);
-    expect(within(screen.getByRole("complementary", { name: "Purchase summary" })).getAllByRole("status")).toHaveLength(1);
+    renderCart({ session: "web2", lines: MIXED, handlers: DOWN });
+    await waitFor(() => expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem").map((r) => r.textContent)).toEqual([BALANCE, "Your MANA balance doesn't cover the items paid in MANA."]));
+    expect(drawn(BALANCE)).toEqual(["warning", "status"]);
+    expect(summary().getAllByRole("status")).toHaveLength(1);
     await walletSettled();
   });
 
-  it("leaves a payment that is still being confirmed to the notice over the cart, which its buttons point at", async () => {
-    renderCart({ session: "web3", lines: [HAT_LINE], checkout: SENT });
-    await screen.findByTestId("cart-unfinished");
-    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleDescription("A purchase from this cart is still being confirmed"));
-    expect(screen.getByTestId("pay-with-credits")).toBeDisabled();
-    expect(screen.queryByRole("list", REASONS)).toBeNull();
-    expect(within(screen.getByRole("complementary", { name: "Purchase summary" })).queryByRole("status")).toBeNull();
+  const unpriced: DemoLine["offer"] = (s) => {
+    const offer = storeMint(s);
+    return { ...offer, quotes: offer.quotes.filter((q) => q.method !== "credits"), unavailable: [{ method: "credits" as const, missing: "manaUsdRate" as const }] };
+  };
+  it.each<[string, DemoScenario]>([
+    ["A purchase from this cart is still being confirmed", { session: "web3", lines: [HAT_LINE], checkout: SENT }],
+    ["Your wallet switched accounts", { session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller }],
+    ["Something changed since you added it", { session: "web3", lines: [HAT_LINE], offers: "repriced" }],
+    ["Prices can't be checked right now", { session: "web3", lines: [HAT_LINE], offers: "failing" }],
+    ["The Credits price is unavailable right now", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }],
+  ])("leaves to the notice over the cart what it says already, and its buttons point at it: %s", async (title, scenario) => {
+    renderCart(scenario);
+    await screen.findByText(title);
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(title));
+    expect(confirmButton()).toBeDisabled();
+    await waitFor(() => expect(summary().queryByRole("status")).toBeNull());
     await walletSettled();
   });
 
-  it("gives only what else holds it while a payment is being confirmed", async () => {
-    renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT });
+  it("points at every notice over the cart that holds it, and gives only what none of them says", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 15n);
+    });
+    const above = "Your wallet switched accounts A purchase from this cart is still being confirmed";
+    const mana = "Your MANA balance doesn't cover this cart.";
     await screen.findByTestId("cart-unfinished");
-    await waitFor(() => expect(drawn(/^Your wallet switched to another account/)).toEqual(["warning", "status"]));
-    expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem")).toHaveLength(1);
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(above));
+    await waitFor(() => expect(screen.getByTestId("pay-with-mana-disabled")).toHaveAccessibleDescription(`${mana} ${above}`));
+    expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem").map((r) => r.textContent)).toEqual([mana]);
     await walletSettled();
+  });
+
+  it("signed out, says that it asks for the sign-in, unless there is nothing to buy", async () => {
+    const { unmount } = renderCart({ session: "signedOut", lines: [HAT_LINE] });
+    await walletSettled();
+    expect(drawn("You'll be asked to sign in first.")).toEqual(["info", "status"]);
+    unmount();
+    renderCart({ session: "signedOut", lines: [HAT_LINE], offers: "sold" });
+    await screen.findByText(/None of these items are available anymore/);
+    expect(summary().getAllByRole("status")).toHaveLength(1);
+    expect(screen.queryByText("You'll be asked to sign in first.")).toBeNull();
+    await walletSettled();
+  });
+
+  it("an email account's payment that waits for an answer never sends it to a wallet", async () => {
+    renderCart({ session: "web2", lines: [HAT_LINE], checkout: (lines, cart) => {
+      const state = SENT!(lines, cart)!;
+      state.groups[0] = { ...state.groups[0]!, status: "submitted", txHash: null };
+      return state;
+    } });
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent("Sent. Waiting for an answer…");
+    await walletSettled();
+  });
+
+  it("counts the payments in the purchase window when there are several", async () => {
+    renderCart({ session: "web3", lines: MIXED }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 50n * 10n ** 18n);
+      d.wallet.next = "hold";
+    });
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByRole("progressbar")).toHaveTextContent("1/2");
   });
 
   it("says prices are being checked as plain text: it is progress, not a reason", async () => {
@@ -750,9 +797,8 @@ describe("the cart page", () => {
     await screen.findByText("The Credits price is unavailable right now");
     expect(drawn("The Credits price is unavailable right now")).toEqual(["warning", "alert"]);
     expect(screen.queryByText("Something changed since you added it")).toBeNull();
-    const blockers = within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((li) => li.textContent);
-    expect(blockers).toContain("The Credits price is unavailable right now. Try again in a moment.");
-    expect(blockers.join(" ")).not.toMatch(/Choose how to pay|Prices or availability changed|Accept the new prices/);
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription("The Credits price is unavailable right now"));
+    expect(document.body).not.toHaveTextContent(/Choose how to pay|Prices or availability changed|Accept the new prices/);
     const mint = screen.getByRole("article", { name: "Rainbow Hat" });
     expect(within(mint).getAllByText(/The Credits price is unavailable right now/)).toHaveLength(1);
     expect(confirmButton()).toBeDisabled();

@@ -246,6 +246,11 @@
   margin-top: var(--dcl-space-4);
 }
 
+/* Under a title, which the Alert keeps 2px away: the same 4px as between them. */
+.shop-cart__payments {
+  margin-top: 2px;
+}
+
 .shop-cart__reasons > :not(:only-child) {
   display: list-item;
   margin-left: var(--dcl-space-16);

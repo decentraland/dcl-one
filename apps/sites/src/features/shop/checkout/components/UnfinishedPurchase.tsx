@@ -100,7 +100,7 @@ export default function UnfinishedPurchase({ titleId, payments, results, lines, 
     >
       {payments.length > 1 ? (
         // The Alert's message is a paragraph, which takes no list element.
-        <span className="shop-cart__reasons" role="list" aria-label="Payments in this checkout">
+        <span className="shop-cart__reasons shop-cart__payments" role="list" aria-label="Payments in this checkout">
           {left.map(({ payment, state }) => (
             <span key={payment.keyId} role="listitem">
               {itemsOf(payment, names)}: {state.text}

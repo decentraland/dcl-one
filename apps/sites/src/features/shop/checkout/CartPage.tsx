@@ -93,7 +93,7 @@ function CartCrumbs({ onBack }: { onBack: () => void }) {
 function CartScreen() {
   const navigate = useNavigate();
   const manaReasonId = useId();
-  const unfinishedId = useId();
+  const noticeId = useId();
   const location = useLocation();
   // Back as upstream's, except a cart opened first (a link, a new tab, the Explorer's memory router) goes to the
   // Shop rather than nowhere. The "default" key marks a router's first entry in both browser and memory routers.
@@ -239,9 +239,18 @@ function CartScreen() {
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlocks = signedOut ? [] : co.blocks.filter((b) => b.kind !== "creditsShort");
   const progress = shownBlocks.filter((b) => b.kind === "checking" || b.kind === "running");
-  // A payment that isn't confirmed yet holds every button too: the notice over the cart says it.
-  const waiting = shownBlocks.some((b) => b.kind === "inFlight");
-  const held = shownBlocks.filter((b) => !progress.includes(b) && b.kind !== "inFlight");
+  // What a notice over the cart says already isn't said again under the buttons, which point at its title.
+  const titleIds = { account: `${noticeId}-account`, review: `${noticeId}-review`, prices: `${noticeId}-prices`, unfinished: `${noticeId}-unfinished` };
+  const quotesOut = co.review.kind !== "outage" && co.quoteOutage.length > 0;
+  const saidAbove: Partial<Record<(typeof shownBlocks)[number]["kind"], string>> = {
+    ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
+    ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
+    ...(co.review.kind === "outage" ? { outage: titleIds.prices } : {}),
+    ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
+    ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
+  };
+  const above = [...new Set(shownBlocks.flatMap((b) => saidAbove[b.kind] ?? []))];
+  const held = shownBlocks.filter((b) => !progress.includes(b) && !saidAbove[b.kind]);
   const reasons = [
     ...(balanceUnknown ? ["Your Credits balance can't be loaded right now. Try again in a moment."] : []),
     // A line the cart doesn't sell has its own reason, once signed in.
@@ -292,30 +301,30 @@ function CartScreen() {
               <Alert
                 tone="warning"
                 role="alert"
-                title="Your wallet switched accounts"
+                title={<span id={titleIds.account}>Your wallet switched accounts</span>}
                 actions={host?.onSwitchAccount ? <Button size="sm" variant="secondary" onClick={host.onSwitchAccount}>Sign in with this wallet</Button> : undefined}
               >
                 You're signed in as {co.account}, but your wallet is on {co.wallet.walletAccount}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
               </Alert>
             ) : null}
             {reviewing ? (
-              <Alert tone="warning" title="Something changed since you added it" actions={<Button size="sm" variant="secondary" onClick={co.acceptChanges}>Accept the changes</Button>}>
+              <Alert tone="warning" title={<span id={titleIds.review}>Something changed since you added it</span>} actions={<Button size="sm" variant="secondary" onClick={co.acceptChanges}>Accept the changes</Button>}>
                 Review the items marked below. New prices are only charged after you accept them.
               </Alert>
             ) : null}
             {co.review.kind === "outage" ? (
-              <Alert tone="warning" role="alert" title="Prices can't be checked right now" actions={co.review.reason === "failed" ? <Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button> : undefined}>
+              <Alert tone="warning" role="alert" title={<span id={titleIds.prices}>Prices can't be checked right now</span>} actions={co.review.reason === "failed" ? <Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button> : undefined}>
                 Your cart and each item's way to pay are kept. Nothing can be bought until prices and availability are confirmed{co.review.reason === "no-quote-route" ? " by the Shop" : ""}.
               </Alert>
             ) : null}
-            {co.review.kind !== "outage" && co.quoteOutage.length > 0 ? (
-              <Alert tone="warning" role="alert" title={co.quoteOutage.includes("credits") ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"} actions={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
+            {quotesOut ? (
+              <Alert tone="warning" role="alert" title={<span id={titleIds.prices}>{co.quoteOutage.includes("credits") ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"}</span>} actions={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
                 Each item keeps its way to pay. Items priced right now can't be bought until the price is back; nothing moves to another way to pay.
               </Alert>
             ) : null}
             {inFlight && !co.running ? (
               <UnfinishedPurchase
-                titleId={unfinishedId}
+                titleId={titleIds.unfinished}
                 payments={co.checkout!.groups}
                 results={co.results}
                 lines={co.lines}
@@ -392,7 +401,7 @@ function CartScreen() {
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}
                   manaShortfall={manaShortfall}
                   manaShortfallReasonId={manaReasonId}
-                  busyReasonId={waiting && !co.running ? unfinishedId : undefined}
+                  busyReasonId={above.join(" ") || undefined}
                   // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
                   // another account holds every rail. A short balance does not: its button opens the top-up.
                   busy={working || allUnavailable || (!signedOut && (railBlockers.length > 0 || manaOnlyHeld))}
@@ -413,8 +422,9 @@ function CartScreen() {
                       </span>
                     ) : null}
                   </Alert>
+                ) : signedOut ? (
+                  <Alert tone="info">You'll be asked to sign in first.</Alert>
                 ) : null}
-                {signedOut ? <p className="shop-cart__msg">You'll be asked to sign in first.</p> : null}
                 {progress.map((b) => (
                   <p key={b.kind} className="shop-cart__msg">
                     {b.text}
