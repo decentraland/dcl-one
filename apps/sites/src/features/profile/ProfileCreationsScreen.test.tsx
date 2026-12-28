@@ -95,8 +95,9 @@ describe("ProfileCreationsScreen", () => {
       hat = card("Hat 0");
     });
 
-    it("should use the Creations layout", () => {
+    it("should place the Creations grid directly inside the selected category panel", () => {
       expect(link.closest("[data-creations]")).not.toBeNull();
+      expect(link.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "Wearables" }));
     });
 
     it("should link each card to its Shop item", () => {
@@ -115,8 +116,8 @@ describe("ProfileCreationsScreen", () => {
       expect(within(hat).getByRole("heading", { level: 3, name: "Hat 0" })).toBeTruthy();
     });
 
-    it("should show the creator in the profile's own name colour", () => {
-      expect(within(hat).getByText("Billyjuice").style.getPropertyValue("--creator-color")).toBe("#ff8362");
+    it("should leave the creator in the card’s primary text color", () => {
+      expect(within(hat).getByText("Billyjuice").style.getPropertyValue("--creator-color")).toBe("");
     });
 
     it("should show the rarity and the MANA price", () => {

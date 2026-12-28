@@ -363,7 +363,6 @@ fn flagged(body: &UserCreditsResponse) -> Response {
         Json(json!({
             "ok": false,
             "message": body.message,
-            "reason": body.reason,
             "isBlockedForClaiming": true,
         })),
     )
@@ -427,7 +426,7 @@ pub async fn credits_stream(
         }
         first = async {
             let _permit = changes.reads.acquire().await.map_err(|_| ApiError::Internal("the streams' reads are closed".into()))?;
-            user_credits_body(&state, &wallet, None).await
+            user_credits_body(&state, &wallet).await
         } => first?,
     };
     if first.is_blocked_for_claiming == Some(true) {
@@ -460,7 +459,7 @@ pub async fn credits_stream(
 
 /// The balance body as the stream sends it.
 async fn body_of(state: &SharedState, wallet: &str) -> Result<String, ApiError> {
-    let body = user_credits_body(state, wallet, None).await?;
+    let body = user_credits_body(state, wallet).await?;
     serde_json::to_string(&body).map_err(|e| ApiError::Internal(e.to_string()))
 }
 

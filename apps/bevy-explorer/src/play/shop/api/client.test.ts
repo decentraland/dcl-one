@@ -60,6 +60,7 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/rankings/{}/{}", ["GET /marketplace-api/v1/rankings/{}/{}"]],
   ["GET /shop-api/v1/rental-listings/prices", ["GET /signatures-api/v1/rental-listings/prices", "GET /v1/rental-listings/prices"]],
   ["GET /shop-api/v1/rentals-listings", ["GET /signatures-api/v1/rentals-listings", "GET /v1/rentals-listings"]],
+  ["GET /shop-api/v1/rentals/{}", ["GET /signatures-api/v1/rentals/{}", "GET /v1/rentals/{}"]],
   ["GET /shop-api/v1/sales", ["GET /marketplace-api/v1/sales"]],
   ["GET /shop-api/v1/sales/summary", ["GET /marketplace-api/v1/sales/summary"]],
   ["GET /shop-api/v1/sales/royalties", ["GET /marketplace-api/v1/sales/royalties"]],
@@ -140,6 +141,9 @@ function shopUiRoutes(): Map<string, Set<string>> {
   const quoteSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/mana/quote.rs"), "utf8");
   expect(quoteSource).toContain('pub const ROUTE: &str = "/v1/purchase-offers";');
   routes.set("POST /shop-api/v1/purchase-offers", new Set());
+  const reportedSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/reported_tokens.rs"), "utf8");
+  expect(reportedSource).toContain('pub const PATH: &str = "/v1/reported-tokens/{chain_id}/{contract}/{token_id}";');
+  routes.set(`GET ${norm("/shop-api/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}")}`, new Set());
   return routes;
 }
 

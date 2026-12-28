@@ -34,6 +34,7 @@ use crate::curation::transitions::{self, Change, Curation, Request, Status};
 use crate::http::{ApiError, iso};
 use crate::items::sent;
 use crate::shared::audit;
+use crate::shared::query_params::parse_int_js;
 use crate::validator::{self, Timeline, Trigger};
 use crate::{SharedState, State};
 
@@ -142,13 +143,10 @@ pub fn pagination(query: Option<&str>) -> (i64, i64) {
             _ => {}
         }
     }
-    let page = page
-        .as_deref()
-        .and_then(crate::collections::listing::js_int)
-        .unwrap_or(1);
+    let page = page.as_deref().and_then(parse_int_js).unwrap_or(1);
     let limit = limit
         .as_deref()
-        .and_then(crate::collections::listing::js_int)
+        .and_then(parse_int_js)
         .filter(|l| *l < 100_000)
         .unwrap_or(DEFAULT_EVENTS);
     (page.clamp(1, MAX_PAGE), limit.clamp(1, MAX_EVENTS))

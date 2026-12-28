@@ -18,7 +18,7 @@ Both source settings may also be passed as `--source-database-url` and `--bucket
 - Re-running is safe and resumes: a photo already imported is not fetched again. While it is unmoderated, its visibility and document follow the source. A photo a moderator flagged or rejected here keeps its state, and a photo uploaded here is never changed.
 - A row the local table refuses (an owner that is not the document's `userAddress`, a document that is not the photo document, no `created_at`) or whose image is missing in the bucket is skipped; the run goes on. Objects are fetched with timeouts and retried with backoff.
 - `--dry-run` fetches and checks everything and writes nothing.
-- `--prune` runs after a complete pass and deletes the imported photos whose id the source no longer has, as an owner's delete does (the bytes stay in the store, withheld). Photos uploaded here are never pruned.
+- `--prune` runs after a complete pass and deletes the imported photos whose id the source no longer has, as an owner's delete does (the bytes stay in the store, withheld unless other published content uses them). Photos uploaded here are never pruned.
 
 The command prints one JSON object: `read`, `imported`, `updated`, `unchanged`, `kept_moderated`, `thumbnails_generated`, `bytes_fetched`, `bytes_stored`, `skipped` (counts by reason), `skips` (each skipped id with its reason) and, with `--prune`, `pruned`.
 
@@ -31,5 +31,5 @@ An imported photo keeps its file name (`original_filename`), so reads answer its
 1. While the old service is live, run the import repeatedly (`--dry-run` first). Each run fetches only new photos and brings visibility and document changes over.
 2. Stop writes on the old service (uploads, deletes, visibility changes).
 3. Run the import a last time with `--prune`, so deletes made since the first run are applied, and check that the report's `skips` are understood.
-4. Restart `serve` so a pruned photo's bytes are withheld on the content routes as well.
+4. Restart `serve` so the bytes the prune withheld answer 404 on the content routes as well.
 5. Point the old host name at this node through the gateway or DNS (the router is mounted at `/camera-reel-service`).

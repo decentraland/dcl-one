@@ -12,21 +12,25 @@ const status = document.createElement('output')
 document.body.append(status)
 
 createRoot(document.getElementById('root')!).render(
-  <main style={{ width: 280 }}>
+  <main style={{ width: params.has('phone') ? 358 : 280 }}>
     {params.has('sites') ? (
       <ProfileCommunities
         own={params.has('joined')}
-        communities={[
-          {
-            id: 'builders',
-            picture: '',
-            name: 'Builders Guild',
-            href: '#builders',
-            ownerName: 'Jane',
-            privacy,
-            joined: params.has('joined')
-          }
-        ]}
+        communities={
+          params.has('loading')
+            ? undefined
+            : [
+                {
+                  id: 'builders',
+                  picture: '',
+                  name: 'Builders Guild',
+                  href: '#builders',
+                  ownerName: 'Jane',
+                  privacy,
+                  joined: params.has('joined')
+                }
+              ]
+        }
         total={1}
         failed={false}
         retry={() => {}}

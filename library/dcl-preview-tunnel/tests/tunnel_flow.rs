@@ -541,6 +541,20 @@ async fn proxied_response(
     request: reqwest::RequestBuilder,
     headers: Vec<(String, String)>,
 ) -> (Vec<(String, String)>, reqwest::Response) {
+    let (ch, forwarded, response) = begun_response(trunk, request, headers).await;
+    trunk
+        .send(Message::Text(Control::End { ch }.encode().into()))
+        .await
+        .unwrap();
+    (forwarded, response)
+}
+
+/// The same, with the response's body still open on its channel.
+async fn begun_response(
+    trunk: &mut Socket,
+    request: reqwest::RequestBuilder,
+    headers: Vec<(String, String)>,
+) -> (u32, Vec<(String, String)>, reqwest::Response) {
     let pending = tokio::spawn(async move { request.send().await.unwrap() });
     let (ch, forwarded) = match recv_control(trunk).await {
         Control::Open { ch, headers, .. } => (ch, headers),
@@ -560,11 +574,49 @@ async fn proxied_response(
         ))
         .await
         .unwrap();
+    (ch, forwarded, pending.await.unwrap())
+}
+
+/// A response whose first frame the visitor has read and whose rest is due.
+async fn half_read_response(
+    addr: SocketAddr,
+    id: &str,
+    trunk: &mut Socket,
+) -> (u32, reqwest::Response) {
+    let request = reqwest::Client::new().get(format!("http://{addr}/t/{id}/file"));
+    let (ch, _, mut response) = begun_response(trunk, request, vec![]).await;
     trunk
-        .send(Message::Text(Control::End { ch }.encode().into()))
+        .send(Message::Binary(encode_data(ch, true, b"first").into()))
         .await
         .unwrap();
-    (forwarded, pending.await.unwrap())
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "first");
+    (ch, response)
+}
+
+#[tokio::test]
+async fn a_response_the_agent_gives_up_on_fails() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (ch, mut response) = half_read_response(addr, &id, &mut trunk).await;
+    let close = Control::Close {
+        ch,
+        code: Some(1011),
+        reason: Some("local read failed".into()),
+    };
+    trunk
+        .send(Message::Text(close.encode().into()))
+        .await
+        .unwrap();
+    assert!(response.chunk().await.is_err());
+}
+
+#[tokio::test]
+async fn a_response_whose_trunk_is_lost_fails() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (_, mut response) = half_read_response(addr, &id, &mut trunk).await;
+    close_trunk(trunk).await;
+    assert!(response.chunk().await.is_err());
 }
 
 #[tokio::test]

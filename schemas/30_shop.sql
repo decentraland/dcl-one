@@ -122,6 +122,8 @@ CREATE TABLE shop.trade_assets (
     contract_address varchar(42) NOT NULL,
     beneficiary varchar(42),
     extra text,
+    -- Orders a trade's assets as their writer received them: the node stores an
+    -- asset a millisecond after the one before it, an import keeps its source's.
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
     CONSTRAINT trade_assets_asset_type_known CHECK (asset_type IN (1, 2, 3, 4))
@@ -502,9 +504,9 @@ VALUES ('70ab6873-4a03-4eb2-b331-4b8be0e0b8af', 'Wishlist', 'Find all your wishe
         '0x0000000000000000000000000000000000000000', false);
 
 -- The one cancellation record of a v3 trade this node knows: the signer's
--- own signed cancellation or an operator's force-cancel. The bids/orders
--- status rule is `open` unless expired or present here; on-chain executions
--- and signature-index invalidation wait for the trade_events indexer.
+-- own signed cancellation or an operator's force-cancel. A trade the chain
+-- shows as sold or cancelled (shop.trade_chain_state) keeps that status; an
+-- open one is cancelled when it is present here or expired.
 CREATE TABLE shop.trade_cancellations (
     target_hashed_signature text PRIMARY KEY,
     kind text NOT NULL,
@@ -17812,9 +17814,8 @@ CREATE TABLE shop.item_notify_requests (
     CONSTRAINT item_notify_requests_status_known CHECK (status IN ('pending', 'notified', 'unsubscribed'))
 );
 
--- The fan-out's keyset page: WHERE contract_address = $1 AND item_id = $2
--- AND status = 'pending' AND id > $after ORDER BY id LIMIT 100; and the
--- availability watcher's distinct pending items.
+-- The fan-out's pending requests of one item, and the availability watcher's
+-- distinct pending items.
 CREATE INDEX item_notify_requests_pending_idx ON shop.item_notify_requests (contract_address, item_id, id) WHERE status = 'pending';
 
 -- The per-mailbox cap on new requests (case and +tag folded):
@@ -20044,8 +20045,9 @@ CREATE INDEX trade_listing_legs_received_asset ON shop.trade_listing_legs (netwo
 -- write journals its trade (old and new) on every network. `asset` names a
 -- leg's id (old and new), journaled by its detail rows on every network.
 -- `nft` names a token key of `shop.nft`. The drain and the readers map
--- assets and keys to trades on their own snapshot, through current parentage
--- and the legs projected earlier. `rebuild` names a whole network (a
+-- entries to trades on their own snapshot: assets through their current parent
+-- and the legs projected earlier, keys through those legs alone, as a trade
+-- without legs has an entry of its own. `rebuild` names a whole network (a
 -- TRUNCATE, or a statement past 10,000 keys). `network` is lower-case.
 -- Consumed only by the drain that recomputes what it removed; while an entry
 -- is visible its trade is read live, and a `rebuild` (or more than 10,000

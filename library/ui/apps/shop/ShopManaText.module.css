@@ -1,0 +1,15 @@
+/* One box, so the mark never parts from its words; they break only when they are longer than the line. The words keep the
+   sentence's own baseline: only the mark is moved, to face their middle. */
+.root {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  margin-inline-end: var(--dcl-space-4);
+  vertical-align: -0.215em;
+}

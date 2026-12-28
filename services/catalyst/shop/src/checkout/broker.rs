@@ -7,6 +7,7 @@
 //! next claim with its key re-arms it, first checking the released hashes
 //! for a receipt that arrived after all.
 
+use alloy_primitives::U256;
 use chrono::NaiveDateTime;
 
 use crate::checkout::calls::BrokerCall;
@@ -26,15 +27,21 @@ use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
 /// released hashes: if one mined successfully after all, that buy is
 /// recorded again (`sent`) and returned for the caller to settle, and
 /// nothing new is signed. One that reverted spent nothing, so it is bought
-/// again.
+/// again. `mined` is a released hash the caller already read as confirmed:
+/// it is recorded without another look, which a node behind could miss.
 pub(crate) async fn send_recorded_buy(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claimed_at: NaiveDateTime,
+    mined: Option<String>,
     call: BrokerCall,
 ) -> Result<String, ApiError> {
-    let sent = match mined_released_tx(state, signer, key).await {
+    let released = match mined {
+        Some(tx) => Ok(Some((tx, ReceiptOutcome::Confirmed))),
+        None => mined_released_tx(state, signer, key).await,
+    };
+    let sent = match released {
         Ok(Some((mined, ReceiptOutcome::Confirmed))) => {
             restore_mined_buy(state, key, claimed_at, &mined)
                 .await
@@ -80,6 +87,78 @@ pub(crate) async fn mined_released_tx(
         &format!("broker buy {key}"),
     )
     .await
+}
+
+/// The transactions of the key, released or recorded, that no receipt shows
+/// reverted. A send follows its record, so when this is read after the
+/// registrar answered that the NAME is taken, one of them registered it if
+/// this key did. An RPC error is returned.
+pub(crate) async fn unreverted_txs(
+    state: &SharedState,
+    signer: &DirectSigner,
+    key: &str,
+) -> Result<Vec<String>, ApiError> {
+    let hashes: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT array_remove(array_append(released_tx_hashes, tx_hash), NULL) \
+         FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(&state.pool)
+    .await?;
+    let mut unreverted = Vec::new();
+    for hash in hashes.unwrap_or_default() {
+        if signer.fetch_receipt_once(&hash).await?.0 != ReceiptOutcome::Reverted {
+            unreverted.push(hash);
+        }
+    }
+    Ok(unreverted)
+}
+
+/// Whether the indexed registration of the NAME `token_id` is another buy's
+/// than `key`'s. The registrar registers a NAME once and never frees it, so
+/// that log names the transaction that took it: another buy's when this ledger
+/// holds it under another key, or when it registered the NAME for another
+/// beneficiary. Any other one may be this key's own, replaced at its nonce, so
+/// it proves nothing; nor does a registration not indexed yet, one indexed
+/// without its transaction, or a failed read.
+pub(crate) async fn registered_by_another_buy(
+    state: &SharedState,
+    key: &str,
+    registrar: &str,
+    token_id: U256,
+    beneficiary: &str,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT COALESCE(bool_and(COALESCE(e.tx_hash IS NOT NULL \
+           AND COALESCE(p.idempotency_key <> $1, e.to_address <> $4), false)), false) \
+         FROM shop.nft_event e \
+         LEFT JOIN shop.broker_purchases p \
+           ON p.tx_hash = e.tx_hash OR p.released_tx_hashes @> ARRAY[e.tx_hash::text] \
+         WHERE e.network = 'ethereum' AND e.contract_address = $2 AND e.token_id = $3::numeric \
+           AND e.kind = 'name_registered'",
+    )
+    .bind(key)
+    .bind(registrar)
+    .bind(token_id.to_string())
+    .bind(beneficiary)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!(idempotency_key = %key, error = %e, "the NAME's indexed registration could not be read");
+        false
+    })
+}
+
+/// Whether the key's claim, kept from before a send followed its record, names
+/// no transaction: it may have sent one.
+pub(crate) async fn sent_unrecorded(state: &SharedState, key: &str) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.broker_purchases \
+         WHERE idempotency_key = $1 AND NOT write_ahead AND tx_hash IS NULL)",
+    )
+    .bind(key)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// Records a released buy that mined after all back on its re-armed claim,
@@ -167,7 +246,7 @@ pub(crate) async fn rebroadcast_recorded_buy(
     }
     Err(ApiError::Conflict(format!(
         "broker buy {key:?}'s recorded transaction {tx_hash} can never mine (a finalized \
-         transaction holds its nonce); nothing was spent, and the next buy request buys again"
+         transaction holds its nonce); nothing was spent, and the next buy request tries again"
     )))
 }
 
