@@ -1570,6 +1570,8 @@ class SelectionTest(unittest.TestCase):
             'rendering/bevy-explorer/source/movement-scene/test/run.mjs': True,
             'rendering/bevy-explorer/source/movement-scene/package.json': True,
             'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml': True,
+            'rendering/bevy-explorer/source/scripts/lfs-pointer.mjs': True,
+            'rendering/bevy-explorer/source/scripts/scene-export.mjs': False,
             ci.WORKFLOW: True,
             'rendering/bevy-explorer/source/movement-scene/README.md': False,
             'rendering/bevy-explorer/source/crates/avatar/src/animate.rs': False,
