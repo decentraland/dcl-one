@@ -795,6 +795,19 @@ describe("the Ethereum purchase sender", () => {
       expect(records.read(signer.address)).toEqual([]);
     });
 
+    it("should send it for a token reported as stolen, without asking whether it was: only sales are refused for that", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+        await expect(send()).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+        expect(reportedToken).not.toHaveBeenCalled();
+        expect(chain.sent).toHaveLength(1);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
     it("should drop the signature when the sign-in ends while the token is read again", async () => {
       let signed = false;
       const sign = signer.signTransaction;

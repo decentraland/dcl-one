@@ -194,6 +194,7 @@ describe("when an email account sells its token on Ethereum", () => {
     const listing = within(await screen.findByTestId("shop-sell-confirm"));
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to put .+ on sale for 8 MANA until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(listing.getByTestId("shop-sell-price")).toHaveTextContent("8");
     expect(sign).not.toHaveBeenCalled();
     await press();
@@ -436,6 +437,7 @@ describe("when an email account sells its token on Ethereum", () => {
     mount();
     const price = await screen.findByLabelText("Price");
     await screen.findByText(/Listing is free\./);
+    expect(screen.getByRole("note")).toHaveTextContent("Buyers pay in MANA on Ethereum, and it goes to your account. Listing is free. Removing the listing before its date has a network fee.");
     fireEvent.change(price, { target: { value: "1000000000" } });
     expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
     fireEvent.change(price, { target: { value: "1000000000.1" } });
@@ -446,7 +448,7 @@ describe("when an email account sells its token on Ethereum", () => {
   it("should not call listing free while it can't tell whether the permission is needed", async () => {
     unread = true;
     mount();
-    expect(await screen.findByText(/We couldn.t check the Marketplace.s permission/)).toBeInTheDocument();
+    expect(await screen.findByText("We couldn't check if the Marketplace is authorized, so it can't be listed yet.")).toBeInTheDocument();
     expect(screen.queryByText(/is free/)).toBeNull();
     expect(screen.getByText(/Removing the listing before its date has a network fee\./)).toBeInTheDocument();
   });

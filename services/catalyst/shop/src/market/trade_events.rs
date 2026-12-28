@@ -1964,6 +1964,24 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn primary_trade_log(
+        mut log: RpcLog,
+        recipient: &str,
+        currency: &str,
+        price: u128,
+    ) -> RpcLog {
+        let data = hex::decode(log.data.trim_start_matches("0x")).unwrap();
+        let (mut trade,) =
+            <(TradeTuple,) as alloy_sol_types::SolValue>::abi_decode_params(&data).unwrap();
+        trade.sent[0].assetType = U256::from(4);
+        trade.sent[0].beneficiary = recipient.parse().unwrap();
+        trade.received[0].assetType = U256::from(2);
+        trade.received[0].contractAddress = currency.parse().unwrap();
+        trade.received[0].value = U256::from(price);
+        log.data = format!("0x{}", hex::encode((trade,).abi_encode_params()));
+        log
+    }
+
     #[test]
     fn a_traded_log_decodes_its_signature_signer_and_assets_in_both_versions() {
         let market = marketplaces(ChainNet::Matic)[1].0;

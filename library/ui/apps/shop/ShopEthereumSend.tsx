@@ -45,7 +45,8 @@ export type ShopEthereumCompleteSteps =
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
- * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * than were reviewed (`estate-changed`), a NAME whose record went to its recipient isn't theirs anymore (`record-moved`), or
+ * another transaction from the account is on its way and goes first (`another-pending`).
  * For a listing taken down: someone bought it before (`bought`), or rented it (`rented`), which also keeps a LAND from being
  * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
@@ -64,6 +65,7 @@ export type ShopEthereumRefusal =
   | 'estate-empty'
   | 'estate-changed'
   | 'record-moved'
+  | 'another-pending'
   | 'bought'
   | 'rented'
   | 'offer-ended'
@@ -123,6 +125,8 @@ export type ShopEthereumSendProps = {
   stillGiven?: boolean | null
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
+  /** The store holds this behind another send of the account: a new try would wait for it too, so none is offered. */
+  waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -145,7 +149,18 @@ export type ShopEthereumSendProps = {
    * place of the lost one, so at most one of the two goes through.
    */
   onTryAgain?: () => void
-  /** `unconfirmed` only, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. */
+  /**
+   * `failed` only, when a new try can be sent (a transfer whose token is still the account's, to an address that takes it):
+   * review it again. Without it the failed screen offers only Done.
+   */
+  onRetry?: () => void
+  /** `failed` only, with `onRetry`: what a new try reads first, and why (an Estate's parcels that couldn't be read, or changed). */
+  retryNote?: string
+  /**
+   * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
+   * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
+   * tell the balance (as after Buy ETH): read the balance and the fee again. Short of ETH, it takes the new fee's place.
+   */
   onCheckAgain?: () => void
   /**
    * `unconfirmed` only, once Ethereum no longer knows the transaction and there is nothing to try again with: stop showing
@@ -291,11 +306,12 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
-  'too-many-tries': 'You already tried to send this several times and one of those tries may still go through',
+  'too-many-tries': 'You already tried to sell or transfer this several times and one of those tries may still go through',
   'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over',
+  'another-pending': 'Another transaction from your account is on its way',
   bought: 'Someone already bought it',
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',
@@ -317,9 +333,10 @@ const TURNED_DOWN_LEAD = {
 
 /**
  * What a transfer refused for its lost tries (`too-many-tries`) leaves open: one of them, or a new one once another
- * transaction from the account settles them.
+ * transaction from the account settles them. The lost tries count accepted offers of the token too, whose buyer gets it.
  */
-const TRIES_LEFT = 'If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+const TRIES_LEFT =
+  'If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through.'
 
 /** The same for an offer's acceptance: the earlier tries were for this item, this offer's or another's. */
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
@@ -328,7 +345,10 @@ const ACCEPT_TRIES = 'You already tried to sell or transfer this item several ti
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
   if (purpose === 'accept' && state.reason === 'rejected' && state.cause === 'too-many-tries') return ACCEPT_TRIES
   const why = failedBecause(state, charged, purpose)
-  return state.reason === 'rejected' && state.cause === 'too-many-tries' ? `${why} ${TRIES_LEFT}` : why
+  if (state.reason !== 'rejected') return why
+  if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
+  // The page's Estate is the one that changed: a new try from it would meet the same parcels.
+  return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
 
 function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
@@ -385,25 +405,35 @@ function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, hande
  */
 const NO_NEW_TRY: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(['too-many-tries', 'cannot-receive'])
 
-/** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
-function failedLead(
+/**
+ * What a NAME's transfer that stopped halfway leaves, said after why it stopped, whichever lead says that: whose the NAME is,
+ * who controls it, and what a new try takes where one can go. Null for anything else, and for one that moved, which has said so.
+ */
+function halfwayLeft(
   state: Extract<ShopEthereumSendState, { kind: 'failed' }>,
-  charged: boolean,
-  purpose: ShopEthereumPurpose,
   stillHeld: boolean | null,
   stillGiven: boolean | null,
-  halfway: boolean
-): string {
+  halfway: boolean,
+  waits: boolean
+): string | null {
+  const refused = state.reason === 'rejected' ? state.cause : undefined
+  if (refused === 'moved') return null
+  // Not while the store waits for another send (`waits`), which a new try would meet too, nor where a new try can't go.
+  const retry = !waits && !(refused !== undefined && NO_NEW_TRY.has(refused))
   // The record went, and isn't the recipient's anymore: a new try hands it over again. Unless it was read back with them
   // since: what a new try takes is what was read last, and the refusal's reading is the last one only when that read failed.
-  if (state.reason === 'rejected' && state.cause === 'record-moved' && stillGiven !== true)
-    return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
-  // One refused because it moved has said so already.
-  const said = state.reason === 'rejected' && state.cause === 'moved'
-  if (!said && leftHalfway(state.steps, stillHeld, stillGiven, halfway))
-    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause !== undefined && NO_NEW_TRY.has(state.cause)))}`
-  const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
-  return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
+  if (refused === 'record-moved' && stillGiven !== true)
+    return `${stillHeld ? 'The NAME is still yours.' : ''}${retry ? ' Trying again hands over control first.' : ''}`.trim() || null
+  if (!leftHalfway(state.steps, stillHeld, stillGiven, halfway)) return null
+  return recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), retry)
+}
+
+/** Why it stopped, and what that leaves a NAME (`left`, from `halfwayLeft`), or the account's other offers, with. */
+function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, left: string | null): string {
+  const why = whyFailed(state, charged, purpose)
+  if (left) return `${why} ${left}`
+  const offers = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
+  return offers ? `${why} ${OFFERS_LEFT}` : why
 }
 
 const REPLACES =
@@ -457,6 +487,8 @@ function Body({
   changed,
   reported,
   onTryAgain,
+  onRetry,
+  retryNote,
   onCheckAgain,
   onDismiss,
   dismissFailed,
@@ -467,6 +499,7 @@ function Body({
   stillHeld = null,
   stillGiven = null,
   halfway = false,
+  waits = false,
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -500,6 +533,8 @@ function Body({
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
+    // Short of ETH as last read, with the balance unread since (Buy ETH may have brought more): read it again before anything.
+    const recheck = short && !reported && !changed && onCheckAgain ? onCheckAgain : null
     return (
       <>
         <Status>
@@ -544,15 +579,21 @@ function Body({
               ) : undefined
             }
           >
-            You need more ETH for the new fee.
+            {recheck ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
           </Alert>
         ) : null}
         {warning}
         <div className={dialog.action}>
-          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
-            Confirm the new fee
-          </Button>
+          {recheck ? (
+            <Button size="lg" className={dialog.wide} onClick={recheck} loading={busy}>
+              Check again
+            </Button>
+          ) : (
+            // Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog.
+            <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
+              Confirm the new fee
+            </Button>
+          )}
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
             Cancel
           </Button>
@@ -567,6 +608,7 @@ function Body({
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
+    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
@@ -578,19 +620,23 @@ function Body({
             ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
             : // The lost tries are what refused it: it says so in its own words.
               stillOut.length > 0 && state.reason === 'rejected' && state.cause !== 'too-many-tries'
-              ? notSentLead(
-                  state,
-                  stillOut,
-                  state.cause !== 'moved' && leftHalfway(state.steps, stillHeld, stillGiven, halfway)
-                    ? recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.cause !== undefined && NO_NEW_TRY.has(state.cause)))
-                    : null
-                )
-              : failedLead(state, charged, purpose, stillHeld, stillGiven, halfway)}
+              ? notSentLead(state, stillOut, left)
+              : failedLead(state, charged, purpose, left)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
+          {onRetry && retryNote ? <p className={dialog.footnote}>{retryNote}</p> : null}
+          {onRetry ? (
+            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+              Try again
+            </Button>
+          ) : onCheckAgain ? (
+            <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+              Check again
+            </Button>
+          ) : null}
           {done}
         </div>
       </>

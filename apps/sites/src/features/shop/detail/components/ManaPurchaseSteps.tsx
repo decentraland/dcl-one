@@ -2,13 +2,14 @@
 // already take the MANA, the dialog says what the wallet waits for. When it may not, the dialog shows both steps, Authorize
 // and Buy, and one moves on to the other by itself: the buyer pressed Buy once, and the wallet still asks for each.
 
-import { Button, ShopAuthorizeSteps } from "@dcl/one-ui";
+import { Button, ShopAuthorizeSteps, ShopManaText } from "@dcl/one-ui";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { manaNetworkOf } from "../../market/components/kit";
 import type { OrderPhase } from "../../market/purchase/executeOrder";
 import accessibility from "../../ShopAccessibility.module.css";
 
@@ -73,6 +74,7 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
           at="authorize"
           permission={{
             of: "mana",
+            network: manaNetworkOf(chainId),
             for: "purchase",
             total: formatMana(price, { group: true }),
             contract: { name: "Decentraland Marketplace", href: explorerAddressUrl(chainId, spender) ?? undefined },
@@ -81,7 +83,7 @@ export function ManaPurchaseSteps({ purchase: { step, asked, buying } }: { purch
           }}
         />
       ) : (
-        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={`MANA authorized. ${sent ? "Your purchase was sent" : "Now confirm the purchase in your wallet"}: ${name} for ${manaOf(price)}.`} unless="buy" />
+        <ShopAuthorizeSteps {...steps} at="action" title={`Buy ${name}`} lead={<>MANA authorized. {sent ? "Your purchase was sent" : "Now confirm the purchase in your wallet"}: {name} for <ShopManaText network={manaNetworkOf(chainId)} amount={formatMana(price, { group: true })} />.</>} unless="buy" />
       )}
       <Button type="button" size="xl" viewport="responsive" loading>
         {authorizing ? "Authorize" : "Buy"}
