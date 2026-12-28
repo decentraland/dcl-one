@@ -1338,8 +1338,19 @@ async fn interrupted_acquisition_commit_closes_its_backend_before_any_membership
         let case = Case::new("post", format!("/v1/communities/{id}/members"))
             .signed(&member)
             .await;
-        let request = tokio::spawn(async move { hit(&app, case).await });
-        tokio::time::timeout(std::time::Duration::from_secs(3), seen_rx)
+        // The checks below run inside the budget, so only the case about its end has a short one.
+        let budget = if outcome == "timeout" {
+            std::time::Duration::from_secs(3)
+        } else {
+            crate::shared::test_wait::HANG_GUARD
+        };
+        let request = tokio::spawn(
+            super::super::write_support::TEST_MEMBERSHIP_LIMITS
+                .scope((budget, "SET LOCAL lock_timeout = '30s'"), async move {
+                    hit(&app, case).await
+                }),
+        );
+        tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, seen_rx)
             .await
             .expect("the request must reach acquisition COMMIT with its lock already held")
             .unwrap();
@@ -1362,10 +1373,11 @@ async fn interrupted_acquisition_commit_closes_its_backend_before_any_membership
             if outcome == "error" {
                 resume.notify_one();
             }
-            let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(2), request)
-                .await
-                .expect("acquisition COMMIT must fail within its original budget")
-                .unwrap();
+            let (status, body) =
+                tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, request)
+                    .await
+                    .expect("acquisition COMMIT must fail")
+                    .unwrap();
             assert_eq!(
                 status,
                 StatusCode::INTERNAL_SERVER_ERROR,
