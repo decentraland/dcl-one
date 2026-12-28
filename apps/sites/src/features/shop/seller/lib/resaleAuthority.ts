@@ -11,7 +11,9 @@
 //    the operation doesn't take, or that differs from it: another collection, token, chain, price, expiry, venue or
 //    beneficiary; a permission to anyone but the chain's current marketplace, or one never disclosed; a new listing on
 //    an older marketplace, or for more than one use; a cancellation that isn't, byte for byte, the reviewed listing's, an
-//    acceptance that isn't the reviewed offer's, or either of a trade whose signature isn't its signer's on its venue. The collection must be one a Decentraland factory deployed, even when only a cancellation is signed;
+//    acceptance that isn't the reviewed offer's, or either of a trade whose signature isn't its signer's on its venue; the
+//    cancellation of an on-chain order that its book doesn't hold any more as reviewed. The collection must be one a
+//    Decentraland factory deployed, even when only a cancellation is signed;
 //  - it holds while the switch is on as this page last read it, the new listing's or the offer's date is still ahead (a
 //    removal has none), the sign-in is the same and the screen's review lasts. It is read before the
 //    signer is asked, after each of its waits and before its signature is handed back, and the screen reads it again before
@@ -35,16 +37,20 @@ import type { ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { managedSignIn, sameSignIn, type ManagedSignIn } from "@/data/lib/auth/typed-data";
 import { WalletError } from "@/data/lib/auth/wallet";
 
+import { openOrder } from "../../market/purchase/ownListing";
+
 /** The listing an operation replaces or takes down, as read and matched before the press. */
 export type ReviewedListing = {
-  /** The marketplace it was signed on, lowercase: any deployed one. */
+  /** The marketplace it is on, lowercase: any deployed one it was signed for, or the book of an on-chain order. */
   venue: string;
+  /** An on-chain order's id; none for a signed listing. */
+  order?: string;
   /** In wei: of MANA, or of dollars when `usdPegged`. A listing that replaces it is in MANA either way. */
   priceWei: bigint;
   usdPegged: boolean;
-  /** Its expiry as signed, in seconds. */
+  /** Its expiry as signed, in seconds; an order's as its book holds it. */
   expiration: bigint;
-  /** The marketplace call that cancels it, encoded: the whole signed trade, salt and signature included. */
+  /** The marketplace call that cancels it, encoded: the whole signed trade, salt and signature included; an order's names its token. */
   cancellation: Hex;
 };
 
@@ -204,6 +210,14 @@ function checkStep(held: Held, intent: SigningIntent, typed: unknown, step: Extr
       if (typeof call !== "string" || call.toLowerCase() !== current!.cancellation.toLowerCase()) refuse();
       return;
     }
+    case "orderCancel": {
+      const { current } = review;
+      // The token's order on the reviewed book. Which order that is, the call doesn't say: `orderStands` reads it.
+      if (!current?.order || !same(intent.venue, current.venue)) refuse();
+      const call = (typed as { message?: { functionSignature?: unknown } }).message?.functionSignature;
+      if (typeof call !== "string" || call.toLowerCase() !== current!.cancellation.toLowerCase()) refuse();
+      return;
+    }
     case "offerAccept": {
       const { offer } = review;
       const { trade } = intent;
@@ -251,6 +265,16 @@ async function signedOnVenue(intent: Extract<SigningIntent, { kind: "tradeCancel
   }
 }
 
+/** Whether the book still holds the reviewed order, at its price and until its date: the call would take down whichever it holds. */
+async function orderStands({ current, account, chainId, contract, tokenId }: ResaleReview): Promise<boolean> {
+  try {
+    const open = await openOrder(current!.venue, current!.order!, account, { chainId, contractAddress: contract, tokenId: String(tokenId) });
+    return open !== null && open.price === current!.priceWei && open.expiry === current!.expiration;
+  } catch {
+    return refuse("The in-app wallet couldn't check this listing. Try again.");
+  }
+}
+
 /**
  * The web Shop's resale gate for the in-app signer (`managedShopProvider`): refuses unless `intent` is a step of the
  * operation its screen reviewed and still holds, and answers the predicate the signer reads until its signature is
@@ -264,6 +288,7 @@ export const webShopResale: ResaleAuthority = async (account, intent, typed, ste
   checkStep(held, intent, typed, step);
   await proveCollection(held.review.chainId, held.review.contract);
   if ((intent.kind === "tradeCancel" || intent.kind === "offerAccept") && !(await signedOnVenue(intent))) refuse();
+  if (intent.kind === "orderCancel" && !(await orderStands(held.review))) refuse();
   const predicate = () => holds(held);
   if (!predicate()) ended();
   return predicate;

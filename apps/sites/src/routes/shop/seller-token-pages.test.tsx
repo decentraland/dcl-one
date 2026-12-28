@@ -23,7 +23,7 @@ import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissions
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { formatDate } from "@/features/shop/market/components/kit";
 import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
-import { createDollarListing, fakeChain, fakeWallet, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { createDollarListing, fakeChain, fakeWallet, orderCancelledLog, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { liveTradeId, markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -738,6 +738,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
     const row = jacket(wallet, null);
+    row.order!.id = `0x${"c1".repeat(32)}`;
     const order = { ...row.order!, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address };
     let orders: NonNullable<typeof row.order>[] = [order];
     const read = vi.fn(() => ({ body: { data: orders, total: orders.length } }));
@@ -755,7 +756,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(read).toHaveBeenCalled();
     expect(screen.getByTestId("shop-sell").textContent).toContain("Still confirming");
     const hash = `0x${"1".padStart(64, "0")}`;
-    setChain({ reverted: new Set(result === "reverted" ? [hash] : []) });
+    setChain({ reverted: new Set(result === "reverted" ? [hash] : []), logs: () => [orderCancelledLog(order.marketplaceAddress, order.id, wallet.address, row.nft)] });
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(screen.getByTestId("shop-sell")).toHaveTextContent(result === "reverted" ? "The network rejected it." : "The old listing was removed.");
     expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([1, 0, 0, 0]);
@@ -2131,6 +2132,7 @@ describe("Remove from sale", () => {
   const legacy = (wallet: ReturnType<typeof fakeWallet>) => {
     const token = nftRow({ tokenId: "105313", name: "Cyber Boots", owner: wallet.address, onSale: { price: MANA(1) } });
     token.order!.tradeId = null;
+    token.order!.id = `0x${"c2".repeat(32)}`;
     return token;
   };
   const order = (wallet: ReturnType<typeof fakeWallet>) => ({ status: "open", id: legacy(wallet).order!.id, contractAddress: BOOK.collection, tokenId: "105313", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address, price: MANA(1) });
@@ -2200,7 +2202,7 @@ describe("Remove from sale", () => {
     expect(screen.getByTestId(waiting)).toBeInTheDocument();
 
     const hash = "0x" + "1".padStart(64, "0");
-    setChain({ reverted: new Set(result === "reverted" ? [hash] : []) });
+    setChain({ reverted: new Set(result === "reverted" ? [hash] : []), logs: () => [orderCancelledLog(previous.marketplaceAddress, previous.id, wallet.address, row.nft)] });
     await act(() => vi.advanceTimersByTimeAsync(5000));
     const expected = unknown ? "This listing is no longer active." : result === "reverted" ? "The network rejected it." : "This listing was removed.";
     expect(screen.getByTestId("shop-remove")).toHaveTextContent(expected);

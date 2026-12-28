@@ -1,12 +1,13 @@
 // The seller's own listing, read again before it is taken down. A cancellation goes to the chain, the contract and the token
 // that the answer names, so each of them is checked against the token on screen first: null when it isn't that listing.
 
+import { encodeFunctionData, type Hex, type Log, parseEventLogs } from "viem";
 import type { ShopClient } from "@shop/api/shop";
 import { type MyAsset, type Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE_ABI, isOrderMarketplace, marketplaceForTrade, orderMarketplaces } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { type ChainId, isPolygon } from "@shop/model/chain";
-import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS, type ReceiptLog } from "../lib/tx";
 import { readContract } from "../lib/rpc";
 import { fetchTrade, TRADE_ASSET, TradeNotFoundError, type Trade } from "../lib/trades";
 
@@ -53,6 +54,9 @@ export type SellerOrder = Pick<Order, "owner" | "id" | "price" | "chainId" | "co
 
 export type RecoveryOrder = SellerOrder & { rawExpiry: string; tokenId: string; tradeId: null };
 
+/** The catalogue reads an order's expiry from here on as milliseconds, and below as seconds. */
+const MS_FROM = 100_000_000_000n;
+
 /** A refusal identifies a possible order. Only the matching contract read can put it on the removal screen. */
 export function recoveryOrder(body: unknown, token: ListedToken & { owner: string }): RecoveryOrder | undefined {
   const hint = (body as { legacyOrder?: Record<string, unknown> } | null)?.legacyOrder;
@@ -68,7 +72,7 @@ export function recoveryOrder(body: unknown, token: ListedToken & { owner: strin
   return {
     id: orderId.toLowerCase(), marketplaceAddress: marketplaceAddress.toLowerCase(),
     chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, owner: token.owner,
-    tradeId: null, price, rawExpiry: expiresAt, expiresAt: seconds < 100_000_000_000n ? Number(seconds) * 1000 : null,
+    tradeId: null, price, rawExpiry: expiresAt, expiresAt: seconds < MS_FROM ? Number(seconds) * 1000 : null,
   };
 }
 
@@ -120,11 +124,32 @@ export async function orderGone(market: string, id: string, token: ListedToken &
   return !slot || slot.id !== id.toLowerCase() || !sameAddress(slot.owner, token.owner);
 }
 
+/** `seller`'s order `id` of `token`, as `market`'s book holds it now, while it is open; null when the book holds it no more. Throws when that can't be told. */
+export async function openOrder(market: string, id: string, seller: string, token: ListedToken): Promise<{ price: bigint; expiry: bigint } | null> {
+  if (!isOrderMarketplace(token.chainId, market)) return null;
+  const slot = await readSlot(market, token);
+  const open = !!slot && slot.id === id.toLowerCase() && sameAddress(slot.owner, seller) && slot.expiry > BigInt(Math.floor(Date.now() / 1000));
+  return open ? { price: slot.price, expiry: slot.expiry } : null;
+}
+
 async function stillOpen(order: RecoveryOrder, seller: string, token: ListedToken): Promise<boolean> {
-  if (!sameToken(order, token) || !sameAddress(order.owner, seller) || !isOrderMarketplace(token.chainId, order.marketplaceAddress)) return false;
-  const slot = await readSlot(order.marketplaceAddress, token);
-  return !!slot && slot.id === order.id && sameAddress(slot.owner, seller) && slot.price.toString() === order.price &&
-    slot.expiry.toString() === order.rawExpiry && slot.expiry > BigInt(Math.floor(Date.now() / 1000));
+  if (!sameToken(order, token) || !sameAddress(order.owner, seller)) return false;
+  const open = await openOrder(order.marketplaceAddress, order.id, seller, token);
+  return !!open && open.price.toString() === order.price && open.expiry.toString() === order.rawExpiry;
+}
+
+/** An order's expiry as its row shows it, in ms: a book holds seconds, or the milliseconds some clients wrote (from `MS_FROM` on). */
+export const shownExpiry = (expiry: bigint): number => Number(expiry < MS_FROM ? expiry * 1000n : expiry);
+
+/** The book's call that takes the token's order down, encoded. It names the token: whichever order the book holds for it comes down. */
+export const cancelOrderCall = (token: Pick<ListedToken, "contractAddress" | "tokenId">): Hex =>
+  encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [token.contractAddress as Hex, BigInt(token.tokenId)] });
+
+/** The order that a receipt's logs say `book` took down for `seller`'s `token`, by its id; null when they name none. */
+export function removedOrder(logs: readonly ReceiptLog[], book: string, seller: string, token: ListedToken): string | null {
+  const [log] = parseEventLogs({ abi: LEGACY_MARKETPLACE_ABI, eventName: "OrderCancelled", logs: logs.filter((entry) => sameAddress(entry.address, book)) as unknown as Log[] })
+    .filter(({ args }) => args.assetId === BigInt(token.tokenId) && sameAddress(args.nftAddress, token.contractAddress) && sameAddress(args.seller, seller));
+  return log ? log.args.id.toLowerCase() : null;
 }
 
 export function orderRef(order: SellerOrder): ListingRef {

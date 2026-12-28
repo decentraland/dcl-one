@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { emptyBooks, signedMarket } from "./listing-test-setup";
+import { emptyOrder, signedMarket } from "./listing-test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,13 +10,14 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
-import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken, orderMarketplaces } from "@shop/market/lib/contracts";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
-import { createDollarListing, fakeChain, type FakeRoute, fakeWallet, type FakeWallet, STALL } from "@/features/shop/market/testing";
+import type { ReceiptLog } from "@/features/shop/market/lib/tx";
+import { createDollarListing, fakeChain, type FakeRoute, fakeWallet, type FakeWallet, orderCancelledLog, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop, type Mounted } from "./market-test-harness";
 
@@ -55,13 +56,38 @@ const advance = (ms: number) => void (ahead += ms);
 /** The network keeps each step unconfirmed, and the page's wait for it is over by its first answer. */
 const neverConfirms = () => void (network = "late");
 
-/** What each call handed to the relay asks for: the collection's approval, or the Marketplace's cancellation. */
-const relayedCalls = () =>
-  relayed.map((call) => {
-    const abi = call.startsWith(COLLECTION_META_TX) ? COLLECTION_V2_ABI : MARKETPLACE_ABI;
-    const inner = decodeFunctionData({ abi, data: call }).args![1] as Hex;
-    return inner.startsWith(ERC721_APPROVAL) ? "setApprovalForAll" : decodeFunctionData({ abi: MARKETPLACE_ABI, data: inner }).functionName;
-  });
+/** The older books, each with the order it holds for the jacket (none by default), and what the last relayed call logged. */
+const BOOKS = orderMarketplaces(CHAIN.POLYGON);
+const IN_SECONDS = BigInt(Math.floor(LISTED_UNTIL / 1000));
+type Held = { id: Hex; seller: string; price?: bigint; expiry?: bigint };
+let orders: Record<string, Held | typeof STALL | Error | undefined> = {};
+let logs: ReceiptLog[] = [];
+const held = (market: string) => {
+  const order = orders[market];
+  if (order instanceof Error) throw order;
+  if (!order || order === STALL) return order ?? emptyOrder;
+  return [order.id, order.seller, BOOK.collection, order.price ?? 10n ** 18n, order.expiry ?? IN_SECONDS];
+};
+/** As the network runs a relayed `cancelOrder`: the book takes down whichever order it holds, and logs that one. */
+const runCancelOrder = (market: string, call: Hex) => {
+  if (innerCall(call).name !== "cancelOrder") return;
+  const order = orders[market];
+  if (!order || order === STALL || order instanceof Error) throw new Error("the book holds no order");
+  logs = [orderCancelledLog(market, order.id, order.seller, { contractAddress: BOOK.collection, tokenId: "105312" })];
+  orders[market] = undefined;
+};
+
+const innerCall = (call: Hex): { name: string; args: readonly unknown[] } => {
+  const abi = call.startsWith(COLLECTION_META_TX) ? COLLECTION_V2_ABI : MARKETPLACE_ABI;
+  const inner = decodeFunctionData({ abi, data: call }).args![1] as Hex;
+  if (inner.startsWith(ERC721_APPROVAL)) return { name: "setApprovalForAll", args: [] };
+  const { functionName, args } = decodeFunctionData({ abi: [...MARKETPLACE_ABI, ...LEGACY_MARKETPLACE_ABI], data: inner });
+  return { name: functionName, args: args ?? [] };
+};
+/** What each call handed to the relay asks for: the collection's approval, or a cancellation. */
+const relayedCalls = () => relayed.map((call) => innerCall(call).name);
+/** The contract each was for. */
+let relayedTo: string[] = [];
 
 /** The signature of the trade that the one relayed cancellation takes down. */
 const cancelledSignature = () => {
@@ -74,6 +100,8 @@ let refuses = false;
 let lost = false;
 /** Runs as the marketplace is asked for the account's nonce, right before it signs a cancellation. */
 let onNonce: () => void = () => undefined;
+/** The account's turn in an older book, which counts the calls relayed there. */
+let turn = 7n;
 
 beforeEach(() => {
   resetPendingPermissionsForTests();
@@ -81,8 +109,12 @@ beforeEach(() => {
   relayOk = true;
   refusal = relayDown;
   relayed = [];
+  relayedTo = [];
+  orders = {};
+  logs = [];
   onRelay = () => undefined;
   onNonce = () => undefined;
+  turn = 7n;
   approved = true;
   network = "confirms";
   ahead = 0;
@@ -92,9 +124,11 @@ beforeEach(() => {
   factory.isDecentralandCollection.mockResolvedValue(true);
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (String(url).endsWith("/transactions")) {
-      const call = (JSON.parse(String(init?.body)) as { transactionData: { params: [string, Hex] } }).transactionData.params[1];
+      const [to, call] = (JSON.parse(String(init?.body)) as { transactionData: { params: [string, Hex] } }).transactionData.params;
       relayed.push(call);
+      relayedTo.push(to.toLowerCase());
       onRelay(call);
+      if (relayOk && network !== "reverts") runCancelOrder(to.toLowerCase(), call);
       return relayOk
         ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }))
         : refusal();
@@ -104,8 +138,9 @@ beforeEach(() => {
   restoreChain = fakeChain({
     pending: { has: () => network === "late" && (advance(200_000), true) } as unknown as Set<string>,
     reverted: { has: () => network === "reverts" } as unknown as Set<string>,
+    logs: () => logs,
     contracts: {
-      ...emptyBooks,
+      ...Object.fromEntries(BOOKS.map((market) => [market, { abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI], answer: (fn: string) => (fn === "getNonce" ? (onNonce(), turn) : held(market)) }])),
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
@@ -158,6 +193,16 @@ const jacket = (wallet: FakeWallet, onSale = true) => {
   if (row.order) row.order.expiresAt = LISTED_UNTIL;
   return row;
 };
+/** The jacket on sale for 1 MANA with an order on `market`'s book, as its page, its list and that book have it. */
+const ORDER_ID = `0x${"c1".repeat(32)}` as const;
+const OTHER_ID = `0x${"c2".repeat(32)}` as const;
+const onBook = (wallet: FakeWallet, market = BOOKS[0]!, over: Partial<Held> = {}): FakeRoute[] => {
+  const row = jacket(wallet);
+  Object.assign(row.order!, { id: ORDER_ID, tradeId: null, expiresAt: Number(over.expiry ?? IN_SECONDS * 1000n) });
+  orders[market] = { id: ORDER_ID, seller: wallet.address, ...over };
+  return [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: market }], total: 1 } }) }];
+};
+const DOMAINS: Record<string, { name: string; version: string }> = { [BOOKS[0]!]: { name: "Decentraland Marketplace", version: "2" }, [BOOKS[1]!]: { name: "Decentraland Marketplace", version: "1" } };
 /** The jacket's listing at 1 MANA, signed by `wallet` for itself: another salt, so another signature, each time. */
 const signedListing = async (wallet: FakeWallet, over: object = {}): Promise<Trade> => {
   const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: LISTED_UNTIL });
@@ -677,12 +722,63 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([signatures(wallet), posted.length]).toEqual([["MetaTransaction"], 0]);
   });
 
-  it("should block an older kind of listing, which the relay doesn't take down", async () => {
-    const { wallet, host } = emailAccount();
-    const row = jacket(wallet);
-    row.order!.tradeId = null;
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row)] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing, so its price can't be changed from this account.");
+  describe("and it is on sale with an older kind of listing, an on-chain order", () => {
+    it.each(BOOKS)("should take it down through the relay on its book, and list the new price (%s)", async (market) => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet, market), publish(posted)] });
+      expect(await screen.findByRole("textbox", { name: "Price" })).toHaveValue("1");
+      const confirm = await review("3");
+      expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("The current listing is taken down first, and then the new one is listed.");
+      expect(confirm).not.toHaveTextContent(/network fee|your wallet/i);
+      press(confirm);
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([relayedCalls(), relayedTo, signatures(wallet)]).toEqual([["cancelOrder"], [market], ["MetaTransaction", "Trade"]]);
+      expect((wallet.signed[0] as { domain: object }).domain).toMatchObject({ ...DOMAINS[market], verifyingContract: market });
+      expect([wallet.sent.length, posted.length]).toEqual([0, 1]);
+    });
+
+    it("should sign nothing when another order takes its place after the press", async () => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
+      const confirm = await review("3");
+      orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address };
+      press(confirm);
+      expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+      expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+    });
+
+    it("should list nothing, and say so, when the network took another order down instead", async () => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
+      onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
+      press(await review("3"));
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of the current one, and nothing was listed. Check My items to see if it's still for sale.");
+      expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(dialog().getByText("Close")).toBeInTheDocument();
+      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelOrder"], ["MetaTransaction"], 0]);
+    });
+
+    it("should offer to remove one its list lacks, found while changing the price of a signed listing, and remove it", async () => {
+      const { wallet, host } = emailAccount();
+      // In milliseconds, as some clients wrote it: the page shows no date for it.
+      orders[BOOKS[1]!] = { id: ORDER_ID, seller: wallet.address, price: 5n * 10n ** 18n, expiry: BigInt(LISTED_UNTIL) };
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+      press(await review("3"));
+      const blocked = await screen.findByTestId("shop-sell-blocked");
+      expect(blocked).toHaveTextContent("We found another active listing for this item");
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+      fireEvent.click(within(blocked).getByRole("button", { name: "Manage listings" }));
+      const confirm = within(await screen.findByTestId("shop-remove-confirm"));
+      fireEvent.click(confirm.getByRole("radio", { name: /5/ }));
+      await waitFor(() => expect(confirm.getByRole("button", { name: "Remove listing" })).toBeEnabled());
+      fireEvent.click(confirm.getByRole("button", { name: "Remove listing" }));
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect([relayedCalls(), relayedTo]).toEqual([["cancelOrder"], [BOOKS[1]]]);
+    });
   });
 
   it("should say that the price can't be read, when the listing's can't", async () => {
@@ -1025,13 +1121,179 @@ describe("when an email account takes its listing down on the web Shop", () => {
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
 
-  it("should block an older kind of listing, which the relay doesn't take down", async () => {
-    const { wallet, host } = emailAccount();
-    const row = jacket(wallet);
-    row.order!.tradeId = null;
-    // Its list names the older Marketplace the order is on.
-    const older: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address }], total: 1 } }) };
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), older] });
-    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing, so it can't be removed from this account.");
+  describe("and it is an older kind of listing, an on-chain order", () => {
+    const ISNT_IT = "The listing of Neon Jacket isn't the one you were looking at. Open it again to see how it is now.";
+
+    it.each(BOOKS)("should take exactly it down through the relay, on its book, with no fee (%s)", async (market) => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet, market) });
+      const confirm = await screen.findByTestId("shop-remove-confirm");
+      expect(confirm).toHaveTextContent("Remove this listing for Neon Jacket?");
+      expect(confirm).not.toHaveTextContent(/network fee|wallet/i);
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect([relayedCalls(), relayedTo, signatures(wallet), wallet.sent.length]).toEqual([["cancelOrder"], [market], ["MetaTransaction"], 0]);
+      const [contract, tokenId] = innerCall(relayed[0]!).args;
+      expect([String(contract).toLowerCase(), tokenId]).toEqual([BOOK.collection.toLowerCase(), 105312n]);
+      const signed = wallet.signed[0] as { domain: object; message: { nonce: unknown } };
+      expect(signed.domain).toMatchObject({ ...DOMAINS[market], verifyingContract: market });
+      expect(String(signed.message.nonce)).toBe("7");
+    });
+
+    it("should take down one whose book holds its date in milliseconds, as some clients wrote it", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet, BOOKS[0], { expiry: BigInt(LISTED_UNTIL) }) });
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+    });
+
+    it.each<[string, (wallet: FakeWallet) => Partial<Held> | undefined]>([
+      ["nothing", () => undefined],
+      ["another order", () => ({ id: OTHER_ID })],
+      ["it at another price", () => ({ price: 2n * 10n ** 18n })],
+      ["it until another date", () => ({ expiry: IN_SECONDS + 1n })],
+      ["it from another seller", () => ({ seller: BOOK.creator })],
+      ["it past its date", () => ({ expiry: 1_600_000_000n })],
+    ])("should cancel nothing when its book holds %s", async (_, over) => {
+      const { wallet, host } = emailAccount();
+      const routes = onBook(wallet);
+      const change = over(wallet);
+      orders[BOOKS[0]!] = change && { id: ORDER_ID, seller: wallet.address, ...change };
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent(ISNT_IT);
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should cancel nothing while its book can't be read, and go on once it can", async () => {
+      const { wallet, host } = emailAccount();
+      const routes = onBook(wallet);
+      const order = orders[BOOKS[0]!];
+      orders[BOOKS[0]!] = new Error("offline");
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      const blocked = await screen.findByTestId("shop-remove-blocked");
+      expect(blocked).toHaveTextContent("We couldn't verify your active listings.");
+      expect(wallet.signed).toHaveLength(0);
+      orders[BOOKS[0]!] = order;
+      fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("shop-remove-confirm");
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+    });
+
+    it("should sign nothing when another order takes its place after the press", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet) });
+      await screen.findByTestId("shop-remove-confirm");
+      await waitFor(() => expect(dialog().getByRole("button", { name: "Remove listing" })).toBeEnabled());
+      orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address };
+      await remove();
+      expect(await dialog().findByRole("alert")).toHaveTextContent("This listing isn't the one shown here. Open it again to see how it is now.");
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should sign nothing when another order takes its place right before it signs", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet) });
+      onNonce = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
+      await remove();
+      expect(await dialog().findByRole("alert")).toBeInTheDocument();
+      expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    });
+
+    it("should say that another listing came down when the network removed another order, and read the item again", async () => {
+      const { wallet, host } = emailAccount();
+      const [item, list] = onBook(wallet);
+      const token = nftReads(() => (item!.reply({} as never) as { body: { data: ReturnType<typeof nftRow>[] } }).body.data[0]!);
+      mountShop({ path: page, who: "web2", wallet, host, routes: [token, list!] });
+      onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
+      await remove();
+      const before = token.reads;
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("Another listing of Neon Jacket was removed instead of this one. Check My items to see if it's still for sale.");
+      expect(screen.queryByTestId("shop-remove-done")).toBeNull();
+      expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(dialog().getByText("Close")).toBeInTheDocument();
+      await waitFor(() => expect(token.reads).toBeGreaterThan(before));
+    });
+
+    it("should offer no fee to pay when the relay sends nothing", async () => {
+      relayOk = false;
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: onBook(wallet) });
+      await remove();
+      expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now. Neon Jacket is still for sale.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should let it try again at the same turn after a lost answer, and speak of no fee", async () => {
+      const { wallet, host } = emailAccount();
+      const routes = onBook(wallet);
+      onRelay = () => { throw new TypeError("Failed to fetch"); };
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      await remove();
+      expect(await screen.findByTestId("shop-remove-unknown")).toHaveTextContent("We couldn't tell whether the listing of Neon Jacket was taken down.");
+      cleanup();
+      onRelay = () => undefined;
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      const hold = await screen.findByTestId("shop-remove-blocked");
+      const retry = await within(hold).findByRole("button", { name: "Try again" });
+      expect(hold).toHaveTextContent("If the item is still for sale, you can try again.");
+      expect(hold).not.toHaveTextContent(/network fee/);
+      fireEvent.click(retry);
+      await waitFor(() => expect(dialog().getByRole("button", { name: "Remove listing" })).toBeEnabled());
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect(wallet.signed.map((typed) => String((typed as { message: { nonce: unknown } }).message.nonce))).toEqual(["7", "7"]);
+    });
+
+    it("should sign nothing on another try while the network answers with an earlier turn", async () => {
+      const { wallet, host } = emailAccount();
+      const routes = onBook(wallet);
+      onRelay = () => { throw new TypeError("Failed to fetch"); };
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      await remove();
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      turn = 6n;
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(dialog().getByRole("button", { name: "Remove listing" })).toBeEnabled());
+      await remove();
+      await waitFor(() => expect(screen.queryByTestId("shop-remove-confirm")).toBeNull());
+      expect([relayed.length, wallet.signed.length]).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["it", ORDER_ID, "This listing was removed."],
+      ["another order", OTHER_ID, "This listing is no longer active."],
+    ] as const)("should follow a removal the network confirms late, when what came down is %s", async (_, id, text) => {
+      const { wallet, host } = emailAccount();
+      const routes = onBook(wallet);
+      network = "late";
+      onRelay = () => void (orders[BOOKS[0]!] = { id, seller: wallet.address });
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      await remove();
+      await screen.findByTestId("shop-remove-pending");
+      cleanup();
+      network = "confirms";
+      mountShop({ path: page, who: "web2", wallet, host, routes });
+      await waitFor(() => expect(screen.getByTestId("shop-remove")).toHaveTextContent(text));
+      expect(relayedCalls()).toEqual(["cancelOrder"]);
+    });
+
+    it("should remove only the one chosen when it has an order on each book", async () => {
+      const { wallet, host } = emailAccount();
+      const [token] = onBook(wallet);
+      orders[BOOKS[1]!] = { id: OTHER_ID, seller: wallet.address, price: 2n * 10n ** 18n };
+      const row = { ...jacket(wallet).order!, id: ORDER_ID, tradeId: null, expiresAt: Number(IN_SECONDS * 1000n) };
+      const rows = [{ ...row, marketplaceAddress: BOOKS[0] }, { ...row, id: OTHER_ID, price: MANA(2), marketplaceAddress: BOOKS[1] }];
+      mountShop({ path: page, who: "web2", wallet, host, routes: [token!, { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: rows, total: 2 } }) }] });
+      const confirm = within(await screen.findByTestId("shop-remove-confirm"));
+      fireEvent.click(confirm.getAllByRole("radio")[1]!);
+      await waitFor(() => expect(dialog().getByRole("button", { name: "Remove listing" })).toBeEnabled());
+      await remove();
+      expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+      expect([relayedCalls(), relayedTo]).toEqual([["cancelOrder"], [BOOKS[1]]]);
+    });
   });
 });
