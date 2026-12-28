@@ -165,6 +165,26 @@ export function colliderNodes(doc: Document): Set<Node> {
   return colliders;
 }
 
+/** What the Explorer hides of an emote's file, by the name of a node or of a mesh primitive (`show_prop` in its avatar crate). */
+const HIDDEN_IN_EMOTES = /_reference|_basemesh$|^m_mask_/i;
+
+/** The mesh primitives of an emote's file that the Explorer draws beside the avatar, each with its node. It draws colliders too. */
+export function emotePropPrimitives(doc: Document): [Node, Primitive][] {
+  const hidden = new Set<Node>();
+  const drawn: [Node, Primitive][] = [];
+  walkDown(doc, (node, parent) => {
+    if (HIDDEN_IN_EMOTES.test(node.getName()) || (parent && hidden.has(parent))) hidden.add(node);
+    const mesh = node.getMesh();
+    if (!mesh || hidden.has(node)) return;
+    const primitives = mesh.listPrimitives();
+    primitives.forEach((primitive, i) => {
+      const name = primitives.length > 1 ? `${mesh.getName()}/Primitive${i}` : mesh.getName();
+      if (!HIDDEN_IN_EMOTES.test(name)) drawn.push([node, primitive]);
+    });
+  });
+  return drawn;
+}
+
 /** Every node's world matrix, parents before children, instead of gltf-transform's per-node ancestor walk. */
 export function worldMatrices(doc: Document): Map<Node, number[]> {
   const worlds = new Map<Node, number[]>();
