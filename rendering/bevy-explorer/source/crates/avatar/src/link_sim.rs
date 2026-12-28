@@ -425,7 +425,7 @@ const STALL_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
 const DRAIN_STREAM: u64 = 0x5851_F42D_4C95_7F2D;
 
 /// A standard normal draw of `draws` cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
-fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
+pub(crate) fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
     loop {
         // Box-Muller; `1 - draw` is in (0, 1], so its logarithm is finite
         let radius = (-2.0 * (1.0 - draws.draw()).ln()).sqrt();
