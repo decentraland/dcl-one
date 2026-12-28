@@ -27,8 +27,8 @@ const FRAMES_FOR_PICTURE = 14;
 const BOUNDS_TIMEOUT = 300;
 
 const PICTURE_SIZE = 256;
-/** How long the camera can take to be where a picture is taken from. */
-const PICTURE_TIMEOUT = 1500;
+/** How long the viewport can take to show what a picture is taken of. */
+const PICTURE_TIMEOUT = 3000;
 /** Where a picture is taken from: in front, a bit to the side and above. */
 const PICTURE_SIDE = Vector3.normalize({ x: 0.65, y: 0.55, z: 1 });
 
@@ -94,17 +94,6 @@ function frame({ min, max }: Bounds, direction: Vector3, fov: number, margin = 1
   const distance = (radius / Math.sin(fov / 2)) * margin;
   return { position: Vector3.subtract(target, Vector3.scale(direction, distance)), target };
 }
-
-const isAt = ({ position, target }: Pose, pose: Pose) => {
-  const [is, should] = [
-    Vector3.subtract(target, position),
-    Vector3.subtract(pose.target, pose.position),
-  ];
-  return (
-    Vector3.distance(position, pose.position) < 0.01 &&
-    Vector3.dot(Vector3.normalize(is), Vector3.normalize(should)) > 0.9999
-  );
-};
 
 /** How the viewport goes from the scene to a blueprint and back. */
 export function createMotion(scene: SdkContextValue): Motion {
@@ -245,12 +234,12 @@ export function createMotion(scene: SdkContextValue): Motion {
         const bounds = await getBounds(document);
         if (!bounds) return null;
         const pose = frame(bounds, Vector3.negate(side), fov, PICTURE_MARGIN);
-        const end = performance.now() + PICTURE_TIMEOUT;
         fly(pose, 0);
-        while (!isAt(camera.getPose(), pose)) {
-          if (performance.now() > end) return null;
-          await waitFrames(1);
-        }
+        const isDrawn = await Promise.race([
+          renderer.whenDrawn?.().then(() => true) ?? true,
+          wait(PICTURE_TIMEOUT).then(() => false),
+        ]);
+        if (!isDrawn) return null;
         await waitFrames(FRAMES_FOR_PICTURE);
         return await crop(renderer.getCanvas());
       } finally {

@@ -48,6 +48,7 @@ function setUp(canvas: HTMLCanvasElement | null = null) {
     preview: vi.fn((transforms: typeof previews) => previews.push(...transforms)),
     setOutlined: vi.fn(),
     setSelectionVisible: vi.fn(),
+    whenDrawn: undefined as IRenderer['whenDrawn'],
   };
   const Transform = { has: () => true, getOrNull: () => TRANSFORM };
   const scene = { renderer: renderer as unknown as IRenderer, components: { Transform } };
@@ -138,6 +139,52 @@ describe('going into a blueprint and back', () => {
       swap.mockRejectedValueOnce(new Error('gone'));
       await expect(move({})).rejects.toThrow('gone');
       expect(pictures()).toHaveLength(0);
+    });
+
+    describe('and taking the picture of a blueprint', () => {
+      const [SCENE_COLOR, BLUEPRINT_COLOR] = [10, 20];
+      const show = async () => {};
+      const sdk = { components: { Transform: { getOrNull: () => TRANSFORM } } };
+      const GATE = { id: 'gate', top: TOP, sdk } as unknown as OpenDocument;
+
+      it('should take it once the viewport shows the blueprint from there', async () => {
+        const { motion, renderer } = setUp(viewport.canvas);
+        // Where the camera is said to be is where it was told to go.
+        renderer.camera.flyTo.mockImplementation((position, target) => {
+          renderer.camera.getPose = () => ({ ...POSE, position, target });
+          return 0;
+        });
+        viewport.show(SCENE_COLOR);
+        let answer = () => {};
+        renderer.whenDrawn = () => new Promise<void>(resolve => (answer = resolve));
+        const taken: (number | undefined)[] = [];
+        vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (
+          this: HTMLCanvasElement,
+          done,
+        ) {
+          taken.push(this.getContext('2d')?.getImageData(0, 0, 1, 1).data[0]);
+          done(new Blob(['picture']));
+        });
+
+        const picture = motion.takePicture(GATE, show, show);
+        await waitMs(500);
+        expect(taken).toEqual([]);
+
+        viewport.show(BLUEPRINT_COLOR);
+        answer();
+        expect(await picture).not.toBeNull();
+        expect(taken).toEqual([BLUEPRINT_COLOR]);
+      });
+
+      it('should take none when the viewport does not answer', async () => {
+        const { motion, renderer } = setUp(viewport.canvas);
+        renderer.whenDrawn = () => new Promise<void>(() => {});
+        const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob');
+
+        expect(await motion.takePicture(GATE, show, show)).toBeNull();
+        expect(toBlob).not.toHaveBeenCalled();
+        expect(pictures()).toHaveLength(0);
+      });
     });
   });
 

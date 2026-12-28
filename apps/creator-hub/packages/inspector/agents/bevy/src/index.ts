@@ -31,6 +31,7 @@ import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-a
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
 import { setBackdrop, setupBackdrop } from './backdrop';
+import { answerWhenDrawn, setupDrawn } from './drawn';
 import { setFloorShown, setupFloor } from './floor';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
@@ -184,6 +185,10 @@ export function main(): void {
       setBackdrop(msg.backdrop ?? null);
       return;
     }
+    if (msg.kind === 'query-drawn') {
+      answerWhenDrawn(msg.id);
+      return;
+    }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
       setSpawnAreas(msg.areas, msg.shown);
@@ -252,6 +257,7 @@ export function main(): void {
   setupCamera();
   setupFloor();
   setupBackdrop();
+  setupDrawn();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
   // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps

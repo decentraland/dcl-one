@@ -647,6 +647,7 @@ export class BevyRenderer implements IRenderer {
   showStage?: IRenderer['showStage'];
   canShowStage?: IRenderer['canShowStage'];
   getBounds?: IRenderer['getBounds'];
+  whenDrawn?: IRenderer['whenDrawn'];
   setOutlined?: IRenderer['setOutlined'];
   setSelectionVisible?: IRenderer['setSelectionVisible'];
 

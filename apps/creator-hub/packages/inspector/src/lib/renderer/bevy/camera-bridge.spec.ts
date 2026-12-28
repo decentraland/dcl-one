@@ -86,12 +86,6 @@ describe('createCameraBridge', () => {
       bridge.disconnect();
     });
 
-    it('should not listen when no onPose handler is given', () => {
-      const bridge = createCameraBridge({ channel });
-      expect(onmessage).toBeNull();
-      bridge.disconnect();
-    });
-
     it('should ignore non-pose page messages', () => {
       const poses: any[] = [];
       const bridge = createCameraBridge({ channel, onPose: p => poses.push(p) });
@@ -104,6 +98,25 @@ describe('createCameraBridge', () => {
       const bridge = createCameraBridge({ channel, onPose: () => {} });
       bridge.disconnect();
       expect(onmessage).toBeNull();
+    });
+  });
+
+  describe('when waiting for what was asked to be drawn', () => {
+    it('should wait for the answer to its own question', async () => {
+      const bridge = createCameraBridge({ channel });
+      const answered: string[] = [];
+      const first = bridge.whenDrawn().then(() => answered.push('first'));
+      const second = bridge.whenDrawn().then(() => answered.push('second'));
+      const [{ id: idOfFirst }, { id: idOfSecond }] = posted.map(({ msg }) => msg);
+
+      deliver({ kind: 'drawn', id: idOfSecond });
+      await second;
+      expect(answered).toEqual(['second']);
+
+      deliver({ kind: 'drawn', id: idOfFirst });
+      await first;
+      expect(answered).toEqual(['second', 'first']);
+      bridge.disconnect();
     });
   });
 

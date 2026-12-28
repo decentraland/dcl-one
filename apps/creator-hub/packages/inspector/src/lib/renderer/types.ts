@@ -726,6 +726,12 @@ export interface IRenderer {
   /** Whether it can: an older engine may not. Without it, `showStage` always works. */
   canShowStage?(): Promise<boolean>;
 
+  /**
+   * Resolves once the viewport shows what was asked of it before, but for a flight that takes time.
+   * It may never. Without it, the next frame does.
+   */
+  whenDrawn?(): Promise<void>;
+
   /** The space the entity takes with all that is in it, or null when that is not known. */
   getBounds?(entity: Entity): Promise<Bounds | null>;
 
