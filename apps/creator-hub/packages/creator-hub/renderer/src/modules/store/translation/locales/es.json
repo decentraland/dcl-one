@@ -1427,6 +1427,7 @@
     "details": {
       "name": "Nombre del Mundo",
       "description_placeholder": "Escribe algo sobre tu Mundo aquí",
+      "length": "Usa entre {min} y {max} caracteres.",
       "thumbnail_hint": "PNG o JPG | 1920x1080 (16:9)",
       "change_thumbnail": "Cambiar miniatura",
       "saved": "Cambios guardados",
