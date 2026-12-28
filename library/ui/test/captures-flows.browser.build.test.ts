@@ -330,6 +330,16 @@ describe('when a flow breaks a rule', () => {
       'step 2 (go):\nshowed its texts before its action: name one the action brings'
     ],
     [
+      'names only texts that came while its target was not ready',
+      'shown-as-it-waits',
+      'step 2 (go):\nshowed its texts before its action: name one the action brings'
+    ],
+    [
+      'expects a control checked that already was',
+      'already-checked',
+      'step 2 (pick):\nhad its control checked before its action'
+    ],
+    [
       'leaves the app on a step that does not hand off',
       'early-handoff',
       'step 2 (docs):\nleft the app for https://docs.example.com/guide'

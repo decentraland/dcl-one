@@ -31,7 +31,8 @@ export type CaptureStep = {
   within?: string
   /**
    * A control the step leaves checked, found as an action's target is (the one match in every shown region of its scope):
-   * a change only a control's state shows, as a picked payment row, which the texts of `shows` cannot prove.
+   * a change only a control's state shows, as a picked payment row, which the texts of `shows` cannot prove. With an
+   * action, it is not checked before it.
    */
   checked?: { role: string; name: CaptureName; within?: CaptureScope }
   /** A gate the page holds a response at (a wallet's prompt, a relay's answer): opened once this step is captured. */

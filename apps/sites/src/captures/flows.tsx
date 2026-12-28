@@ -34,8 +34,9 @@ const DIALOG = '[role="dialog"], dialog';
 // The cart page, once the drawer that led to it, which lists the same items and total, is closed and the prices are
 // checked: until then Checkout can't be pressed.
 const CART_PAGE = "body:not(:has(dialog[open])) .shop-cart:has(.shop-cart__sidebody button:enabled)";
-// The Ethereum order's dialog, once it offers Buy: while it asks to switch networks it already says how the order is paid.
-const ORDER_BUY = ':is([role="dialog"], dialog):has([data-testid="order-buy"])';
+// The Ethereum order's dialog, once Buy can be pressed: while it asks to switch networks it already says how the order is
+// paid.
+const ORDER_BUY = ':is([role="dialog"], dialog):has([data-testid="order-buy"]:enabled)';
 const ITEM_PAGE = `/shop/item/${COLLECTION}/${ITEM_ID}`;
 const TOKEN_PAGE = `/shop/token/${COLLECTION}/${TOKEN_ID}`;
 
