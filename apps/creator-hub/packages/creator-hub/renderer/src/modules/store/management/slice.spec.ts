@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthServerProvider } from '../../../lib/auth';
 import type { ManagedProject } from '../../../../../shared/types/manage';
 import { SortBy, FilterBy, ManagedProjectType } from '../../../../../shared/types/manage';
+import { t } from '/@/modules/store/translation/utils';
 import { createTestStore } from '../../../../tests/utils/testStore';
 import type { Land, LandDeployment } from '../../../lib/land';
 import { LandType, RoleType } from '../../../lib/land';
@@ -69,8 +70,7 @@ const createMockWorldsAPI = () => ({
   postPermissionType: vi.fn(),
   putPermissionType: vi.fn(),
   deletePermissionType: vi.fn(),
-  putAccessCommunity: vi.fn(),
-  deleteAccessCommunity: vi.fn(),
+  writeInvite: vi.fn(),
   fetchParcelsPermission: vi.fn(),
   postParcelsPermission: vi.fn(),
   deleteParcelsPermission: vi.fn(),
@@ -1756,31 +1756,35 @@ describe('management slice', () => {
   describe('addToAccessList', () => {
     const wallets = Array.from({ length: 12 }, (_, i) => `0x${String(i).padStart(40, '0')}`);
 
-    beforeEach(() => {
-      vi.mocked(AuthServerProvider.getAccount).mockReturnValueOnce(TEST_ADDRESS);
+    const add = (worldName = TEST_WORLD_NAME, invites = wallets) =>
+      store.dispatch(addToAccessList({ worldName, wallets: invites, communities: [] }));
+
+    beforeEach(async () => {
+      vi.mocked(AuthServerProvider.getAccount).mockReturnValue(TEST_ADDRESS);
+      mockWorldsAPI.writeInvite.mockResolvedValue(204);
       mockWorldsAPI.getPermissions.mockResolvedValue({
         permissions: { access: { type: WorldPermissionType.AllowList, wallets: [] } },
         summary: {},
         owner: TEST_ADDRESS,
       });
+      await store.dispatch(fetchWorldPermissions({ worldName: TEST_WORLD_NAME }));
+      mockWorldsAPI.getPermissions.mockClear();
     });
 
     it('should write every invite, five at a time and 25 a second, and read the list once', async () => {
       let running = 0;
       let most = 0;
       const start = Date.now();
-      mockWorldsAPI.putPermissionType.mockImplementation(async () => {
+      mockWorldsAPI.writeInvite.mockImplementation(async () => {
         most = Math.max(most, ++running);
         await Promise.resolve();
         running--;
-        return true;
+        return 204;
       });
 
-      await store
-        .dispatch(addToAccessList({ worldName: TEST_WORLD_NAME, wallets, communities: [] }))
-        .unwrap();
+      await add().unwrap();
 
-      expect(mockWorldsAPI.putPermissionType.mock.calls.map(call => call[3])).toEqual(wallets);
+      expect(mockWorldsAPI.writeInvite.mock.calls.map(call => call[4])).toEqual(wallets);
       expect(most).toBe(5);
       // Three turns of 200 ms, less a timer's rounding.
       expect(Date.now() - start).toBeGreaterThanOrEqual(590);
@@ -1788,19 +1792,74 @@ describe('management slice', () => {
     });
 
     it.each([
-      ['refused', () => Promise.resolve(false)],
+      ['held back by the pace', () => Promise.resolve(429)],
+      ['not allowed', () => Promise.resolve(403)],
       ['not answered', () => Promise.reject(new Error('offline'))],
     ])('should start no more after one is %s, and read the list again', async (_, answer) => {
-      mockWorldsAPI.putPermissionType.mockResolvedValue(true).mockImplementationOnce(answer);
+      mockWorldsAPI.writeInvite.mockImplementationOnce(answer);
 
-      await expect(
-        store
-          .dispatch(addToAccessList({ worldName: TEST_WORLD_NAME, wallets, communities: [] }))
-          .unwrap(),
-      ).rejects.toThrow('Failed to update the access list');
+      await expect(add().unwrap()).rejects.toThrow('Failed to update the access list');
 
-      expect(mockWorldsAPI.putPermissionType.mock.calls.length).toBeLessThan(wallets.length);
+      expect(mockWorldsAPI.writeInvite.mock.calls.length).toBeLessThan(wallets.length);
       expect(mockWorldsAPI.getPermissions).toHaveBeenCalledTimes(1);
+      expect(store.getState().snackbar.notifications.at(-1)?.message).toBe(
+        t('snackbar.generic.update_invites_failed'),
+      );
+    });
+
+    it('should write the invites after a refused one, and name the refused ones', async () => {
+      mockWorldsAPI.writeInvite.mockImplementation(async (...[, , , , id]) =>
+        [wallets[1], wallets[7]].includes(id) ? 400 : 204,
+      );
+
+      await expect(add().unwrap()).rejects.toEqual([wallets[1], wallets[7]]);
+
+      expect(mockWorldsAPI.writeInvite).toHaveBeenCalledTimes(wallets.length);
+      expect(store.getState().snackbar.notifications.at(-1)?.message).toBe(
+        t('snackbar.generic.invites_refused', {
+          count: 2,
+          invites: `${wallets[1]}, ${wallets[7]}`,
+        }),
+      );
+    });
+
+    it('should leave alone the World that was opened meanwhile', async () => {
+      const importing = add();
+      await store.dispatch(fetchWorldPermissions({ worldName: 'other.dcl.eth' }));
+      mockWorldsAPI.getPermissions.mockClear();
+
+      await importing.unwrap();
+
+      expect(mockWorldsAPI.getPermissions).not.toHaveBeenCalled();
+      expect(store.getState().management.worldPermissions).toMatchObject({
+        worldName: 'other.dcl.eth',
+        status: 'succeeded',
+      });
+    });
+
+    it('should keep the pace over two Worlds together', async () => {
+      let running = 0;
+      let most = 0;
+      mockWorldsAPI.writeInvite.mockImplementation(async () => {
+        most = Math.max(most, ++running);
+        await Promise.resolve();
+        running--;
+        return 204;
+      });
+
+      await Promise.all([add(), add('other.dcl.eth')]);
+
+      expect(mockWorldsAPI.writeInvite).toHaveBeenCalledTimes(2 * wallets.length);
+      expect(most).toBe(5);
+    });
+
+    it('should mark the World until its invites are written', async () => {
+      const importing = add();
+      expect(store.getState().management.invitesWriting).toEqual([TEST_WORLD_NAME]);
+
+      await importing;
+
+      expect(store.getState().management.invitesWriting).toEqual([]);
     });
   });
 

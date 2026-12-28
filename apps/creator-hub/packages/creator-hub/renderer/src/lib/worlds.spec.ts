@@ -528,32 +528,39 @@ describe('Worlds.fetchWorldSettings', () => {
   });
 });
 
-describe.each([
-  { method: 'putAccessCommunity' as const, verb: 'PUT' },
-  { method: 'deleteAccessCommunity' as const, verb: 'DELETE' },
-])('Worlds.$method', ({ method, verb }) => {
+describe('Worlds.writeInvite', () => {
   const COMMUNITY = '6f9619ff-8b86-d011-b42d-00c04fc964ff';
+  const WALLET = '0x00000000000000000000000000000000000000c3';
 
   beforeEach(() => {
     fetchMock.mockReset();
   });
 
-  it(`should send a signed ${verb} for that community alone`, async () => {
+  it.each([
+    ['PUT', 'wallet', WALLET, WALLET],
+    ['DELETE', 'wallet', WALLET, WALLET],
+    ['PUT', 'community', COMMUNITY, `communities/${COMMUNITY}`],
+    ['DELETE', 'community', COMMUNITY, `communities/${COMMUNITY}`],
+  ] as const)('should send a signed %s for that %s alone', async (method, kind, id, path) => {
     fetchMock.mockResolvedValueOnce({ status: 204 });
 
-    await expect(new Worlds()[method]('0xa1', 'my name.dcl.eth', COMMUNITY)).resolves.toBe(true);
+    await expect(
+      new Worlds().writeInvite(method, '0xa1', 'my name.dcl.eth', kind, id),
+    ).resolves.toBe(204);
 
     expect(fetchMock.mock.calls).toEqual([
       [
-        `${WORLDS_SERVER}/world/my%20name.dcl.eth/permissions/access/communities/${COMMUNITY}`,
-        { method: verb, identity: 'identity' },
+        `${WORLDS_SERVER}/world/my%20name.dcl.eth/permissions/access/${path}`,
+        { method, identity: 'identity' },
       ],
     ]);
   });
 
-  it('should answer false when the server refuses it', async () => {
+  it('should answer the status of a refusal', async () => {
     fetchMock.mockResolvedValueOnce({ status: 400 });
 
-    await expect(new Worlds()[method]('0xa1', 'plaza.dcl.eth', COMMUNITY)).resolves.toBe(false);
+    await expect(
+      new Worlds().writeInvite('PUT', '0xa1', 'plaza.dcl.eth', 'community', COMMUNITY),
+    ).resolves.toBe(400);
   });
 });

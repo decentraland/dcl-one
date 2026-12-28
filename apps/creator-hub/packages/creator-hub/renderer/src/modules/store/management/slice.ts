@@ -1,4 +1,10 @@
-import { createSlice, createSelector, isPending, type PayloadAction } from '@reduxjs/toolkit';
+import {
+  createSlice,
+  createSelector,
+  isAnyOf,
+  isPending,
+  type PayloadAction,
+} from '@reduxjs/toolkit';
 import { createLimit } from '/shared/limit';
 import type { Async } from '/shared/types/async';
 import type { ManagedProject, ManageTab } from '/shared/types/manage';
@@ -16,7 +22,7 @@ import type {
   WorldPermissionsResponse,
   WorldPermissions,
 } from '/@/lib/worlds';
-import { WorldPermissionName, WorldRoleType, Worlds } from '/@/lib/worlds';
+import { WorldRoleType, Worlds } from '/@/lib/worlds';
 import { createAsyncThunk } from '/@/modules/store/thunk';
 import type { AppState } from '/@/modules/store';
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
@@ -94,6 +100,8 @@ export type ManagementState = {
   accountHoldings: AccountHoldings | null;
   worldSettings: WorldSettingsState;
   worldPermissions: WorldPermissionsState;
+  /** The Worlds whose invites are being written, one entry for each write that runs. */
+  invitesWriting: string[];
   lands: LandProjectsState;
   /** The latest request id of each wallet-scoped thunk, keyed by its type prefix. */
   requestIds: Partial<Record<string, string>>;
@@ -115,6 +123,7 @@ export const initialState: Async<ManagementState> = {
   error: null,
   worldSettings: getWorldSettingsInitialState(),
   worldPermissions: getWorldPermissionsInitialState(),
+  invitesWriting: [],
   lands: {
     projects: [],
     deployments: {},
@@ -440,46 +449,57 @@ export const removeAddressPermission = createAsyncThunk(
   },
 );
 
-// A CSV can hold a thousand invites, and the server takes 30 writes a second. This is 25: five at once, 200 ms each or more.
+// A CSV can hold a thousand invites, and the server takes 30 writes a second. This is 25 for all Worlds together: five at
+// once, 200 ms each or more.
 const ACCESS_WRITES_AT_ONCE = 5;
 const ACCESS_WRITE_MS = 200;
+const accessWrite = createLimit(ACCESS_WRITES_AT_ONCE);
 
-/** One write for each invite. After a refused one no other starts, and the list is read again. */
+/**
+ * One write for each invite. A refused one (400) leaves the others to be written, and an add is then rejected with those
+ * refused; after any other failure no write starts. The list is read again if its World is still the one shown.
+ */
 const accessListThunk = (type: string, change: 'add' | 'remove') =>
-  createAsyncThunk(
+  createAsyncThunk<void, AccessListPayload, { rejectValue: string[] }>(
     `management/${type}`,
-    async ({ worldName, wallets, communities }: AccessListPayload, { dispatch }) => {
+    async ({ worldName, wallets, communities }, { dispatch, getState, rejectWithValue }) => {
       const connectedAccount = AuthServerProvider.getAccount();
       if (!connectedAccount) throw new Error('No connected account found');
 
       const WorldsAPI = new Worlds();
-      const [writeWallet, writeCommunity] =
-        change === 'add'
-          ? [WorldsAPI.putPermissionType, WorldsAPI.putAccessCommunity]
-          : [WorldsAPI.deletePermissionType, WorldsAPI.deleteAccessCommunity];
-      const writes = [
-        ...wallets.map(
-          wallet => () =>
-            writeWallet(connectedAccount, worldName, WorldPermissionName.Access, wallet),
-        ),
-        ...communities.map(id => () => writeCommunity(connectedAccount, worldName, id)),
+      const method = change === 'add' ? 'PUT' : 'DELETE';
+      const invites = [
+        ...wallets.map(id => ({ kind: 'wallet' as const, id })),
+        ...communities.map(id => ({ kind: 'community' as const, id })),
       ];
-
-      const atMost = createLimit(ACCESS_WRITES_AT_ONCE);
-      let stored = true;
+      const refused: string[] = [];
+      let failed = false;
       await Promise.all(
-        writes.map(write =>
-          atMost(async () => {
-            if (!stored) return;
+        invites.map(({ kind, id }) =>
+          accessWrite(async () => {
+            if (failed) return;
             const pause =
-              writes.length > ACCESS_WRITES_AT_ONCE ? delay(ACCESS_WRITE_MS) : undefined;
-            if (!(await write().catch(() => false))) stored = false;
+              invites.length > ACCESS_WRITES_AT_ONCE ? delay(ACCESS_WRITE_MS) : undefined;
+            const status = await WorldsAPI.writeInvite(
+              method,
+              connectedAccount,
+              worldName,
+              kind,
+              id,
+            ).catch(() => 0);
+            if (status === 400) refused.push(id);
+            else if (status !== 204) failed = true;
             await pause;
           }),
         ),
       );
-      await dispatch(fetchWorldPermissions({ worldName })).unwrap();
-      if (!stored) throw new Error('Failed to update the access list');
+      if (getState().management.worldPermissions.worldName === worldName) {
+        await dispatch(fetchWorldPermissions({ worldName }));
+      }
+      if (failed || (refused.length && change === 'remove')) {
+        throw new Error('Failed to update the access list');
+      }
+      if (refused.length) return rejectWithValue(refused);
     },
   );
 
@@ -839,7 +859,20 @@ const slice = createSlice({
       })
       .addMatcher(isPending(...walletRequests), (state, action) => {
         state.requestIds[requestKey(action)] = action.meta.requestId;
-      });
+      })
+      .addMatcher(
+        isAnyOf(addToAccessList.pending, removeFromAccessList.pending),
+        (state, action) => {
+          state.invitesWriting.push(action.meta.arg.worldName);
+        },
+      )
+      .addMatcher(
+        isAnyOf(addToAccessList.settled, removeFromAccessList.settled),
+        (state, action) => {
+          const index = state.invitesWriting.indexOf(action.meta.arg.worldName);
+          if (index >= 0) state.invitesWriting.splice(index, 1);
+        },
+      );
   },
 });
 

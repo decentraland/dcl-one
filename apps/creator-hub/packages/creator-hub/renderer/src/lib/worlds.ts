@@ -675,28 +675,25 @@ export class Worlds {
     return result.status === 204;
   };
 
-  /** Adds one community to the World's invites; the rest of the list stays as the server has it. */
-  public putAccessCommunity = (address: string, worldName: string, communityId: string) =>
-    this.writeAccessCommunity('PUT', address, worldName, communityId);
-
-  /** Removes one community from the World's invites; the rest of the list stays as the server has it. */
-  public deleteAccessCommunity = (address: string, worldName: string, communityId: string) =>
-    this.writeAccessCommunity('DELETE', address, worldName, communityId);
-
-  private async writeAccessCommunity(
+  /**
+   * Adds or removes one wallet or community of the World's invites; the rest of the list stays as the server has it.
+   * Answers the status: 204 when it is stored, 400 when the server refuses this invite.
+   */
+  public writeInvite = async (
     method: 'PUT' | 'DELETE',
     address: string,
     worldName: string,
-    communityId: string,
-  ) {
+    kind: 'wallet' | 'community',
+    id: string,
+  ) => {
     const encodedWorldName = encodeURIComponent(worldName);
-    const encodedCommunityId = encodeURIComponent(communityId);
-    const result = await fetch(
-      `${this.url}/world/${encodedWorldName}/permissions/access/communities/${encodedCommunityId}`,
-      { method, identity: this.withIdentity(address) },
-    );
-    return result.status === 204;
-  }
+    const path = `${kind === 'community' ? 'communities/' : ''}${encodeURIComponent(id)}`;
+    const result = await fetch(`${this.url}/world/${encodedWorldName}/permissions/access/${path}`, {
+      method,
+      identity: this.withIdentity(address),
+    });
+    return result.status;
+  };
 
   public fetchParcelsPermission = async (
     worldName: string,
