@@ -2,9 +2,9 @@
 //! emotes, published by abgen.
 //!
 //! The variants base is `--bevy-variants-url` / `?bevyVariants=`, else an `abgen_cdn` service
-//! override; either settles it at launch. Otherwise the feature flag [`ENDPOINT_FLAG`] settles it
-//! once the flags are read ([`flagged_base`]), falling back to the `bevy_variants_url` config
-//! field, then the launch gateway’s advertised base, then the asset-bundle generator's CDN for the base domain
+//! override. Either settles it at launch. Otherwise [`flagged_base`] applies [`ENDPOINT_FLAG`]
+//! over the first available default from the `bevy_variants_url` config field, the gateway's
+//! advertised base, the host fallback or the CDN for the base domain
 //! (`https://abgen-cdn.<base>`). `off` turns the client off. The base is settled once per session
 //! (`Base`); until then manifests are requested but wait for it, files wait for their manifest,
 //! and far LODs are not known yet. For each scene, wearable and emote entity it loads, the
@@ -674,7 +674,7 @@ impl Session {
 /// The session's variants base. It leaves `Pending` once and changes no more.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Base {
-    /// Waiting for [`ENDPOINT_FLAG`]; the base it falls back to, None for off.
+    /// Waiting for [`ENDPOINT_FLAG`] or gateway discovery. The fallback is None for off.
     Pending(Option<String>),
     Off,
     /// The base url, and when it settled.
@@ -748,7 +748,7 @@ impl BevyVariants {
         }
     }
 
-    /// The fallback and its source while the base waits for [`ENDPOINT_FLAG`].
+    /// The fallback and its source while the flag or gateway lookup is pending.
     fn pending_fallback(&self) -> Option<(Option<String>, String)> {
         let route = self.route.borrow();
         match &route.base {
@@ -789,8 +789,7 @@ impl BevyVariants {
         self.route.send_replace(Route { base, source });
     }
 
-    /// Leaves the base to [`ENDPOINT_FLAG`], falling back to `fallback`: None, or a url that is
-    /// not http(s), is off.
+    /// The flag or gateway may replace this fallback. None or a non-HTTP(S) URL means off.
     fn wait_for_flag(&self, fallback: Option<&str>, source: &str) {
         let (fallback, source) = match fallback.map(|url| (url, normalized_base(url))) {
             Some((_, Some(url))) => (Some(url), source.to_owned()),
@@ -1005,14 +1004,13 @@ impl IpfsIo {
         self.bevy_variants.settle(url, source);
     }
 
-    /// Leaves the variants base to [`ENDPOINT_FLAG`] once the flags are read, falling back to
-    /// `fallback` (None: off), which `source` set. Until it settles, manifests wait for it and
-    /// far LODs are not known yet.
+    /// Wait for [`ENDPOINT_FLAG`] and any gateway lookup it needs. Until the base settles,
+    /// manifests wait and far LODs are unknown. `source` names the fallback provider.
     pub fn route_bevy_variants_by_flag(&self, fallback: Option<&str>, source: &str) {
         self.bevy_variants.wait_for_flag(fallback, source);
     }
 
-    /// Whether the variants base is waiting for [`ENDPOINT_FLAG`].
+    /// Whether the variants base is waiting for [`ENDPOINT_FLAG`] or gateway discovery.
     pub fn bevy_variants_pending(&self) -> bool {
         self.bevy_variants.is_pending()
     }
@@ -1286,7 +1284,7 @@ impl IpfsIo {
         let mut manifest = variants.manifest(scene)?;
         let state = manifest.borrow().clone();
         let state = if matches!(state, ManifestState::Pending) {
-            // the base first, which settles once the flags are read, then the manifest, but
+            // the base first, including any gateway lookup, then the manifest, but
             // only until its deadline: a slow service must not hold the entity's files back
             let (_, settled_at) = variants.settled().await?;
             let left = variants.manifest_wait_left(scene, settled_at);

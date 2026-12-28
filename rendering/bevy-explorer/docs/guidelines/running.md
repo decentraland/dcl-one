@@ -549,9 +549,9 @@ State, in every build:
   The HUD receives initial and changed snapshots over the SystemApi bridge stream and sends
   Retry through that bridge; the console commands remain available for diagnostics.
   The [modal reference](connection-lost-modal.md) records Unity assets, dimensions and platform differences.
-- `/bevy_variants`: the abgen Bevy variants client as JSON: `base` (the variants origin, `null`
-  when off or waiting for the endpoint flag), `baseSource` (what set it), `state` (on, off and
-  why, waiting for the endpoint flag, or waiting for the GPU's texture formats), `formats` (the
+- `/bevy_variants`: the abgen Bevy variants client as JSON: `base` (the CDN base including its path,
+  `null` when off or waiting for the endpoint flag or gateway), `baseSource` (what set it), `state` (on, off and
+  why, waiting for the endpoint flag or gateway, or waiting for the GPU's texture formats), `formats` (the
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
   wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`

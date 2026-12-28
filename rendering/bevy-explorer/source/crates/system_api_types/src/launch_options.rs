@@ -164,8 +164,8 @@ pub struct ClientOptions {
     pub bevy_variants: Option<String>,
 
     /// Host fallback for Bevy variants when a gateway advertises no usable CDN.
-    /// Absent = the CDN for the base domain.
-    #[arg(long, value_name = "url", help_heading = SERVICES)]
+    /// Ignored without `gateway`. Defaults to the CDN for the base domain.
+    #[arg(long, value_name = "url", help_heading = HOST)]
     pub abgen_cdn_fallback: Option<String>,
 
     /// Benchmark run, unattended: sign in as the local guest (an account of its own, made once

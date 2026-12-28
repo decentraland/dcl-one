@@ -201,12 +201,6 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Base url for Bevy variants. Overrides the ABGen service, endpoint flag, config, gateway and asset-bundle generator's CDN (`https://abgen-cdn.<base>`); `off` = off. Textures and models of scenes, wearables and emotes it has GPU-ready variants of load as those variants, trusted by their path from this service and rejected only when they fail to decode; anything else, or any failure, loads the original"
   },
   {
-    "name": "abgenCdnFallback",
-    "kind": "string",
-    "delivery": "host",
-    "doc": "Host fallback for Bevy variants when a gateway advertises no usable CDN. Absent = the CDN for the base domain"
-  },
-  {
     "name": "logFps",
     "kind": "bool",
     "delivery": "launch",
@@ -247,6 +241,12 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "number",
     "delivery": "launch",
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
+  },
+  {
+    "name": "abgenCdnFallback",
+    "kind": "string",
+    "delivery": "host",
+    "doc": "Host fallback for Bevy variants when a gateway advertises no usable CDN. Ignored without `gateway`. Defaults to the CDN for the base domain"
   },
   {
     "name": "autopilot",
