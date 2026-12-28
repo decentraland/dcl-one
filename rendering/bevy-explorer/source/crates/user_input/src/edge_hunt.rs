@@ -10,7 +10,6 @@ use bevy::{
     },
     platform::time::Instant,
     prelude::*,
-    time::Real,
 };
 use common::{
     dynamics::landed,
@@ -27,9 +26,30 @@ pub(super) struct EdgeHuntPlugin;
 impl Plugin for EdgeHuntPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HitchThisFrame>()
+            .insert_resource(FrameClock {
+                start: Instant::now(),
+                this_frame: 0.0,
+                previous: 0.0,
+            })
+            .add_systems(First, start_frame)
             .add_systems(PreUpdate, artificial_hitch)
             .add_systems(Last, (publish_bindings, record_frame).chain());
     }
+}
+
+/// When this frame and the one before began, in milliseconds. `Time` holds the render world's
+/// clock, which shows a long frame one frame late: the frame that gathered its input would look
+/// short.
+#[derive(Resource)]
+struct FrameClock {
+    start: Instant,
+    this_frame: f64,
+    previous: f64,
+}
+
+fn start_frame(mut clock: ResMut<FrameClock>) {
+    clock.previous = clock.this_frame;
+    clock.this_frame = clock.start.elapsed().as_secs_f64() * 1000.0;
 }
 
 #[derive(Resource, Default)]
@@ -83,7 +103,7 @@ fn planar(velocity: Option<Vector3>) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn record_frame(
     frame: Res<FrameCount>,
-    time: Res<Time<Real>>,
+    clock: Res<FrameClock>,
     hitch: Res<HitchThisFrame>,
     map: Res<InputMap>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -158,8 +178,8 @@ fn record_frame(
     hunt::push_line(format!(
         r#"{{"f":{},"t":{:.2},"dt":{:.2},"x":{},"e":[{edges}],"s":[{sent}],"n":{scenes},"h":{held:?},"b":{blocked:?},"v":[{:.2},{:.2}],"g":{}}}"#,
         frame.0,
-        time.elapsed_secs_f64() * 1000.0,
-        time.delta_secs_f64() * 1000.0,
+        clock.this_frame,
+        clock.this_frame - clock.previous,
         hitch.0,
         planar(step.requested_velocity),
         planar(step.actual_velocity),
