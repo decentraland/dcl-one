@@ -97,5 +97,13 @@ describe('ConsoleWindow', () => {
       expect(screen.queryByText('[Scene] first run')).toBeNull();
       expect(screen.getByText('bundle saved')).toBeTruthy();
     });
+
+    it('should keep the preview output when the scene logs past the cap', async () => {
+      const logs = Array.from({ length: 1001 }, (_, i) => `[Scene] line ${i}`);
+      act(() => mocks.pushScene?.({ logs, newRun: true }));
+      await screen.findByText('[Scene] line 1000');
+      expect(screen.queryByText('[Scene] line 0')).toBeNull();
+      expect(screen.getByText('bundle saved')).toBeTruthy();
+    });
   });
 });

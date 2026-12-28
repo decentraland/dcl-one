@@ -300,8 +300,9 @@ async function readNewSceneLogs(): Promise<void> {
   let isStopped: boolean;
   try {
     // Before the log: the engine logs a failure as it stops the scene, so a log read after
-    // the scene is seen stopped holds it.
-    isStopped = !stopReported && isSceneBroken(await api.consoleCommand('scene_stats', []));
+    // the scene is seen stopped holds it. An engine without the command still has the log.
+    const stats = stopReported ? '' : await api.consoleCommand('scene_stats', []).catch(() => '');
+    isStopped = isSceneBroken(stats);
     reply = await api.consoleCommand(
       'scene_logs',
       logCursor !== undefined ? ['--since', logCursor] : [isFirstRead ? LOG_BACKLOG : LOG_WINDOW],

@@ -2,6 +2,7 @@
 export type DebugLogSource = 'preview' | 'scene';
 export type DebugLogEntry = { id: number; text: string; source: DebugLogSource };
 
+/** Lines kept of each source, so a scene that logs every frame can't push out compile errors. */
 export const MAX_ENTRIES = 1000;
 
 let entries: DebugLogEntry[] = [];
@@ -14,13 +15,15 @@ function notify() {
   }
 }
 
+function dropOldest(all: DebugLogEntry[], source: DebugLogSource): DebugLogEntry[] {
+  let excess = all.filter(entry => entry.source === source).length - MAX_ENTRIES;
+  return excess > 0 ? all.filter(entry => entry.source !== source || excess-- <= 0) : all;
+}
+
 export function push(lines: string[], source: DebugLogSource = 'preview') {
   if (lines.length === 0) return;
   const newEntries = lines.map(text => ({ id: nextId++, text, source }));
-  entries = entries.concat(newEntries);
-  if (entries.length > MAX_ENTRIES) {
-    entries = entries.slice(-MAX_ENTRIES);
-  }
+  entries = dropOldest(entries.concat(newEntries), source);
   notify();
 }
 

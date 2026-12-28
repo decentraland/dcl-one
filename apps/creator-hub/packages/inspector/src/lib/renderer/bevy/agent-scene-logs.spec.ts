@@ -96,6 +96,10 @@ describe('toConsoleEntry', () => {
     });
   });
 
+  it('should keep the equal lines of a log that is not an error', () => {
+    expect(read('LOG "0 0\\n0 0\\n1 1"').text).toBe('0 0\n0 0\n1 1');
+  });
+
   it('should show an engine failure that has no method prefix as an error', () => {
     expect(read('scene thread crashed', true)).toEqual({
       level: 'error',

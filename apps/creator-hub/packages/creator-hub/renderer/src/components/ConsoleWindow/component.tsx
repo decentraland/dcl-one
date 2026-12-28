@@ -18,8 +18,14 @@ type LogSource = 'preview' | 'scene';
 type LogEntry = { id: number; text: string; source: LogSource };
 
 const LOG_BATCH_INTERVAL = 100;
+// Lines kept of each source, so a scene that logs every frame can't push out compile errors.
 const MAX_ENTRIES = 1000;
 const SCROLL_THRESHOLD = 10;
+
+function dropOldest(all: LogEntry[], source: LogSource): LogEntry[] {
+  let excess = all.filter(entry => entry.source === source).length - MAX_ENTRIES;
+  return excess > 0 ? all.filter(entry => entry.source !== source || excess-- <= 0) : all;
+}
 
 // The detached console window (#1272). It renders the same preview debug output as the inline
 // console tab, but in its own OS window. It keeps no store of its own: it subscribes to the
@@ -63,10 +69,7 @@ export function ConsoleWindow() {
       if (pendingRef.current.length === 0) return;
       const batch = pendingRef.current;
       pendingRef.current = [];
-      setEntries(prev => {
-        const next = prev.concat(batch);
-        return next.length > MAX_ENTRIES ? next.slice(next.length - MAX_ENTRIES) : next;
-      });
+      setEntries(prev => dropOldest(dropOldest(prev.concat(batch), 'preview'), 'scene'));
     }, LOG_BATCH_INTERVAL);
     return () => clearInterval(timer);
   }, []);

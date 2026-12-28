@@ -80,9 +80,10 @@ export function isEngineFailure({ isError, message }: SceneLogLine): boolean {
 export function toConsoleEntry({ isError, message }: SceneLogLine): SceneLogEntry {
   const [prefix, method] = message.match(CONSOLE_METHOD) ?? [''];
   const isWarning = method === 'WARN' || (isError && isDevWarning(message));
+  const text = unquote(message.slice(prefix.length));
   return {
     level: isWarning ? 'warn' : isError ? 'error' : 'log',
-    text: dropRepeatedLine(unquote(message.slice(prefix.length))),
+    text: isError ? dropRepeatedLine(text) : text,
   };
 }
 
