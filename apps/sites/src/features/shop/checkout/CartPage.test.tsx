@@ -413,9 +413,19 @@ describe("the cart page", () => {
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
+    // The purchase's own dialog, with the MANA it is paid from. It holds no leave question before the MANA is authorized.
+    const dialog = within(screen.getByRole("dialog", { name: "Complete your purchase" }));
+    expect(leaving()).toBe(false);
+    expect(dialog.getByTestId("cart-checkout-balance")).toHaveTextContent("MANA balance:");
     // The contract the step names is the marketplace the bundle settles on: by the name a person reads, linked to its address.
-    expect(screen.getByTestId("authorize-step-contract").textContent).toBe("Decentraland Marketplace");
-    expect(screen.getByTestId("authorize-step-contract").getAttribute("href")).toBe(`https://polygonscan.com/address/${BOOK.marketplace.contract}`);
+    expect(dialog.getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" })).toHaveAttribute("href", `https://polygonscan.com/address/${BOOK.marketplace.contract}`);
+    expect(dialog.getByRole("heading", { name: "Authorize MANA" })).toBeTruthy();
+    expect(dialog.getByText("Only the first time for this contract").parentElement!.parentElement).toHaveTextContent("This purchase takes 2 MANA. It stays authorized for later purchases too, until you turn it off in Settings.");
+    // A press outside the card isn't an answer: the purchase stays.
+    const card = screen.getByTestId("cart-checkout");
+    fireEvent.pointerDown(card, { clientX: 10, clientY: 10 });
+    fireEvent.click(card, { clientX: 10, clientY: 10 });
+    expect(approve).toBeInTheDocument();
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE");
     expect(demo.cart.getSnapshot().lines).toEqual([]);
@@ -441,6 +451,29 @@ describe("the cart page", () => {
     expect(screen.getByText("Rainbow Hat")).toBeTruthy();
     await act(async () => open({ default: () => <p>SUCCESS PAGE</p> }));
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+  });
+
+  it("shows the purchase's second step in the same dialog while the wallet signs it, and holds the page then", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
+    // The wallet answers the authorization, and holds the purchase it is asked for next.
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action");
+    const dialog = screen.getByTestId("cart-checkout");
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(signed).toBe(2), { timeout: 5000 });
+    expect(screen.getByTestId("cart-checkout")).toBe(dialog);
+    expect(within(dialog).getByRole("group", { name: "Buy Party Bundle" })).toHaveTextContent("Now confirm the purchase in your wallet: Party Bundle for 2 MANA.");
+    expect(leaving()).toBe(true);
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    await act(async () => demo.wallet.release());
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
@@ -469,12 +502,8 @@ describe("the cart page", () => {
     });
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
-    // The cart's page draws no checkout dialog while the wallet approves, so it holds no leave question then.
-    expect(screen.queryByTestId("cart-checkout")).toBeNull();
-    expect(leaving()).toBe(false);
     // The bundle's price is set in US dollars: 2 MANA now, and up to 2% more at settlement.
-    expect(screen.getByTestId("authorize-step").textContent).toContain("spend up to 2.04 MANA from your wallet");
-    expect(screen.getByTestId("authorize-step-pegged")).toBeTruthy();
+    expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 2.04 MANA");
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
     const [grant, sale] = demo.wallet.sent;
@@ -960,7 +989,7 @@ describe("the cart page", () => {
       render(page);
       await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(0);
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
       await act(() => new Promise((r) => setTimeout(r, 500)));
       expect(demo.relay.posts).toHaveLength(0);
