@@ -59,7 +59,8 @@ tracy = ["performance-profiler", "bevy/trace_tracy", "dep:tracing-tracy"]
 inspect = ["system_ui/inspect"]
 hot_reload = ["bevy/file_watcher", "bevy/embedded_watcher", "ipfs/hot_reload"]
 livekit = ["comms/livekit", "system_ui/livekit", "ban_block/livekit"]
-# Scene media playback (`crates/media-player`): FFmpeg natively, HTML media on the web.
+# Scene media playback (`crates/media-player`): FFmpeg natively, HTML media on the web, where cast
+# video uses the crate without this feature.
 media-player = ["dep:media-player", "av/media-player"]
 social = ["social/social"]
 # The loopback console server (`--automation-token`, src/automation.rs `remote`): native only, in
@@ -576,6 +577,8 @@ windows = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ipfs = { workspace = true, features = ["web-worker"] }
+# the page hosts its elements in every web build: `livekit` cast video plays without `media-player`
+media-player = { workspace = true }
 cap = { workspace = true }
 # parking_lot only parks with Atomics.wait (instead of panicking on contention) behind its
 # `nightly` feature; bevy_asset's locks are contended once systems run on the compute workers.
