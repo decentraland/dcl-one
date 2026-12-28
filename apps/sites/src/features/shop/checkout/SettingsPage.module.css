@@ -138,6 +138,11 @@
   line-height: 1.45;
 }
 
+/* An address, never cut by the end of a line. */
+.whole {
+  white-space: nowrap;
+}
+
 .action {
   flex: 0 0 auto;
 }

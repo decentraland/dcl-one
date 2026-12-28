@@ -29,11 +29,11 @@ import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
 import { fetchSellerSales } from "@shop/market/sales";
 import { shortAddress } from "@shop/model/address";
-import { chainLabel, isPolygon } from "@shop/model/chain";
+import { chainLabel, gasTokenSymbol, isPolygon } from "@shop/model/chain";
 import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { CardLink } from "../discovery/components/CardLink";
-import { walletRefused } from "../market/lib/tx";
+import { noFundsForFee, walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
 import { actionOf, ACTIONS, alsoFor, holderName, limitText, permissionText, propertyName } from "./permissionText";
@@ -106,11 +106,14 @@ function PropertyTitle({ name }: { name: string }) {
 /** The block where the chain rejected what failed with `e`, for the reads that must not say what was true before it. */
 const rejectedAt = (e: unknown) => (isRevertedTxError(e) ? (e as TxRevertedError).receipt.blockNumber : undefined);
 
-/** `heading` draws it and `named` says it in words. `twin`: another collection here has the same name, so its address tells them apart. */
-type Row = { permission: Permission; named: string; heading: ReactNode; twin: boolean };
+/**
+ * `heading` draws it and `named` says it in words. `twin`: another collection here has the same name, so its address tells
+ * them apart. `sameHolder`: another row reads the same, so the address of who holds it does.
+ */
+type Row = { permission: Permission; named: string; heading: ReactNode; twin: boolean; sameHolder: boolean };
 
 /** `hadFocus` is set when the row goes with the focus, or once nothing has it. */
-function PermissionRow({ permission, account, control, named, heading, twin, hadFocus }: Row & { account: string; control: Control; hadFocus: RefObject<boolean> }) {
+function PermissionRow({ permission, account, control, named, heading, twin, sameHolder, hadFocus }: Row & { account: string; control: Control; hadFocus: RefObject<boolean> }) {
   const services = useShopServices();
   const wallet = useShopWallet();
   const qc = useQueryClient();
@@ -130,7 +133,6 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
   // The wallet is asked for a permission in one tab at a time. The relay runs an account's signatures for a token in order,
   // so on its network all of a token's permissions take turns.
   const turn = `dcl:shop:permission-off:${account.toLowerCase()}:${permission.chainId === settlementChainId() ? permission.contractAddress.toLowerCase() : permission.id}`;
-  const holder = holderName(permission);
   const text = permissionText(permission);
   const also = alsoFor(permission);
   const li = useRef<HTMLLIElement>(null);
@@ -273,7 +275,10 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
       // A relay's refusal carries the relay's words, which can sound like the wallet's.
       const relays = isGaslessUnavailable(e);
       const declined = !relays && isRejection(e);
-      setError({ text: sent.current || (declined && now === null) ? UNKNOWN : declined ? "You declined it in your wallet. It's still on." : relays ? (limited ?? NOT_SENT) : friendlyError(e, NOT_SENT) });
+      if (sent.current || (declined && now === null)) return setError({ text: UNKNOWN });
+      if (declined) return setError({ text: "You declined it in your wallet. It's still on." });
+      if (relays) return setError({ text: limited ?? NOT_SENT });
+      setError({ text: noFundsForFee(e) ? `You don't have enough ${gasTokenSymbol(permission.chainId)} for the network fee.` : friendlyError(e, NOT_SENT) });
     }
   }
 
@@ -309,7 +314,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
           </p>
         ) : null}
         <p className={styles.text}>
-          <ShopContractLink name={holder} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} /> on {network}
+          <ShopContractLink name={holderName(permission)} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} />
+          {sameHolder ? <span className={styles.whole}> ({shortAddress(permission.spenderAddress)})</span> : null} on {network}
         </p>
         <p className={styles.text}>
           <WithMana text={text.what} chainId={permission.chainId} />
@@ -340,7 +346,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
         {control === "none" ? (
           <p className={styles.status}>An email account can&apos;t turn this off here.</p>
         ) : (
-          <Button variant="secondary" size="sm" loading={busy} disabled={busy || onItsWay !== null} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
+          // Busy, it takes no press but keeps the focus, which a disabled one would lose.
+          <Button variant="secondary" size="sm" loading={busy} disabled={!busy && onItsWay !== null} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
             Turn off
           </Button>
         )}
@@ -445,10 +452,10 @@ function SettingsScreen() {
   const pol = settlementChainId();
   const controlOf = ({ chainId }: Permission): Control => (showsWalletConfirmations(kind) ? "wallet" : kind === "managed" && chainId === pol ? "relay" : "none");
   const { on, names, offline, checking, failed, cut, retry } = usePermissions(account);
-  const rows = on.map(({ permission, state }): Row => {
-    const row = (title: string, heading: ReactNode, twin = false): Row => {
+  const listed = on.map(({ permission, state }) => {
+    const row = (title: string, heading: ReactNode, twin = false) => {
       const about = twin ? `${title} (${shortAddress(permission.contractAddress)})` : title;
-      return { permission, named: `${about}, ${holderName(permission)} on ${chainLabel(permission.chainId)}`, heading, twin };
+      return { permission, heading, twin, names: (holder: string) => `${about}, ${holder} on ${chainLabel(permission.chainId)}` };
     };
     if (state.amount !== null) return row(limitText(state.amount), <WithMana text={limitText(state.amount)} chainId={permission.chainId} />);
     const property = propertyName(permission);
@@ -457,6 +464,12 @@ function SettingsScreen() {
     const name = names.get(contract) ?? shortAddress(contract);
     const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
     return row(`All your items in ${name}`, <CollectionTitle contract={contract} name={name} />, twin);
+  });
+  const rows = listed.map(({ names: naming, ...row }): Row => {
+    const holder = holderName(row.permission);
+    // The Credits contracts share a name: two with the same limit are told apart by their address.
+    const sameHolder = listed.filter((other) => other.names(holderName(other.permission)) === naming(holder)).length > 1;
+    return { ...row, sameHolder, named: naming(sameHolder ? `${holder} (${shortAddress(row.permission.spenderAddress)})` : holder) };
   });
   const intro = useRef<HTMLDivElement>(null);
   const { turnedOff, hadFocus } = useTurnedOff(account, rows, intro);

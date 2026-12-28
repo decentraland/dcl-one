@@ -17,7 +17,7 @@ import { chainContracts, replacedCreditsManagers } from "./chain/contracts";
 import { forgetSentPermission, permissionSendEnded, sentPermission } from "./permissionSends";
 
 /** What the contract does with it. The `old-` ones serve only what was signed for a contract no longer used. */
-export type PermissionUse = "store" | "market" | "old-market" | "original-market" | "first-market" | "publish" | "old-offers" | "credits" | "rent" | "name" | "sell" | "old-sell" | "original-sell" | "first-sell" | "rent-out";
+export type PermissionUse = "store" | "market" | "old-market" | "original-market" | "first-market" | "publish" | "publish-linked" | "old-offers" | "credits" | "rent" | "name" | "sell" | "old-sell" | "original-sell" | "first-sell" | "rent-out";
 
 export type Permission = ShopAuthorization & { id: string; use: PermissionUse };
 
@@ -39,6 +39,7 @@ export function manaPermissions(eth: ChainId, pol: ChainId): Permission[] {
   }
   for (const manager of replacedCreditsManagers(pol)) add("credits", pol, manager.address);
   add("publish", pol, getContract(ContractName.CollectionManager, pol).address);
+  add("publish-linked", pol, getContract(ContractName.ThirdPartyRegistry, pol).address);
   return out;
 }
 
