@@ -10,7 +10,7 @@ import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
-import { COLLECTION, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
+import { COLLECTION, COLLECTION_META, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, STORE_EMOTE, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, catalogRow, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import { cartLineId } from "@shop/cart/store";
 import type { TransportRequest } from "@shop/api/signer";
 import { encodeTokenId, itemIdFromTokenId } from "@shop/detail/lib/token-id";
@@ -471,6 +471,65 @@ describe("the item route (a collection item, sold by its creator)", () => {
     await act(async () => release());
     await waitFor(() => expect(networks.length).toBeGreaterThan(0));
     expect(networks).toEqual(networks.map(() => "ETHEREUM"));
+  });
+
+  /** The item page with its collection's items held back, the collection's size as given, and what was asked of the catalogue. */
+  function heldCollection(size: number | undefined) {
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    const asked: string[] = [];
+    const sibling = { ...catalogRow(STORE_EMOTE), itemId: "8", name: "Sibling Hat" };
+    const others = Array.from({ length: 3 }, (_, i) => ({ ...catalogRow(STORE_EMOTE), contractAddress: `0x${String(i + 1).repeat(40)}`, name: `Creator's hat ${i + 1}` }));
+    itemPage({
+      session: "web2",
+      offers: { kind: "storeMint" },
+      overrides: {
+        "/v1/collections": { data: [{ ...COLLECTION_META, size }], total: 1 },
+        "/v3/catalog/items": async (url: URL) => {
+          asked.push(url.searchParams.get("creator") ? "creator" : "collection");
+          if (url.searchParams.get("creator")) return { data: others, total: others.length };
+          await held;
+          return { data: [sibling], total: 1 };
+        },
+        "/v3/catalog/related": () => {
+          asked.push("related");
+          return { data: [] };
+        },
+      },
+    });
+    return { asked, release: () => act(async () => release()) };
+  }
+
+  it("the rail of a small collection asks for its creator's other items with the collection's, and draws the collection's first", async () => {
+    const { asked, release } = heldCollection(2);
+    await waitFor(() => expect(asked).toContain("creator"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    // Nothing is drawn that the collection's items would push aside, and the last read still waits to be needed.
+    expect(screen.queryByTestId("detail-rail")).toBeNull();
+    expect(asked).not.toContain("related");
+    await release();
+    const rail = await screen.findByTestId("detail-rail");
+    const text = rail.textContent ?? "";
+    expect(text.indexOf("Sibling Hat")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("Creator's hat 1")).toBeGreaterThan(text.indexOf("Sibling Hat"));
+    await waitFor(() => expect(asked).toContain("related"));
+    expect(asked.filter((read) => read === "creator")).toHaveLength(1);
+  });
+
+  it.each([
+    ["one that fills the rail by itself", 16],
+    ["one whose size isn't known", undefined],
+  ])("the rail of a large collection waits for its items before it asks for the creator's: %s", async (_which, size) => {
+    const { asked, release } = heldCollection(size);
+    await waitFor(() => expect(asked).toContain("collection"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(asked).toEqual(["collection"]);
+    await release();
+    await waitFor(() => expect(asked).toContain("creator"));
   });
 
   /** Opens Buy now's dialog and waits for it to settle on a screen. */

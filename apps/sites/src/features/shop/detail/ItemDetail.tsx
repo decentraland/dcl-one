@@ -593,7 +593,11 @@ export default function ItemDetail() {
   const collectionCount = useMemo(() => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [] }, railAnchor).items.length, [collectionItemsQ.data, railAnchor]);
   const needsPadding = siblingsSettled && collectionCount < SUGGESTIONS_TARGET;
   const railCreator = current.creator || null;
-  const creatorItemsQ = useShopQuery(needsPadding && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
+  // A collection known to be too small, itself left out, needs the creator's items whatever its own read brings: both at
+  // once. 0 is a size the server didn't give.
+  const collectionSize = collectionQ.data?.itemCount ?? 0;
+  const smallCollection = collectionSize > 0 && collectionSize - 1 < SUGGESTIONS_TARGET;
+  const creatorItemsQ = useShopQuery((needsPadding || (smallCollection && !siblingsSettled)) && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
   const creatorSettled = !railCreator || !!creatorItemsQ.data || !!creatorItemsQ.error;
   const withCreatorCount = useMemo(
     () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [] }, railAnchor).items.length,
@@ -609,8 +613,9 @@ export default function ItemDetail() {
     { staleMs: 60_000 },
   );
   const rail = useMemo(
-    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [], related: relatedQ.data ?? [] }, railAnchor),
-    [collectionItemsQ.data, creatorItemsQ.data, relatedQ.data, railAnchor],
+    // The collection's items come first, so the creator's wait for them rather than move down.
+    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: siblingsSettled ? (creatorItemsQ.data?.items ?? []) : [], related: relatedQ.data ?? [] }, railAnchor),
+    [collectionItemsQ.data, siblingsSettled, creatorItemsQ.data, relatedQ.data, railAnchor],
   );
 
   // Figma pdp-buy-section, type=not-on-sale: three of the related items that are on sale, and the rail's View all.

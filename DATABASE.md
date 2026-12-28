@@ -8110,7 +8110,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
-    so the fold's retries add nothing;
+    so the fold's retries add nothing. The first use of a credit that still
+    held its price is measured against the balance alone, any other debit
+    against the balance net of live pledges;
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
@@ -8978,7 +8980,9 @@ the reservation first reads the live `authorized` pledge of this request's own
 signed request arriving again never moves a binding. Failing that, it reads
 the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
-its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
+its lines by `authorization_id`), taking it `FOR UPDATE`. A usage settlement
+(`settlement.rs`, `settle_usage`) locks in the same order: the wallet, then the
+authorization. A pledge that still
 holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
 this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
@@ -9354,17 +9358,25 @@ the schema migration transaction. The listing journal compares the item ID of
 each asset in the old and new detail rows. The contract-only backfill preserves
 pending journal work and leaves current projections available to readers.
 
-## Shop open-trades reads that name a contract
+## Shop open-trades reads that name a contract or a creator
 
 Workload: the item page's listing read and the checkout's store-mint and
 coupon reads (`/v3/catalog/unified?contractAddress=&itemId=`), and
 `/v3/catalog/shop?contractAddress=`, run on each item view and each purchase
-confirmation. Each read builds the `unified_trades` CTE
+confirmation; and a creator's items on sale (`creator=` on both feeds), run on
+each store page and each item page. Each read builds the `unified_trades` CTE
 (`catalog::unified_trades_cte_of`). When two UNION branches reference it
 (`/v3/catalog/unified` without `source`), PostgreSQL materializes it before
-the branches filter by contract; with one reference (`/v3/catalog/shop`,
-`source=native`, `source=legacy`) it inlines the CTE. Materialized without a
-scope, the CTE reads every open trade.
+the branches filter by contract; with one reference (`source=native`,
+`source=legacy`) it inlines the CTE. Materialized without a scope, the CTE
+reads every open trade.
+
+`/v3/catalog/shop` reads only the trades of its `listingType`, and
+materializes them. Inlined, one kind lets PostgreSQL start from the items and
+verify the trades of a contract again for each of them. A read of a contract
+stays inlined, with the trades of both kinds, when it names no `listingType`
+or names creators too: the plan can then start from the few items they have
+there.
 
 When a read names contracts (`contractAddress`, or the contracts of its
 `items` selection: `shop_queries::named_contracts`; the item read by ids:
@@ -9372,6 +9384,17 @@ When a read names contracts (`contractAddress`, or the contracts of its
 is from those contracts. The partial index
 `idx_trade_assets_sent_contract` on `shop.trade_assets (contract_address)
 WHERE direction = 'sent'` finds them.
+
+When a read names creators (`shop_queries::named_creators`), the CTE is
+materialized and reads only the trades that can sell an item of theirs
+(`catalog::TradeScope`). An item order counts only when its item's creator
+signed it, so `idx_trades_signer_created` finds the creators' orders. An NFT
+order names no item before its token is resolved, so the read takes those of
+every contract that holds an item of the creators (`items_creator_lower_idx`).
+A read that names contracts too takes the contracts' trades instead, and one
+of discounted rows alone those of the live coupons' collections. The resales
+of one `source` keep the unscoped CTE: inlined, the plan starts from the
+creators' items.
 
 Invariants:
 
@@ -9381,8 +9404,12 @@ Invariants:
   the named contracts in lowercase. The rows are equal to the unscoped read's
   rows for that contract (the `market_tests` test
   `a_read_naming_a_contract_keeps_the_rows_of_the_whole_read`).
-- Reads that name no contract (the feeds, related items, legacy and
-  importable listings) keep the unscoped CTE.
+- The creators' scope keeps every row the read returns too: each branch still
+  applies its own creator filter, and the test
+  `a_read_of_creators_reads_the_rows_of_every_open_trade` compares both feeds
+  with the unscoped reads.
+- Reads that name no contract and no creator (the feeds, related items,
+  legacy and importable listings) keep the unscoped CTE.
 - A listing needs a published open verdict from a marketplace the trade
   events index watches on its chain. An event in
   `shop.trade_event` past that publication withholds the matching order,
