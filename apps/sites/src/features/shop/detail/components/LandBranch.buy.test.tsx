@@ -388,6 +388,20 @@ describe("an email account on a LAND for sale", () => {
     });
   });
 
+  it.each([
+    ["can send there", true],
+    ["can't send there", false],
+  ])("is sent to the rent page of a LAND listed for rent on Ethereum when it %s", async (_, sends) => {
+    capability.on = sends;
+    const { nft } = parcel(BOUGHT);
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: rentalOf(BOUGHT) });
+    expect(await screen.findByText("/day")).toBeInTheDocument();
+    await act(async () => {});
+    // Its period is chosen first, as for a web3 account (LandBranch.view.test.tsx).
+    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("aria-disabled", "true");
+    else expect(screen.queryByTestId("land-rent")).toBeNull();
+  });
+
   it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
     page();
     expect(await screen.findByTestId("land-price")).toBeTruthy();

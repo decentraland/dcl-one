@@ -1,4 +1,9 @@
-import { fetchAndSyncSceneAdmins, fetchSceneBans } from '..';
+import {
+  fetchAndSyncSceneAdmins,
+  fetchSceneAdminsAfterFailedAdd,
+  fetchSceneBans,
+  forgetSceneBan,
+} from '..';
 import { postSceneAdmin, postSceneBan, deleteSceneBan } from './api';
 
 export const handleAddAdmin = async (
@@ -11,6 +16,8 @@ export const handleAddAdmin = async (
   const [error, _] = await postSceneAdmin(adminData);
   if (error) {
     setError('Please try again with a valid NAME or wallet address.');
+    // The person can be an admin already, or be one now with the answer lost.
+    await fetchSceneAdminsAfterFailedAdd();
   } else {
     setError('');
     clearInput();
@@ -44,6 +51,7 @@ export const handleUnbanUser = async (address: string): Promise<boolean> => {
   if (error) {
     return false;
   } else {
+    forgetSceneBan(address);
     await fetchSceneBans();
     return true;
   }
