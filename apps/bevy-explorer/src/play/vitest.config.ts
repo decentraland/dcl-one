@@ -38,6 +38,8 @@ export default defineConfig({
     // HUD tests render the whole shell with lazy chunks; the default 5 s fails under shared-machine load.
     testTimeout: 15000,
     execArgv: ["--no-experimental-webstorage"],
+    // Vitest reads the recycle threshold for VM pools from the root config.
+    vmMemoryLimit: "512MB",
     projects: [
       {
         // This host under the harness the Explorer HUD was written for upstream
@@ -57,6 +59,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: "play-shared",
+          // Reuse the worker while Vitest gives each file a fresh VM context. Recycle
+          // workers to bound retained modules. Host and checkout tests rely on Node globals.
+          pool: "vmThreads",
           include: ["../../../../library/ui/apps/hud/**/*.test.{ts,tsx}", "../../../../library/explorer-core/**/*.test.{ts,tsx}"],
           setupFiles: ["test/setup.ts"],
           css: false,
