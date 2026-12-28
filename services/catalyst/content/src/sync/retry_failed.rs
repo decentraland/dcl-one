@@ -47,9 +47,10 @@ pub struct RetryFailedConfig {
     /// Due records per page of a cycle. A cycle keeps paging until the due set it started with
     /// is drained, so this bounds memory and statement size, not the work a cycle does.
     pub retry_batch_size: usize,
-    /// Discard a due entity a newer active entity overtook instead of deploying it as a
-    /// superseded row. Set where the history prune (`CONTENT_HISTORY_PRUNE_ENABLED`) would remove
-    /// that row again; a node that keeps history stores it.
+    /// Discard a due entity that newer active entities overtook ([`LiveSyncDeployer::is_overtaken`])
+    /// instead of deploying it as a superseded row. Set where the history prune
+    /// (`CONTENT_HISTORY_PRUNE_ENABLED`) would remove that row again; a node that keeps history
+    /// stores it.
     pub discard_overtaken: bool,
 }
 
@@ -141,7 +142,7 @@ fn retried_record(
 enum Retried {
     /// Buffered for the flush, whose transaction deletes the record.
     Buffered,
-    /// Overtaken by a newer entity: the record is deleted and nothing is written.
+    /// Overtaken by newer entities: the record is deleted and nothing is written.
     Discarded,
 }
 

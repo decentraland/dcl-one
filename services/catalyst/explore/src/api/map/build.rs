@@ -271,6 +271,8 @@ pub struct ParcelData {
 /// needs is ready, and an opaque text that moves when an input changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marks {
+    /// The source guarantees no known price or time transition in the next minute.
+    pub can_idle: bool,
     pub ready: bool,
     pub marks: String,
 }

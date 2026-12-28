@@ -83,6 +83,6 @@ describe("the web Shop's wallet host for an email account", () => {
       { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
     );
     expect(trade.signature).toBe(`0x${"cd".repeat(65)}`);
-    expect(sent.offers).toEqual([[ACCOUNT, expect.objectContaining({ primaryType: "Trade" }), expect.objectContaining({ kind: "bid" })]]);
+    expect(sent.offers).toEqual([[ACCOUNT, expect.objectContaining({ primaryType: "Trade" }), expect.objectContaining({ kind: "bid" }), expect.any(Function)]]);
   });
 });

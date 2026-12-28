@@ -1,4 +1,4 @@
-//! `/v1/catalog`'s legacy listings from the Account listing rows: on one
+//! The catalogue's legacy listings from the Account listing rows: on one
 //! snapshot, the projected statements answer what the book's statements
 //! answer, and read no book.
 
@@ -177,10 +177,11 @@ fn filters(raw: &[(&str, &str)]) -> CatalogFilters {
 async fn book_page(
     read: &mut catalogue::CatalogueRead,
     f: &CatalogFilters,
+    is_v2: bool,
     scope: &CatalogScope,
 ) -> (Vec<CatalogItem>, i64) {
     let now = read.now.naive_utc();
-    let (sql, args) = build_catalog_page_query(f, false, now, None, false, Some(scope), None);
+    let (sql, args) = build_catalog_page_query(f, is_v2, now, None, false, Some(scope), None);
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *read.tx)
         .await
@@ -189,7 +190,7 @@ async fn book_page(
         Some(r) => r.get("total"),
         None if clamp_skip(f.skip) > 0 => {
             let (sql, args) =
-                build_catalog_page_query(f, false, now, None, true, Some(scope), None);
+                build_catalog_page_query(f, is_v2, now, None, true, Some(scope), None);
             sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
                 .fetch_one(&mut *read.tx)
                 .await
@@ -214,8 +215,8 @@ async fn reads_of(read: &mut catalogue::CatalogueRead, table: &str) -> i64 {
 }
 
 /// Every catalogue page shape that reads the legacy listings: the projected
-/// page (the rank probe and its bound-values page, or the item-ordered
-/// lookup) equals the book's page, its order, values and total, on one
+/// page (`/v1`'s rank probe and its bound-values page, the item-ordered
+/// lookup, or `/v2`'s one page statement) equals the book's page, its order, values and total, on one
 /// snapshot, and reads no `shop.legacy_order`. The fixture holds every case
 /// the live clauses refuse, so equality also proves the projection refuses
 /// them.
@@ -279,50 +280,59 @@ async fn the_projected_catalog_pages_equal_the_books() {
             vec![("category", "wearable"), ("isOnSale", "true")],
         ),
     ] {
-        for (first, skip) in [(20, 0), (2, 0), (2, 2), (3, 4), (2, 40)] {
-            let (first, skip) = (first.to_string(), skip.to_string());
-            let mut raw = raw.clone();
-            raw.extend([("first", first.as_str()), ("skip", skip.as_str())]);
-            let f = filters(&raw);
-            let book_reads = reads_of(&mut read, "shop.legacy_order").await;
-            let row_reads = reads_of(&mut read, "shop.account_listing_token").await;
-            let (page, total) = fetch_page(&state, &mut read, &f, false, Some(&projected))
-                .await
-                .unwrap();
-            assert_eq!(
-                reads_of(&mut read, "shop.legacy_order").await,
-                book_reads,
-                "{case} {first}/{skip}: the projected page read the book"
-            );
-            // An item-ordered page past its items has no rows to look up.
-            assert!(
-                page.is_empty()
-                    || reads_of(&mut read, "shop.account_listing_token").await > row_reads,
-                "{case} {first}/{skip}: the projected page read no rows"
-            );
-            let (expected, expected_total) = book_page(&mut read, &f, &exact).await;
-            assert_eq!(total, expected_total, "{case} {first}/{skip}");
-            // A page that sorts or filters on listings is answered by the
-            // probe alone, its total too: past the last item as well, with
-            // no count statement.
-            if f.sorts_on_listings() || f.needs_resales() {
-                let Ok(Some(ranked)) =
-                    rank_catalog_page(&mut read, &f, false, Some(&projected)).await
-                else {
-                    panic!("{case} {first}/{skip}: the probe did not rank the page");
-                };
-                assert_eq!(ranked.total, expected_total, "{case} {first}/{skip}");
-                assert_eq!(ranked.items.len(), page.len(), "{case} {first}/{skip}");
+        for is_v2 in [false, true] {
+            for (first, skip) in [(20, 0), (2, 0), (2, 2), (3, 4), (2, 40)] {
+                let (first, skip) = (first.to_string(), skip.to_string());
+                let mut raw = raw.clone();
+                raw.extend([("first", first.as_str()), ("skip", skip.as_str())]);
+                let f = filters(&raw);
+                let book_reads = reads_of(&mut read, "shop.legacy_order").await;
+                let row_reads = reads_of(&mut read, "shop.account_listing_token").await;
+                let (page, total) = fetch_page(&state, &mut read, &f, is_v2, Some(&projected))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    reads_of(&mut read, "shop.legacy_order").await,
+                    book_reads,
+                    "{case} {first}/{skip} v2={is_v2}: the projected page read the book"
+                );
+                // An item-ordered page past its items has no rows to look up.
+                assert!(
+                    page.is_empty()
+                        || reads_of(&mut read, "shop.account_listing_token").await > row_reads,
+                    "{case} {first}/{skip} v2={is_v2}: the projected page read no rows"
+                );
+                let (expected, expected_total) = book_page(&mut read, &f, is_v2, &exact).await;
+                assert_eq!(total, expected_total, "{case} {first}/{skip} v2={is_v2}");
+                // A `/v1` page that sorts or filters on listings is answered by the
+                // probe alone, its total too: past the last item as well, with
+                // no count statement.
+                if !is_v2 && (f.sorts_on_listings() || f.needs_resales()) {
+                    let Ok(Some(ranked)) =
+                        rank_catalog_page(&mut read, &f, false, Some(&projected)).await
+                    else {
+                        panic!("{case} {first}/{skip} v2={is_v2}: the probe did not rank the page");
+                    };
+                    assert_eq!(
+                        ranked.total, expected_total,
+                        "{case} {first}/{skip} v2={is_v2}"
+                    );
+                    assert_eq!(
+                        ranked.items.len(),
+                        page.len(),
+                        "{case} {first}/{skip} v2={is_v2}"
+                    );
+                }
+                assert_eq!(
+                    serde_json::to_value(&page).unwrap(),
+                    serde_json::to_value(&expected).unwrap(),
+                    "{case} {first}/{skip} v2={is_v2}"
+                );
+                shapes += usize::from(!page.is_empty());
             }
-            assert_eq!(
-                serde_json::to_value(&page).unwrap(),
-                serde_json::to_value(&expected).unwrap(),
-                "{case} {first}/{skip}"
-            );
-            shapes += usize::from(!page.is_empty());
         }
     }
-    assert!(shapes > 40, "too few non-empty pages: {shapes}");
+    assert!(shapes > 80, "too few non-empty pages: {shapes}");
     // The fixture's live listings, by item: ETH-1 (two), POLY-1 (two of
     // three), the emote and POLY-4. The minting POLY-5 is listed too, but
     // `onlyListing` leaves minting items out. The backfill's contract and
@@ -383,7 +393,7 @@ async fn a_fold_of_another_chain_lists_nothing_from_the_rows() {
         let (page, total) = fetch_page(&state, &mut read, &f, false, Some(&projected))
             .await
             .unwrap();
-        let (book, book_total) = book_page(&mut read, &f, &exact).await;
+        let (book, book_total) = book_page(&mut read, &f, false, &exact).await;
         assert_eq!(total, book_total, "{raw:?}");
         assert_eq!(
             serde_json::to_value(&page).unwrap(),
@@ -406,11 +416,13 @@ async fn a_fold_of_another_chain_lists_nothing_from_the_rows() {
     db.drop().await;
 }
 
-/// A token with live orders on two marketplaces: the book counts both, the
-/// rows only the token's latest order (`shop.nft_order`), as `/v1/nfts`
-/// does. The documented difference, and nothing else differs.
+/// An order on one marketplace, then a newer one on the network's other
+/// marketplace, then the end of the older: the book lists the newer order,
+/// and the rows nothing, as `/v1/nfts`, since the token's latest order event
+/// ended an order (`shop.nft_order`). The documented difference, and nothing
+/// else differs.
 #[tokio::test]
-async fn a_token_listed_on_two_marketplaces_counts_once_from_the_rows() {
+async fn a_token_whose_older_order_ended_last_is_listed_from_the_book_only() {
     let Some(db) = OwnDb::create("catalog_projection_two").await else {
         return;
     };
@@ -418,54 +430,52 @@ async fn a_token_listed_on_two_marketplaces_counts_once_from_the_rows() {
     seed(pool).await;
     let s = ITEM_ID_SHIFT;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO shop.legacy_order
-            (network, marketplace_address, order_id, contract_address, token_id, seller, price, expires_at, status,
-             created_block, created_log, created_at, updated_block, updated_log, updated_at)
-         VALUES ('matic', '{OTHER_VENUE}', 'second', '{POLY}', 4 * {s}::numeric + 1, '{OWNER}',
-                 3000000000000000000, {FAR}, 'open', 1, 0, 50, 1, 0, 50);"
+        "UPDATE shop.nft_order SET status = 'cancelled', marketplace_address = '{OTHER_VENUE}', order_id = 'older'
+         WHERE network = 'matic' AND contract_address = '{POLY}' AND token_id = 4 * {s}::numeric + 1"
     )))
     .execute(pool)
     .await
     .unwrap();
     serve_rows(pool).await;
-    let state = state(pool);
-    let (exact, projected) = scopes();
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT 'collections', n, 'test', timezone('UTC', now()) FROM unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let state = MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        super::super::owned_items::test_support::walking(super::super::Settings::for_tests()),
+    );
+    let (exact, _) = scopes();
     let mut read = catalogue::begin_unchecked(&state).await;
     let f = filters(&[
         ("onlyListing", "true"),
         ("sortBy", "cheapest"),
         ("first", "20"),
     ]);
-    let (page, total) = fetch_page(&state, &mut read, &f, false, Some(&projected))
-        .await
-        .unwrap();
-    let (book, book_total) = book_page(&mut read, &f, &exact).await;
-    assert_eq!(total, book_total);
-    let item = |page: &[CatalogItem]| {
-        let item = page
+    for is_v2 in [false, true] {
+        // The request's own scope, so a route that stops reading the rows
+        // answers the book's page.
+        let scope = catalog_scope(&state, &mut read, &f, is_v2).await.unwrap();
+        assert!(
+            scope.reads_book && scope.nets == ChainNet::ALL,
+            "v2={is_v2}"
+        );
+        let (page, total) = fetch_page(&state, &mut read, &f, is_v2, Some(&scope))
+            .await
+            .unwrap();
+        let (mut book, book_total) = book_page(&mut read, &f, is_v2, &exact).await;
+        assert_eq!(total, book_total - 1, "v2={is_v2}");
+        let at = book
             .iter()
-            .find(|i| i.id == format!("{POLY}-4"))
-            .expect("the item is listed")
-            .clone();
-        (
-            item.listings,
-            item.min_listing_price,
-            item.max_listing_price,
-        )
-    };
-    let nine = Some("9000000000000000000".to_owned());
-    assert_eq!(item(&page), (Some(1), nine.clone(), nine.clone()));
-    assert_eq!(
-        item(&book),
-        (Some(2), Some("3000000000000000000".to_owned()), nine)
-    );
-    let others = |page: &[CatalogItem]| {
-        page.iter()
-            .filter(|i| i.id != format!("{POLY}-4"))
-            .map(|i| serde_json::to_value(i).unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(others(&page), others(&book));
+            .position(|i| i.id == format!("{POLY}-4"))
+            .expect("the book lists the item");
+        assert_eq!(book.remove(at).listings, Some(1));
+        assert_eq!(page, book);
+    }
     drop(read);
     db.drop().await;
 }
@@ -611,7 +621,7 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
         1
     );
     // Only `project_listings` makes a scope projected, from `catalog_mode`,
-    // and `catalog_scope` runs it for every read (it answers `/v2` itself).
+    // and `catalog_scope` runs it for every read, `/v1` or `/v2`.
     assert_eq!(catalog.matches("scope.projected = true").count(), 1);
     let gate = body(catalog, "project_listings");
     let mode = gate.find("catalog_mode(").expect("the gate");
@@ -620,8 +630,7 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
             .is_some_and(|at| at > mode)
     );
     assert!(
-        body(catalog, "catalog_scope")
-            .contains("project_listings(read, &mut scope, is_v2).await?;")
+        body(catalog, "catalog_scope").contains("\n    project_listings(read, &mut scope).await?;")
     );
     // The schema: the table, the trigger that writes them, the reshape.
     let schema = include_str!("../../../../../schemas/35_shop_account_listing.sql");
@@ -642,15 +651,15 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
     );
 }
 
-/// A `/v1` page reads the rows only while they serve with this binary's
+/// A page reads the rows only while they serve with this binary's
 /// shape (`project_listings`, which `catalog_scope` runs): with rows of an
 /// older shape it reads the book and counts `{reason="rows_version",
 /// page="catalog"}` once per page fetch, not per gate (a page the cache
 /// answers runs the gate and no fetch); once the reshape has finished it
-/// reads the rows, counts nothing, and answers the same page. `/v2`, a
-/// testnet catalogue and a read without the book never take the rows,
-/// before the reshape or after it: a page fetched with each, before the
-/// reshape, counts nothing.
+/// reads the rows, counts nothing, and answers the same page. A testnet
+/// catalogue and a read without the book never take the rows, before the
+/// reshape or after it: a page fetched with each, before the reshape,
+/// counts nothing.
 #[test]
 fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
     let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
@@ -691,14 +700,14 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                 .unwrap();
                 let state = state(pool);
                 let f = filters(&[("sortBy", "cheapest"), ("isOnSale", "true"), ("first", "20")]);
-                let page = async || {
+                let page = async |is_v2: bool| {
                     let mut read = catalogue::begin_unchecked(&state).await;
                     let (mut scope, _) = scopes();
-                    if project_listings(&mut read, &mut scope, false).await.is_err() {
+                    if project_listings(&mut read, &mut scope).await.is_err() {
                         panic!("the gate's read");
                     }
                     let projected = scope.projected;
-                    let Ok(page) = fetch_page(&state, &mut read, &f, false, Some(&scope)).await
+                    let Ok(page) = fetch_page(&state, &mut read, &f, is_v2, Some(&scope)).await
                     else {
                         panic!("the catalogue page");
                     };
@@ -708,20 +717,23 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                 // counts nothing.
                 let mut read = catalogue::begin_unchecked(&state).await;
                 let (mut scope, _) = scopes();
-                if project_listings(&mut read, &mut scope, false).await.is_err() {
+                if project_listings(&mut read, &mut scope).await.is_err() {
                     panic!("the gate's read");
                 }
                 assert_eq!(scope.fallback, Some("rows_version"));
                 drop(scope);
                 drop(read);
                 assert_eq!(counted("rows_version"), 0);
-                let (projected, exact) = page().await;
+                let (projected, exact) = page(false).await;
                 assert!(!projected);
                 assert_eq!(counted("rows_version"), 1);
+                let (projected, exact_v2) = page(true).await;
+                assert!(!projected);
+                assert_eq!(counted("rows_version"), 2);
                 // Two fetches on one gate read the book twice.
                 let mut read = catalogue::begin_unchecked(&state).await;
                 let (mut scope, _) = scopes();
-                if project_listings(&mut read, &mut scope, false).await.is_err() {
+                if project_listings(&mut read, &mut scope).await.is_err() {
                     panic!("the gate's read");
                 }
                 for _ in 0..2 {
@@ -730,28 +742,27 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                     }
                 }
                 drop(read);
-                assert_eq!(counted("rows_version"), 3);
-                // Never the rows, and never counted, though a `/v1` mainnet
-                // page would be now: `/v2`, the testnet catalogue, a read
-                // without the book, each gated and fetched.
-                let (exact_scope, _) = scopes();
+                assert_eq!(counted("rows_version"), 4);
+                // Never the rows, and never counted, though a mainnet page
+                // would be now: the testnet catalogue and a read without
+                // the book, each gated and fetched.
                 let testnet = CatalogScope {
                     reads_book: true,
                     ..CatalogScope::new(Catalogue::Testnet, ChainNet::ALL.to_vec())
                 };
                 let bookless = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
-                for (mut scope, is_v2) in [(exact_scope, true), (testnet, false), (bookless, false)] {
+                for mut scope in [testnet, bookless] {
                     let mut read = catalogue::begin_unchecked(&state).await;
-                    if project_listings(&mut read, &mut scope, is_v2).await.is_err() {
+                    if project_listings(&mut read, &mut scope).await.is_err() {
                         panic!("the gate's read");
                     }
-                    assert!(!scope.projected, "{:?} v2={is_v2}", scope.catalogue);
+                    assert!(!scope.projected, "{:?}", scope.catalogue);
                     assert_eq!(scope.fallback, None);
-                    if fetch_page(&state, &mut read, &f, is_v2, Some(&scope)).await.is_err() {
-                        panic!("the catalogue page, {:?} v2={is_v2}", scope.catalogue);
+                    if fetch_page(&state, &mut read, &f, false, Some(&scope)).await.is_err() {
+                        panic!("the catalogue page, {:?}", scope.catalogue);
                     }
                 }
-                assert_eq!(counted("rows_version"), 3);
+                assert_eq!(counted("rows_version"), 4);
                 // The reshape, as the build job runs it.
                 let keys: i64 =
                     sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
@@ -775,27 +786,28 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                         .await
                         .unwrap();
                 assert!(finished);
-                let (projected, served) = page().await;
-                assert!(projected);
-                assert_eq!(served, exact);
-                assert_eq!(counted("rows_version"), 3);
-                // And still never the rows once they're current: `/v2`, the
+                for (is_v2, exact) in [(false, exact), (true, exact_v2)] {
+                    let (projected, served) = page(is_v2).await;
+                    assert!(projected);
+                    assert_eq!(served, exact);
+                }
+                assert_eq!(counted("rows_version"), 4);
+                // And still never the rows once they're current: the
                 // testnet catalogue, a read without the book.
-                let (exact_scope, _) = scopes();
                 let testnet = CatalogScope {
                     reads_book: true,
                     ..CatalogScope::new(Catalogue::Testnet, ChainNet::ALL.to_vec())
                 };
                 let bookless = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
-                for (mut scope, is_v2) in [(exact_scope, true), (testnet, false), (bookless, false)] {
+                for mut scope in [testnet, bookless] {
                     let mut read = catalogue::begin_unchecked(&state).await;
-                    if project_listings(&mut read, &mut scope, is_v2).await.is_err() {
+                    if project_listings(&mut read, &mut scope).await.is_err() {
                         panic!("the gate's read");
                     }
-                    assert!(!scope.projected, "{:?} v2={is_v2}", scope.catalogue);
+                    assert!(!scope.projected, "{:?}", scope.catalogue);
                     assert_eq!(scope.fallback, None);
                 }
-                assert_eq!(counted("rows_version"), 3);
+                assert_eq!(counted("rows_version"), 4);
                 db.drop().await;
             });
     });

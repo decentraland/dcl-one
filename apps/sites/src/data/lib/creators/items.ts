@@ -200,9 +200,10 @@ export function getItemDisplayStatus(item: Item): CollectionDisplayStatus {
   return item.isApproved ? CollectionDisplayStatus.PUBLISHED : CollectionDisplayStatus.UNDER_REVIEW
 }
 
-// On-chain metadata string, byte-identical to the legacy builder's getMetadata (modules/item/utils.ts):
-// version:type:name:description:category:bodyShapes, plus loop/props/outcome suffixes for emotes.
-// It feeds the collection initialize calldata, which the server hashes into the contract address.
+// On-chain metadata string: version:type:name:description:category:bodyShapes, plus loop/props/outcome suffixes
+// for emotes. The legacy builder's getMetadata (modules/item/utils.ts) writes the same text, except that it marks
+// sound for .mp3 only. It feeds the collection initialize calldata, which the server hashes into the contract
+// address; the node's own copy is services/catalyst/builder/src/publication.rs.
 export function getItemMetadata(item: Item): string {
   const category = item.data.category
   if (!category) throw new Error(`Item "${item.id}" has no category`)
@@ -254,7 +255,8 @@ function getItemMetadataType(item: Item): 'w' | 'sw' | 'e' {
 
 function getEmoteAdditionalProperties(item: Item): string {
   let properties = ''
-  if (Object.keys(item.contents).some(content => content.includes('.mp3'))) properties += 's'
+  const files = Object.keys(item.contents)
+  if (files.some(file => file.includes('.mp3') || file.includes('.ogg'))) properties += 's'
   if ((item.metrics?.props ?? 0) > 0) properties += 'g'
   return properties
 }

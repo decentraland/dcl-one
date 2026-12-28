@@ -69,6 +69,12 @@ urlencoding.workspace = true
 multer.workspace = true
 ts-rs = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [build-dependencies]
 prost-build.workspace = true
 prost-types.workspace = true

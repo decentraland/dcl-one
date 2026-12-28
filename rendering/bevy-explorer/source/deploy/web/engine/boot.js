@@ -23,9 +23,20 @@
 //                            page's origin, and anything else leaves the stream off
 //   provided by this module:
 //     __bevyLoadProgress / __bevyLoadStep  — weighted boot progress for the login bar
+//     __bevyLoadReports — how many times the loader has reported (every chunk of the download): the
+//       host's sign that a slow boot is still going
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
+//     __bevyBootFailure — { message }, set when the engine does not start: its initialisation
+//       rejected, or its render or engine worker reported that it did not start. The crash watchdog
+//       is not armed before the first heartbeat, so the host shows its start-up error for it
+//       (library/explorer-core/engine/startupWatch.ts); the host sets it too when this module does
+//       not load (EngineHost)
+//     __bevyBootRan — false from this module's first statement, true from its last: false once it
+//       loaded means that it threw as it ran
+//     __engineFirstFrame — false until the launched engine's first heartbeat, then true: the host's
+//       sign of life after a launch
 //     __perfAppend / __perfPanic / __perfEnd / __perfStream — the benchmark stream's page side,
 //       defined only when the host set window.__bevyPerfStream (above) with a path perf_stream.js
 //       accepts: the engine's log and CSV bytes go to the harness through it. The engine's panic
@@ -71,6 +82,9 @@
 import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
 
+window.__bevyBootRan = false
+window.__engineFirstFrame = false
+
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
 // Weight of each step in the overall bar (sums to 100). Step ids are read by the React login bar
 // (LoadingAndLogin STEP_LABEL) — keep in sync.
@@ -85,6 +99,7 @@ function publish() {
   if (currentStep != null) total += ((STEP_WEIGHTS[currentStep] ?? 0) * currentProgress) / 100
   window.__bevyLoadProgress = Math.min(100, Math.round(total))
   window.__bevyLoadStep = currentStep
+  window.__bevyLoadReports = (window.__bevyLoadReports ?? 0) + 1
 }
 // engine.js calls these as bare globals.
 window.setLoadingStepActive = (step) => { currentStep = step; currentProgress = 0; publish() }
@@ -136,11 +151,6 @@ publish()
   const floodCounts = new Map()
 
   const nowMs = () => (window.performance?.now ? performance.now() : Date.now())
-  const errMessage = (err) => {
-    if (!err) return 'Unknown error'
-    if (typeof err === 'string') return err
-    return err.message || err.stack || String(err)
-  }
 
   // A benchmark run that hangs or loses its GPU ends here, as a failure (exit code 101): without
   // this it waits for the harness's timeout, and with the device lost the engine's own end reports
@@ -264,6 +274,7 @@ publish()
   }
 
   window.__engineHeartbeat = () => {
+    if (!beatsSeen) window.__engineFirstFrame = true
     lastBeat = nowMs()
     beatsSeen = true
     beatCount++
@@ -507,6 +518,20 @@ window.__bevyExitFullscreen = () => {
 }
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
+function errMessage(err) {
+  if (!err) return 'Unknown error'
+  if (typeof err === 'string') return err
+  return err.message || err.stack || String(err)
+}
+
+// The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
+// its start-up error for this.
+function bootFailed(e) {
+  console.error('[boot] the engine did not start', e)
+  window.reportEngineError?.(e, 'boot')
+  window.__bevyBootFailure ??= { message: `The engine could not start: ${errMessage(e)}` }
+}
+
 initEngine()
   .then(() => {
     // An invalid hash throws here and fails the boot, rather than the engine quietly connecting
@@ -538,13 +563,13 @@ initEngine()
     }
     window.setLoadingStepActive('gpu')
     // spawns the render worker; gpu_cache.js warms its device there before the launch
-    return prepareRender()
+    return prepareRender(bootFailed)
   })
   .then(() => {
     window.setLoadingStepCompleted('gpu')
     // Deferred launch: the host calls this once the user picks a destination — avoiding a wasted
     // default-realm load. One engine per page (see start()'s __bevyStarted guard).
-    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position })
+    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position }, bootFailed)
     // The home that applies at startup ({ realm (null = none pinned), parcel: "x,y", pinned }), valid once
     // engine_init has loaded the config — the host's places picker targets it from "Skip to
     // Home" before launching.
@@ -554,7 +579,6 @@ initEngine()
     window.__bevyTermsAccepted = () => { try { return engine_terms_accepted() } catch { return null } }
     window.__bevyReadyToLaunch = true
   })
-  .catch((e) => {
-    console.error('[boot] engine init failed', e)
-    window.reportEngineError?.(e, 'boot')
-  })
+  .catch(bootFailed)
+
+window.__bevyBootRan = true

@@ -88,6 +88,8 @@ struct Current {
     /// The view revision, whether the unavailable hold had ended and how many wallets a
     /// producer grace still held, which `view.wallets` was built for.
     built_for: Option<(u64, bool, usize)>,
+    /// The wallets that left `view.wallets` since [`Topology::take_changes`].
+    left: BTreeSet<String>,
 }
 
 pub struct Topology {
@@ -112,6 +114,7 @@ impl Topology {
                     expires_at: None,
                 },
                 built_for: None,
+                left: BTreeSet::new(),
             }),
         }
     }
@@ -160,6 +163,8 @@ impl Topology {
                     wallets.extend(grace.iter().map(|(wallet, _)| wallet.to_string()));
                 }
                 if *current.view.wallets != wallets {
+                    let left = current.view.wallets.difference(&wallets).cloned();
+                    current.left.extend(left);
                     current.view.wallets = Arc::new(wallets);
                     current.view.generation += 1;
                 }
@@ -184,6 +189,14 @@ impl Topology {
         let mut current = self.current.lock();
         self.refresh(&mut current);
         current.view.clone()
+    }
+
+    /// [`Self::snapshot`], with every wallet that an earlier one held and that left since
+    /// the last call, back by now or not. Only the worker that announces statuses calls it.
+    pub fn take_changes(&self) -> (WalletTopology, BTreeSet<String>) {
+        let mut current = self.current.lock();
+        self.refresh(&mut current);
+        (current.view.clone(), std::mem::take(&mut current.left))
     }
 
     /// Hold the same short lock as replacement through synchronous queue publication.

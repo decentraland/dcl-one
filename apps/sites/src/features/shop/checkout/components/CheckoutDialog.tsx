@@ -22,6 +22,7 @@ import {
   type ButtonHTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useBalance, useCreditPacks } from "../../credits/hooks";
@@ -31,8 +32,9 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
+import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
@@ -44,6 +46,7 @@ import styles from "./CheckoutDialog.module.css";
 const TEXT = {
   balance: "My Credits Balance:",
   manaBalance: "My MANA Balance:",
+  titledManaBalance: "MANA balance:",
   insufficient: "Insufficient Funds.",
   needToBuy: "You will need to buy",
   toPurchaseOne: "to purchase this item.",
@@ -151,6 +154,8 @@ export function DialogShell(props: {
    * dialogs that announce through it.
    */
   status?: string;
+  /** Where the focus goes as it closes, when that isn't what had it as it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
@@ -206,11 +211,12 @@ export function DialogShell(props: {
         </>
       }
       titleIcon={props.titleIcon}
-      subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
+      subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} titled={props.titled} /> : undefined}
       className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
+      returnFocusRef={props.returnFocusRef}
       onClose={props.onClose}
       onKeyDown={(e) => trapTab(e.currentTarget, e)}
       tabIndex={-1}
@@ -238,14 +244,17 @@ export type DialogMana = { network: "ethereum" | "polygon" };
  */
 export type DialogBalance = { credits: number | null } | ({ mana: ManaWei | null } & DialogMana);
 
-/** The balance line under the title: the Credits, or the MANA on `mana`'s network for a purchase paid only in MANA. */
-export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance; testId: string }) {
+/**
+ * The balance line under the title: the Credits, or the MANA on `mana`'s network for a purchase paid only in MANA. `titled`:
+ * under the web modal's title, where the offer dialogs draw the MANA with a larger mark.
+ */
+export function DialogBalanceLine({ balance, testId, titled = false }: { balance: DialogBalance; testId: string; titled?: boolean }) {
   return (
     <span className={styles.balance} data-testid={`${testId}-balance`}>
-      <span>{"mana" in balance ? TEXT.manaBalance : TEXT.balance}</span>
+      <span>{"mana" in balance ? (titled ? TEXT.titledManaBalance : TEXT.manaBalance) : TEXT.balance}</span>
       {"mana" in balance ? (
         <>
-          <ShopManaMark network={balance.network} size={12} className={styles.balanceIco} />
+          <ShopManaMark network={balance.network} size={titled ? 16 : 12} className={titled ? styles.balanceMark : styles.balanceIco} />
           <span className={styles.balanceValue}>{balance.mana === null ? "—" : formatMana(balance.mana, { group: true })}</span>
         </>
       ) : balance.credits === null ? (
@@ -267,11 +276,20 @@ export function DialogBalanceLine({ balance, testId }: { balance: DialogBalance;
  * A warning (Figma `alert`, tone warning): a `status` that waits its turn, or an `alert` for what the buyer must act on
  * (a price that moved).
  */
-export function DialogWarning({ testId, alert, children }: { testId?: string; alert?: boolean; children: ReactNode }) {
+export function DialogWarning({ testId, alert, title, children }: { testId?: string; alert?: boolean; title?: string; children: ReactNode }) {
   return (
-    <Alert tone="warning" role={alert ? "alert" : "status"} data-testid={testId}>
+    <Alert tone="warning" role={alert ? "alert" : "status"} title={title} data-testid={testId}>
       {children}
     </Alert>
+  );
+}
+
+/** Too little MANA for the price on screen: what the account holds on the network that is paid, in place of how it is paid. */
+export function ManaShortWarning({ balance, chainId }: { balance: ManaWei; chainId: ChainId }) {
+  return (
+    <DialogWarning testId="mana-short">
+      You have <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} amount={formatMana(balance, { group: true, decimals: 2 })} /> on <b>{chainLabel(chainId)}</b>, which doesn&apos;t cover this price.
+    </DialogWarning>
   );
 }
 
@@ -583,12 +601,12 @@ export function LoadingBody() {
  * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
  * asking the network, and says so with a spinner in the logo's place.
  */
-export function PendingBody({ text, testId, checking = false, children }: { text: ReactNode; testId?: string; checking?: boolean; children: ReactNode }) {
+export function PendingBody({ text, wait, testId, checking = false, children }: { text: ReactNode; wait?: string; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
         {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : <DclLogo size={48} />}
-        <p className={styles.outcomeText}>{text}</p>
+        <p className={styles.outcomeText}>{text}{wait && ` ${wait}`}</p>
       </div>
       {children}
     </DialogBody>
@@ -597,9 +615,9 @@ export function PendingBody({ text, testId, checking = false, children }: { text
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text }: { text: string }) {
+export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -610,6 +628,7 @@ export function ProcessingBody({ text }: { text: string }) {
         </div>
         <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
       </div>
+      {children}
     </DialogBody>
   );
 }

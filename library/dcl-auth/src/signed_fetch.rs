@@ -41,6 +41,19 @@ pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
 /// The `signer` an explorer sets on an auth chain it signed on a scene's behalf.
 pub const SCENE_SIGNER: &str = "decentraland-kernel-scene";
 
+/// The `intent` an explorer signs a comms handshake with: the request that asks a realm's or a
+/// world's comms endpoint for a room credential.
+pub const COMMS_HANDSHAKE_INTENT: &str = "dcl:explorer:comms-handshake";
+
+/// What a route does with a request signed as a comms handshake
+/// ([`COMMS_HANDSHAKE_INTENT`]). The explorer signs one for the endpoint a realm names, so only
+/// the routes that mint a comms credential serve it; every other route refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeIntent {
+    Refused,
+    Accepted,
+}
+
 pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
@@ -247,6 +260,30 @@ pub fn names_scene_signer(metadata: &Value) -> bool {
                 && matches!(value, Value::String(v) if js_trim(v).to_lowercase() == SCENE_SIGNER)
         })
     })
+}
+
+pub(crate) fn object_names_handshake_intent(object: &Map<String, Value>) -> bool {
+    object.iter().any(|(key, value)| {
+        key.to_lowercase() == "intent"
+            && matches!(value, Value::String(v) if js_trim(v).to_lowercase() == COMMS_HANDSHAKE_INTENT)
+    })
+}
+
+/// Whether `metadata` names the comms-handshake intent under any spelling of the `intent` key
+/// or its value (case folded, trimmed as [`names_scene_signer`] trims).
+pub fn names_handshake_intent(metadata: &Value) -> bool {
+    metadata
+        .as_object()
+        .is_some_and(object_names_handshake_intent)
+}
+
+/// [`names_handshake_intent`] over the metadata header as delivered, and over its bytes: the
+/// folded payload lets a replayed header change case until it no longer parses, and serde keeps
+/// the last of duplicate keys; neither hides the intent from the lowercased bytes.
+pub fn carries_handshake_intent(raw: &str) -> bool {
+    raw.to_lowercase().contains(COMMS_HANDSHAKE_INTENT)
+        || serde_json::from_str::<Value>(raw)
+            .is_ok_and(|metadata| names_handshake_intent(&metadata))
 }
 
 /// The crypto-middleware < 6.0.0 payload: everything, metadata included, lowercased.
@@ -602,6 +639,31 @@ mod tests {
         assert!(!scene(r#"{"Signer":"dcl:explorer"}"#));
         assert!(!scene(r#"{"signer":1}"#));
         assert!(!scene(r#""decentraland-kernel-scene""#));
+    }
+
+    #[test]
+    fn the_handshake_intent_is_found_under_any_spelling() {
+        for carried in [
+            r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer"}"#,
+            r#"{"Intent":"dcl:explorer:comms-handshake"}"#,
+            r#"{"INTENT":" DCL:Explorer:Comms-Handshake\ufeff"}"#,
+            r#"{"intent":"dcl:explorer:comms-handshake","intent":"other"}"#,
+            r#"{"intent":"\u0064cl:explorer:comms-handshake"}"#,
+            // a folded replay that no longer parses still carries the bytes
+            r#"{"intent":"dcl:explorer:comms-handshake","isGuest":FALSE}"#,
+        ] {
+            assert!(carries_handshake_intent(carried), "{carried}");
+        }
+        for free in [
+            "{}",
+            "null",
+            "not json",
+            r#"{"signer":"dcl:explorer"}"#,
+            r#"{"intent":"dcl:explorer:other"}"#,
+            r#"{"intent":1}"#,
+        ] {
+            assert!(!carries_handshake_intent(free), "{free}");
+        }
     }
 
     #[test]

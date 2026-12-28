@@ -40,15 +40,16 @@ use crate::auth::{AuthChain, AuthError, AuthLinkType, is_eth_address};
 use crate::chain_index::source::Source;
 use crate::comms::world_identity::{DCL_ETH_SUFFIX, ParcelSet, WorldName};
 use crate::content::entity::is_ipfs_v2;
+use crate::content::entity_limits::{parsed_bytes, too_many_values};
 use crate::policy::Deploy;
 use crate::shared::identity::{Address, AuthorityNotEstablished};
 
 use super::deploy_form::{self, DeployForm};
 use super::deploy_validate::{
-    MAX_ENTITY_FILE_SIZE_BYTES, STRING_EXPECTED, canon_pointer_set, entity_file_too_large_error,
-    entity_schema_error, extract_auth_chain_from_fields, is_canonical_parcel_set,
-    missing_minimap_images, missing_skybox_textures, validate_navmap_thumbnail,
-    validate_parcel_in_bounds,
+    MAX_ENTITY_FILE_SIZE_BYTES, MAX_PARSED_ENTITY_BYTES, STRING_EXPECTED, canon_pointer_set,
+    entity_file_too_large_error, entity_schema_error, extract_auth_chain_from_fields,
+    is_canonical_parcel_set, missing_minimap_images, missing_skybox_textures,
+    validate_navmap_thumbnail, validate_parcel_in_bounds,
 };
 use super::metrics as worlds_metrics;
 use super::partial;
@@ -112,6 +113,8 @@ pub(super) fn rejection(status: StatusCode, message: impl Into<String>) -> Respo
         .into_response()
 }
 
+const CONTENT_STORE_BUSY: &str = "The content store is busy; retry shortly";
+
 /// A store failure of deployment content `hash`: a stored blob that could not be kept is the
 /// retryable 503 with `Retry-After`, any other failure a 500 with `what` and the error.
 pub(super) fn store_failed(
@@ -123,7 +126,7 @@ pub(super) fn store_failed(
         tracing::warn!(hash, %error, "deploy: a stored file could not be published");
         return catalyst_storage::retry_later(rejection(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The content store is busy; retry shortly",
+            CONTENT_STORE_BUSY,
         ));
     }
     internal(format!("{what} {hash}: {error}")).into_response()
@@ -139,22 +142,44 @@ pub(super) fn payload_too_large(message: impl Into<String>) -> Response {
     upload_limits::too_large(message).into_response()
 }
 
-/// A refused publish: its status and message, and, when the refusal is a
-/// source this node reads being unavailable, that source (the shared 503
-/// envelope, with `source`, `configure` and `Retry-After`).
+/// What a refused publish could not read, answered with `Retry-After`.
+pub(super) enum Unavailable {
+    /// The shared 503 envelope, with `source` and `configure`.
+    Source(Source),
+    ContentStore,
+}
+
+/// A refused publish: its status and message, and what was unavailable when
+/// that is the reason.
 pub(super) struct Refusal(
     pub(super) StatusCode,
     pub(super) String,
-    pub(super) Option<Source>,
+    pub(super) Option<Unavailable>,
 );
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         match self.2 {
-            Some(source) => crate::chain_index::source::unavailable(source, &self.1),
+            Some(Unavailable::Source(source)) => {
+                crate::chain_index::source::unavailable(source, &self.1)
+            }
+            Some(Unavailable::ContentStore) => {
+                catalyst_storage::retry_later(rejection(self.0, self.1))
+            }
             None => rejection(self.0, self.1),
         }
     }
+}
+
+/// A failed read of the stored files or of their moderation: whether a file is there is
+/// unknown, so the client tries again.
+pub(super) fn store_unreadable(error: &catalyst_storage::StorageError) -> Refusal {
+    tracing::warn!(%error, "deploy: the stored files could not be checked");
+    Refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        CONTENT_STORE_BUSY.to_string(),
+        Some(Unavailable::ContentStore),
+    )
 }
 
 /// A failed validation, worded as the old service.
@@ -183,7 +208,7 @@ pub(super) fn source_unavailable(source: Source, message: impl Into<String>) -> 
     Refusal(
         StatusCode::SERVICE_UNAVAILABLE,
         message.into(),
-        Some(source),
+        Some(Unavailable::Source(source)),
     )
 }
 
@@ -1032,6 +1057,10 @@ pub(super) async fn validate(
         true => Vec::new(),
         false => uploads.file_errors(entity_id, &referenced),
     };
+    let stored = match check {
+        Check::Publish => stored_sizes(state, conn.as_deref_mut(), content, uploads).await?,
+        _ => HashMap::new(),
+    };
     let mut sizes: HashMap<&str, i64> = HashMap::new();
     for item in content.iter().filter(|_| !staging) {
         let (file, hash) = (
@@ -1048,13 +1077,7 @@ pub(super) async fn validate(
         let size = match (known, uploads.by_name.get(hash)) {
             (Some(known), _) => known,
             (None, Some(blob)) => Some(len_i64(blob.len())),
-            (None, None) => match state.storage.file_info(hash).await {
-                Ok(info) => info.map(|i| crate::shared::casts::saturating_i64(i.size)),
-                Err(e) => {
-                    tracing::warn!(hash, error = %e, "deploy: could not stat an already-stored file");
-                    None
-                }
-            },
+            (None, None) => stored.get(hash).copied(),
         };
         match size {
             Some(size) => {
@@ -1119,6 +1142,30 @@ pub(super) async fn validate(
         world_size_cap: limits.max_size_bytes,
         charge: cap.charge,
     })
+}
+
+/// The sizes of the `content` files this request does not carry and the store has.
+async fn stored_sizes<'a>(
+    state: &SharedState,
+    conn: Option<&mut sqlx::PgConnection>,
+    content: &'a [Value],
+    uploads: &Uploads,
+) -> Result<HashMap<&'a str, i64>, Refusal> {
+    let mut seen = HashSet::new();
+    let hashes: Vec<&str> = content
+        .iter()
+        .filter_map(|item| item["hash"].as_str())
+        .filter(|hash| !uploads.by_name.contains_key(*hash) && seen.insert(*hash))
+        .collect();
+    let sizes = state
+        .storage
+        .stored_sizes_using(conn, &hashes)
+        .await
+        .map_err(|e| store_unreadable(&e))?;
+    let sizes = hashes.into_iter().zip(sizes);
+    Ok(sizes
+        .filter_map(|(hash, size)| Some((hash, crate::shared::casts::saturating_i64(size?))))
+        .collect())
 }
 
 pub(super) fn publish_error(error: crate::comms::worlds_envelope::ApiError) -> Response {
@@ -1476,12 +1523,16 @@ pub(super) async fn read_entity_file(file: &SpooledFile) -> Result<Value, Respon
     parse_entity(&bytes)
 }
 
-/// The entity JSON of entity file bytes.
+/// The entity JSON of entity file bytes, at most [`MAX_PARSED_ENTITY_BYTES`] of it.
 pub(super) fn parse_entity(bytes: &[u8]) -> Result<Value, Response> {
     if bytes.len() > MAX_ENTITY_FILE_SIZE_BYTES {
         return Err(err_one(entity_file_too_large_error()));
     }
-    serde_json::from_slice(bytes).map_err(|_| err_one("The entity file is not valid JSON."))
+    let not_json = |_| err_one("The entity file is not valid JSON.");
+    if parsed_bytes(bytes).map_err(not_json)? > MAX_PARSED_ENTITY_BYTES {
+        return Err(err_one(too_many_values(MAX_PARSED_ENTITY_BYTES)));
+    }
+    serde_json::from_slice(bytes).map_err(not_json)
 }
 
 #[allow(
@@ -1495,6 +1546,47 @@ mod tests {
     use serde_json::json;
 
     const NOW_MS: i64 = 1_700_000_000_000;
+
+    #[tokio::test]
+    async fn an_entity_file_with_more_values_than_a_scene_takes_is_refused() {
+        let file = |items: usize| serde_json::to_vec(&vec![0; items]).unwrap();
+        assert!(parse_entity(&file(500_000)).is_ok());
+        for (bytes, message) in [
+            (
+                file(600_000),
+                "The entity file holds too many values (more than 33554432 bytes once parsed).",
+            ),
+            (b"[1,]".to_vec(), "The entity file is not valid JSON."),
+        ] {
+            let refused = parse_entity(&bytes).unwrap_err();
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(refused.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["message"], message);
+        }
+    }
+
+    /// Every parcel of a world and the most files a deploy uploads.
+    #[test]
+    fn the_largest_scene_fits() {
+        let parcels: Vec<String> = (-150..=150)
+            .flat_map(|x| (-150..=150).map(move |y| format!("{x},{y}")))
+            .collect();
+        let content: Vec<Value> = (0..crate::core::deploy_validate::MAX_DEPLOY_FILES)
+            .map(|i| json!({"file": format!("{i:0>120}.glb"), "hash": format!("bafkrei{i:0>52}")}))
+            .collect();
+        let file = json!({
+            "version": "v3", "type": "scene", "pointers": parcels, "timestamp": 1,
+            "content": content,
+            "metadata": {"main": "bin/index.js", "scene": {"base": "0,0", "parcels": parcels}},
+        });
+        assert_eq!(
+            parse_entity(&serde_json::to_vec(&file).unwrap()).unwrap(),
+            file
+        );
+    }
 
     /// A stored file that could not be kept is the retryable 503; any other store failure a 500.
     #[test]
