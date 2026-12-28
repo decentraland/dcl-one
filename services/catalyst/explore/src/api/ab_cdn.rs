@@ -2310,8 +2310,8 @@ where
     let mut put = manifests
         .put(key, &manifest.entity, bytes, read, assets)
         .await?;
-    // A bundle on the mount with no row (a placement whose commit failed) gets its row, once.
-    if matches!(put, Put::Unpublished) && adopt_unrecorded(published, &relied).await? {
+    // Once again when each bundle has a row now: its publication committed since, or had failed to and is adopted.
+    if matches!(put, Put::Unpublished) && recorded_by_now(published, &relied).await? {
         if denied(&manifest.entity) {
             return Ok(Err(DENIED_MEANWHILE));
         }
@@ -2333,20 +2333,19 @@ where
     })
 }
 
-/// Publishes again each of `rels` the mount holds but the ledger records
-/// not, which adopts its bytes; whether any was.
-async fn adopt_unrecorded(published: &PublishedStore, rels: &[String]) -> anyhow::Result<bool> {
-    let mut adopted = false;
+/// Whether the ledger records each of `rels` now: one the mount holds without
+/// a row is published again, which adopts its bytes.
+async fn recorded_by_now(published: &PublishedStore, rels: &[String]) -> anyhow::Result<bool> {
     for rel in rels {
         if published.recorded(rel).await?.is_some() {
             continue;
         }
-        if let Some(body) = published.read(rel).await? {
-            publish_bundle(published, rel, body.into()).await?;
-            adopted = true;
-        }
+        let Some(body) = published.read(rel).await? else {
+            return Ok(false);
+        };
+        publish_bundle(published, rel, body.into()).await?;
     }
-    Ok(adopted)
+    Ok(true)
 }
 
 impl Cache {
@@ -5910,6 +5909,33 @@ mod tests {
         wait_stored(&*table, &key, &body).await;
         assert!(published.recorded(bundle).await.unwrap().is_some());
         assert_eq!(table.list(&key).unwrap(), [bundle.to_string()]);
+    }
+
+    /// A write that found a bundle unrecorded is tried again when the bundle's
+    /// own publication has recorded it since, and not when the mount lost it.
+    #[tokio::test]
+    async fn a_shared_bundle_recorded_since_the_write_counts_as_recorded() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-recorded-since");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let published = pod(&dir, "a", &ledger, &holding(&[]))
+            .published
+            .clone()
+            .unwrap();
+        let [since, adopted, lost] =
+            ["since", "adopted", "lost"].map(|name| format!("v49/assets/{name}_mac"));
+        publish_bundle(&published, &since, Bytes::from_static(b"since"))
+            .await
+            .unwrap();
+        std::fs::write(published.path(&adopted).unwrap(), b"adopted").unwrap();
+        for (rels, recorded) in [
+            (vec![since.clone()], true),
+            (vec![since.clone(), adopted.clone()], true),
+            (vec![since, lost], false),
+        ] {
+            let now = recorded_by_now(&published, &rels).await.unwrap();
+            assert_eq!(now, recorded, "{rels:?}");
+        }
+        assert!(published.recorded(&adopted).await.unwrap().is_some());
     }
 
     /// On Postgres the sweep's denylist leg retires a denied manifest and the
