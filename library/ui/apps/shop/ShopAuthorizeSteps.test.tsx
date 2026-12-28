@@ -10,7 +10,7 @@ type Props = ComponentProps<typeof ShopAuthorizeSteps>
 afterEach(cleanup)
 
 const contract = { name: 'Decentraland Marketplace', href: 'https://example.com/address/0x1' }
-const mana: ShopPermission = { of: 'mana', for: 'purchase', total: '3,500', contract, chain: 'Ethereum', networkFee: true }
+const mana: ShopPermission = { of: 'mana', network: 'ethereum', for: 'purchase', total: '3,500', contract, chain: 'Ethereum', networkFee: true }
 const collection: ShopPermission = { of: 'collection', contract, chain: 'Polygon' }
 const buying = { label: "Your purchase's steps", action: 'Buy', settingsHref: '/shop/settings' }
 const authorize = (permission: ShopPermission, over: Partial<Props> = {}) => ({ ...buying, at: 'authorize', permission, ...over }) as Props
@@ -30,6 +30,7 @@ describe('when a permission is still missing', () => {
     expect(step).toHaveTextContent('First, authorize the Decentraland Marketplace on Ethereum to use your MANA for this purchase. No MANA is charged now: you only pay the network fee.')
     expect(screen.getByRole('link', { name: 'Decentraland Marketplace (opens in a new tab)' })).toHaveAttribute('href', contract.href)
     expect(screen.getByRole('status')).toHaveTextContent('Only what this purchase needsUp to 3,500 MANA. You can change it anytime in Settings.')
+    expect(screen.getByRole('status').querySelector('[data-network]')).toHaveAttribute('data-network', 'ethereum')
   })
 
   it("should say that a collection's covers every item of it, until it is turned off", () => {

@@ -62,14 +62,11 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-// Pace cleanup at most 200 full batches an hour without a burst of deletes and WAL after a long outage.
+/// Follows the backlog: a full batch resumes after 5 s, so at most 1,000 rows a second and no
+/// burst of deletes and WAL after a long stop; otherwise look again in a minute.
 fn purge_delay(deleted: u64) -> Duration {
-    let hour = Duration::from_secs(3600);
-    if deleted == store::PURGE_BATCH.unsigned_abs() {
-        hour / 200
-    } else {
-        hour
-    }
+    let full = deleted == store::PURGE_BATCH.unsigned_abs();
+    Duration::from_secs(if full { 5 } else { 60 })
 }
 
 impl State {
@@ -77,7 +74,7 @@ impl State {
         Self { pool, settings }
     }
 
-    /// Check retention hourly and pace catch-up deletes across the hour.
+    /// Check retention every minute and pace the deletes of a backlog.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
         jobs.register_expiry_with_delay(
