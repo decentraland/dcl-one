@@ -48,7 +48,6 @@ import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
@@ -185,7 +184,7 @@ export type BuyModalProps = {
   /** The dialog took the resume (paid with it, or set it aside for a press): the page drops it, so no remount reuses it. */
   onResumeUsed?(): void;
   onClose(): void;
-  /** The purchase went out: it is confirmed, or still confirming. What the page shows for sale is no longer so. */
+  /** The purchase went out: it is confirmed, or still confirming. The stock and the copies the page shows are no longer so. */
   onSent?(): void;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
@@ -258,7 +257,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
-  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, onDone: () => invalidateShopQueries(), changed });
+  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed });
   const run = combined.phase;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
