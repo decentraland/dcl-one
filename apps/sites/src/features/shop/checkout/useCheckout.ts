@@ -36,7 +36,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
-import { lineAudience, needsMarketplace } from "@shop/market/access-rule";
+import { isEthereumItemLine, lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
@@ -229,6 +229,7 @@ export type Blocker = { kind: BlockerKind; text: string };
 const IN_FLIGHT = "A purchase from this cart is still being confirmed.";
 export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove them to continue.";
 const OWN_PAGE = "Some items are bought on their own page, not in the cart. See the note on each item.";
+const NOT_SOLD = "Some items can't be bought in the Shop. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
 /** How long a checkout resumed after a sign-in or a top-up may wait for its prices and balances before it needs a press. */
@@ -294,8 +295,9 @@ export function useCheckout(
   const allLines = snapshot.lines;
   const checkout = snapshot.checkout;
   // A resale or a rental is bought from its own page, over a cart of its own (`takesResales`), once the Marketplace is on
-  // for this visitor (market/access.tsx). The buyer's cart sells none: one saved before is neither priced nor bought, and
-  // it blocks the checkout until removed. Everything below prices and pays `lines`.
+  // for this visitor (market/access.tsx). The buyer's cart sells none, nor an item on Ethereum, which no contract sells
+  // new: one saved before is neither priced nor bought, and it blocks the checkout until removed. Everything below prices
+  // and pays `lines`.
   // Each line by its own audience (lineAudience).
   const resaleAccess = useMarketplaceAccess("resales");
   const ethereumAccess = useMarketplaceAccess("ethereumResales");
@@ -306,12 +308,17 @@ export function useCheckout(
   const sentLineIds = useMemo(() => sentLines(checkout), [checkout]);
   const takesResales = opts.takesResales === true;
   const lineAccess = useCallback(
-    (line: CartLine) => (takesResales || sentLineIds.has(line.id) ? { resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access }[lineAudience(line)] : "off"),
+    (line: CartLine) => {
+      // No contract sells an item new on Ethereum: only a payment already sent for one is followed.
+      if (isEthereumItemLine(line)) return sentLineIds.has(line.id) ? "on" : "off";
+      if (!needsMarketplace(line)) return "on";
+      return takesResales || sentLineIds.has(line.id) ? { resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access }[lineAudience(line)] : "off";
+    },
     [takesResales, sentLineIds, resaleAccess, ethereumAccess, web3Access],
   );
-  const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
+  const heldBack = useMemo(() => allLines.filter((l) => lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
   const offMarket = useMemo(() => {
-    const off = allLines.filter((l) => needsMarketplace(l) && lineAccess(l) === "off").map((l) => l.id);
+    const off = allLines.filter((l) => lineAccess(l) === "off").map((l) => l.id);
     return off.length ? off : NONE;
   }, [allLines, lineAccess]);
   const lines = useMemo(() => (heldBack.length ? allLines.filter((l) => !heldBack.includes(l.id)) : allLines), [allLines, heldBack]);
@@ -528,7 +535,10 @@ export function useCheckout(
     const add = (kind: BlockerKind, text: string) => out.push({ kind, text });
     if (allLines.length === 0) return out;
     if (session.kind === "signedOut") add("signIn", "Sign in to check out.");
-    if (offMarket.length > 0) add("offMarket", rollout ? OWN_PAGE : OFF_MARKET);
+    if (offMarket.length > 0) {
+      const resales = allLines.some((l) => offMarket.includes(l.id) && needsMarketplace(l));
+      add("offMarket", !resales ? NOT_SOLD : rollout ? OWN_PAGE : OFF_MARKET);
+    }
     if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
     if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
@@ -552,7 +562,7 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
+  }, [allLines, offMarket, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.
