@@ -129,7 +129,14 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertRegex(job, r'os: (\[ubuntu-26\.04, macos-15\]|.*"ubuntu-26\.04", "macos-15")')
         # The shards cover every test executable: the matrix lists 1 to n and the script gets i/n.
         self.assertIn('        shard: [1, 2, 3]\n', rust)
-        self.assertIn('      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3\n', rust)
+        self.assertIn("split-rust: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && steps.plan.outputs.rust == 'true' && steps.web-queue.outputs.quick == 'true' }}", jobs()['changes'])
+        include = rust.split('        include: >-', 1)[1].split('    runs-on:', 1)[0].strip()
+        rule = "${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '"
+        self.assertTrue(include.startswith(rule) and include.endswith("' || '[]') }}"))
+        added = json.loads(include[len(rule):-len("' || '[]') }}")])
+        self.assertEqual(added, [{'os': 'ubuntu-26.04', 'shard': i} for i in range(4, 10)])
+        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 9 || 3 }}", rust.splitlines())
+        self.assertIn("      CATALYST_TEST_JOBS: ${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}", rust.splitlines())
         # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_PROVISIONED_SHARD:'), 1)
@@ -751,7 +758,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         step = next(s for s in re.split(r'^      - ', changes, flags=re.M) if 'id: web-queue' in s)
         self.assertLess(changes.index(step), changes.index('uses: actions/checkout@'))
         self.assertIn("if: github.event_name == 'pull_request'", step)
-        self.assertIn("split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}", changes)
+        self.assertIn("split-web: ${{ (steps.plan.outputs.rust == 'false' || (steps.plan.outputs.rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos'))) && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}", changes)
         source = textwrap.dedent(step.split("python3 - <<'PY'\n")[1].rsplit("\n          PY", 1)[0])
         base = dict(name='Changes', created_at='2026-01-01T00:00:00Z')
 

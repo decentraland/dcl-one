@@ -420,9 +420,14 @@ every scratch database a test drops forces a checkpoint. The flag has no effect
 on a cluster created without it, so it never weakens a stack that holds data.
 Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist yet.
 
-The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
+Rust normally runs in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
-targets plus the required inventory checks. It skips unassigned Catalyst library
+targets. The nine-shard Linux Actions plan divides mandatory inventory
+checks across its shards by sorted target kind and name. This selection comes from
+the required names, so a missing executable still fails its assigned shard.
+Every shard checks the two provisioned targets. Local shards keep the full
+inventory. The broad run still selects and executes the same tests.
+Each shard skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
 The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
@@ -453,20 +458,28 @@ Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
 always run the Rust tests.
 
-A pull request that explicitly skips Rust and needs full web tests can split
-the work if Changes waited at most 30 seconds for a runner. Before checkout,
+For full web tests, a pull request can split the work if it skips Rust or uses
+the larger Linux Rust matrix. Either case requires that Changes waited at
+most 30 seconds for a runner. Before checkout,
 Changes reads its creation and start times for the current attempt. A missing
 timestamp or a failed read keeps the two full jobs. A short initial wait
 cannot rule out a later queue, particularly when many PRs arrive at once.
 
-On a qualifying run, Sites splits its unit
-tests into three shards and Play runs its unit tests separately from the browser
-tests. This uses five Linux jobs instead of two, repeating setup on three more
+On a qualifying run, Sites splits its unit tests into three shards and Play
+runs its unit tests separately from the browser tests. This uses five Linux jobs instead of two, repeating setup on three more
 runners. Both browser suites stay together. Each type check runs once. Other
 full runs keep two web jobs, including when selection is unavailable. A
 contracts-only run still uses one job.
 
-The Rust tests run in three shards. Each shard sorts
+When a Linux-only pull request explicitly needs Rust and meets the same
+30-second queue threshold, the Rust matrix uses nine shards with two
+concurrent binaries per runner. Shop then runs in seven slices. The scheduler
+accounts for link work and the separate socket phase. Each platform otherwise
+uses three shards. A slow start or unavailable measurement keeps the usual matrix.
+A fast start can still precede congestion. With both splits a PR requests
+14 Web and Rust jobs in place of five.
+
+Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to
