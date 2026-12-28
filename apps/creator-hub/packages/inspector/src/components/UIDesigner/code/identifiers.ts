@@ -78,6 +78,25 @@ export function importsName(program: AstNode | undefined, name: string): boolean
   );
 }
 
+/** Whether the module itself binds `name` to a value: imports it, or declares it at the top level. */
+export function bindsName(program: AstNode | undefined, name: string): boolean {
+  return ((program?.body ?? []) as AstNode[]).some(stmt => {
+    if (stmt.type === 'ImportDeclaration') {
+      return (
+        stmt.importKind !== 'type' &&
+        ((stmt.specifiers ?? []) as AstNode[]).some(
+          s => s.importKind !== 'type' && s.local?.name === name,
+        )
+      );
+    }
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt;
+    return (
+      decl?.type === 'VariableDeclaration' &&
+      ((decl.declarations ?? []) as AstNode[]).some(d => d.id?.name === name)
+    );
+  });
+}
+
 /** Whether `name` already means something in the module, at any depth. A `<Name />` alone says nothing: it needs an import or a declaration to mean anything. */
 export function isNameTaken(program: AstNode | undefined, name: string): boolean {
   return importsName(program, name) || usesOfName(program, name).some(u => !u.jsx);

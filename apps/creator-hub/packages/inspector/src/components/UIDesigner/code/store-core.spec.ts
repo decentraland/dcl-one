@@ -188,6 +188,31 @@ describe('code-mode legacy single-file handling', () => {
       expect(next).toContain('startGame()');
     });
 
+    it.each(['// setupUi();', '//setupUi()'])(
+      'keeps the enabled call apart from a next line that opens with a parenthesis: %s',
+      async comment => {
+        const next = await wired(
+          `export function main() {\n  ${comment}\n  // then load\n  ;(start)()\n}\n`.replace(
+            ';(',
+            '(',
+          ),
+        );
+
+        expect(next).toContain('  setupUi();\n');
+      },
+    );
+
+    it('keeps the lines around a dropped call apart', async () => {
+      const entry = `import { setupGuis } from './ui/index'\nimport { setupUi } from './ui'\n\nexport function main() {\n  setupUi()\n  setupGuis();\n  (start)()\n}\n`;
+
+      const next = (await wired(entry)) as string;
+      const main = parseSync('index.ts', next).program.body.at(-1) as any;
+
+      expect(next).not.toContain('setupGuis');
+      expect(next.slice(main.declaration.body.body[0].start).startsWith('setupUi()')).toBe(true);
+      expect(main.declaration.body.body[0].expression.callee.name).toBe('setupUi');
+    });
+
     it("enables the template's commented call, but not a sentence about it", async () => {
       expect(await wired(`export function main() {\n  //setupUi()\n}\n`)).toBe(
         `import { setupUi } from './ui'\nexport function main() {\n  setupUi()\n}\n`,
@@ -490,6 +515,29 @@ describe('backing up a hand-written src/ui/index.tsx', () => {
     await regenerateAggregator(ROOTS);
 
     expect(storage.files.get(UI_INDEX)).toBe(STOCK_UI);
+  });
+});
+
+describe('when the entry cannot be wired the first time', () => {
+  afterEach(() => {
+    setStorage(undefined as unknown as Storage);
+    vi.restoreAllMocks();
+  });
+
+  it('wires it on a later scan, once its syntax error is fixed', async () => {
+    const storage = createInMemoryStorage();
+    const put = (path: string, text: string) =>
+      storage.writeFile(path, new TextEncoder().encode(text) as unknown as Buffer);
+    setStorage(storage);
+    await put(SCENE_ENTRY, `export function main( {\n  //setupUi()\n}\n`);
+    await createRootUnlocked('MainUI');
+
+    await put(SCENE_ENTRY, `export function main() {\n  //setupUi()\n}\n`);
+    for (let i = 0; i < UI_FILES_SCAN_EVERY; i++) await pollDisk();
+
+    expect(new TextDecoder().decode((await storage.readFile(SCENE_ENTRY)) as any)).toBe(
+      `import { setupUi } from './ui'\nexport function main() {\n  setupUi()\n}\n`,
+    );
   });
 });
 

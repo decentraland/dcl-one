@@ -3,9 +3,16 @@ import { store as reduxStore } from '../../../redux/store';
 import { getPlatform } from '../../../redux/ui-designer';
 import type { DeviceKind } from '../shared/safe-areas';
 import { generateInteractionHelper, generatePlatformHelper } from './aggregator';
-import { removeActionDecl, setActionBodyEdit, templateToBody, uiActionTypeEdit } from './actions';
+import {
+  removeActionDecl,
+  setActionBodyEdit,
+  takesNothing,
+  templateToBody,
+  uiActionTypeEdit,
+} from './actions';
 import {
   addStateProperty,
+  canEditStateType,
   findStateNodes,
   removeStateProperty,
   setStatePropertyType,
@@ -58,7 +65,7 @@ import {
 } from './platform-convention';
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
-import { isNameTaken } from './identifiers';
+import { bindsName, isNameTaken } from './identifiers';
 import { relativeImport } from './imports';
 import { findComponentFn, findComponentName, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
@@ -510,6 +517,16 @@ function guardStateNames(what: string): boolean {
   return false;
 }
 
+/** A variable's type goes in the interface of `state`: refuse to change the variables where the file has a type it can't follow, and say why. */
+function guardStateType(): boolean {
+  if (!state.program || canEditStateType(state.program as any)) return true;
+  set({
+    error:
+      "Can't change the variables: the type of state is not an interface declared in this file. Change it in the code.",
+  });
+  return false;
+}
+
 export async function ensureStateScaffold(): Promise<void> {
   if (!state.program) return;
   if (findStateNodes(state.program as any).object) return;
@@ -524,7 +541,7 @@ export async function addBindVariableUnlocked(
   type: string,
   rawDefault?: string,
 ): Promise<boolean> {
-  if (!guardStateNames('a variable')) return false;
+  if (!guardStateNames('a variable') || !guardStateType()) return false;
   await ensureStateScaffold();
   if (!state.program) return false;
   const edits = addStateProperty(state.program as any, name, type, rawDefault);
@@ -566,13 +583,26 @@ function guardProps(what: string): boolean {
   return false;
 }
 
-/** Bind an event to a call that passes `state` and `props`, declaring the component's `props` parameter when it has none. */
+/** The handler an event's expression calls. */
+const HANDLER_CALL = /=>\s*([A-Za-z_$][\w$]*)\(/;
+
+/** Bind an event to a call that passes `state` and `props`, declaring the ones the file lacks. A handler that takes nothing is passed nothing. */
 export async function bindEventUnlocked(
   entityId: number,
   name: string,
   expr: string,
 ): Promise<void> {
+  const handler = HANDLER_CALL.exec(expr)?.[1];
+  if (state.program && handler && takesNothing(state.program as any, handler)) {
+    await bindAttributeUnlocked(entityId, name, `() => ${handler}()`);
+    return;
+  }
   if (!guardProps('an event')) return;
+  // A handler written by hand may use a `state` the file imports; only a missing one is declared here.
+  if (!bindsName(state.program as any, 'state')) {
+    if (!guardStateNames('an event')) return;
+    await ensureStateScaffold();
+  }
   const cn = activeComponentName() as string;
   const propsEdit = ensurePropsParamEdit(state.program as any, state.source, cn);
   if (propsEdit) await applySourceEdits([propsEdit]);
@@ -621,13 +651,13 @@ export async function setActionBodyUnlocked(name: string, template: string): Pro
 }
 
 export async function removeStateVariableUnlocked(name: string): Promise<void> {
-  if (!state.program) return;
+  if (!state.program || !guardStateType()) return;
   const edits = removeStateProperty(state.program as any, name);
   if (edits.length) await applySourceEdits(edits);
 }
 
 export async function retypeStateVariableUnlocked(name: string, type: string): Promise<void> {
-  if (!state.program) return;
+  if (!state.program || !guardStateType()) return;
   const edits = setStatePropertyType(state.program as any, name, type);
   if (edits.length) await applySourceEdits(edits);
 }

@@ -10,10 +10,15 @@ import {
   addBindVariable,
   bindEvent,
   removeRoot,
+  removeStateVariable,
   renameRoot,
+  retypeStateVariable,
   spliceAddWidget,
   spliceInsertComponent,
+  toggleTopLevel,
+  undoCode,
 } from './store';
+import * as core from './store-core';
 import { refreshRoots, refreshUiFiles, selectRootFile, state } from './store-core';
 
 vi.mock('../../../lib/logic/code-parser', () => ({
@@ -72,11 +77,49 @@ describe('when adding an event in a UI file outside the roots', () => {
   });
 });
 
+describe('when the state of a hand-written UI file is not typed State', () => {
+  const file = (declaration: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\n${declaration}\n\nexport const Panel = () => <UiEntity key={state.score} />\n`;
+
+  it.each([
+    ['has no type', 'const state = { score: 0 }'],
+    [
+      'has a type of another name',
+      'interface HudState { score: number }\nconst state: HudState = { score: 0 }',
+    ],
+    [
+      'has no type beside a State that is not its own',
+      'type State = string\nconst state = { score: 0 }',
+    ],
+  ])('should type the event by the object when it %s', async (_, declaration) => {
+    await write(PANEL, file(declaration));
+    await open(PANEL);
+
+    expect(await addBindAction('onTap')).toBe(true);
+
+    expect(await read(PANEL)).toMatch(/type UiAction = \{\s*state: typeof state\b/);
+    expect(await errorsIn(PANEL)).toEqual([]);
+  });
+
+  it('should refuse a variable when its type is not an interface of the file', async () => {
+    const text = file('type HudState = { score: number }\nconst state: HudState = { score: 0 }');
+    await write(PANEL, text);
+    await open(PANEL);
+
+    expect(await addBindVariable('lives', 'number')).toBe(false);
+    await removeStateVariable('score');
+    await retypeStateVariable('score', 'string');
+
+    expect(await read(PANEL)).toBe(text);
+    expect(state.error).toContain('state');
+  });
+});
+
 describe('when the component of a UI file takes a parameter that is not named props', () => {
   const TITLED = `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'
 
 /** @ui-action */
-function onPress() {}
+function onPress({ props }: any) {}
 
 export const Panel = ({ title }: { title: string }) => <UiEntity key={title} />
 `;
@@ -112,6 +155,112 @@ describe('when binding a handler in a component that takes no parameter', () => 
     expect(source).toMatch(/export const Panel = \(props[^)]*\) =>/);
     expect(source).toContain('onMouseDown={() => onPress({ state, props })}');
     expect(await errorsIn(PANEL)).toEqual([]);
+  });
+});
+
+describe('when binding a handler the file already has', () => {
+  const file = (handler: string, imports = '', component = '() => <UiEntity />') =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n${imports}\n/** @ui-action */\nfunction close(${handler}) {}\n\nexport const Panel = ${component}\n`;
+  const CALL = '() => close({ state, props })';
+
+  it('should declare the state its call passes', async () => {
+    await write(PANEL, file('args: unknown'));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', CALL);
+
+    expect(await read(PANEL)).toContain('export const state: State = {}');
+    expect(await read(PANEL)).toContain(`onMouseDown={${CALL}}`);
+  });
+
+  it('should pass the state the file imports', async () => {
+    await write(PANEL, file('args: unknown', `import { state } from '../state'\n`));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', CALL);
+
+    expect(await read(PANEL)).toContain(`onMouseDown={${CALL}}`);
+    expect(await read(PANEL)).not.toContain('const state');
+  });
+
+  it('should call it with nothing when it takes nothing', async () => {
+    const panel = '({ title }: { title: string }) => <UiEntity key={title} />';
+    await write(PANEL, file('', '', panel));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', CALL);
+
+    const source = await read(PANEL);
+    expect(source).toContain('onMouseDown={() => close()}');
+    expect(source).not.toMatch(/state|props/);
+    expect(state.parsed!.root.bindings).toContainEqual(
+      expect.objectContaining({ variable: 'close' }),
+    );
+  });
+});
+
+describe('when a file changed in an IDE while another one was open', () => {
+  it('should not undo over the change', async () => {
+    await write(PANEL, component('Panel'));
+    await write(HUD, component('Hud'));
+    await open(PANEL);
+    await addBindVariable('score', 'number');
+    await vi.waitFor(async () => expect(await read(PANEL)).toContain('score'));
+    await selectRootFile(HUD);
+    const theirs = `// theirs\n${await read(PANEL)}`;
+    await write(PANEL, theirs);
+
+    await selectRootFile(PANEL);
+
+    expect(state.canUndo).toBe(false);
+    expect(await undoCode()).toBe(false);
+    expect(await read(PANEL)).toBe(theirs);
+  });
+
+  it('should not undo over it after an edit made without opening the file', async () => {
+    await write(HUD, component('Hud'));
+    await write('src/ui/Menu.tsx', component('Menu'));
+    await open(HUD);
+    await addBindVariable('score', 'number');
+    await vi.waitFor(async () => expect(await read(HUD)).toBe(state.source));
+    await selectRootFile('src/ui/Menu.tsx');
+    await write(HUD, `// theirs\n${await read(HUD)}`);
+
+    await toggleTopLevel(HUD);
+    await selectRootFile(HUD);
+
+    expect(state.source).toContain('// theirs');
+    expect(state.canUndo).toBe(false);
+  });
+
+  it('should still undo after opening another file, when nothing changed', async () => {
+    await write(PANEL, component('Panel'));
+    await write(HUD, component('Hud'));
+    await open(PANEL);
+    await addBindVariable('score', 'number');
+    await vi.waitFor(async () => expect(await read(PANEL)).toBe(state.source));
+
+    await selectRootFile(HUD);
+    await selectRootFile(PANEL);
+
+    expect(await undoCode()).toBe(true);
+    expect(state.source).not.toContain('score');
+  });
+});
+
+describe('when the open file changes on disk while a GUI is being dropped on it', () => {
+  it('should leave the changed file as it is and say so', async () => {
+    await write(PANEL, component('Panel'));
+    await write(HUD, component('Hud'));
+    const entity = await open(PANEL);
+    const theirs = `// a longer first line, which moves every node down\n${component('Panel')}`;
+    const readFile = storage.readFile.bind(storage);
+    vi.spyOn(storage, 'readFile').mockImplementation(async path => {
+      if (path === HUD) await core.loadAndParse(PANEL, theirs, { persist: false });
+      return readFile(path);
+    });
+
+    await spliceInsertComponent(entity, 'Hud');
+
+    expect(state.source).toBe(theirs);
+    expect(state.error).toMatch(/changed/);
   });
 });
 

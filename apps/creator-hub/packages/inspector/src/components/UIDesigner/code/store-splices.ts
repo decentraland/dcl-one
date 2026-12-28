@@ -43,6 +43,7 @@ import {
   duplicateRootUnlocked,
   formatActiveFile,
   loadAndParse,
+  noteOwnText,
   pushUndoSnapshot,
   readFromDisk,
   regenerateAggregator,
@@ -352,7 +353,14 @@ export async function spliceInsertComponentUnlocked(
   const ast = astNodeFor(parentEntityId) as Parameters<typeof insertChild>[0] | undefined;
   const filename = state.filename;
   if (!ast || !state.program || !filename) return;
-  if (await rendersFile(componentName, filename)) {
+  const { source } = state;
+  const nested = await rendersFile(componentName, filename);
+  // The check reads files: meanwhile the open one may have been reloaded, or another one opened.
+  if (state.filename !== filename || state.source !== source) {
+    set({ error: `${componentName} was not added: the file changed meanwhile. Try again.` });
+    return;
+  }
+  if (nested) {
     console.warn('[code-mode] refused to nest', componentName, '(would create a cycle)');
     return;
   }
@@ -419,7 +427,7 @@ export async function toggleTopLevelUnlocked(filename: string): Promise<void> {
       pushUndoSnapshot(filename, source);
       await loadAndParse(filename, next);
     } else {
-      await writeToDisk(filename, next);
+      if (await writeToDisk(filename, next)) noteOwnText(filename, source, next);
     }
   }
   const roots = state.roots.map(r =>

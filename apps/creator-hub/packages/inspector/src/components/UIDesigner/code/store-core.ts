@@ -471,6 +471,7 @@ export async function loadAndParse(
       callbackVars(bindingSurface.variables),
     );
     const sameFile = state.filename === filename;
+    ownText.set(filename, source);
     const prevParsed = state.parsed;
     const emptyRoot = !parsed && !!activeName && findComponentIdSpan(program, activeName) !== null;
     set({
@@ -539,6 +540,14 @@ export function clearHistory(filename: string): void {
   undoStacks.delete(filename);
   redoStacks.delete(filename);
   publishHistory();
+}
+
+/** The text the editor last had for each file it opened, which is what the file's history leads up to. */
+const ownText = new Map<string, string>();
+
+/** Record that the editor turned `before` into `after` in a file that isn't open. A `before` the editor didn't know came from elsewhere, and stays unknown. */
+export function noteOwnText(filename: string, before: string, after: string): void {
+  if (ownText.get(filename) === before) ownText.set(filename, after);
 }
 
 export async function undoCodeUnlocked(): Promise<boolean> {
@@ -744,7 +753,7 @@ export async function regenerateAggregator(roots: CodeRoot[]): Promise<void> {
   if (!beside) await removeBlankSceneUiModule();
   // The aggregator changed form (`src/ui.tsx` appeared or went away), so the entry calls the wrong export.
   // Until both files are in the new form the change stays due, and the next call makes it.
-  if (besideSceneUi !== undefined && besideSceneUi !== beside && !(await ensureMainWired())) return;
+  if (besideSceneUi !== beside && !(await ensureMainWired())) return;
   besideSceneUi = beside;
 }
 
@@ -761,6 +770,13 @@ const parseModule =
 
 /** Make the scene entry call the aggregator's setup function, in the form the aggregator has. False when that has to be tried again: the entry can't be read, parsed or written now. */
 export async function ensureMainWired(): Promise<boolean> {
+  const done = await wireMain();
+  // Forget the form the entry was last wired for, so the poll's next scan tries again.
+  if (!done) besideSceneUi = undefined;
+  return done;
+}
+
+async function wireMain(): Promise<boolean> {
   const storage = getStorage();
   if (!storage) return false;
   let source: string;
@@ -843,6 +859,8 @@ export async function createRootUnlocked(desiredName?: string): Promise<string> 
 export async function selectRootFile(filename: string): Promise<void> {
   const source = await readFromDisk(filename);
   if (!source) return;
+  // The file was changed elsewhere: an undo would write an older text over that change.
+  if (ownText.get(filename) !== source) clearHistory(filename);
   await loadAndParse(filename, source, { persist: false });
 }
 

@@ -77,8 +77,31 @@ function lineEnd(source: string, at: number): number {
   return end < 0 ? source.length : end;
 }
 
-function removeCall(source: string, { node, listed }: { node: AstNode; listed: boolean }): Edit {
+/** What a statement can open with that would be read as a continuation of the line before it. */
+const CONTINUES = /[([`+\-/]/;
+
+/** The first character of code after `at`; comments in between don't count. */
+function nextCodeChar(source: string, at: number, comments: AstNode[]): string {
+  let i = at;
+  while (i < source.length) {
+    const comment = comments.find(c => c.start === i);
+    if (comment) i = comment.end;
+    else if (/\s/.test(source[i])) i++;
+    else return source[i];
+  }
+  return '';
+}
+
+function removeCall(
+  source: string,
+  { node, listed }: { node: AstNode; listed: boolean },
+  comments: AstNode[],
+): Edit {
   if (!listed) return { start: node.start, end: node.end, text: '{}' };
+  // The call's semicolon may be what keeps the statements around it apart.
+  if (source[node.end - 1] === ';' && CONTINUES.test(nextCodeChar(source, node.end, comments))) {
+    return { start: node.start, end: node.end, text: ';' };
+  }
   const from = lineStart(source, node.start);
   const alone =
     source.slice(from, node.start).trim() === '' &&
@@ -126,7 +149,7 @@ function importedAs(program: AstNode, name: string, from: string): string | unde
 
 /** Replace the import of `name` from `from`, and every use of it, by `next`, which the caller imports. A call is dropped instead where `next` is called already. */
 function replaceSetup(name: string, from: string, next: string): Step {
-  return ({ program }, source) => {
+  return ({ program, comments }, source) => {
     const local = importedAs(program, name, from);
     if (!local) return [];
     const dropped = uses(program, next) ? callStatements(program, local) : [];
@@ -145,7 +168,7 @@ function replaceSetup(name: string, from: string, next: string): Step {
       }));
     return [
       ...dropImport(program, source, name, from),
-      ...dropped.map(d => removeCall(source, d)),
+      ...dropped.map(d => removeCall(source, d, comments)),
       ...renamed,
     ];
   };
@@ -193,7 +216,7 @@ const addSetupGuisCall: Step = ({ program }, source) => {
   const at = body.start + 1;
   const first = (body.body as AstNode[])[0];
   // A statement opening with one of these would be read as a continuation of the call.
-  const semi = first && /[([`+\-/]/.test(source[first.start]) ? ';' : '';
+  const semi = first && CONTINUES.test(source[first.start]) ? ';' : '';
   // A `main` written on one line has its body after the brace: the call gets a line of its own.
   const rest = source.slice(at, lineEnd(source, at)).trim();
   const after = rest === '' || rest.startsWith('//') ? '' : '\n';
@@ -209,7 +232,11 @@ const enableCommentedSetupUi: Step = ({ program, comments }, source) => {
       /^\s*setupUi\s*\(\s*\)\s*;?\s*$/.test(c.value) &&
       source.slice(lineStart(source, c.start), c.start).trim() === '',
   );
-  return commented ? [{ start: commented.start, end: commented.end, text: `${SETUP_UI}()` }] : [];
+  if (!commented) return [];
+  const { start, end, value } = commented;
+  const semi =
+    value.includes(';') || CONTINUES.test(nextCodeChar(source, end, comments)) ? ';' : '';
+  return [{ start, end, text: `${SETUP_UI}()${semi}` }];
 };
 
 /** Run `steps` one after another, each on the text the one before it left; null when a text can't be parsed. */
