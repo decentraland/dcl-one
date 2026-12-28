@@ -33,7 +33,7 @@ import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
-import { CHECKOUT_SIGN_IN_HASH, CREDITS_SHORT, useCheckout } from "./useCheckout";
+import { CHECKOUT_SIGN_IN_HASH, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
 import cartEmptyIllustration from "./assets/cart-empty.svg?url";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -231,7 +231,17 @@ function CartScreen() {
   const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
-  const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
+  const shownBlocks = signedOut ? [] : co.blocks.filter((b) => b.kind !== "creditsShort");
+  const progress = shownBlocks.filter((b) => b.kind === "checking" || b.kind === "running");
+  const held = shownBlocks.filter((b) => !progress.includes(b));
+  const reasons = [
+    ...(balanceUnknown ? ["Your Credits balance can't be loaded right now. Try again in a moment."] : []),
+    // A line the cart doesn't sell has its own reason, once signed in.
+    ...(allUnavailable && (signedOut || co.offMarket.length === 0) ? ["None of these items are available anymore. Remove them to keep shopping."] : []),
+    ...held.map((b) => b.text),
+  ];
+  // All there is to do is wait for a payment that was sent, and whose answer isn't lost.
+  const onlyWaits = !lost && !rails.notice && reasons.length > 0 && held.length === reasons.length && held.every((b) => b.kind === "inFlight");
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
@@ -295,7 +305,7 @@ function CartScreen() {
             ) : null}
             {inFlight && !co.running ? (
               <Alert
-                tone="warning"
+                tone={broadcasting && !lost ? "info" : "warning"}
                 title={broadcasting ? "A purchase from this cart is still being confirmed" : "A purchase from this cart didn't finish"}
                 actions={
                   <>
@@ -399,28 +409,27 @@ function CartScreen() {
                   working={working}
                   onPay={rails.pay}
                 />
-                {rails.notice ? (
-                  <Alert tone="warning" data-testid="cart-repriced">
-                    {rails.notice}
+                {rails.notice || reasons.length > 0 ? (
+                  <Alert tone={onlyWaits ? "info" : "warning"}>
+                    {rails.notice ? <span className="shop-cart__repriced" data-testid="cart-repriced">{rails.notice}</span> : null}
+                    {reasons.length > 0 ? (
+                      // The Alert's message is a paragraph, which takes no list element.
+                      <span className="shop-cart__reasons" role="list" aria-label="Why you can't confirm yet">
+                        {reasons.map((reason) => (
+                          <span key={reason} role="listitem">
+                            {reason}
+                          </span>
+                        ))}
+                      </span>
+                    ) : null}
                   </Alert>
                 ) : null}
-                {balanceUnknown ? (
-                  <Alert tone="warning" data-testid="cart-balance-unknown">
-                    Your Credits balance can't be loaded right now. Try again in a moment.
-                  </Alert>
-                ) : null}
-                {/* A line the cart doesn't sell has its own reason below, once signed in. */}
-                {allUnavailable && (signedOut || co.offMarket.length === 0) ? <Alert tone="warning">None of these items are available anymore. Remove them to keep shopping.</Alert> : null}
                 {signedOut ? <p className="shop-cart__msg">You'll be asked to sign in first.</p> : null}
-                {shownBlockers.length > 0 && !signedOut ? (
-                  <ul className="shop-cart__blockers" aria-label="Why you can't confirm yet">
-                    {shownBlockers.map((b) => (
-                      <li key={b} className="shop-cart__msg">
-                        {b}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
+                {progress.map((b) => (
+                  <p key={b.kind} className="shop-cart__msg">
+                    {b.text}
+                  </p>
+                ))}
               </div>
             </aside>
           </div>

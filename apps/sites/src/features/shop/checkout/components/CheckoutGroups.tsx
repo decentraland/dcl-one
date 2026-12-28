@@ -5,7 +5,7 @@
 // confirmed, failed with the reason). Different chains cannot promise an atomic basket, so a group is
 // never reported as done because another one was.
 
-import { Alert, ShopCreditsAmount, ShopManaAmount } from "@dcl/one-ui";
+import { Alert, ShopCreditsAmount, ShopManaAmount, type AlertTone } from "@dcl/one-ui";
 import type { CartGroup } from "@shop/cart/partition";
 import { chainLabel } from "@shop/model/chain";
 import { creditsFloor } from "@shop/model/money";
@@ -26,7 +26,9 @@ function venue(group: Row): string {
   return known ?? "Contract";
 }
 
-function statusText(group: Row, progress: GroupProgress | undefined, result: GroupResult | undefined, walletNeeded: boolean, othersInFlight: boolean, running: boolean, canSendAgain: boolean): { text: string; tone: "idle" | "busy" | "done" | "failed" | "wait" } {
+type Tone = "idle" | "busy" | "done" | "failed" | "wait" | "held";
+
+function statusText(group: Row, progress: GroupProgress | undefined, result: GroupResult | undefined, walletNeeded: boolean, othersInFlight: boolean, running: boolean, canSendAgain: boolean): { text: string; tone: Tone } {
   if (walletNeeded && (!progress || progress.status === "idle")) return { text: `Needs MANA on ${chainLabel(group.key.chainId)}`, tone: "wait" };
   if (!progress) return { text: "Ready to confirm", tone: "idle" };
   const wait = (progress.status === "submitted" || progress.status === "pending") && result?.status === "pending" ? result.wait : undefined;
@@ -36,7 +38,7 @@ function statusText(group: Row, progress: GroupProgress | undefined, result: Gro
   switch (progress.status) {
     case "idle":
       // Held while another group of the checkout is in flight (executor runGroups), read from the live progress.
-      if (othersInFlight) return { text: "Waiting for another payment in this checkout to be confirmed.", tone: "wait" };
+      if (othersInFlight) return { text: "Waiting for another payment in this checkout to be confirmed.", tone: "held" };
       return { text: "Ready to confirm", tone: "idle" };
     case "authorizing":
       return { text: group.key.method === "credits" ? "Reserving your Credits…" : "Preparing the MANA payment…", tone: "busy" };
@@ -52,6 +54,9 @@ function statusText(group: Row, progress: GroupProgress | undefined, result: Gro
       return { text: progress.failure?.message ?? (result?.status === "failed" ? result.failure.message : "Failed"), tone: "failed" };
   }
 }
+
+/** The states drawn as a notice. A payment held behind another only has to wait: nothing is wrong with it. */
+const NOTICE: Partial<Record<Tone, AlertTone>> = { failed: "error", wait: "warning", held: "info" };
 
 export type CheckoutGroupsProps = {
   groups: CartGroup[];
@@ -77,6 +82,7 @@ export default function CheckoutGroups({ groups, lines, progress, results, walle
       {shown.map((group, i) => {
         const p = progress.find((x) => x.keyId === group.keyId);
         const status = statusText(group, p, results[group.keyId], walletNeededKeys.includes(group.keyId), inFlight, running, canSendAgain);
+        const notice = NOTICE[status.tone];
         const tx = p?.txHash ? explorerTxUrl(group.key.chainId, p.txHash) : null;
         const txLink = tx ? (
           <a href={tx} target="_blank" rel="noopener noreferrer">
@@ -103,8 +109,8 @@ export default function CheckoutGroups({ groups, lines, progress, results, walle
               {venue(group)} · {group.lineIds.map((id) => names.get(id) ?? "Item").join(", ")}
               {total?.method === "credits" && total.quoted > 0 && total.quoted !== total.charged ? " · charged in whole Credits" : ""}
             </p>
-            {status.tone === "failed" || status.tone === "wait" ? (
-              <Alert tone={status.tone === "failed" ? "error" : "warning"} className="shop-group__status" action={txLink}>
+            {notice ? (
+              <Alert tone={notice} className="shop-group__status" action={txLink}>
                 {status.text}
               </Alert>
             ) : (

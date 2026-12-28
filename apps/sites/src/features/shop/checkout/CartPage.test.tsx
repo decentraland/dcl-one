@@ -103,6 +103,45 @@ const drawn = (text: string | RegExp) => {
   return notice && [notice.dataset.tone, notice.getAttribute("role")];
 };
 
+describe("what holds the payment, under its buttons", () => {
+  const REASONS = { name: "Why you can't confirm yet" };
+  const SENT: DemoScenario["checkout"] = (_lines, cart) => {
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    const part = partitionCart([{ line: cart.getSnapshot().lines[0]!, offer: storeMint(session) }], session);
+    const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+    state.groups[0] = { ...state.groups[0]!, status: "pending", txHash: `0x${"5".repeat(64)}`, creditIds: ["0xabc"], attempts: 1 };
+    return state;
+  };
+
+  it("gives every reason in one notice, as a list", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE], offers: "repriced", handlers: { userCredits: () => ({ status: 500, body: { error: "down" } }) } });
+    const balance = "Your Credits balance can't be loaded right now. Try again in a moment.";
+    const prices = "Prices changed since you added these items. Accept the new prices to continue.";
+    await waitFor(() => expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem").map((r) => r.textContent)).toEqual([balance, prices]));
+    expect(drawn(balance)).toEqual(["warning", "status"]);
+    expect(within(screen.getByRole("complementary", { name: "Purchase summary" })).getAllByRole("status")).toHaveLength(1);
+    await walletSettled();
+  });
+
+  it("warns when something else holds it while a payment is being confirmed", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT });
+    await screen.findByText("A purchase from this cart is still being confirmed.");
+    await waitFor(() => expect(drawn(/^Your wallet switched to another account/)).toEqual(["warning", "status"]));
+    expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem")).toHaveLength(2);
+    await walletSettled();
+  });
+
+  it("says prices are being checked as plain text: it is progress, not a reason", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE] }, (d) => {
+      d.services.fetchOffers = () => new Promise(() => {});
+    });
+    await screen.findByText("Checking prices and availability…");
+    expect(drawn("Checking prices and availability…")).toBeNull();
+    expect(screen.queryByRole("list", REASONS)).toBeNull();
+    await walletSettled();
+  });
+});
+
 describe("a cart line's heart", () => {
   const FAILED = "We couldn't update your favorites. Press the heart to try again.";
   type Reply = { status?: number; body: unknown };
@@ -1327,7 +1366,7 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBe("credits");
-    expect(await screen.findByTestId("cart-repriced")).toHaveAttribute("data-tone", "warning");
+    expect((await screen.findByTestId("cart-repriced")).closest("[data-tone]")).toHaveAttribute("data-tone", "warning");
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
     // The second press pays what is now on screen.
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
@@ -1380,7 +1419,9 @@ describe("the cart page", () => {
 
   it("a balance that cannot be read says so and offers no credits fallback to guess with", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], handlers: { userCredits: () => ({ status: 500, body: { error: "down" } }) } });
-    expect(await screen.findByTestId("cart-balance-unknown")).toHaveAttribute("data-tone", "warning");
+    const reason = "Your Credits balance can't be loaded right now. Try again in a moment.";
+    await screen.findByText(reason);
+    expect(drawn(reason)).toEqual(["warning", "status"]);
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     expect(screen.queryByTestId("pay-with-credits-topup")).toBeNull();
   });
@@ -1829,6 +1870,7 @@ describe("the cart page", () => {
       d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
     });
     await screen.findByText(/doesn't cover the items paid in MANA/);
+    expect(drawn(/doesn't cover the items paid in MANA/)).toEqual(["warning", "status"]);
     await waitFor(() => expect(confirmButton()).toBeEnabled());
   });
 
@@ -2215,6 +2257,9 @@ describe("the cart page", () => {
     });
     expect(screen.getByText("A purchase from this cart is still being confirmed")).toBeTruthy();
     await act(() => watchGaveUp);
+    // There is nothing to do but wait: neither notice warns.
+    expect(drawn("A purchase from this cart is still being confirmed")).toEqual(["info", "status"]);
+    await waitFor(() => expect(drawn("A purchase from this cart is still being confirmed.")).toEqual(["info", "status"]));
     expect(demo.cart.getSnapshot().checkout!.groups[0]!.status).toBe("pending");
     expect(screen.queryByRole("button", { name: "Start over" }), "a broadcast group can never be discarded").toBeNull();
     demo.chain.receipts.set(hash, "success");

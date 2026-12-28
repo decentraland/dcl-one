@@ -51,7 +51,9 @@ async function press(button: () => HTMLElement) {
 async function payAndLoseTheAnswer(storage = memoryStorage()) {
   const { demo, view } = openCart(storage, "down");
   await press(() => screen.getByTestId("pay-with-mana"));
-  await screen.findByText("A purchase from this cart is still being confirmed");
+  // It may have been charged: the cart warns, over the page and under the buttons.
+  const said = await screen.findAllByText(/^A purchase from this cart is still being confirmed/);
+  expect(said.map((text) => text.closest<HTMLElement>("[data-tone]")?.dataset.tone)).toEqual(["warning", "warning"]);
   return { demo, view, storage };
 }
 

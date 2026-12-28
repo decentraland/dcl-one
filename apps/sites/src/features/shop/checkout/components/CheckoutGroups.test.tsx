@@ -18,11 +18,11 @@ describe("the checkout's payments", () => {
     // Listed before the one in flight, with no result of its own (a reloaded page).
     const view = render(groups("idle", "pending"));
     const rows = () => screen.getAllByTestId("checkout-group");
-    expect(rows().map((r) => r.getAttribute("data-tone"))).toEqual(["wait", "busy"]);
+    expect(rows().map((r) => r.getAttribute("data-tone"))).toEqual(["held", "busy"]);
     expect(rows()[0]!.textContent).toContain("Waiting for another payment in this checkout to be confirmed.");
     // A hand-off not yet followed to a hash holds it too.
     view.rerender(groups("idle", "submitted"));
-    expect(rows()[0]!.getAttribute("data-tone")).toBe("wait");
+    expect(rows()[0]!.getAttribute("data-tone")).toBe("held");
     // The other one settled: it is ready again.
     view.rerender(groups("idle", "confirmed"));
     expect(rows().map((r) => r.getAttribute("data-tone"))).toEqual(["idle", "done"]);
@@ -37,9 +37,16 @@ describe("the checkout's payments", () => {
     const error = within(stopped).getByRole("alert");
     expect([error.dataset.tone, error.textContent]).toEqual(["error", "The payment was rejected. View transaction"]);
     expect(within(error).getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(sent.txHash));
-    expect(within(waiting).getByRole("status").dataset.tone).toBe("warning");
+    expect(within(waiting).getByRole("status").dataset.tone).toBe("info");
     const line = within(busy).getByRole("status");
     expect([line.tagName, line.dataset.tone]).toEqual(["P", undefined]);
     expect(within(line).getByRole("link", { name: "View transaction" })).toBeInTheDocument();
+  });
+
+  it("warns about a payment whose answer never came, which may have been charged", () => {
+    const sent = progress("lost", "submitted");
+    render(<CheckoutGroups groups={[]} lines={[]} progress={[{ ...sent, key: { ...sent.key, method: "mana" } }]} results={{}} walletNeededKeys={[]} running={false} canSendAgain />);
+    const notice = screen.getByText(/^We can't tell whether this payment went through/).closest<HTMLElement>("[role]");
+    expect(notice?.dataset.tone).toBe("warning");
   });
 });
