@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Asked } from "./asked.mts";
+import { encodeFunctionData, parseEther, zeroHash, type Hex } from "viem";
+import { askedToSend, askedToSign, CALLS, type Asked } from "./asked.mts";
+import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA } from "./contracts.mts";
 import { expecting, type Stops } from "./evidence.mts";
-import { either, inAnyOrder, payment } from "./stops.mts";
+import { either, inAnyOrder, letsSpendMana, MARKETPLACE, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
 
 const asked = (what: string): Asked => ({ what });
 const only = (what: string): Stops => (a) => {
@@ -44,4 +46,55 @@ describe("payment", () => {
     assert.throws(() => paid.allows(asked("to pay the gas")), /does not expect after the 2 before/);
   });
   it("is never the transaction first", () => assert.throws(() => expecting(payment(pays)).allows(asked("to pay the gas")), /not to sign/));
+});
+
+describe("what a creator's wallet is asked", () => {
+  const [ME, OTHER, COLLECTION] = ["1", "2", "3"].map((n) => `0x${n.padStart(40, "0")}` as Hex) as [Hex, Hex, Hex];
+  /** As the site asks for it: a signature that the relay takes. */
+  const by = { from: ME, chain: 80002 };
+  const relayed = (contract: string, data: Hex) => askedToSign({ domain: { verifyingContract: contract }, types: {}, primaryType: "MetaTransaction", message: { functionSignature: data } }, by);
+  const creates = (name: string, creator: Hex, items: number, paid = creator) =>
+    encodeFunctionData({ abi: CALLS, functionName: "createCollection", args: [OTHER, OTHER, zeroHash, name, "DCL-HATS", "https://example.com/", creator, Array.from({ length: items }, () => ({ rarity: "common", price: 0n, beneficiary: paid, metadata: "1:w:Hat::hat:BaseMale" }))] });
+
+  it("publishes its own collection, whole", () => {
+    const stops = publishes("Hats", ME, 2);
+    assert.equal(stops(relayed(AMOY_COLLECTION_MANAGER, creates("Hats", ME, 2))), "The wallet is asked to publish the collection “Hats”, of 2 new items, with a signature, and declines");
+    assert.throws(() => stops(relayed(AMOY_COLLECTION_MANAGER, creates("Caps", ME, 2))), /to publish “Hats”, with 2/);
+    assert.throws(() => stops(relayed(AMOY_COLLECTION_MANAGER, creates("Hats", ME, 1))), /to publish “Hats”, with 2/);
+    assert.throws(() => stops(relayed(AMOY_COLLECTION_MANAGER, creates("Hats", OTHER, 2))), /as the creator's own/);
+    assert.throws(() => stops(relayed(AMOY_COLLECTION_MANAGER, creates("Hats", ME, 2, OTHER))), /nobody else paid/);
+    assert.throws(() => stops(relayed(OTHER, creates("Hats", ME, 2))), /to publish a collection/);
+    assert.throws(() => stops(askedToSend({ to: AMOY_COLLECTION_MANAGER, data: creates("Hats", ME, 2) }, by)), /with a signature/);
+  });
+
+  it("lets the Collection Manager take the fee, and little more", () => {
+    const lets = (mana: string) => relayed(AMOY_MANA, encodeFunctionData({ abi: CALLS, functionName: "approve", args: [AMOY_COLLECTION_MANAGER, parseEther(mana)] }));
+    const stops = letsSpendMana(AMOY_COLLECTION_MANAGER, "3", "3.3");
+    assert.match(stops(lets("3.03")), /to let the Collection Manager spend its MANA/);
+    assert.throws(() => stops(lets("2.9")), /for at least 3 MANA/);
+    assert.throws(() => stops(lets("1000")), /for at most 3.3 MANA/);
+    assert.match(letsSpendMana(AMOY_COLLECTION_MANAGER, "3")(lets("1000")), /spend its MANA/);
+  });
+
+  it("lets Marketplace V3 sell its items, and nobody else", () => {
+    const opens = (minters: Hex[], values: boolean[], at: string = COLLECTION) => relayed(at, encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [minters, values] }));
+    const stops = opensSales(COLLECTION);
+    assert.match(stops(opens([MARKETPLACE], [true])), /to let Marketplace V3 sell new items of a collection/);
+    for (const wrong of [opens([STORE], [true]), opens([MARKETPLACE, OTHER], [true, true]), opens([MARKETPLACE], [false])]) assert.throws(() => stops(wrong), /and nobody else/);
+    assert.throws(() => stops(opens([MARKETPLACE], [true], OTHER)), /to let Marketplace V3 sell new items of the collection/);
+  });
+
+  it("puts one item on sale for its Credits", () => {
+    const lists = (o: { type?: number; dollars?: string; id?: bigint; paidIn?: string; at?: string; to?: string }) =>
+      askedToSign({
+        domain: { verifyingContract: o.at ?? MARKETPLACE }, types: {}, primaryType: "Trade",
+        message: { checks: { expiration: 4102444800 }, sent: [{ assetType: 4, contractAddress: COLLECTION, value: o.id ?? 2n }], received: [{ assetType: o.type ?? 2, contractAddress: o.paidIn ?? AMOY_MANA, value: parseEther(o.dollars ?? "1"), beneficiary: o.to ?? ME }] },
+      }, by);
+    const stops = sellsNew({ contract: COLLECTION, itemId: "2" }, 10);
+    assert.match(stops(lists({})), /to sign a listing of item 2 for \$1 in MANA/);
+    for (const wrong of [lists({ dollars: "0.1" }), lists({ type: 1 }), lists({ paidIn: OTHER })]) assert.throws(() => stops(wrong), /for 10 Credits/);
+    assert.throws(() => stops(lists({ to: OTHER })), /own account to get the MANA/);
+    assert.throws(() => stops(lists({ id: 1n })), /about the item on the screen/);
+    assert.throws(() => stops(lists({ at: AMOY_CREDITS_MANAGER })), /on Marketplace V3/);
+  });
 });

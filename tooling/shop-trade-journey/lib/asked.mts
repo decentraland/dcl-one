@@ -2,7 +2,7 @@
 // scenario can check that the wallet would sign what the screen says.
 import { decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
+import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 
 /** One side of a trade. `kind`: the marketplace's asset types; a MANA amount can also be named in dollars, and `other` is an
  * amount of anything else. `to`: who gets it, where the request says so. */
@@ -41,10 +41,12 @@ export const CALLS = parseAbi([
   "function cancelSignature(Trade[] trades)",
   "function buy(ItemToBuy[] items)",
   "function useCredits(UseCreditsArgs args)",
+  "function createCollection(address _forwarder, address _factory, bytes32 _salt, string _name, string _symbol, string _baseURI, address _creator, (string rarity, uint256 price, address beneficiary, string metadata)[] _items)",
+  "function setMinters(address[] _minters, bool[] _values)",
 ]);
 
 const NAMES: Record<string, string> = Object.fromEntries(
-  [[AMOY_MANA, "MANA"], ...AMOY_TRADE_CONTRACTS.slice(1).map((c, n) => [c, ["Marketplace V3", "Marketplace V2", "Marketplace V1", "the older marketplace", "the older bids contract", "the Collection Store"][n]!]), [AMOY_CREDITS_MANAGER, "the Credits manager"]].map(([address, name]) => [address!.toLowerCase(), name!]),
+  [[AMOY_MANA, "MANA"], ...AMOY_TRADE_CONTRACTS.slice(1).map((c, n) => [c, ["Marketplace V3", "Marketplace V2", "Marketplace V1", "the older marketplace", "the older bids contract", "the Collection Store"][n]!]), [AMOY_CREDITS_MANAGER, "the Credits manager"], [AMOY_COLLECTION_MANAGER, "the Collection Manager"]].map(([address, name]) => [address!.toLowerCase(), name!]),
 );
 /** A contract as a person knows it, or its address. */
 export const contractName = (address: unknown): string => NAMES[String(address).toLowerCase()] ?? String(address);
@@ -90,6 +92,10 @@ function callWords(contract: unknown, call: Asked["call"]): string {
     }
     case "useCredits":
       return "to pay with Credits";
+    case "createCollection":
+      return `to publish the collection “${call.args[3]}”, of ${counted((call.args[7] as unknown[]).length, "new item")}`;
+    case "setMinters":
+      return (second as boolean[]).every(Boolean) ? `to let ${(first as string[]).map(contractName).join(" and ")} sell new items of a collection` : "to change who may sell new items of a collection";
     default:
       return `to call ${contractName(contract)}`;
   }

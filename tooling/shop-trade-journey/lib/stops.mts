@@ -2,7 +2,7 @@
 // the screen promised, and throws when it is another one, or for another price, token or contract.
 import { parseEther } from "viem";
 import { assets, contractName, onAmoy, type Asked, type Asset } from "./asked.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./contracts.mts";
 import type { Maybe, Stops } from "./evidence.mts";
 import type { Item, Token } from "./shop.mts";
 
@@ -21,9 +21,11 @@ const called = (asked: Asked, name: string, contract: string) => asked.call?.nam
 /** `gas`: the wallet's own transaction, or, without it, a signature that the relay takes and pays for. */
 const paidBy = (asked: Asked, gas: boolean) => asked.what.endsWith("pay the gas") === gas;
 
-export const letsSpendMana = (spender: string, price: string): Stops => (asked) => {
+/** `most`: what it may let it spend, where that is known. */
+export const letsSpendMana = (spender: string, price: string, most?: string): Stops => (asked) => {
   must(called(asked, "approve", AMOY_MANA) && same(asked.call!.args[0], spender) && paidBy(asked, false), asked, `to let ${contractName(spender)} spend its MANA, with a signature`);
   must((asked.call!.args[1] as bigint) >= parseEther(price), asked, `for at least ${price} MANA`);
+  must(!most || (asked.call!.args[1] as bigint) <= parseEther(most), asked, `for at most ${most} MANA`);
   return ends(asked);
 };
 
@@ -143,4 +145,34 @@ export const either = (...options: Stops[]): Stops => (asked) => {
     }
   }
   throw new Error(errors.join("; or "));
+};
+
+/** Publishes a collection of `items` items, as `creator`'s. */
+export const publishes = (name: string, creator: string, items: number): Stops => (asked) => {
+  must(called(asked, "createCollection", AMOY_COLLECTION_MANAGER) && paidBy(asked, false), asked, "to publish a collection, with a signature");
+  const { 3: named, 6: owner, 7: list } = asked.call!.args;
+  must(named === name && (list as unknown[]).length === items, asked, `to publish “${name}”, with ${items}`);
+  must(same(owner, creator), asked, "as the creator's own");
+  must((list as { beneficiary: string }[]).every((i) => same(i.beneficiary, creator)), asked, "with nobody else paid for its items");
+  return ends(asked);
+};
+
+/** Lets Marketplace V3, and nobody else, sell new items of `collection`. */
+export const opensSales = (collection: string): Stops => (asked) => {
+  must(called(asked, "setMinters", collection) && paidBy(asked, false), asked, "to let Marketplace V3 sell new items of the collection, with a signature");
+  const [minters, values] = asked.call!.args as [string[], boolean[]];
+  must(minters.length === 1 && same(minters[0], MARKETPLACE) && values.length === 1 && values[0] === true, asked, "to let Marketplace V3 sell them, and nobody else");
+  return ends(asked);
+};
+
+/** What a Credit is worth: a tenth of a dollar. */
+const CREDIT = parseEther("0.1");
+/** Puts a new item on sale for `credits`. */
+export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
+  const { trade } = asked;
+  must(!!trade && same(asked.contract, MARKETPLACE), asked, "to sign a listing on Marketplace V3");
+  must(trade!.gives.length === 1 && isAsset(trade!.gives[0]!, item), asked, "about the item on the screen");
+  must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
+  must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
+  return ends(asked);
 };

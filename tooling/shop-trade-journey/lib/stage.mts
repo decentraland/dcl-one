@@ -1,7 +1,9 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. Nothing staged
 // ever reaches the site.
 import type { Page, Route } from "playwright-core";
+import { encodeFunctionData, erc20Abi, toHex, type Hex } from "viem";
 import { guarded } from "./browser.mts";
+import { AMOY_MANA } from "./contracts.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 import type { Item } from "./shop.mts";
@@ -49,6 +51,23 @@ export async function restage(page: Page, item: Item, to: "gone" | { tenths: num
     const rows = ((body.data as StoreRow[]) ?? []).filter((r) => to !== "gone" || !is(r.contractAddress, r.itemId));
     return { ...body, data: rows.map((r) => (is(r.contractAddress, r.itemId) ? { ...r, ...(r.manaWei ? { manaWei: wei(r.manaWei) } : {}), ...(r.priceCredits ? { priceCredits: credits(r.priceCredits) } : {}) } : r)), total: rows.length };
   });
+}
+
+/** A request to a chain's RPC. */
+type Call = { id?: unknown; method?: string; params?: [{ to?: string; data?: string }?] };
+/** The answer to `call` when it asks for the MANA of `who`, as if that were `wei`, or null. */
+export function manaAnswer(call: Call | null, who: Hex, wei: bigint): Json | null {
+  const { to, data } = call?.params?.[0] ?? {};
+  const asks = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [who] });
+  if (call?.method !== "eth_call" || to?.toLowerCase() !== AMOY_MANA || data?.toLowerCase() !== asks.toLowerCase()) return null;
+  return { jsonrpc: "2.0", id: call.id, result: toHex(wei, { size: 32 }) };
+}
+/** The page sees `who` hold `wei` of MANA on Amoy, whatever it holds. */
+export async function seesMana(page: Page, who: Hex, wei: bigint): Promise<void> {
+  await page.route((url) => url.pathname.endsWith("/amoy"), guarded((route) => {
+    const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei) : null;
+    return answer ? route.fulfill({ json: answer }) : route.fallback();
+  }));
 }
 
 /** What the page sent the stand-in for the relay. */

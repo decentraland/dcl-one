@@ -239,6 +239,36 @@ A journey that needs a token uses one of the collection that A holds and has not
 stops halfway can leave a listing or an offer open: the listing comes down from the token's page, and the offer from My
 items. A run that is killed can leave those too, and the permissions as they were at that moment.
 
+### The creator's collections
+
+`collections.mts` makes the two collections that a creator's use cases need, through the site's Create pages and with a
+wallet of the creator's own. It takes the same settings, and these two:
+
+| Variable | |
+| --- | --- |
+| `E2E_CREATOR_KEY` | A testnet-only wallet that is neither A, nor B, nor the treasury. It needs no POL: the relay pays for its calls, and the wallet refuses to send one itself. |
+| `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. |
+
+```sh
+E2E_ENV_FILE=<file outside the repo> node collections.mts               # up to the first signature that costs something
+E2E_ENV_FILE=<file outside the repo> node collections.mts --spend-gas   # for real
+```
+
+Each run does what comes next for each collection, so it takes two with a curator in between:
+
+1. The first saves both drafts, brings the creator up to the fee from the treasury, accepts the site's publishing terms and
+   publishes. The fee is 1 test MANA per item. The site asks for a little more, and the report says how much of that
+   permission is left.
+2. A curator of the site approves both by hand. Until then a run says that it is blocked.
+   After a publication that failed, wait some minutes before another run: one that is still on its way would be paid twice.
+3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there.
+
+A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run
+shows it the fee as its balance, and says so in its report. One with it starts no collection while the relay
+holds under 0.6 POL, and no further step once a collection took `E2E_MAX_POL`, which is 0.5 here by default.
+
+### Settings and reports
+
 The scenarios use the settings above for `E2E_SELLER_KEY` (A), `E2E_BUYER_KEY` (B), `E2E_PRICE`, `E2E_TOPUP` and
 `E2E_RPC_AMOY` (the runner's own reads and the treasury; A and B send through the default RPC), and these:
 
