@@ -1024,6 +1024,7 @@ describe("AcceptOfferDialog", () => {
         expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
         // It starts to look for the listing a moment after it says so.
         await settle();
+        expect(reads).toBe(1);
         reads = 0;
         return opened;
       };

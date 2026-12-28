@@ -395,6 +395,7 @@ async fn two_replicas_starting_one_review_open_one_thread() {
         b.notice(id, "second start", true),
         async {
             // The later start's no-op update of the claim leaves its transaction in `xmax`.
+            // The held post gives up after 10 s (`slack::TIMEOUT`) and frees the claim it has to find.
             let met = crate::shared::test_wait::until(async || {
                 sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (SELECT 1 FROM builder.collection_slack_threads \
