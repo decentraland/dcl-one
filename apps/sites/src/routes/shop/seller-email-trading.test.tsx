@@ -754,10 +754,13 @@ describe("when an email account sells its wearable on the web Shop", () => {
     it("should list nothing, and say so, when the network took another order down instead", async () => {
       const { wallet, host } = emailAccount();
       const posted: unknown[] = [];
-      mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
+      const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
+      const myItems = ["my-assets", wallet.address, "wearables"];
+      client.setQueryData(myItems, []);
       onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
       press(await review("3"));
       const alert = await dialog().findByRole("alert");
+      expect(client.getQueryState(myItems)?.isInvalidated).toBe(true);
       expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of this one, and nothing was listed. Check My items to see if it's still for sale.");
       expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
       expect(dialog().getByText("Close")).toBeInTheDocument();
@@ -1206,11 +1209,14 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const { wallet, host } = emailAccount();
       const [item, list] = onBook(wallet);
       const token = nftReads(() => (item!.reply({} as never) as { body: { data: ReturnType<typeof nftRow>[] } }).body.data[0]!);
-      mountShop({ path: page, who: "web2", wallet, host, routes: [token, list!] });
+      const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [token, list!] });
+      const myItems = ["my-assets", wallet.address, "wearables"];
+      client.setQueryData(myItems, []);
       onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
       await remove();
       const before = token.reads;
       const alert = await dialog().findByRole("alert");
+      expect(client.getQueryState(myItems)?.isInvalidated).toBe(true);
       expect(alert).toHaveTextContent("Another listing of Neon Jacket was removed instead of this one. Check My items to see if it's still for sale.");
       expect(screen.queryByTestId("shop-remove-done")).toBeNull();
       expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();

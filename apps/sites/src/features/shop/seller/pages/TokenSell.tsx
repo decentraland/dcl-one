@@ -574,6 +574,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
       }
       if (down || callRejected(error) || error instanceof OtherOrderRemovedError) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      // It sends the seller to My items to see what is on sale.
+      if (error instanceof OtherOrderRemovedError) void qc.invalidateQueries({ queryKey: ["my-assets", account] });
       // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
       // nothing more went out. A step that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || error instanceof RangeError || (error as { code?: unknown } | null)?.code === 4100;
