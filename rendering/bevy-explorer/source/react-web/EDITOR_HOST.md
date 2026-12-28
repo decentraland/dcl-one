@@ -1,4 +1,6 @@
-The scene editor host of the React HUD: how the editor is pinned, offered, signed for and tested, read before changing `editorHost`.
+# The scene editor host
+
+How the React HUD pins, offers, signs for and tests the editor. Read before changing `editorHost`.
 
 Create hosts the scene editor: its pages in `library/ui/apps/hud/features/editorHost`, its config,
 source and host contract in `library/explorer-core/features/editorHost`. Use its checked-in pin, host contract and gates below. Resolve external editor development guidance through authorized task context; keep the target build self-contained. Here:

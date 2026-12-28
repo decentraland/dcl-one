@@ -4,4 +4,4 @@
 - `crates/`, `src/`: the engine (Rust). It runs natively and, built to wasm, in the browser. A
   local dev loop is the `justfile` here (`just wasm`, `just native-debug`); the distributable
   wasm build is `make web` in `apps/bevy-explorer` (`python3 build-web.py`).
-- Scene editor host: `react-web/AGENTS.md`, section 7.
+- Before changing the scene editor host, read [`react-web/EDITOR_HOST.md`](react-web/EDITOR_HOST.md).
