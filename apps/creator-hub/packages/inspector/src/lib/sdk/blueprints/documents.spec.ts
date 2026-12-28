@@ -294,6 +294,26 @@ describe('the open blueprints', () => {
     vi.unstubAllGlobals();
   });
 
+  it('should have selected what was selected before, by the time the scene is shown again', async () => {
+    const shown: Entity[][] = [];
+    const editor = await openEditor(createStorage(), {
+      present: async ({ to }, swap) => {
+        await swap();
+        if (to === null) shown.push(editor.operations.getSelectedEntities());
+      },
+      takePicture: async () => null,
+      forget: () => {},
+      showChanged: () => {},
+    });
+    const { id, first } = await addGates(editor);
+    editor.operations.updateSelectedEntity(first);
+
+    await editor.documents.open(id, first);
+    await editor.documents.close(id);
+
+    expect(shown).toEqual([[first]]);
+  });
+
   it('should take a missing picture the first time a blueprint opens, before it is shown', async () => {
     const steps: string[] = [];
     vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:1', revokeObjectURL: () => {} });

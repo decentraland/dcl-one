@@ -167,6 +167,12 @@ export function createDocuments(options: Options) {
     const entry = id === null ? null : getEntry(id);
     const document = entry?.document ?? null;
     const swap = async () => {
+      // Before it is shown, or the panels would first show that nothing is selected.
+      const { operations, engine } = document?.sdk ?? scene;
+      const Names = getNames(engine);
+      const kept = (entry ? entry.selection : sceneSelection).filter(entity => Names.has(entity));
+      if (kept.length) operations.updateSelectedEntities(kept, 'replace');
+      await engine.update(1);
       active = id;
       const isDrawn = showStage(document);
       onActivate(document);
@@ -185,12 +191,6 @@ export function createDocuments(options: Options) {
     }
     if (active !== id) await swap();
     changed.delete(id);
-
-    const { operations, engine } = getSdk();
-    const Names = getNames(engine);
-    const kept = (entry ? entry.selection : sceneSelection).filter(entity => Names.has(entity));
-    if (kept.length) operations.updateSelectedEntities(kept, 'replace');
-    await engine.update(1);
   };
 
   /** Where to open the blueprint: at a copy of it, or in the middle of the scene. */
