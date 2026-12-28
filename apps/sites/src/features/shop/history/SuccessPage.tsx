@@ -7,12 +7,13 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { ShopPurchaseReceipt } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { CreatorBadge } from "../discovery/components/Hero";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { EnsureQueryClient } from "../checkout/services";
+import { grantedPackArt } from "../credits/packArt";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { backpackDeepLink, jumpUrl } from "../detail/lib/jump";
+import { ReceiptItem } from "./ReceiptItem";
 import { isSuccessNavState, loadReceipt, type SuccessNavState } from "./receipt";
 import { useSettlement, type OwnershipCheck } from "./useSettlement";
 
@@ -34,14 +35,20 @@ function SuccessScreen({ state }: { state: SuccessNavState }) {
     <ShopPurchaseReceipt
       items={items}
       creditsAdded={state.creditsAdded}
+      creditsImage={state.creditsAdded ? grantedPackArt(state.creditsAdded) : undefined}
       settlement={settlement}
       receiptLinks={receiptLinks}
       iap={iap}
       Link={Link}
-      CreatorBadge={CreatorBadge}
       onDone={() => navigate(iap ? "/shop/overview" : myItemsRouteFor(items.map((item) => item.category)))}
       launchHref={iap ? backpackDeepLink(items) : jumpUrl()}
-    />
+    >
+      {items.map((item, i) => (
+        <li key={`${item.name}-${i}`}>
+          <ReceiptItem item={item} />
+        </li>
+      ))}
+    </ShopPurchaseReceipt>
   );
 }
 
