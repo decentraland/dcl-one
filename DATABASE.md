@@ -754,7 +754,7 @@ Normal intervals apply after draining.
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Each enabled domain registers its own named handler with the expiry dispatcher. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
-| `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
+| `explore-event-recurrence` | Hourly, extend local series whose stored dates end within seven days and before their rule. A series is looked at once a day at most, also after a failed try. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
 | `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago. `explore.opensea_nft` holds one document per token of this node's own LAND, Estates and issued items, and of any other token what `explore.opensea_network_kib` and `explore.opensea_kib` admit, each at most 256 KiB. | 50 batches of 1,000 |
 | `storage-handoff-pin-sweep` | Every ten minutes, expired blob handoff pins | 20 batches of 5,000 |
 | `translation-cache-prune` | Rows older than the configured translation TTL. Run every six hours, or resume after five minutes on reaching either budget. | 200 batches of 1,000 or 45 seconds |
@@ -1612,9 +1612,10 @@ whatever a mount's attribute cache says.
    ORDER BY key FOR SHARE
   ```
 
-  A row missing stores nothing. A bundle the mount holds with no row (a
-  placement whose commit failed) is then published again, which records
-  it, and the write is tried once more; one a retirement removed since is
+  A row missing stores nothing. The write is tried once more when every
+  bundle it relied on has a row by then: its own publication committed since,
+  or the mount holds it with no row (a placement whose commit failed) and it
+  is published again, which records it. One a retirement removed since is
   published again by the next refresh, which stores the manifest. Then:
 
   ```sql
@@ -6857,7 +6858,12 @@ recreated that physical room after a successful delete. The existing
 physical name. Expect growth with conversation count and monitor relation
 size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
-A kick deletes one member's row. Each wallet's join webhook in a community room
+A kick deletes one member's row. It fails when the room's lock is not free
+within a second, as during the deletion of a reusable room: a moderator's kick
+answers the error, and a removal after a community change or a refused join is
+repeated. A start that is refused is followed in the same way, but a wallet that
+may still be in the call keeps its seat, with its stored role, until it expires.
+Each wallet's join webhook in a community room
 reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one. When the row's `is_moderator` differs from the role of
 the participant's token, which was issued before a role change, the webhook reads
@@ -15891,6 +15897,9 @@ Genesis key by place (the partial unique index), a world scene's key by room
 watcher of a world without a parcel, and a stream link of a world scene, count
 the world's `worlds.world_scenes` rows up to two; a watcher of a multi-scene
 world without a parcel reads the world's active scene-room keys up to two.
+A stream link of a world scene also asks for the world's admission, as a
+watcher token does, and shows no title of a World the node refuses or whose
+admission can't be read.
 A world scene's mint, reset and presenter routes read whether its world has a
 listed catalogue place (`explore.place`, `explore.place_world_local`, by
 `world_name`, not disabled other than by an opt-out, the reason read from

@@ -14,6 +14,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_sol_types::{SolCall, SolValue};
@@ -293,18 +294,26 @@ fn answer_call(to: &str, data: &str) -> String {
 }
 
 async fn serve_rpc() -> String {
+    serve_rpc_unless(Default::default()).await
+}
+
+/// [`serve_rpc`], answering 429 while `down`.
+async fn serve_rpc_unless(down: Arc<AtomicBool>) -> String {
     use axum::routing::post;
     serve(Router::new().route(
         "/",
-        post(|axum::Json(body): axum::Json<Value>| async move {
+        post(move |axum::Json(body): axum::Json<Value>| async move {
+            if down.load(Ordering::Relaxed) {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
             let one = |req: &Value| -> Value {
                 let p = &req["params"][0];
                 json!({ "jsonrpc": "2.0", "id": req["id"], "result": answer_call(p["to"].as_str().unwrap_or(""), p["data"].as_str().unwrap_or("0x00000000")) })
             };
-            axum::Json(match &body {
+            Ok(axum::Json(match &body {
                 Value::Array(reqs) => Value::Array(reqs.iter().map(one).collect()),
                 req => one(req),
-            })
+            }))
         }),
     ))
     .await
@@ -1408,9 +1417,11 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11")
+            format!("{hat}:11"),
+            linked(2),
+            linked(3)
         ]),
-        "the profile omits third-party wearables when the ownership check fails: {body}"
+        "a failed check keeps the linked wearables its item maps: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
@@ -3218,6 +3229,150 @@ async fn a_claimed_name_follows_the_ethereum_publication() {
         json!(false),
         "the profile filed under the former publication is not served"
     );
+    db.drop().await;
+}
+
+/// While the RPC of a linked wearable's network fails, every profile route
+/// answers it as deployed and keeps no copy of that answer, so the next
+/// request checks again. What a check did answer still holds: an item whose
+/// own network says it is not held, one its collection does not map and one
+/// without its NFT are left out, and so is one spelled in a way its deployment
+/// was not checked for. The other profiles of a batch are cached.
+#[tokio::test]
+async fn a_failed_check_leaves_the_linked_wearables_as_deployed() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let linked = |network: &str, token: u32| format!("{TP_URN}:{network}:{TP_CONTRACT}:{token}");
+    let set_metadata = async |entity: &str, metadata: Value| {
+        sqlx::query("UPDATE content.deployments SET entity_metadata = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(json!({ "v": metadata }))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+    let range = json!([{ "type": "range", "from": "1", "to": "3" }]);
+    set_metadata(
+        "bafytphat",
+        json!({ "id": TP_URN, "mappings": { "matic": { TP_CONTRACT: range }, "mainnet": { TP_CONTRACT: range } } }),
+    )
+    .await;
+    set_metadata(
+        "bafyprofile",
+        json!({ "avatars": [{ "name": "alice", "avatar": { "wearables": [
+            linked("matic", 2), eyes, linked("matic", 3), TP_URN, hat, linked("matic", 9),
+            linked("mainnet", 3), linked("mainnet", 2), linked("Matic", 3),
+        ], "emotes": [] } }] }),
+    )
+    .await;
+    let other = "0xaaaa000000000000000000000000000000000004";
+    let plain =
+        json!({ "avatars": [{ "name": "bob", "avatar": { "wearables": [eyes], "emotes": [] } }] });
+    deploy(&db.pool, "bafyother", "profile", other, plain, &[]).await;
+
+    // Polygon's endpoint, which can be down; Ethereum's always answers.
+    let down = Arc::new(AtomicBool::new(false));
+    let polygon = serve_rpc_unless(down.clone()).await;
+    let mut settings = walking.settings.clone();
+    settings.polygon_rpc_url = Some(polygon);
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+
+    let checked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2)
+    ]);
+    let unchecked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2),
+        linked("matic", 3)
+    ]);
+    let many: Vec<String> = (0..60).map(|n| format!("0x{n:040x}")).collect();
+    let many: Vec<&str> = [OWNER, other]
+        .into_iter()
+        .chain(many.iter().map(String::as_str))
+        .collect();
+    let read = async |route: &str| -> Value {
+        let request = match route {
+            "POST" | "POST many" | "POST since" => Request::post("/lambdas/profiles"),
+            "registry" => Request::post("/profiles"),
+            path => Request::get(format!("{path}{OWNER}")),
+        };
+        let request = match route {
+            "POST since" => request.header("if-modified-since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            _ => request,
+        };
+        let ids = match route {
+            "POST many" => json!({ "ids": many }),
+            _ => json!({ "ids": [OWNER, other] }),
+        };
+        let app = match route {
+            "registry" => super::profiles::registry::router(state.clone()),
+            _ => router(state.clone()),
+        };
+        let request = request.body(Body::from(ids.to_string())).unwrap();
+        let resp = app.oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{route}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        let profiles = body.as_array().cloned().unwrap_or_else(|| vec![body]);
+        let of_owner = |p: &&Value| p["avatars"][0]["ethAddress"] == OWNER;
+        let profile = profiles.iter().find(of_owner);
+        let profile = profile.unwrap_or_else(|| panic!("{route}: no profile: {profiles:?}"));
+        profile["avatars"][0]["avatar"]["wearables"].clone()
+    };
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let mut failed = 0;
+    for route in [
+        "POST",
+        "POST many",
+        "POST since",
+        "/lambdas/profiles/",
+        "/lambdas/profile/",
+        "registry",
+    ] {
+        state.profile_cache.clear();
+        down.store(true, Ordering::Relaxed);
+        for asked in ["first", "again"] {
+            assert_eq!(read(route).await, unchecked, "{route}, {asked}, unchecked");
+            failed += 1;
+        }
+        // The other profile and the pointers without one, never this one.
+        let kept = match route {
+            "POST many" => 61,
+            "POST" | "POST since" => 1,
+            _ => 0,
+        };
+        assert_eq!(state.profile_cache.len(), kept, "{route}");
+        down.store(false, Ordering::Relaxed);
+        assert_eq!(read(route).await, checked, "{route}, checked");
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.starts_with("profiles_lookup_failures_total{")
+                    && line.contains("route=\"profiles\"")
+                    && line.contains("layer=\"linked_items\"")
+                    && line.ends_with(&format!(" {failed}"))),
+            "{route}: {failed} failed checks: {rendered}"
+        );
+    }
     db.drop().await;
 }
 

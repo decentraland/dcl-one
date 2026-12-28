@@ -320,7 +320,7 @@ export function registerOutfits(ctx: Ctx): void {
   const emit = async (
     address: string | null,
     metadata: OutfitsMetadata,
-    result: Pick<OutfitsMessage, 'savedWearables' | 'needsRowConfirmation'> = {}
+    result: Pick<OutfitsMessage, 'failed' | 'savedWearables' | 'needsRowConfirmation'> = {}
   ): Promise<void> => {
     ctx.send({
       kind: 'outfits',
@@ -372,16 +372,17 @@ export function registerOutfits(ctx: Ctx): void {
   ctx.on('getOutfits', async () => {
     const me = getPlayer()
     if (me == null) {
-      await emit(null, EMPTY)
+      await emit(null, EMPTY, { failed: true })
       return
     }
     // A save or delete checks the active entity again before editing these slots.
     const metadata = await loadMetadata(me.userId, me.isGuest).catch((e: unknown) => {
       console.error('[outfits] read failed', e)
-      return EMPTY
+      // another read may have brought them meanwhile
+      return known.get(me.userId.toLowerCase()) ?? null
     })
     const open = storageOpen()
-    await emit(me.userId, metadata)
+    await emit(me.userId, metadata ?? EMPTY, metadata == null ? { failed: true } : {})
     if (open) return
     // The page asks once: the pictures follow when the storage opens, if it does. A save or delete
     // meanwhile has shown its own.
@@ -390,7 +391,7 @@ export function registerOutfits(ctx: Ctx): void {
     await serially(async () => {
       const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
       if (now == null || account !== accounts) return
-      if (!now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
+      if (metadata != null && !now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
       await emit(me.userId, now)
     })
   })

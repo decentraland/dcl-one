@@ -181,7 +181,7 @@ pub async fn put_subscription(
 ) -> Result<StatusCode, NotificationsError> {
     let signer = signer(&state, &headers, "put", &uri, &local).await?;
     let details = subscription_update(&parse_json(&body)?).map_err(ApiError::bad_request)?;
-    state
+    let details = state
         .store
         .put_subscription_details(&signer, &details)
         .await?;
