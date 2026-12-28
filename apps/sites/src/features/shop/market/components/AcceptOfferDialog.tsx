@@ -6,7 +6,7 @@
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 // A token on sale is taken off sale first: its listings are read again before each write (`useOwnListing`).
 
-import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -497,7 +497,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             busy={busy ? working : undefined}
             {...(at === "authorize"
               ? { at, permission: salePermission(token, { name: "Decentraland Marketplace", address: marketplace! }) }
-              : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for {amount} MANA.</>, unless: "accept this offer" })}
+              : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />.</>, unless: "accept this offer" })}
           />
           <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>
             {at === "authorize" ? "Authorize" : "Accept offer"}
@@ -558,7 +558,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       ) : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name} for ${amount} MANA. Any fees and royalties came out of that amount before it reached your ${relaysOnly ? "account" : "wallet"}.`}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {relaysOnly ? "account" : "wallet"}.</>}>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items

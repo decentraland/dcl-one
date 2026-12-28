@@ -409,7 +409,8 @@ function CartScreen() {
                     Your Credits balance can't be loaded right now. Try again in a moment.
                   </p>
                 ) : null}
-                {allUnavailable ? <p className="shop-cart__msg">None of these items are available anymore. Remove them to keep shopping.</p> : null}
+                {/* A line the cart doesn't sell has its own reason below, once signed in. */}
+                {allUnavailable && (signedOut || co.offMarket.length === 0) ? <p className="shop-cart__msg">None of these items are available anymore. Remove them to keep shopping.</p> : null}
                 {signedOut ? <p className="shop-cart__msg">You'll be asked to sign in first.</p> : null}
                 {shownBlockers.length > 0 && !signedOut ? (
                   <ul className="shop-cart__blockers" aria-label="Why you can't confirm yet">

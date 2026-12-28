@@ -1,10 +1,10 @@
 //! Display-only evidence from the Polygon Credits managers outside this
 //! node. The receipt gives MANA coverage, never the number of Credits
 //! debited in the upstream ledger. Do not feed salts into settlement.
-use super::{alerts, chain};
+use super::chain;
 use crate::chain_index::rpc::RpcLog;
 use crate::credits::usage;
-use crate::market::{chain_walk::ChainNet, sale_fold};
+use crate::market::{chain_walk::ChainNet, listings, sale_fold, trade_events};
 use crate::{policy_entry, types::ChainId};
 use alloy_primitives::{Address, U256};
 use serde_json::{Value, json};
@@ -29,23 +29,40 @@ pub(super) struct Payment {
     extra: U256,
 }
 
+// Round the gross once at display precision and apportion the last
+// ten-thousandth to the larger remainder. Never change the ledger amounts.
+fn display_amounts(covered: U256, extra: U256) -> (String, String) {
+    let step = U256::from(100_000_000_000_000u64);
+    let (a, b) = (covered % step, extra % step);
+    let units = (a + b + step / U256::from(2)) / step;
+    let format_part = |wei: U256, up: bool| {
+        let rounded = wei / step + U256::from(u8::from(up));
+        if rounded.is_zero() && !wei.is_zero() {
+            return "<0.0001".to_owned();
+        }
+        let scale = U256::from(10_000);
+        let digits = format!("{}.{:04}", rounded / scale, rounded % scale);
+        digits
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    };
+    (
+        format_part(covered, units > U256::ONE || (units == U256::ONE && a >= b)),
+        format_part(extra, units > U256::ONE || (units == U256::ONE && b > a)),
+    )
+}
+
 impl Payment {
     pub(super) fn apply(self, data: &mut Value) {
-        let amount = |wei: U256| {
-            let text = alerts::mana(&wei.to_string());
-            if text == "0" {
-                "<0.0001".to_string()
-            } else {
-                text
-            }
-        };
-        let mut payment = format!("Credits ({} MANA equivalent)", amount(self.covered));
+        let (covered, extra) = display_amounts(self.covered, self.extra);
+        let mut payment = format!("Credits ({covered} MANA equivalent)");
         // The local Credits methods fence financial handoff, even on older
         // senders. An external debit can only contribute to the public recap.
         let method = if self.extra.is_zero() {
             "sharedCredits"
         } else {
-            payment.push_str(&format!(" + {} MANA", amount(self.extra)));
+            payment.push_str(&format!(" + {extra} MANA"));
             "sharedCreditsWithMana"
         };
         data["method"] = json!(method);
@@ -113,9 +130,88 @@ pub(super) fn sale(logs: &[RpcLog], payer: &str, gross: U256) -> Option<Payment>
     payment(logs, payer, gross, pos)
 }
 
+// Only full coverage can be assigned to individual trades without knowing
+// how the wallet apportioned a mixed payment. Bind every sibling to the
+// manager and recipient, then report only the anchored execution's gross.
+pub(super) fn primary_group(
+    logs: &[RpcLog],
+    payer: &str,
+    gross: U256,
+    index: i32,
+) -> Option<Payment> {
+    let mana = listings::mana_token(137)?;
+    let mut total = U256::ZERO;
+    let mut recipient = None;
+    let mut target = None;
+    let mut last = None;
+    let mut count = 0;
+    for (pos, log) in logs.iter().enumerate() {
+        let Some(kind) = sale_fold::venue_event(ChainNet::Matic, log) else {
+            continue;
+        };
+        if kind != "trade" {
+            return None;
+        }
+        let trade = trade_events::decode_log(log, 0).ok()??;
+        let assets = trade.assets?;
+        let [item] = assets["sent"].as_array()?.as_slice() else {
+            return None;
+        };
+        let [price] = assets["received"].as_array()?.as_slice() else {
+            return None;
+        };
+        let to = item["beneficiary"].as_str()?;
+        let amount = price["value"].as_str()?.parse::<U256>().ok()?;
+        if trade.caller != payer
+            || item["assetType"] != "4"
+            || !matches!(price["assetType"].as_str()?, "1" | "2")
+            || price["contractAddress"] != mana
+            || amount.is_zero()
+            || recipient.as_deref().is_some_and(|prior| prior != to)
+        {
+            return None;
+        }
+        recipient = Some(to.to_owned());
+        total = total.checked_add(amount)?;
+        if trade.log_index == index && target.replace(amount).is_some() {
+            return None;
+        }
+        last = Some(pos);
+        count += 1;
+    }
+    if count < 2 || target? != gross {
+        return None;
+    }
+    let mut paid = payment(logs, payer, total, last?)?;
+    if !paid.extra.is_zero() || paid.buyer != recipient? {
+        return None;
+    }
+    paid.covered = gross;
+    Some(paid)
+}
+
 #[cfg(test)]
 pub(super) mod fixtures {
     use super::*;
+    #[test]
+    fn displayed_parts_add_up_at_four_decimal_places() {
+        let cases = [
+            (85_178_460, 14_821_540, "85.1785", "14.8215"),
+            (85_178_440, 14_821_560, "85.1784", "14.8216"),
+            (85_178_450, 14_821_550, "85.1785", "14.8215"),
+            (999_999, 999_999, "1", "1"),
+            (1_000_100, 0, "1.0001", "0"),
+            (1, 1, "<0.0001", "<0.0001"),
+        ];
+        for (a, b, covered, extra) in cases {
+            let wei = |v: u64| U256::from(v) * U256::from(1_000_000_000_000u64);
+            assert_eq!(
+                display_amounts(wei(a), wei(b)),
+                (covered.to_owned(), extra.to_owned())
+            );
+        }
+    }
+
     pub(crate) const MANAGER: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
     pub(crate) const BUYER: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     pub(crate) const PRICE: u128 = 20_000_000_000_000_000_000;
