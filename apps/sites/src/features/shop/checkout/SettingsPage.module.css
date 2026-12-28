@@ -1,0 +1,199 @@
+/* from: marketplace@3bf3662f:webapp/src/components/SettingsPage/SettingsPage.css
+   Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd. */
+
+.page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1127px;
+  margin: 0 auto;
+  padding: var(--dcl-space-16) var(--dcl-space-16) var(--dcl-space-48);
+  font-family: var(--shop-sans, inherit);
+  color: var(--shop-soft-white, #fcfcfc);
+}
+
+.row {
+  display: flex;
+  gap: var(--dcl-space-24);
+  padding: var(--dcl-space-16) 0;
+  margin-bottom: 40px;
+}
+
+.label {
+  flex: 0 0 22%;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.value {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.address {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-24);
+}
+
+.addressText {
+  margin-bottom: var(--dcl-space-8);
+  font-size: 21px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.short {
+  display: none;
+}
+
+.intro {
+  margin: 0 0 var(--dcl-space-24);
+}
+
+.group {
+  margin-bottom: var(--dcl-space-32);
+}
+
+.groupTitle {
+  margin: 0 0 var(--dcl-space-8);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.intro:focus {
+  outline: none;
+}
+
+.list {
+  margin: 0;
+  padding: 0 var(--dcl-space-24);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
+  list-style: none;
+}
+
+.permission {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dcl-space-24);
+  padding: var(--dcl-space-16) 0;
+}
+
+.permission + .permission {
+  border-top: 1px solid var(--shop-glass-strong, rgb(255 255 255 / 20%));
+}
+
+.about {
+  min-width: 0;
+}
+
+.name {
+  margin: 0 0 var(--dcl-space-4);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.mana {
+  white-space: nowrap;
+}
+
+.mana svg {
+  margin-right: var(--dcl-space-4);
+  vertical-align: -2px;
+}
+
+.property {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+
+/* The size of a collection's picture, so the titles line up. */
+.propertyIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--dcl-space-32);
+  height: var(--dcl-space-32);
+  border-radius: var(--dcl-radius-sm);
+  background: var(--dcl-transparencies-white-10);
+}
+
+.also {
+  margin: 0 0 var(--dcl-space-4);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.text {
+  max-width: 640px;
+  margin: 0 0 var(--dcl-space-4);
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.45;
+}
+
+.action {
+  flex: 0 0 auto;
+}
+
+.progress {
+  margin: var(--dcl-space-8) 0 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.progress:empty {
+  margin: 0;
+}
+
+.failed {
+  margin-top: var(--dcl-space-8);
+}
+
+.status {
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+
+.unread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-12);
+  margin-bottom: var(--dcl-space-16);
+}
+
+@media (max-width: 992px) {
+  .row {
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+
+  .label {
+    flex-basis: auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .full {
+    display: none;
+  }
+
+  .short {
+    display: inline;
+  }
+
+  .permission {
+    flex-direction: column;
+    gap: var(--dcl-space-12);
+  }
+}

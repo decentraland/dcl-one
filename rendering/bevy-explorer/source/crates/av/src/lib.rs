@@ -13,6 +13,7 @@ pub mod video_stream;
 // audio source (non-streaming audio)
 #[cfg(any(feature = "html", test))]
 mod audio_buffer_changes;
+mod audio_events;
 #[cfg(feature = "html")]
 pub mod audio_host_wasm;
 pub mod audio_loader;

@@ -1973,6 +1973,32 @@ describe('in-world shop', () => {
     }
   })
 
+  it("keeps asking when the player ticked Don't show this again and then picked CANCEL", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
+      renderShop()
+      await openTab('Wearables')
+      await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+      await userEvent.click(screen.getByRole('radio', { name: 'Not for sale' }))
+      const view = async (): Promise<void> => userEvent.click(within(await cardOf()).getByRole('button', { name: /view/i }))
+      await view()
+      const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: "Don't show this again" }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CANCEL' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(getPref(PREF.shopSkipWebRedirect)).not.toBe('1')
+      expect(open).not.toHaveBeenCalled()
+      // The next VIEW still asks.
+      await view()
+      const again = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      expect(within(again).getByText('You will be redirected to the web Shop')).toBeInTheDocument()
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem(PREF.shopSkipWebRedirect)
+    }
+  })
+
   it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {
     serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
     renderShop()

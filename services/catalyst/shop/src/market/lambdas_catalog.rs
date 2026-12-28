@@ -20,7 +20,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::shared::cache::{Coalesce, TtlMap};
+use crate::shared::cache::{Coalesce, TtlMap, json_bytes};
 use crate::shared::http_util::lambdas_internal_error;
 use crate::shared::query_params::{parse_int_js, parse_query_string, qs_get_array, qs_get_string};
 
@@ -41,6 +41,10 @@ const BASE_WEARABLES_TTL: Duration = Duration::from_secs(300);
 /// outfits entity; v2 keeps the profile memo's 10 s instead of a cross-module
 /// eviction, so a save shows up within ten seconds.
 const OUTFITS_TTL: Duration = Duration::from_secs(10);
+/// The heap the catalogue pages and the outfits may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const CATALOG_BYTES: usize = 64 << 20;
+const OUTFITS_BYTES: usize = 64 << 20;
 const COLLECTIONS_PER_NETWORK: i64 = 1000;
 
 /// The catalogue's memo.
@@ -48,15 +52,17 @@ pub struct Caches {
     /// `/lambdas/collections`, filed under the catalogue read it came from.
     collections: TtlMap<String, Value>,
     /// Catalogue pages, filed under their source and the read it came from.
-    catalog: TtlMap<String, Value>,
+    catalog: TtlMap<String, Arc<Value>>,
     /// The on-chain URN leg from the subgraphs, per query, while the mirror has no pass.
     catalog_urns: TtlMap<String, Arc<Vec<String>>>,
     base_wearables: TtlMap<(), Arc<Vec<BaseWearable>>>,
     /// `(address, publications)` -> the sanitized outfits entity, filed
     /// under the publications its ownership read observed, and when the
     /// networks it needed stop being fresh (a hit past it reads again).
-    outfits:
-        TtlMap<(String, super::owned_items::Publications), (Value, Option<chrono::NaiveDateTime>)>,
+    outfits: TtlMap<
+        (String, super::owned_items::Publications),
+        (Arc<Value>, Option<chrono::NaiveDateTime>),
+    >,
     /// `(address, publications)` -> the outfits read in flight: concurrent
     /// misses of one address under one publication share it.
     pub(super) outfit_flights: Coalesce<(String, super::owned_items::Publications), OutfitsRead>,
@@ -65,16 +71,23 @@ pub struct Caches {
 /// What one outfits read answers the callers that joined it: the outfits
 /// entity and what its ownership read observed, or `None` when it failed
 /// (a joiner then reads again; the failure answers only the read's caller).
-pub(super) type OutfitsRead = Option<(Value, Option<super::owned_items::Observed>)>;
+pub(super) type OutfitsRead = Option<(Arc<Value>, Option<super::owned_items::Observed>)>;
 
 impl Default for Caches {
     fn default() -> Self {
         Self {
             collections: TtlMap::bounded(COLLECTIONS_TTL, 4),
-            catalog: TtlMap::bounded(CATALOG_TTL, 4096),
+            catalog: TtlMap::bounded(CATALOG_TTL, 4096).max_bytes(CATALOG_BYTES, |key, page| {
+                2 * key.capacity() + size_of::<Value>() + json_bytes(page)
+            }),
             catalog_urns: TtlMap::bounded(CATALOG_TTL, 4096),
             base_wearables: TtlMap::bounded(BASE_WEARABLES_TTL, 1),
-            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000),
+            outfits: TtlMap::bounded(OUTFITS_TTL, 50_000).max_bytes(
+                OUTFITS_BYTES,
+                |(address, _), (outfits, _)| {
+                    2 * address.capacity() + size_of::<Value>() + json_bytes(outfits)
+                },
+            ),
             outfit_flights: Coalesce::new(),
         }
     }
@@ -82,10 +95,12 @@ impl Default for Caches {
 
 /// The parsed base wearables, memoized while not empty: an empty answer is
 /// never served from the memo (`current`), so the next request reads again,
-/// and so does each request that waited on it, as before. A failed read
-/// answers empty, and reaches the requests that waited on it (with its cut,
-/// if a cut ended it) instead of each reading again.
-pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<BaseWearable>> {
+/// and so does each request that waited on it, as before. A failed read is
+/// logged and is an error, never an empty list, and reaches the requests that
+/// waited on it (with its cut, if a cut ended it) instead of each reading again.
+pub(crate) async fn cached_base_wearables(
+    state: &MarketplaceState,
+) -> Result<Arc<Vec<BaseWearable>>, ()> {
     state
         .lambdas
         .base_wearables
@@ -104,7 +119,6 @@ pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<B
             },
         )
         .await
-        .unwrap_or_default()
 }
 
 fn catalog_params_from_query(qs: &str) -> CatalogParams {
@@ -843,33 +857,13 @@ fn id_key(v: &Value) -> String {
     v["id"].as_str().unwrap_or("").to_lowercase()
 }
 
-fn paginate(definitions: Vec<Value>, limit: i64) -> (Vec<Value>, Option<String>) {
-    paginate_merged(Vec::new(), definitions, limit)
-}
-
-/// `merged` is served first and never reordered; `on_chain` is sorted behind
-/// it by `localeCompare` of the lowercased id, as lamb2's
-/// `paginateCatalogResults` (decentraland/lamb2:src/logic/items-catalog.ts:45-61).
-fn paginate_merged(
-    mut merged: Vec<Value>,
-    mut on_chain: Vec<Value>,
-    limit: i64,
-) -> (Vec<Value>, Option<String>) {
-    on_chain.sort_by(|a, b| locale_cmp(&id_key(a), &id_key(b)));
-    merged.extend(on_chain);
-    let has_more = crate::market::casts::len_i64(merged.len()) > limit;
-    if has_more {
-        merged.truncate(crate::market::casts::page(limit));
-    }
-    let next = if has_more {
-        merged
-            .last()
-            .and_then(|d| d["id"].as_str())
-            .map(String::from)
-    } else {
-        None
-    };
-    (merged, next)
+/// Cuts a read of `limit + 1` rows to the page: whether there were more. The
+/// URNs decide it, not their definitions: some have none to serve.
+fn cut_page<T>(rows: &mut Vec<T>, limit: i64) -> bool {
+    let limit = crate::market::casts::page(limit);
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    more
 }
 
 fn filter_and_extract_base_wearables(
@@ -883,8 +877,9 @@ fn filter_and_extract_base_wearables(
     let mut matched: Vec<&BaseWearable> = base
         .iter()
         .filter(|w| {
-            let lc_urn = w.urn.to_lowercase();
-            let haystack = w.english_name.as_deref().unwrap_or(&w.name).to_lowercase();
+            let lc_urn = w.item.urn.to_lowercase();
+            let name = w.english_name.as_deref().unwrap_or(&w.item.name);
+            let haystack = name.to_lowercase();
             last_id.as_ref().is_none_or(|lid| lc_urn > *lid)
                 && filters
                     .item_ids
@@ -895,7 +890,7 @@ fn filter_and_extract_base_wearables(
                     .as_ref()
                     .is_none_or(|t| haystack.contains(t.as_str()))
                 && (ext.categories.is_empty()
-                    || ext.categories.contains(&w.category.to_lowercase()))
+                    || ext.categories.contains(&w.item.category.to_lowercase()))
                 && ext.rarity.is_none()
                 && ext
                     .name
@@ -904,24 +899,30 @@ fn filter_and_extract_base_wearables(
         })
         .collect();
     // `localeCompare` of the lowercased urns (wearables-catalog-handler.ts:107).
-    matched.sort_by(|a, b| locale_cmp(&a.urn.to_lowercase(), &b.urn.to_lowercase()));
-    matched.truncate(max_results);
+    matched.sort_by(|a, b| locale_cmp(&a.item.urn.to_lowercase(), &b.item.urn.to_lowercase()));
     matched
         .into_iter()
-        .filter_map(|w| extract_wearable_definition(&w.entity, content_public_url))
+        .filter_map(|w| extract_wearable_definition(&w.item.entity, content_public_url))
+        .take(max_results)
         .collect()
 }
 
+/// The definitions of a page's URNs, by `localeCompare` of the lowercased id
+/// as lamb2's `paginateCatalogResults`
+/// (decentraland/lamb2:src/logic/items-catalog.ts:45-61).
 async fn definitions_for(
     state: &MarketplaceState,
-    pointers: Vec<String>,
+    urns: &[String],
     extract: fn(&Value, &str) -> Option<Value>,
 ) -> Result<Vec<Value>, ()> {
+    let pointers: Vec<String> = urns.iter().map(|u| u.to_lowercase()).collect();
     let entities = super::profiles::active_entities(state, &pointers).await?;
-    Ok(entities
+    let mut definitions: Vec<Value> = entities
         .iter()
         .filter_map(|entity| extract(entity, &state.settings.content_public_url))
-        .collect())
+        .collect();
+    definitions.sort_by(|a, b| locale_cmp(&id_key(a), &id_key(b)));
+    Ok(definitions)
 }
 
 /// `pagination` echoes the request's `lastId` (lowercased, left out when
@@ -974,8 +975,10 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     let want_on_chain = !only_base_collection && filters.extended.allows(CollectionType::OnChain);
     // The base leg reads through the pool, so it runs before the catalogue
     // read holds a connection: never wait on a second one while holding it.
-    let off_chain = if in_base_range {
-        let base = cached_base_wearables(state).await;
+    let mut items = if in_base_range {
+        let Ok(base) = cached_base_wearables(state).await else {
+            return lambdas_internal_error();
+        };
         filter_and_extract_base_wearables(
             &base,
             filters,
@@ -988,13 +991,18 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     };
     // An extra base definition proves the next page exists even while the
     // index is rebuilding. An exact fit still needs one on-chain result.
-    let remaining = limit - crate::market::casts::len_i64(off_chain.len());
-    let on_chain_defs = if want_on_chain && remaining >= 0 {
+    let mut more = cut_page(&mut items, limit);
+    let mut last = items
+        .last()
+        .and_then(|d| d["id"].as_str())
+        .map(String::from);
+    if want_on_chain && !more {
+        let remaining = limit - crate::market::casts::len_i64(items.len());
         let mut source = match urn_source(state, None).await {
             Ok(source) => source,
             Err(envelope) => return envelope,
         };
-        let urns = match item_urns(
+        let mut urns = match item_urns(
             state,
             &mut source,
             "wearable",
@@ -1009,22 +1017,20 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
         };
         // Release the snapshot before the definition read needs the pool.
         drop(source);
-        let pointers = urns.into_iter().map(|u| u.to_lowercase()).collect();
-        match definitions_for(state, pointers, extract_wearable_definition).await {
-            Ok(definitions) => definitions,
+        more = cut_page(&mut urns, remaining);
+        match definitions_for(state, &urns, extract_wearable_definition).await {
+            Ok(definitions) => items.extend(definitions),
             Err(()) => return lambdas_internal_error(),
         }
-    } else {
-        Vec::new()
-    };
-    let (items, next_last_id) = paginate_merged(off_chain, on_chain_defs, limit);
+        last = urns.pop().or(last);
+    }
     catalog_response(
         "wearables",
         items,
         filters,
         limit,
         query.last_id.as_deref(),
-        next_last_id,
+        last.filter(|_| more),
         "wearableId",
     )
 }
@@ -1055,7 +1061,7 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
             Ok(page)
         }
         None => {
-            let urns = match item_urns(
+            let mut urns = match item_urns(
                 state,
                 &mut source,
                 "emote",
@@ -1069,15 +1075,14 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
                 Err(envelope) => return envelope,
             };
             drop(source);
-            let q = &query;
+            let more = cut_page(&mut urns, query.limit);
             let fetch = || async move {
-                let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                let definitions = definitions_for(state, pointers, extract_emote_definition).await;
-                let Ok(definitions) = definitions else {
+                let items = definitions_for(state, &urns, extract_emote_definition).await;
+                let Ok(items) = items else {
                     return Err(lambdas_internal_error());
                 };
-                let (items, next_last_id) = paginate(definitions, q.limit);
-                Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
+                let next = urns.last().filter(|_| more);
+                Ok::<_, Response>(Arc::new(json!({ "items": items, "next": next })))
             };
             match key {
                 Some(key) => {
@@ -1239,11 +1244,11 @@ pub(super) async fn outfits_under(
     looked_up: super::owned_items::Publications,
 ) -> Response {
     let address = address.to_string();
-    let answer = |v: Value| {
+    let answer = |v: Arc<Value>| {
         if v.is_null() {
             not_found("Outfits not found")
         } else {
-            Json(v).into_response()
+            Json(&*v).into_response()
         }
     };
     let now = chrono::Utc::now().naive_utc();
@@ -1306,8 +1311,9 @@ pub(super) async fn fill_outfits(
     state: &MarketplaceState,
     address: &str,
     looked_up: super::owned_items::Publications,
-) -> Result<(Value, Option<super::owned_items::Observed>), Response> {
+) -> Result<(Arc<Value>, Option<super::owned_items::Observed>), Response> {
     let (v, observed) = read_outfits(state, address).await?;
+    let v = Arc::new(v);
     let key = observed.map_or(looked_up, |o| o.publications);
     let fresh_until = observed.and_then(|o| o.fresh_until);
     state
@@ -1819,10 +1825,7 @@ mod tests {
     fn on_chain_definitions_sort_by_locale_compare() {
         // Byte order puts `_` (0x5f) after `-` and digits; UCA puts both
         // punctuation marks before digits and letters.
-        let defs = vec![json!({ "id": "urn:a:b1" }), json!({ "id": "urn:a:b_1" })];
-        let (items, _) = paginate(defs, 10);
-        let ids: Vec<&str> = items.iter().filter_map(|d| d["id"].as_str()).collect();
-        assert_eq!(ids, vec!["urn:a:b_1", "urn:a:b1"]);
+        assert!(locale_cmp("urn:a:b_1", "urn:a:b1").is_lt());
     }
 
     #[test]
@@ -1910,15 +1913,29 @@ mod tests {
         assert!(echoed.get("rarity").is_none() && echoed.get("orderBy").is_none());
     }
 
+    #[tokio::test]
+    async fn the_catalogue_and_outfits_memos_count_what_they_keep() {
+        let page = Arc::new(json!({ "items": "x".repeat(500) }));
+        let caches = Caches::default();
+        caches.catalog.insert("key".into(), page.clone());
+        let publications = super::super::owned_items::Publications::default();
+        caches
+            .outfits
+            .insert(("a".into(), publications), (page, None));
+        assert!(caches.catalog.bytes() > 1_000 && caches.outfits.bytes() > 1_000);
+    }
+
     #[test]
     fn a_rarity_filter_excludes_the_ungraded_base_tier() {
         let q = wearables_query("rarity=mythic", true).unwrap_or_else(|_| panic!("parse"));
         let base = BaseWearable {
-            urn: "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
-            name: "aviatorstyle".into(),
             english_name: None,
-            category: "eyewear".into(),
-            entity: json!({}),
+            item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                "urn:decentraland:off-chain:base-avatars:aviatorstyle".into(),
+                "aviatorstyle".into(),
+                "eyewear".into(),
+                json!({}),
+            )),
         };
         assert!(
             filter_and_extract_base_wearables(&[base], &q.filters, &None, 10, "http://x")
@@ -1960,22 +1977,12 @@ mod tests {
     }
 
     #[test]
-    fn paginate_sorts_slices_and_reports_next() {
-        let (items, next) = paginate(
-            vec![
-                json!({ "id": "urn:c" }),
-                json!({ "id": "urn:a" }),
-                json!({ "id": "urn:b" }),
-            ],
-            2,
-        );
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "urn:a");
-        assert_eq!(items[1]["id"], "urn:b");
-        assert_eq!(next.as_deref(), Some("urn:b"));
-        let (items, next) = paginate(vec![json!({ "id": "urn:a" })], 2);
-        assert_eq!(items.len(), 1);
-        assert!(next.is_none());
+    fn a_page_is_cut_to_its_limit_and_tells_whether_more_follow() {
+        let mut rows = vec!["a", "b", "c"];
+        assert!(cut_page(&mut rows, 2));
+        assert_eq!(rows, ["a", "b"]);
+        assert!(!cut_page(&mut rows, 2));
+        assert!(cut_page(&mut rows, 0) && rows.is_empty());
     }
 
     #[test]
@@ -2097,7 +2104,7 @@ mod tests {
         let logs = crate::market::tests::support::Logs::capture();
         let reads_failed = || logs.take().matches("base wearables lookup failed").count();
         assert!(
-            cached_base_wearables(&state).await.is_empty(),
+            cached_base_wearables(&state).await.unwrap().is_empty(),
             "none synced"
         );
         assert_eq!(reads_failed(), 0);
@@ -2132,7 +2139,7 @@ mod tests {
             read_scope::scope(wait.clone(), cached_base_wearables(&state)),
         );
         let both = started.elapsed();
-        assert!(a.is_empty() && b.is_empty());
+        assert!(a.is_err() && b.is_err());
         assert_eq!(
             reads_failed(),
             1,
@@ -2149,7 +2156,7 @@ mod tests {
 
         let later = request("later");
         let c = read_scope::scope(later.clone(), cached_base_wearables(&state)).await;
-        assert!(c.is_empty() && later.cut());
+        assert!(c.is_err() && later.cut());
         assert_eq!(reads_failed(), 1, "the failure was not kept");
         tx.rollback().await.unwrap();
         drop(locker);

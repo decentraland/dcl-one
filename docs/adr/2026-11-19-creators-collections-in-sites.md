@@ -48,7 +48,10 @@ The creators pages move into `apps/sites` from `decentraland/creators-website` `
 - **State.** Server data uses TanStack Query, with account data under `["private", account, …]` keys
   so the site's auth bridge clears it on sign-out and account switch. Client state uses small
   `useSyncExternalStore` stores.
-- **Copy.** English only, through a local `t()` over one message file. Sites has no i18n to join.
+- **Copy.** Through a local `t()` over one message file per language the site offers (English, Spanish, French,
+  Chinese, Korean and Japanese), in the language of `SitesLocaleContext`. The browser loads only the chosen language,
+  and English stands in only for a file that fails to load. A test fails when a translation's keys, variables or tags
+  differ from the English file's. The tabs and page titles, which the server renders, keep their copy beside their code.
 - **Telemetry and errors.** Events are typed in the catalogue under the `bd_` prefix, one story per
   page (`creator-hub/<page>`), and the save, publish, curation and listing steps feed the creator
   funnel. Unexpected failures, failed queries and mutations included, are logged redacted with

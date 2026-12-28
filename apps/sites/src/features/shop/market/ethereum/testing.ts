@@ -40,6 +40,8 @@ export type FakeChain = {
   headAnswers?: bigint[];
   /** The transactions eth_getTransactionByHash knows, besides those it was sent and took. */
   known: Set<string>;
+  /** Milliseconds each answer takes, as a slow node's do; none when unset. */
+  delay?: number;
   /** The account's mined count at a block, instead of `minedNonce` at any. */
   minedNonceAt?: (block: bigint) => bigint;
 };
@@ -69,6 +71,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 export function installChain(chain: FakeChain): () => void {
   return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
+    if (chain.delay) await new Promise((r) => setTimeout(r, chain.delay));
     switch (method) {
       case "eth_blockNumber":
         return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
@@ -128,12 +131,13 @@ export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (
  * A signer for a key made now, as the in-app wallet would sign: it asks the attempt's guard first, and signs nothing when it
  * throws. `tamper` changes what it signs.
  */
-export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[] } {
+export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[]; signTypedData: ReturnType<typeof privateKeyToAccount>["signTypedData"] } {
   const key = privateKeyToAccount(generatePrivateKey());
   const signed: SignableTransaction[] = [];
   return {
     address: key.address.toLowerCase(),
     signed,
+    signTypedData: key.signTypedData,
     async signTransaction(tx, guard) {
       guard();
       signed.push(tx);

@@ -50,6 +50,8 @@ export function meta({ loaderData, error, params, matches }: Route.MetaArgs) {
       oneLine(loaderData.description) ??
       (loaderData.ownerName ? `A Decentraland community by ${loaderData.ownerName}.` : "Join this Decentraland community."),
     image: absoluteImage(base, loaderData.image),
+    // A community's image is a small square.
+    smallImage: true,
     url,
   });
 }

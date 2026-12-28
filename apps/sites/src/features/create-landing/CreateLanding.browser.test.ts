@@ -1,9 +1,11 @@
 // @vitest-environment node
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { browserPage } from "../test-utils/browser/harness";
 
 const page = browserPage("/src/features/create-landing/createLanding.browser.tsx", {
   aliases: true,
+  publicDir: fileURLToPath(new URL("../../../../../library/ui/apps/sites/assets/", import.meta.url)),
   prebundle: ["react/jsx-runtime", "react-router", "@tanstack/react-query"],
 });
 beforeAll(page.open, 120_000);
@@ -78,6 +80,61 @@ it.each([320, 390])("should keep both long Create links centered with room for k
     }
     expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
   } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}, 30_000);
+
+it.each([
+  [320, 568],
+  [320, 719],
+  [375, 667],
+  [390, 719],
+  [390, 844],
+  [430, 932],
+  [844, 390],
+])("keeps the heading and focused action inside the hero at %i × %i", async (width, height) => {
+  const errorStart = page.runtimeErrors.length;
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  try {
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await page.load();
+    await page.send("Page.bringToFront");
+    const label = width < 768 ? "Explore the Creator Docs" : "Download Creator Hub";
+    const action = `[...document.querySelectorAll("section a")].find(a => a.textContent === ${JSON.stringify(label)})`;
+    await page.until(`document.querySelector("h1 span")?.textContent === "Wearables" && ${action}?.offsetWidth`);
+    const faces = await page.evaluate<number>('document.fonts.load("700 48px Inter", "Wearables").then(fonts => fonts.length)');
+    expect(faces).toBeGreaterThan(0);
+    await page.evaluate(`document.fonts.ready.then(() => ${action}.closest("section").nextElementSibling.focus())`);
+    for (const type of ["keyDown", "keyUp"]) {
+      await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    }
+    const box = await page.evaluate<{
+      top: number; bottom: number; height: number; focused: boolean; extent: number; family: string;
+    }>(`(() => {
+      const action = ${action};
+      const hero = action.closest("section").getBoundingClientRect();
+      const css = getComputedStyle(action);
+      return {
+        top: document.querySelector("h1").getBoundingClientRect().top - hero.top,
+        bottom: hero.bottom - action.getBoundingClientRect().bottom,
+        height: hero.height,
+        focused: action.matches(":focus-visible") && css.outlineStyle !== "none",
+        extent: parseFloat(css.outlineOffset) + parseFloat(css.outlineWidth),
+        family: getComputedStyle(document.querySelector("h1")).fontFamily.split(",")[0].trim(),
+      };
+    })()`);
+    expect(box.family).toBe("Inter");
+    expect(box.focused).toBe(true);
+    expect(box.extent).toBeGreaterThan(0);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeGreaterThanOrEqual(box.extent);
+    if (width === 430) {
+      expect(box.height).toBeCloseTo(height * 0.9 - 96, 1);
+      expect(Math.abs(box.top - box.bottom)).toBeLessThanOrEqual(1);
+    }
+    expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
+  } finally {
+    await page.send("Emulation.setEmulatedMedia", { features: [] });
     await page.send("Emulation.clearDeviceMetricsOverride");
   }
 }, 30_000);

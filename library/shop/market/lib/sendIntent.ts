@@ -95,8 +95,11 @@ export type EthereumVenue =
   /** A signed trade. `manaCap`: its MANA leg, or for a USD-pegged one the most MANA the review showed it may take. */
   | { kind: "trade"; marketplace: string; nft: { contract: string; tokenId: bigint }; trade: OnChainTrade; manaCap: bigint }
   | { kind: "name"; controller: string; name: string }
-  /** The approval offers need. `open`: what the account's other open offers take; `price`: the new one, 0n for none. */
-  | { kind: "offer"; marketplace: string; open: bigint; price: bigint }
+  /**
+   * The approval offers need. `open`: what the account's other open offers take; `price`: the new one, 0n for none.
+   * `token`: what the new one is for, which no call of the approval names; none when it only covers the open ones.
+   */
+  | { kind: "offer"; marketplace: string; open: bigint; price: bigint; token?: { contract: string; tokenId: bigint } }
   /** An offer of the account's, cancelled on the marketplace it was signed for. */
   | { kind: "cancel"; marketplace: string; trade: OnChainTrade }
   /**
@@ -105,8 +108,11 @@ export type EthereumVenue =
    * record is theirs already.
    */
   | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null; record: boolean }
-  /** What `ethereumActions.ts` lists, by name, with what its review showed. */
-  | { kind: "action"; action: EthereumAction };
+  /**
+   * What `ethereumActions.ts` lists, by name, with what its review showed. `token`: what a permission is given for, which its
+   * call doesn't name; none for an action whose call says what it moves.
+   */
+  | { kind: "action"; action: EthereumAction; token?: { contract: string; tokenId: bigint } };
 
 /** Whether `venue` hands a NAME's ENS record over before the NAME. */
 export const handsRecord = (venue: EthereumVenue): venue is Extract<EthereumVenue, { kind: "transfer" }> => venue.kind === "transfer" && venue.record;
@@ -270,9 +276,11 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
   const { trade } = venue;
   if (!sameAddress(trade.signer, account)) mismatch("from");
   if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
-  // An offer gives MANA for one token: no listing is cancelled from here.
+  // An offer gives MANA for one token: no listing is cancelled from here. One priced in USD is charged in MANA whatever
+  // address it was signed with, and cancelling gives nothing, so it is cancelled as it was signed.
   const [gives, ...more] = trade.sent;
-  if (!gives || more.length > 0 || gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address)) mismatch("sent");
+  if (!gives || more.length > 0) mismatch("sent");
+  if (gives.assetType !== ASSET_TYPE.USD_PEGGED_MANA && (gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address))) mismatch("sent");
   if (trade.received.length !== 1 || trade.received[0]!.assetType !== ASSET_TYPE.ERC721) mismatch("received");
 }
 

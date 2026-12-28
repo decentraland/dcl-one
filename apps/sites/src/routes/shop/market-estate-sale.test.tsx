@@ -96,6 +96,13 @@ async function sell(until?: string) {
   fireEvent.click(await within(await screen.findByTestId("shop-sell-confirm")).findByRole("button", { name: /^Sell for/ }));
 }
 
+/** Presses the two steps of a sale the Marketplace isn't authorized for: Authorize alone, and then Sign listing. */
+async function authorize() {
+  expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("on Ethereum to transfer your Estates when you sell them. Nothing is sold yet: you only pay the network fee.");
+  fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+}
+const signIt = async () => void fireEvent.click(await screen.findByRole("button", { name: "Sign listing" }));
+
 describe("listing an Estate", () => {
   it("should sign and post it with the fingerprint of the parcels its page shows", async () => {
     const { wallet } = await review();
@@ -174,6 +181,8 @@ describe("putting an Estate up again at another price", () => {
     const { wallet } = await review(PARCELS, listed);
     approvalNeeded(wallet);
     await sell();
+    await authorize();
+    await signIt();
     expect(await screen.findByRole("dialog", { name: /^Your item is on sale!/ })).toBeInTheDocument();
     expect(sentCalls(wallet)).toEqual(["setApprovalForAll", cancel]);
     expect(wallet.sent[1]!.to.toLowerCase()).toBe((listed === "order" ? VENUE : latestOffChainMarketplace(1).address).toLowerCase());
@@ -190,7 +199,9 @@ describe("putting an Estate up again at another price", () => {
     approvalNeeded(wallet);
     changesAfter(wallet, "setApprovalForAll", then);
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(says);
+    await authorize();
+    await signIt();
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} The Marketplace stays authorized for your Estates.`);
     expect(dialog().queryByText(/earlier listing was taken down/)).toBeNull();
     expect(sentCalls(wallet)).toEqual(["setApprovalForAll"]);
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);

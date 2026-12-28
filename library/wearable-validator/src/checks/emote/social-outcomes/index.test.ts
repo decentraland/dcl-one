@@ -5,6 +5,9 @@ import type { Result } from "../../../index.js";
 import { syntheticGlb } from "#test/helpers/synthetic.js";
 import { of } from "#test/helpers/emote.js";
 
+const start = (animation: string) => ({ loop: true, Armature: { animation } });
+const outcome = (animation: string) => ({ title: "Wave", loop: false, clips: { Armature: { animation }, Armature_Prop: null } });
+
 describe("social-outcomes (E-09)", () => {
   async function runSocial(emoteData: Record<string, unknown>): Promise<Result> {
     const glb = await syntheticGlb({ animation: { name: "Wave_Avatar", seconds: 2 } });
@@ -14,7 +17,7 @@ describe("social-outcomes (E-09)", () => {
   }
 
   it("errors when there are too many outcomes", async () => {
-    const outcomes = Array.from({ length: manifest.emote.maxSocialOutcomes + 1 }, () => ({ clips: ["Wave_Avatar"] }));
+    const outcomes = Array.from({ length: manifest.emote.maxSocialOutcomes + 1 }, () => outcome("Wave_Avatar"));
     const result = await runSocial({ outcomes });
     const errors = of(result, "social-outcomes").filter((f) => typeof f.measured === "number");
     assert.equal(errors.length, 1);
@@ -22,22 +25,37 @@ describe("social-outcomes (E-09)", () => {
     assert.equal(errors[0].limit, manifest.emote.maxSocialOutcomes);
   });
 
+  it("reads no further than the outcomes an emote may have", async () => {
+    const limit = manifest.emote.maxSocialOutcomes;
+    const errors = of(await runSocial({ outcomes: Array.from({ length: 500 }, () => outcome("Missing_Avatar")) }), "social-outcomes");
+    assert.deepEqual(errors.map((f) => f.data?.outcome), [undefined, ...Array.from({ length: limit }, (_, index) => index + 1)]);
+  });
+
   it("errors on startAnimation without outcomes", async () => {
-    const result = await runSocial({ startAnimation: ["Wave_Avatar"] });
+    const result = await runSocial({ startAnimation: start("Wave_Avatar") });
     const errors = of(result, "social-outcomes").filter((f) => f.severity === "error");
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /startAnimation/);
   });
 
   it("errors when an outcome references a clip missing from the GLB", async () => {
-    const result = await runSocial({ outcomes: [{ clips: ["Missing_Avatar"] }] });
+    const result = await runSocial({ outcomes: [outcome("Missing_Avatar")] });
     const errors = of(result, "social-outcomes").filter((f) => f.severity === "error");
     assert.equal(errors.length, 1);
     assert.equal(errors[0].where, "Missing_Avatar");
   });
 
-  it("passes outcomes whose clips all exist", async () => {
-    const result = await runSocial({ outcomes: [{ clips: ["Wave_Avatar"] }] });
+  it("errors when the start animation references a clip missing from the GLB", async () => {
+    const result = await runSocial({ startAnimation: start("Missing_Start"), outcomes: [outcome("Wave_Avatar")] });
+    const errors = of(result, "social-outcomes");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].where, "Missing_Start");
+    assert.match(errors[0].message, /^The start animation/);
+  });
+
+  it("passes a start animation and outcomes whose clips all exist", async () => {
+    const result = await runSocial({ startAnimation: start("Wave_Avatar"), outcomes: [outcome("Wave_Avatar")] });
+    assert.deepEqual(result.checks.map((check) => check.check), ["social-outcomes"]);
     assert.equal(of(result, "social-outcomes").length, 0);
   });
 

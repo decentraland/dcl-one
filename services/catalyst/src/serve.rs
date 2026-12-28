@@ -1024,14 +1024,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: {
-            shop::credits::trial::refuse_all_buyers_without_relay(
-                config.shop.credits_trial_mode,
-                config.shop.credits_trial_all_buyers,
-                config.shop.credits_trial_relay_all_wallets,
-            )?;
-            config.shop.credits_trial_relay_all_wallets
-        },
+        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -1060,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1173,7 +1160,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     )
     .await?;
-    let mut camera_reel = camera_reel::State::new(
+    let camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1190,26 +1177,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
         eip1654.clone(),
     );
-    // Trial startup also requires Credits writes. Both upload and leased
-    // ranking repair can publish, even when this replica accepts no uploads.
-    let credits = &stage5_ops.credits;
-    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
-        camera_reel
-            .db
-            .attach_photo_receipt(|conn, photo, event, owner, created| {
-                Box::pin(shop::credits::goals::record_trial_photo(
-                    conn, photo, event, owner, created,
-                ))
-            });
-    }
-    if !shop::credits::goals::can_skip_photo_scan(
-        credits,
-        config.shop.credits_trial_photo_scan_disabled,
-    )
-    .await
-    {
-        shop::credits::goals::spawn_job(credits, &jobs);
-    }
     let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
@@ -1386,38 +1353,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             ..badges::presence::Settings::default()
         }
     };
-    let presence_badge_store = presence_badges.then(|| {
+    let room_event_store = presence_badges.then(|| {
         Arc::new(badges::presence::EventSink::new(
             pool.clone(),
             presence_badge_settings.clone(),
         )) as Arc<dyn comms::gatekeeper::events::RoomEventStore>
     });
-    let room_event_store = if stage5_ops.credits.settings.writes_enabled {
-        let roster = live_presence.clone();
-        let events_mirror = explore
-            .settings
-            .events_upstream
-            .as_ref()
-            .map(|source| source.base().to_owned());
-        shop::credits::goals::rooms::spawn(
-            &stage5_ops.credits,
-            &jobs,
-            events_mirror.clone(),
-            move |room, sid, wallet| {
-                roster
-                    .session_observed_at(room, sid, wallet)
-                    .map(|at| at.naive_utc())
-            },
-        );
-        Some(Arc::new(adapters::CreditsRoomEvents {
-            credits: stage5_ops.credits.clone(),
-            events_mirror,
-            badges: presence_badge_store,
-        })
-            as Arc<dyn comms::gatekeeper::events::RoomEventStore>)
-    } else {
-        presence_badge_store
-    };
     // One referral state: comms credits `/ws` logins to it, social serves it.
     let referral = Arc::new(communities::referral::Referral::new(
         pool.clone(),
@@ -1559,8 +1500,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let subscriptions = Arc::new(shop::subscriptions::State::new(
         pool.clone(),
         Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
+        market.clone(),
         shop::subscriptions::Settings {
-            shop_base_url: config.shop.shop_base_url.clone(),
+            links: shop::subscriptions::Links {
+                shop_url: config.shop.shop_base_url.clone(),
+                assets_url: config.shop_email_assets_url(),
+                preferences_url: config.social.account_base_url.clone(),
+            },
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
             skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
@@ -1614,25 +1560,19 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         let communities = social.communities.clone();
         let market = market.clone();
-        let credits = stage5_ops.credits.clone();
         let reload = move || {
-            let (communities, market, credits) =
-                (communities.clone(), market.clone(), credits.clone());
+            let (communities, market) = (communities.clone(), market.clone());
             async move {
-                let (social, shop, goals) = tokio::join!(
-                    communities.load_flags(),
-                    market.refresh_feature_flags(),
-                    credits.goal_flags.refresh()
-                );
+                let (social, shop) =
+                    tokio::join!(communities.load_flags(), market.refresh_feature_flags(),);
                 social?;
                 shop?;
-                goals?;
                 Ok(())
             }
         };
         if let Err(error) = reload().await {
-            // Moderation requires its initial local read. The purchase and
-            // reward gates can instead remain closed until the next reload.
+            // Moderation requires its initial local read. Purchase gates
+            // can remain closed until the next reload.
             social.communities.load_flags().await?;
             tracing::warn!(%error, "initial feature flag read incomplete");
         }
@@ -1668,6 +1608,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
+    explore
+        .places
+        .set_world_names(Arc::new(adapters::WorldsNames(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -2276,8 +2219,9 @@ mod shop_cors_mount_tests {
         let subscriptions = Arc::new(shop::subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             shop::subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: shop::subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
@@ -2509,6 +2453,64 @@ mod registry_mount_tests {
                 assert_eq!(manifest["total"], 5, "{path}");
             }
         }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Places leaves out the Worlds whose names the worlds core refuses: a
+    /// name of the list, in any case, and a configured one.
+    #[tokio::test]
+    async fn places_shows_only_the_worlds_whose_names_the_worlds_core_allows() {
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!("catalyst-names-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let policy =
+            policy::Policy::new(pool.clone(), policy::PersonalWorldsPolicy::disabled(), None)
+                .with_name_deny_list(Arc::new(core::names::NameDenyList::new(
+                    "configured.dcl.eth",
+                )));
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        let listed = core::names::BANNED_NAMES_LIST;
+        crate::explore::api::lists::set_local(&pool, listed, "harbour", true)
+            .await
+            .unwrap();
+        for name in ["Harbour.dcl.eth", "configured.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES (lower($1), '0,0', $2)",
+            )
+            .bind(name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let explore = Arc::new(crate::explore::ExploreState::new(
+            pool.clone(),
+            crate::explore::Settings::for_tests(),
+            None,
+        ));
+        explore
+            .places
+            .set_world_names(Arc::new(super::adapters::WorldsNames(core)));
+        let request = Request::get("/api/world_names")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::explore::router(explore)
+            .oneshot(request)
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"], json!(["meadow.dcl.eth"]), "{body}");
         let _ = std::fs::remove_dir_all(&files);
     }
 
