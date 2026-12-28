@@ -1,5 +1,6 @@
 import type { Entity, IEngine, Vector3Type } from '@dcl/ecs';
 
+import { removeAssetFiles } from '../../data-layer/remove-assets';
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import type { EditorComponents } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
@@ -11,9 +12,9 @@ import { createTokens } from '../smart-item-updates/composite';
 import type { Json } from '../smart-item-updates/merge';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
-import { readBlueprint, saveBlueprint } from './blueprint';
+import { copyBlueprint, readBlueprint, saveBlueprint } from './blueprint';
 import type { Copy } from './copies';
-import { findCopy, findMovedParts, isIntact } from './copies';
+import { findCopies, findCopy, findMovedParts, isIntact } from './copies';
 import {
   buildBlueprint,
   findCreateProblem,
@@ -34,7 +35,10 @@ import { applySync, contains, findLoops, planSync, syncBlueprints } from './sync
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
-type DataLayer = Pick<DataLayerRpcClient, 'getFilesList' | 'getFilesSizes' | 'importAsset'>;
+type DataLayer = Pick<
+  DataLayerRpcClient,
+  'getFilesList' | 'getFilesSizes' | 'importAsset' | 'removeAsset' | 'removeAssets'
+>;
 
 export type BlueprintsState = {
   isLoaded: boolean;
@@ -208,6 +212,12 @@ export function createBlueprintSession(
     throw new Error('Repair this copy first: it has other parts than its blueprint');
   };
 
+  const getBlueprint = (id: string): Blueprint => {
+    const blueprint = state.blueprints.get(id);
+    if (!blueprint) throw new Error('This blueprint is not in the scene');
+    return blueprint;
+  };
+
   const canPlace = (id: string) =>
     within === undefined || (id !== within && !contains(state.blueprints, id, within));
 
@@ -249,6 +259,14 @@ export function createBlueprintSession(
       if (!isIntact(engine, { top, link }, getVersion(link))) return 'changed';
       return blueprint.revision === link.revision ? 'ok' : 'outdated';
     },
+
+    /** The blueprint that `create` would make of the entities. Nothing changes yet. */
+    draft: (chosen: readonly Entity[], name: string): Blueprint =>
+      buildBlueprint(engine, selectParts(engine, chosen), {
+        id: crypto.randomUUID(),
+        name,
+        path: '',
+      }).blueprint,
 
     /** Makes a blueprint of the entities, which become its first copy. Returns that copy. */
     create: (chosen: readonly Entity[], name: string) =>
@@ -292,10 +310,62 @@ export function createBlueprintSession(
         await update(synced.blueprints, new Map([[saved.path, content], ...synced.files]));
       }),
 
+    /**
+     * Gives the blueprint another name, and leaves the names of its copies as they are. `edit`: what
+     * else changes in the engine, in the same undo step.
+     */
+    rename: (id: string, name: string, edit?: () => void) =>
+      enqueue(async () => {
+        const { blueprint, content } = copyBlueprint(getBlueprint(id), { name });
+        await update(
+          new Map([...state.blueprints, [id, blueprint]]),
+          new Map([[blueprint.path, content]]),
+          { edit },
+        );
+      }),
+
+    /** Makes another blueprint with the same contents. Returns its id. */
+    duplicate: (id: string) =>
+      enqueue(async () => {
+        const original = getBlueprint(id);
+        const names = new Set([...state.blueprints.values()].map(({ name }) => name));
+        const name = getCopyName(original.name, names);
+        const { blueprint, content } = copyBlueprint(original, {
+          id: crypto.randomUUID(),
+          name,
+          path: getNewBlueprintPath(name, [...contents.keys()]),
+        });
+        await update(
+          new Map([...state.blueprints, [blueprint.id, blueprint]]),
+          new Map([[blueprint.path, content]]),
+        );
+        return blueprint.id;
+      }),
+
+    /** Deletes the blueprint. Its copies stay, as ordinary entities. Returns those. */
+    remove: (id: string) =>
+      enqueue(async () => {
+        const { name, path } = getBlueprint(id);
+        const user = [...state.blueprints.values()].find(({ uses }) => uses.has(id));
+        if (user)
+          throw new Error(`${name} is used inside ${user.name}. Take it out of there first`);
+        const copies = findCopies(engine).filter(({ link }) => link.blueprint === id);
+        const { error } = await removeAssetFiles(dataLayer, [path], {
+          editFollows: copies.length > 0,
+        });
+        if (error) throw new Error(`${name} was not deleted`, { cause: error });
+        contents = new Map([...contents].filter(([other]) => other !== path));
+        setState({
+          blueprints: new Map([...state.blueprints].filter(([other]) => other !== id)),
+        });
+        for (const copy of copies) unlinkCopy(engine, copy);
+        if (copies.length) await operations.dispatch();
+        return copies.map(({ top }) => top);
+      }),
+
     /** Places a copy. The caller dispatches. */
     place(id: string, position: Vector3Type, parent: Entity = engine.RootEntity): Entity {
-      const blueprint = state.blueprints.get(id);
-      if (!blueprint) throw new Error('This blueprint is not in the scene');
+      const blueprint = getBlueprint(id);
       if (!canPlace(id)) throw new Error('A blueprint can’t have a copy of itself inside');
       if (findCopy(engine, parent)) throw new Error('Nothing can be added inside a copy');
       const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
@@ -420,6 +490,15 @@ export function createBlueprintSession(
         await operations.dispatch();
       }),
   };
+}
+
+/** "Gate copy", or "Gate copy 2" when there is one already. */
+function getCopyName(name: string, taken: ReadonlySet<string>): string {
+  const base = `${name.replace(/ copy( \d+)?$/, '')} copy`;
+  for (let count = 1; ; count++) {
+    const next = count === 1 ? base : `${base} ${count}`;
+    if (!taken.has(next)) return next;
+  }
 }
 
 /** Puts the parts under the entity they were under, where they are in the world. */

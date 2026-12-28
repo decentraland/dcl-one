@@ -5,6 +5,7 @@ import { onHistoryApplied } from '../../tools/history';
 import type { SdkContextValue } from '../context';
 import { canStage } from '../stage';
 import { findCopies, findCopy } from './copies';
+import type { Blueprint } from './blueprint';
 import type { Place } from './document';
 import { getPlace } from './document';
 import { createDrafts } from './drafts';
@@ -70,16 +71,25 @@ export type Move = {
 export type Motion = {
   /** Calls `swap`, which puts it on screen, when the time has come. */
   present: (move: Move, swap: () => Promise<void>) => Promise<void>;
-  /** A picture of the blueprint that is on screen, as a JPEG file. */
-  takePicture: (document: OpenDocument) => Promise<Uint8Array | null>;
+  /**
+   * A picture of the blueprint alone, as a JPEG file. The creator goes on seeing what was on screen
+   * meanwhile. `show` puts it there, and `restore` what was there before.
+   */
+  takePicture: (
+    document: OpenDocument,
+    show: () => Promise<void>,
+    restore: () => Promise<void>,
+  ) => Promise<Uint8Array | null>;
   forget: (id: string) => void;
 };
+
+type OnDisk = Pick<Blueprint, 'revision' | 'name'> | null;
 
 type Entry = {
   document: OpenDocument;
   from: string | null;
-  /** The version in its file, as far as is known. */
-  onDisk: string | null;
+  /** What is in its file, as far as is known. */
+  onDisk: OnDisk;
   selection: Entity[];
 };
 
@@ -130,6 +140,17 @@ export function createDocuments(options: Options) {
   };
   const getSdk = () => (active === null ? scene : getEntry(active).document.sdk);
 
+  const showStage = async (document: OpenDocument | null, isPlain = false) => {
+    await scene.renderer.showStage?.(
+      document && {
+        root: document.stageRoot,
+        top: document.top,
+        sdk: document.sdk,
+        ...(isPlain && { isPlain }),
+      },
+    );
+  };
+
   const activate = async (id: string | null) => {
     if (id === active) return;
     const before = getSdk();
@@ -144,9 +165,7 @@ export function createDocuments(options: Options) {
     const document = entry?.document ?? null;
     const swap = async () => {
       active = id;
-      const isDrawn = scene.renderer.showStage?.(
-        document && { root: document.stageRoot, top: document.top, sdk: document.sdk },
-      );
+      const isDrawn = showStage(document);
       onActivate(document);
       refresh();
       await isDrawn;
@@ -181,8 +200,11 @@ export function createDocuments(options: Options) {
       .find(entity => copies.some(copy => copy.top === entity));
     const copy = top ?? selected ?? copies[0]?.top;
     if (copy !== undefined) return getPlace(engine, copy);
-    return [{ position: getMiddle(scene), rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: ONE }];
+    return getFreePlace();
   };
+  const getFreePlace = (): Place => [
+    { position: getMiddle(scene), rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: ONE },
+  ];
 
   const openTab = async (id: string, top?: Entity) => {
     const blueprint = session.getState().blueprints.get(id);
@@ -212,7 +234,7 @@ export function createDocuments(options: Options) {
         drafts.schedule(id, entry.document);
       },
     });
-    entries.set(id, { document, from: active, onDisk: blueprint.revision, selection: [] });
+    entries.set(id, { document, from: active, onDisk: blueprint, selection: [] });
     refresh();
     if (draft) {
       const isOutdated = draft.base !== blueprint.revision;
@@ -232,7 +254,7 @@ export function createDocuments(options: Options) {
     const entry = getEntry(id);
     const { document } = entry;
     const blueprint = await document.build();
-    if (blueprint.revision === document.getSaved()) return;
+    if (!document.isDirty()) return;
     isSaving = true;
     try {
       await session.save(blueprint);
@@ -242,7 +264,7 @@ export function createDocuments(options: Options) {
     } finally {
       isSaving = false;
     }
-    entry.onDisk = session.getState().blueprints.get(id)?.revision ?? null;
+    entry.onDisk = session.getState().blueprints.get(id) ?? null;
     document.setSaved(blueprint);
     if (!document.isDirty()) await drafts.remove(id);
     await followFiles();
@@ -274,7 +296,11 @@ export function createDocuments(options: Options) {
   const updatePicture = async (document: OpenDocument) => {
     // A blueprint without a picture is as good as any other.
     try {
-      const picture = await motion?.takePicture(document);
+      const picture = await motion?.takePicture(
+        document,
+        () => showStage(document, true),
+        () => showStage(document),
+      );
       if (picture) await pictures.write(document.id, picture);
     } catch (error) {
       console.error('Failed to take a picture of a blueprint:', error);
@@ -287,18 +313,106 @@ export function createDocuments(options: Options) {
     const { blueprints } = session.getState();
     for (const [id, entry] of entries) {
       const { document } = entry;
-      const blueprint = blueprints.get(id);
-      if ((blueprint?.revision ?? null) !== entry.onDisk) {
-        entry.onDisk = blueprint?.revision ?? null;
+      const blueprint = blueprints.get(id) ?? null;
+      const { onDisk } = entry;
+      entry.onDisk = blueprint;
+      if (blueprint && blueprint.name !== onDisk?.name) await document.followName(blueprint.name);
+      if (blueprint?.revision !== onDisk?.revision) {
         if (blueprint && !document.isDirty()) await document.reload(blueprint);
         else {
-          document.setSaved(blueprint ?? null);
+          document.setSaved(blueprint);
           onEvent({ kind: 'conflict', name: getName(entry), isGone: !blueprint });
         }
       }
       await document.session.load();
     }
     refresh();
+  };
+
+  /** Brings the scene and every open blueprint up to date after one of them wrote files. */
+  const followAll = async () => {
+    await session.load();
+    await followFiles();
+  };
+  /** What an edit from the panels goes through: undo takes it back where it was made. */
+  const getSession = () => (active === null ? session : getEntry(active).document.session);
+
+  /** The name of a blueprint that has a copy of this one inside, saved or not. */
+  const findUser = (id: string): string | null => {
+    for (const { uses, name } of session.getState().blueprints.values()) {
+      if (uses.has(id)) return name;
+    }
+    const user = [...entries.values()].find(({ document }) =>
+      findCopies(document.sdk.engine).some(({ link }) => link.blueprint === id),
+    );
+    return user ? getName(user) : null;
+  };
+
+  const rename = async (id: string, name: string) => {
+    const document = active === id ? getEntry(id).document : null;
+    if (session.getState().blueprints.get(id)?.name === name) return;
+    await getSession().rename(
+      id,
+      name,
+      document
+        ? () => getNames(document.sdk.engine).createOrReplace(document.top, { value: name })
+        : undefined,
+    );
+    await followAll();
+  };
+
+  const duplicate = async (id: string) => {
+    const copy = await getSession().duplicate(id);
+    await followAll();
+    await pictures.copy(id, copy);
+    refresh();
+    return copy;
+  };
+
+  const remove = async (id: string) => {
+    const user = findUser(id);
+    const { name } = session.getState().blueprints.get(id) ?? { name: '' };
+    if (user !== null)
+      throw new Error(`${name} is used inside ${user}. Take it out of there first`);
+    if (entries.has(id)) await close(id);
+    // Its copies are there, so that is where undo brings all of it back.
+    await activate(null);
+    const copies = await session.remove(id);
+    await followAll();
+    return copies;
+  };
+
+  const discard = async (id: string) => {
+    const { document } = getEntry(id);
+    const blueprint = session.getState().blueprints.get(id);
+    if (!blueprint) throw new Error('The file of this blueprint is gone. Save it to get it back');
+    await document.discard(blueprint);
+    await drafts.remove(id);
+    refresh();
+  };
+
+  /** Shows a blueprint alone for as long as it takes to get a picture of it. */
+  const takePicture = async (blueprint: Blueprint) => {
+    if (!motion || !canStage(scene.engine)) return null;
+    if ((await scene.renderer.canShowStage?.()) === false) return null;
+    const document = await openDocument({
+      scene,
+      rendererEngine,
+      dataLayer,
+      blueprint,
+      place: getFreePlace(),
+      onChange: () => {},
+    });
+    const shown = active === null ? null : getEntry(active).document;
+    try {
+      return await motion.takePicture(
+        document,
+        () => showStage(document, true),
+        () => showStage(shown),
+      );
+    } finally {
+      await document.close();
+    }
   };
 
   const close = async (id: string) => {
@@ -357,6 +471,20 @@ export function createDocuments(options: Options) {
     save: (id: string) => enqueue(() => save(id)),
     /** Closes the tab with what isn't saved in it, and goes back to where it was opened from. */
     close: (id: string) => enqueue(() => close(id)),
+    /** Goes back to the version in the file, as one undo step. */
+    discard: (id: string) => enqueue(() => discard(id)),
+    rename: (id: string, name: string) => enqueue(() => rename(id, name)),
+    /** Returns the id of the new one. */
+    duplicate: (id: string) => enqueue(() => duplicate(id)),
+    findUser,
+    /** Closes its tab and deletes it. Returns its copies, which are ordinary entities now. */
+    remove: (id: string) => enqueue(() => remove(id)),
+    /** Null where that can't be. */
+    takePicture: (blueprint: Blueprint) => enqueue(() => takePicture(blueprint)),
+    async setPicture(id: string, picture: Uint8Array) {
+      await pictures.write(id, picture);
+      refresh();
+    },
     settle: () => enqueue(async () => {}),
     async dispose() {
       for (const stop of stops) stop();

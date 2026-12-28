@@ -17,6 +17,7 @@ import { createInspectorEngine } from '../inspector-engine';
 import { createOperations } from '../operations';
 import { isSceneEntity, isStaged } from '../stage';
 import { ROOT } from '../tree';
+import { findCopy } from './copies';
 import type { DocumentEvent, Motion, Move } from './documents';
 import { createDocuments } from './documents';
 import { getTransforms } from './links';
@@ -362,5 +363,165 @@ describe('the open blueprints', () => {
     await settle(250);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
     expect(editor.events).toMatchObject([{ kind: 'saved', kept: [] }]);
+  });
+});
+
+describe('what is done with a blueprint', () => {
+  const nameOf = ({ sdk, top }: { sdk: SdkContextValue; top: Entity }) =>
+    getNames(sdk.engine).get(top).value;
+  const undo = async (dataLayer: Pick<LocalDataLayer, 'undo'>) => {
+    await dataLayer.undo({});
+    notifyHistoryApplied();
+    await settle(50);
+  };
+  const namesOf = ({ session }: Editor) =>
+    [...session.getState().blueprints.values()].map(({ name }) => name).sort();
+
+  it('should go back to what is saved in one step, which can be undone', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    await moveWheel(editor, 3);
+    await moveWheel(editor, 4);
+    await editor.documents.discard(id);
+    const document = editor.documents.getActive()!;
+    const { engine } = document.sdk;
+    const getHeight = () => getTransforms(engine).get(wheelOf(engine, document.top)).position.y;
+    expect(getHeight()).toBe(0);
+    expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
+
+    await undo(document.dataLayer);
+    await settle(250);
+    expect(getHeight()).toBe(4);
+    expect(editor.documents.getState().tabs[0].isDirty).toBe(true);
+  });
+
+  it('should rename it in its file and its tab, and leave the copies as they are', async () => {
+    const editor = await openEditor();
+    const { id, first, second } = await addGates(editor);
+    const before = editor.session.getState().blueprints.get(id)!;
+    await editor.documents.open(id);
+    await editor.documents.activate(null);
+    await editor.documents.rename(id, 'Portal');
+    const after = editor.session.getState().blueprints.get(id)!;
+    expect(after).toMatchObject({ name: 'Portal', path: before.path, revision: before.revision });
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Portal', isDirty: false }]);
+    expect(getNames(editor.engine).get(first).value).toBe('Gate');
+    for (const top of [first, second]) {
+      expect(editor.session.getStatus(findCopy(editor.engine, top)!)).toBe('ok');
+    }
+
+    await settle(150);
+    await undo(editor.dataLayer);
+    await editor.session.loadAfterHistory();
+    await editor.documents.settle();
+    expect(namesOf(editor)).toEqual(['Gate']);
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Gate', isDirty: false }]);
+  });
+
+  it('should rename the open one in one step, and keep what is not saved in it', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    await moveWheel(editor, 3);
+    await editor.documents.rename(id, 'Portal');
+    await settle(250);
+    const document = editor.documents.getActive()!;
+    expect(namesOf(editor)).toEqual(['Portal']);
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Portal', isDirty: true }]);
+
+    await undo(document.dataLayer);
+    await editor.documents.settle();
+    await settle(250);
+    expect(namesOf(editor)).toEqual(['Gate']);
+    expect(nameOf(document)).toBe('Gate');
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Gate', isDirty: true }]);
+  });
+
+  it('should save a name that was only changed in the tree', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    const { sdk, top } = editor.documents.getActive()!;
+    getNames(sdk.engine).createOrReplace(top, { value: 'Arch' });
+    await sdk.operations.dispatch();
+    await settle(250);
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Arch', isDirty: true }]);
+    await editor.documents.save(id);
+    expect(namesOf(editor)).toEqual(['Arch']);
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Arch', isDirty: false }]);
+  });
+
+  it('should make another one that has nothing to do with the first', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    const copy = await editor.documents.duplicate(id);
+    await editor.documents.duplicate(copy);
+    const { blueprints } = editor.session.getState();
+    expect(namesOf(editor)).toEqual(['Gate', 'Gate copy', 'Gate copy 2']);
+    expect(new Set([...blueprints.values()].map(({ path }) => path)).size).toBe(3);
+    await editor.documents.open(copy);
+    await moveWheel(editor, 3);
+    await editor.documents.save(copy);
+    expect(editor.events).toMatchObject([{ kind: 'saved', updated: [] }]);
+  });
+
+  it('should delete it, keep its copies as ordinary entities, and undo both at once', async () => {
+    const editor = await openEditor();
+    const { id, first, second } = await addGates(editor);
+    const { path } = editor.session.getState().blueprints.get(id)!;
+    await editor.documents.open(id);
+    // The history takes the value before an edit from the last save of the scene.
+    await editor.dataLayer.save({});
+    expect(await editor.documents.remove(id)).toEqual([first, second]);
+    expect(editor.documents.getState()).toMatchObject({ tabs: [], active: null });
+    expect(await editor.storage.exists(path)).toBe(false);
+    expect(namesOf(editor)).toEqual([]);
+    expect(findCopy(editor.engine, first)).toBeNull();
+    expect(editor.find('Wheel')).toBeDefined();
+
+    await settle(150);
+    await undo(editor.dataLayer);
+    await editor.session.loadAfterHistory();
+    expect(await editor.storage.exists(path)).toBe(true);
+    expect(namesOf(editor)).toEqual(['Gate']);
+    for (const top of [first, second]) {
+      expect(editor.session.getStatus(findCopy(editor.engine, top)!)).toBe('ok');
+    }
+  });
+
+  it('should not delete one that is inside another', async () => {
+    const editor = await openEditor();
+    const { id, first } = await addGates(editor);
+    const tower = editor.operations.addChild(ROOT, 'Tower');
+    editor.operations.setParent(first, tower);
+    await editor.operations.dispatch();
+    await editor.session.create([tower], 'Tower');
+    expect(editor.documents.findUser(id)).toBe('Tower');
+    await expect(editor.documents.remove(id)).rejects.toThrow('Gate is used inside Tower');
+    expect(namesOf(editor)).toEqual(['Gate', 'Tower']);
+  });
+
+  it('should take a picture of what is not a blueprint yet, and leave nothing behind', async () => {
+    const takePicture = vi.fn(
+      async (_: unknown, show: () => Promise<void>, restore: () => Promise<void>) => {
+        await show();
+        await restore();
+        return new Uint8Array([1]);
+      },
+    );
+    const present = async (_move: Move, swap: () => Promise<void>) => swap();
+    const editor = await openEditor(createStorage(), { present, takePicture, forget: () => {} });
+    const lamp = editor.operations.addChild(ROOT, 'Lamp');
+    await editor.operations.dispatch();
+    const draft = editor.session.draft([lamp], 'Lamp');
+    expect(await editor.documents.takePicture(draft)).toHaveLength(1);
+    expect(editor.showStage.mock.calls.map(([stage]) => stage?.isPlain ?? null)).toEqual([
+      true,
+      null,
+    ]);
+    expect(countStaged(editor)).toBe(0);
+    expect(editor.documents.getState().tabs).toEqual([]);
+    expect(namesOf(editor)).toEqual([]);
   });
 });

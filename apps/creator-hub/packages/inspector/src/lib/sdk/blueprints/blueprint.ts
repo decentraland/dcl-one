@@ -141,3 +141,14 @@ export function saveBlueprint({
     content: new TextEncoder().encode(text),
   };
 }
+
+/** The same blueprint as one with another id, name or path, which its file then says as well. */
+export function copyBlueprint(
+  blueprint: Blueprint,
+  changes: Partial<Pick<Blueprint, 'id' | 'name' | 'path'>>,
+) {
+  // In an engine of its own: this one is still in use when the file can't be written.
+  const { blueprint: next } = saveBlueprint({ ...blueprint, ...changes });
+  getNames(next.engine).createOrReplace(TOP_PART as Entity, { value: next.name });
+  return saveBlueprint(next);
+}

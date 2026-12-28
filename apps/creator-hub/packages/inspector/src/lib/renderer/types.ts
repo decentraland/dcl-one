@@ -631,6 +631,8 @@ export type Stage = {
   /** The top of the blueprint, whose place is not part of it. */
   top: Entity;
   sdk: Pick<SdkContextValue, 'engine' | 'operations' | 'components'>;
+  /** Without a floor under it, for a picture. */
+  isPlain?: boolean;
 };
 
 // ---------------------------------------------------------------------------

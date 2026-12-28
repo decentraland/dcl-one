@@ -22,6 +22,8 @@ const MAX_GROWING = 24;
 
 /** The frames it takes for the camera to be somewhere else, and that to be drawn. */
 const FRAMES_TO_DRAW = 6;
+/** The floor, the outlines and the handles take longer to go: another scene draws them in Bevy. */
+const FRAMES_FOR_PICTURE = 14;
 const BOUNDS_TIMEOUT = 300;
 
 const PICTURE_SIZE = 256;
@@ -210,10 +212,8 @@ export function createMotion(scene: SdkContextValue): Motion {
       }
     },
 
-    async takePicture(document) {
+    async takePicture(document, show, restore) {
       if (!canFly() || !renderer.getCanvas) return null;
-      const bounds = await getBounds(document);
-      if (!bounds) return null;
       const before = getPose();
       const { fov } = camera.getPose();
       const { Transform } = document.sdk.components;
@@ -222,13 +222,17 @@ export function createMotion(scene: SdkContextValue): Motion {
       cover();
       try {
         renderer.setSelectionVisible?.(false);
+        await show();
+        const bounds = await getBounds(document);
+        if (!bounds) return null;
         fly(frame(bounds, Vector3.negate(side), fov), 0);
-        await waitFrames(FRAMES_TO_DRAW);
+        await waitFrames(FRAMES_FOR_PICTURE);
         return await crop(renderer.getCanvas());
       } finally {
         renderer.setSelectionVisible?.(true);
         fly(before, 0);
-        await waitFrames(FRAMES_TO_DRAW);
+        await restore();
+        await waitFrames(FRAMES_FOR_PICTURE);
         veil?.remove();
       }
     },

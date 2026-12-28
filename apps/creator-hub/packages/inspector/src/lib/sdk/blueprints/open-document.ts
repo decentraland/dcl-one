@@ -19,6 +19,7 @@ import type { BlueprintSession } from './session';
 import { createBlueprintSession } from './session';
 import { deleteEntity } from './write-copies';
 import { getTransforms } from './links';
+import { getNames } from './parts';
 
 /** How long after an edit the document is compared with what was saved. */
 const COMPARE_DELAY_MS = 200;
@@ -44,6 +45,10 @@ export type OpenDocument = {
   setSaved: (blueprint: Blueprint | null) => void;
   /** Takes over what is on disk, in place of what it has. That can't be undone. */
   reload: (blueprint: Blueprint) => Promise<void>;
+  /** Goes back to what is on disk, as one undo step. */
+  discard: (blueprint: Blueprint) => Promise<void>;
+  /** Its file has another name now, which it takes over unless it was given one of its own. */
+  followName: (name: string) => Promise<void>;
   /** Takes its entities away from the renderer. */
   close: () => Promise<void>;
 };
@@ -67,6 +72,7 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
   const createContainer = () => createStageContainer(entity => used.add(entity));
   let contents!: Contents;
   let saved = blueprint.revision;
+  let savedName = blueprint.name;
   let isDirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -75,9 +81,13 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
     onChange();
   };
   const buildNow = () => buildContents(host.engine, contents, { id, path }).blueprint;
+  const isSaved = () => {
+    const { revision, name } = buildNow();
+    return revision === saved && name === savedName;
+  };
   const compare = () => {
     clearTimeout(timer);
-    setDirty(buildNow().revision !== saved);
+    setDirty(!isSaved());
   };
 
   const host = await dataLayer.openDocument({
@@ -90,7 +100,7 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
       timer = setTimeout(compare, COMPARE_DELAY_MS);
     },
   });
-  if (draft) isDirty = buildNow().revision !== saved;
+  if (draft) isDirty = !isSaved();
   // Opening can write a part another way than its file has it, which is no edit.
   else saved = buildNow().revision;
 
@@ -128,6 +138,16 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
     await host.settle();
   };
 
+  const replace = async (blueprint: Blueprint) => {
+    await flush();
+    writeContents(engine, contents, blueprint);
+    await flush();
+    // Its entities can write a part another way than its file has it, which is no edit.
+    saved = buildNow().revision;
+    savedName = blueprint.name;
+    compare();
+  };
+
   return {
     id,
     path,
@@ -144,14 +164,22 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
     },
     setSaved(blueprint) {
       saved = blueprint?.revision ?? '';
+      savedName = blueprint?.name ?? '';
       compare();
     },
     async reload(blueprint) {
-      await flush();
-      writeContents(engine, contents, blueprint);
-      await flush();
+      await replace(blueprint);
       host.clearHistory();
-      saved = buildNow().revision;
+    },
+    discard: replace,
+    async followName(name) {
+      const names = getNames(engine);
+      const isOwn = names.getOrNull(top)?.value !== savedName;
+      savedName = name;
+      if (!isOwn) {
+        names.createOrReplace(top, { value: name });
+        await flush();
+      }
       compare();
     },
     async close() {

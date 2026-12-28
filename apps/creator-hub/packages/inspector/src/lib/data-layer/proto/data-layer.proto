@@ -122,6 +122,8 @@ message RemoveFilesRequest {
 
 message RemoveAssetsRequest {
   repeated string paths = 1;
+  // The sender changes the scene next, and that is undone together with these files.
+  optional bool edit_follows = 2;
 }
 
 message RemoveFilesResponse {

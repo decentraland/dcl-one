@@ -26,6 +26,10 @@ export function createPictures(fs: FileSystemInterface) {
         ids.map(async id => set(id, await fs.readFile(`${EDITOR_DIR}/${getFileName(id)}`))),
       );
     },
+    async copy(from: string, to: string): Promise<void> {
+      const path = `${EDITOR_DIR}/${getFileName(from)}`;
+      if (urls.has(from)) await this.write(to, await fs.readFile(path));
+    },
     async write(id: string, bytes: Uint8Array): Promise<void> {
       set(id, bytes);
       await fs.writeFile(`${EDITOR_DIR}/${getFileName(id)}`, bytes as Buffer);

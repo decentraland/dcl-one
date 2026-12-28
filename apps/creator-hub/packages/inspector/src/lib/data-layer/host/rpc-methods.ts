@@ -326,7 +326,7 @@ export async function initRpcMethods(
             success.push(filePath);
           }
         } finally {
-          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc);
+          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc, req.editFollows);
         }
         return { success, failed };
       });

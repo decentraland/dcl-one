@@ -832,7 +832,7 @@ export function registerBevyRenderer(): void {
         // The player is in the scene, so its camera doesn't see an open blueprint.
         if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
         if (stage) bevy.editorCamera.setMode('free');
-        cameraBridge.setStageShown(!!stage);
+        cameraBridge.setStageShown(!!stage && !stage.isPlain);
         await forwardBridge?.showStage(stage?.root ?? null);
         if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
       };

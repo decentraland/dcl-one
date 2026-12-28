@@ -1,3 +1,5 @@
+import { Name } from '@dcl/ecs';
+
 import { withAssetDir } from '../../data-layer/host/fs-utils';
 
 /** Every blueprint has a folder of its own here, with this file in it. */
@@ -87,9 +89,18 @@ function hash(text: string): string {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(16).padStart(14, '0');
 }
 
-/** Tells one version of a blueprint's contents from another. Its name is not part of them. */
+/**
+ * Tells one version of a blueprint's contents from another. Its name, which its top has too, is not
+ * part of them: copies have names of their own.
+ */
 export function getRevision({ components }: CompositeJson): string {
-  const contents = Object.fromEntries(components.map(({ name, data }) => [name, data]));
+  const contents = Object.fromEntries(
+    components.map(({ name, data }) => {
+      if (name !== Name.componentName) return [name, data];
+      const { [FIRST_PART]: _own, ...names } = data;
+      return [name, names];
+    }),
+  );
   return hash(canonical(contents));
 }
 
