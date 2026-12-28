@@ -1,8 +1,13 @@
 // @vitest-environment node
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "@/features/test-utils/browser/harness";
 
-const page = browserPage("/src/routes/shop/frames/shopBars.browser.tsx", { aliases: true });
+const page = browserPage("/src/routes/shop/frames/shopBars.browser.tsx", {
+  aliases: true,
+  // Inter, which Sites serves at /fonts: without it the tabs take the machine's own font, and the rows with it.
+  publicDir: fileURLToPath(new URL("../../../../../../library/ui/apps/sites/assets/", import.meta.url)),
+});
 beforeAll(page.open, 120_000);
 afterAll(page.close);
 afterEach(async () => {
@@ -47,7 +52,7 @@ describe("the Shop's pinned bars", () => {
     [901, "4", 2],
     [768, "4", 3],
     [1100, "signed-out", 1],
-    [1024, "signed-out", 1],
+    [1000, "signed-out", 2],
     [901, "signed-out", 2],
   ])("at %ipx, #%s: its tabs show whole and take a click, in a bar of %i row(s)", async (width, tabs, rows) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
