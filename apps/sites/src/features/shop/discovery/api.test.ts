@@ -123,7 +123,7 @@ describe("the catalogue and collections", () => {
     const sale = { ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", listingType: "primary", priceCredits: 9, compareAtCredits: 12 };
     const client = catalogClient("ok", {
       "/v3/catalog/items": { data: [polygon, ethereum], total: 2 },
-      "/v3/catalog/shop": { data: [sale], total: 1 },
+      "/v3/catalog/unified": { data: [sale], total: 1 },
     });
     const { items } = await fetchCatalogItems({ creator: CREATOR }, { client, creatorSales: () => true });
     expect(items.find((i) => i.chainId === 1)).toMatchObject({ priceCredits: 9, compareAtCredits: 12 });
@@ -196,16 +196,40 @@ describe("a catalogue page's running sales", () => {
     total: 1,
   });
 
-  it("asks the listings feed for exactly the items of an unscoped page and lays each one's sale on its row", async () => {
+  it.each([
+    ["a search", { search: "hat" }],
+    ["a creator's page", { creator: CREATOR }],
+    ["a collection's page", { contractAddress: COLLECTION }],
+  ])("asks the listings feed for exactly the items of %s and lays each one's sale on its row", async (_, filters) => {
     const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
-    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    const page = await fetchCatalogItems(filters, { client, creatorSales: ON });
     expect(client.calls).toHaveLength(2);
     const lookup = new URL(client.calls[1]!.url);
     expect(lookup.pathname).toBe("/shop-api/v3/catalog/unified");
     expect(lookup.searchParams.get("listingType")).toBe("primary");
     expect(lookup.searchParams.get("first")).toBe("1000");
-    expect(lookup.searchParams.get("items")?.split(",")).toContain(key);
+    expect(lookup.searchParams.get("items")?.split(",")).toEqual(page.items.filter((i) => i.tradeId).map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`));
+    expect([lookup.searchParams.get("creator"), lookup.searchParams.get("contractAddress")]).toEqual([null, null]);
     expect(page.items.find((i) => i.itemId === ITEM_ID)).toMatchObject({ priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000_000 });
+  });
+
+  it("shows every sale of a creator with more listings than a page of the feed, in one short request for a full page", async () => {
+    // 300 collections with an item each, all on sale; the page is the last 48 of them.
+    const listed = Array.from({ length: 300 }, (_, i) => ({ ...PRIMARY_WEARABLE, contractAddress: `0x${String(i).padStart(40, "a")}`, tradeId: `trade-${i}`, priceCredits: 14, compareAtCredits: 20 }));
+    const feed = (url: URL) => {
+      const items = url.searchParams.get("items")?.split(",");
+      const rows = items ? listed.filter((l) => items.includes(`${l.contractAddress}-${l.itemId}`)) : listed;
+      return { data: rows.slice(0, Number(url.searchParams.get("first"))), total: rows.length };
+    };
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": { data: listed.slice(-48).map((l) => catalogRow({ ...l, priceCredits: 20, compareAtCredits: null })), total: 300 },
+      "/v3/catalog/unified": feed,
+      "/v3/catalog/shop": feed,
+    });
+    const page = await fetchCatalogItems({ creator: CREATOR, first: 48, skip: 252 }, { client, creatorSales: ON });
+    expect(page.items.map((i) => [i.priceCredits, i.compareAtCredits])).toEqual(Array.from({ length: 48 }, () => [14, 20]));
+    expect(client.calls).toHaveLength(2);
+    expect(client.calls[1]!.url.length).toBeLessThan(4_000);
   });
 
   it("asks nothing more with creator sales off, whose mapping strips every sale", async () => {
@@ -263,18 +287,10 @@ describe("a catalogue page's running sales", () => {
       on = false;
       return saleFeed(url);
     };
-    const client = catalogClient("ok", { "/v3/catalog/unified": feed, "/v3/catalog/shop": (url: URL) => feed(new URL(`${url.href}&items=${key}`)) });
+    const client = catalogClient("ok", { "/v3/catalog/unified": feed });
     const page = await fetchCatalogItems({ search: "hat", ...scope }, { client, creatorSales: () => on });
     expect(client.calls).toHaveLength(2);
     expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
-  });
-
-  it("still reads a creator's page from that creator's listings", async () => {
-    const client = catalogClient();
-    await fetchCatalogItems({ creator: CREATOR }, { client, creatorSales: ON });
-    const lookup = new URL(client.calls[1]!.url);
-    expect(lookup.pathname).toBe("/shop-api/v3/catalog/shop");
-    expect(lookup.searchParams.get("creator")).toBe(CREATOR);
   });
 });
 
