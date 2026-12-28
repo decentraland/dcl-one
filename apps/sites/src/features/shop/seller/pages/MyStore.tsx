@@ -55,7 +55,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <span className="mk-stat__value">
           {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" /></>}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" tip={false} /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
