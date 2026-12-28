@@ -6,7 +6,7 @@
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 // A token on sale is taken off sale first: its listings are read again before each write (`useOwnListing`).
 
-import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +14,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { ERROR_COPY, friendlyError, relayLimitText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { useCollectionName } from "../../discovery/components/filterNames";
@@ -29,7 +29,7 @@ import { shopPath } from "@shop/route-pages";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
 import { REPORTED_LINE } from "../../detail/reportedToken";
-import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
@@ -37,11 +37,12 @@ import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, TokenListedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
+import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { BlockedBody, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
 
 /** The two steps a wallet's owner sees when the marketplace's permission is missing, each with a press of its own. */
@@ -170,34 +171,15 @@ function offerContract(bid: Bid): { name: string; address: string } | null {
 }
 
 /**
- * What a signed offer asks its owner first when its marketplace can't move the collection's tokens yet: a permission that
+ * What a signed offer asks a wallet's owner first when its marketplace can't move the collection's tokens yet: a permission that
  * covers the whole collection and outlives the sale. `asks`: it is missing, so the wallet will ask for it. Otherwise it may
- * be: the permission couldn't be read.
+ * be: the permission couldn't be read. The offer's own rows link to the marketplace.
  */
-function ApprovalNotice({ bid, contract, version, asks, managed }: { bid: Bid; contract: string; version: string; asks: boolean; managed: boolean }) {
-  const name = `Decentraland Marketplace ${version}`;
-  const explorer = explorerAddressUrl(bid.chainId, contract);
-  if (managed)
-    return (
-      <DialogHint testId="shop-accept-approval">
-        This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
-        {asks ? (
-          <>Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-        ) : (
-          <>If you haven&apos;t approved it, accepting first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-        )}{" "}
-        {OLDER_LISTINGS_TEXT}
-      </DialogHint>
-    );
+function ApprovalNotice({ asks }: { asks: boolean }) {
   return (
-    <DialogHint testId="shop-accept-approval">
-      This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
-      {asks ? (
-        <>Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.</>
-      ) : (
-        <>If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.</>
-      )}
-    </DialogHint>
+    <Alert tone="info" role="note" data-testid="shop-accept-approval">
+      {asks ? "Your wallet will first ask you" : "If you haven't approved it, your wallet will ask you"} to let the Marketplace transfer all your items in this collection until you revoke that permission.
+    </Alert>
   );
 }
 
@@ -472,13 +454,17 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         <DialogBody testId="shop-accept-confirm">
           <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
           <TokenAsset token={token} />
-          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} managed={managed} />
+          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} />
           {needed ? (
             <Alert tone="warning" role="alert" data-testid="shop-accept-approval-needed">
               The Marketplace needs your permission first. Review it and accept again.
             </Alert>
           ) : null}
-          {notice && marketplace && version ? <ApprovalNotice bid={bid} contract={marketplace} version={version} asks={notice === "asks"} managed={managed} /> : null}
+          {!notice ? null : managed ? (
+            <EmailPermissionNote action="Accepting" testId="shop-accept-approval" />
+          ) : (
+            <ApprovalNotice asks={notice === "asks"} />
+          )}
           <InputWebCreatorTools
             label="Enter the offer amount to confirm"
             inputMode="decimal"

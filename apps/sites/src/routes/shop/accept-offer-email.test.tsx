@@ -19,7 +19,7 @@ import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bid, LEGACY_BID_ROW, MANA, nftRow } from "@/features/shop/market/fixtures";
 import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
-import { fakeChain, fakeWallet, listingRow, openListings, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { fakeChain, type FakeRoute, fakeWallet, type FakeWallet, listingRow, openListings, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop } from "./market-test-harness";
 
@@ -39,7 +39,7 @@ let restoreChain: () => void;
 let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
 let answer: (fn: string) => Response | Promise<Response>;
-let approved: boolean;
+let approved: boolean | typeof STALL;
 /** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
 let funds: { balance: bigint; allowance: bigint; down?: boolean };
 const EIGHT_MANA = 8n * 10n ** 18n;
@@ -176,11 +176,22 @@ describe("when an email account accepts an offer on its wearable", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("should show what the permission covers while it is still being read", async () => {
+    approved = STALL;
+    await open();
+    const note = within(await review()).getByTestId("shop-accept-approval");
+    expect(note).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection.");
+    // It isn't read aloud as it appears.
+    expect(note).toHaveAttribute("role", "note");
+  });
+
   it("should show what the permission covers and give it first when it is missing", async () => {
     approved = false;
     const { wallet } = await open();
     const confirm = await review();
-    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings. If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."));
+    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection. You can turn that off in the Shop settings. Any other listings you still have in this collection can be bought again at their prices."));
+    const settings = within(confirm).getByRole("link", { name: /Shop settings/ });
+    expect([settings.getAttribute("href"), settings.getAttribute("target")]).toEqual(["/shop/settings", "_blank"]);
     press(confirm);
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect([relayedCalls(), wallet.sent.length]).toEqual([["setApprovalForAll", "accept"], 0]);

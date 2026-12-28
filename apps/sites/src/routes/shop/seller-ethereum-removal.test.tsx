@@ -138,7 +138,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(dialog.getByText("$12.50")).toBeInTheDocument();
     expect(dialog.queryByText("5")).toBeNull();
     expect(dialog.queryByText("12.5")).toBeNull();
-    expect(dialog.getByText(RATE)).toBeInTheDocument();
+    expect(dialog.getByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
     fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
     expect(did.confirm).toHaveBeenCalledOnce();
     expect(handed()!.action.args.trade.signature).toBe(trade.signature);
@@ -151,15 +151,15 @@ describe("when an email account takes its listing on Ethereum down from its own 
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2", ...IN_DOLLARS })), reads(inMana), other]);
     const dialog = await confirm();
     expect(await dialog.findByText("$12.50")).toBeInTheDocument();
-    expect(dialog.queryByText(RATE)).toBeNull();
+    expect(dialog.queryByTestId("shop-remove-in-usd")).toBeNull();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);
-    expect(await dialog.findByText(RATE)).toBeInTheDocument();
+    expect(await dialog.findByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
     // Its row in the list, and the item's card.
     expect(dialog.getAllByText("$12.50")).toHaveLength(2);
     expect(handed()!.action.args.trade.signature).toBe(inDollars.signature);
     fireEvent.click(dialog.getAllByRole("radio")[0]!);
     await waitFor(() => expect(handed()!.action.args.trade.signature).toBe(inMana.signature));
-    expect(dialog.queryByText(RATE)).toBeNull();
+    expect(dialog.queryByTestId("shop-remove-in-usd")).toBeNull();
   });
 
   it.each([

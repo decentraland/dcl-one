@@ -55,7 +55,7 @@ let client: QueryClient;
 
 function show(ui = <ProfileMemberActions address={OTHER} name="Bob" />) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -503,6 +503,33 @@ describe("friends counters", () => {
     expect(net.fetchMutualFriendsPage.mock.calls[0]?.[2]).toEqual({ offset: 0, limit: 3 });
     expect(net.profiles).toHaveBeenCalledTimes(1);
     expect(net.profiles.mock.calls[0]?.[0]).toEqual(addresses);
+  });
+
+  it.each([false, true])("retains shared pictures only for the same account (switch signer: %s)", async (switchSigner) => {
+    const next = [shared[1], shared[2], "0x" + "5".repeat(40)];
+    net.fetchMutualFriendsPage.mockResolvedValueOnce({ addresses: shared, total: 3 }).mockResolvedValue({ addresses: next, total: 3 });
+    let fail!: (reason: Error) => void;
+    net.profiles.mockResolvedValueOnce(Object.fromEntries(shared.map((address) =>
+      [address, { name: "Alice", picture: "/" + address }]))).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const view = show();
+    const pictures = () => Array.from(button("3 Mutual friends").querySelectorAll("img"), (img) => img.getAttribute("src"));
+    await findButton("3 Mutual friends");
+    await waitFor(() => expect(pictures()).toHaveLength(3));
+    if (switchSigner) {
+      const signer = "0x" + "6".repeat(40);
+      client.setQueryData(friendsKeys.blocking(signer), { blocked: [], blockedBy: [] });
+      client.setQueryData(friendsKeys.mutualPreview(signer, OTHER), { addresses: next, total: 3 });
+      auth.state = { identity: { ...identity, signer }, isConnected: true, address: signer };
+      view.rerender(<QueryClientProvider client={client}><ProfileMemberActions address={OTHER} name="Bob" /></QueryClientProvider>);
+    } else {
+      await act(() => client.invalidateQueries({ queryKey: friendsKeys.mutualPreview(ME, OTHER) }));
+    }
+    await waitFor(() => expect(net.profiles).toHaveBeenCalledTimes(2));
+    const expected = switchSigner ? [] : shared.slice(1).map((address) => "/" + address);
+    expect(pictures()).toEqual(expected);
+    fail(new Error("503"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(pictures()).toEqual(expected);
   });
 
   it("excludes blocked addresses from the picture batch and uses the initial without a picture", async () => {

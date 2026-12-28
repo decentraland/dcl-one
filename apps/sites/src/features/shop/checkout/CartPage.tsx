@@ -18,6 +18,7 @@ import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
+import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import type { GuidanceRevalidation } from "../wallet/ManaGuidance";
@@ -34,7 +35,7 @@ import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
-import { CREDITS_SHORT, useCheckout, type CheckoutView } from "./useCheckout";
+import { CHECKOUT_SIGN_IN_HASH, CREDITS_SHORT, useCheckout, type CheckoutView } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
 import cartEmptyIllustration from "./assets/cart-empty.svg?url";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -115,12 +116,13 @@ function CartScreen() {
   const goBack = () => (location.key !== "default" ? navigate(-1) : navigate(`${SHOP_BASE}/items`));
   const services = useShopServices();
   const nav = (location.state ?? {}) as CartNavState;
-  // The top-up's hand-off is this visit's alone (useCheckout took it as the page mounted): left in the history entry, a
-  // reload would start the checkout again with whatever the cart holds by then.
+  const signedIn = location.hash === CHECKOUT_SIGN_IN_HASH;
+  // The hand-off of a top-up or a sign-in is this visit's alone (useCheckout took it as the page mounted): left in the
+  // history entry, a reload would start the checkout again with whatever the cart holds by then.
   useEffect(() => {
-    if (!nav.resumeCheckout) return;
-    navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: { ...nav, resumeCheckout: undefined } });
-  }, [nav, navigate, location.pathname, location.search, location.hash]);
+    if (!nav.resumeCheckout && !signedIn) return;
+    navigate(`${location.pathname}${location.search}${signedIn ? "" : location.hash}`, { replace: true, state: { ...nav, resumeCheckout: undefined } });
+  }, [nav, signedIn, navigate, location.pathname, location.search, location.hash]);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [fitting, setFitting] = useState<CatalogItem[] | null>(null);
   const [fittingBusy, setFittingBusy] = useState(false);
@@ -128,11 +130,13 @@ function CartScreen() {
   const co = useCheckout({
     shopCheckout: "cart",
     autoConfirm: !!nav.resumeCheckout,
+    signedIn,
     onComplete: (purchased, results, groups) => {
       const txs = groups.flatMap((g) => {
         const r = results[g.keyId];
         return r?.status === "confirmed" && r.txHash ? [{ hash: r.txHash, chainId: g.key.chainId, method: g.key.method }] : [];
       });
+      const paidOn = new Map(groups.map((g) => [g.keyId, g.key.chainId]));
       const state: SuccessNavState = {
         items: purchased.map((p) => ({
           name: p.name,
@@ -146,6 +150,7 @@ function CartScreen() {
           contractAddress: p.contractAddress,
           itemId: p.itemId,
           ...(p.method === "credits" && p.credits !== undefined ? { credits: p.credits } : {}),
+          ...(p.method === "mana" && paidOn.has(p.keyId) ? { manaNetwork: manaNetworkOf(paidOn.get(p.keyId)!) } : {}),
         })),
         txs,
         settled: true,

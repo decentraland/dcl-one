@@ -10,7 +10,7 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -159,7 +159,6 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
   const shown: CartLineDisplay = display ?? { name };
   const frame = phase.kind === "working" ? purchaseFrame(phase) : null;
-  const amount = `${formatMana(price, { group: true })} MANA`;
   const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   useTxWatch(
@@ -215,7 +214,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 onCheckedChange={setAccepted}
                 label={
                   <>
-                    The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
+                    The price changed from <b><ShopManaText network={manaNetwork} amount={formatMana(quoted!, { group: true })} /></b> to <b><ShopManaText network={manaNetwork} amount={formatMana(price, { group: true })} /></b>. Buy at the new price.
                   </>
                 }
               />
@@ -224,7 +223,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
           <DialogNote>
-            Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
+            Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
             <DialogWarning testId="purchase-changed">

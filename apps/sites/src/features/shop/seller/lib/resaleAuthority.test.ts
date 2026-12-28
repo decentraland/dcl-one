@@ -3,7 +3,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags, refreshRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI, type ContractData } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderBook, orderMarketplaces, type ContractData } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 
@@ -13,6 +13,7 @@ import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 
 import { onChainTrade, tradeTypedData, type Trade } from "../../market/lib/trades";
+import { fakeChain } from "../../market/testing";
 import { forResale, resaleEnded, resaleHolds, reviewResale, webShopResale, type ResaleReview } from "./resaleAuthority";
 
 const magic = vi.hoisted(() => ({ isLoggedIn: vi.fn(), request: vi.fn() }));
@@ -129,6 +130,24 @@ const reviewedOf = (old: Trade) => ({
   usdPegged: false,
   expiration: onChainTrade(old, ACCOUNT).checks.expiration,
   cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(old, ACCOUNT)]] }),
+});
+
+const BOOKS = orderMarketplaces(CHAIN_ID).map((address) => orderBook(CHAIN_ID, address)!);
+const ORDER_ID = `0x${"c1".repeat(32)}` as const;
+const UNTIL = BigInt(LATER / 1000);
+/** The step that takes token 42's order down from `book`. */
+const cancelOrderOf = (book: ContractData, tokenId = 42n) => ({
+  intent: { kind: "orderCancel", account: ACCOUNT, chainId: CHAIN_ID, venue: book.address, contract: COLLECTION, tokenId } as const,
+  typed: metaTx(venueDomain(book), "functionSignature", encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [COLLECTION, tokenId] })),
+});
+/** That order as its screen read it before the press. */
+const reviewedOrder = (book: ContractData) => ({
+  venue: book.address,
+  order: ORDER_ID,
+  priceWei: PRICE,
+  usdPegged: false,
+  expiration: UNTIL,
+  cancellation: encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [COLLECTION, 42n] }),
 });
 
 /** The review an edit of the price shows: the listing it replaces, the new terms, the permission disclosed. */
@@ -431,6 +450,89 @@ describe.each(WALLETS)("when an email account signed in with %s re-prices its li
     if (wallet === "thirdweb") setThirdwebSession({ token: "example-session-2", address: ACCOUNT });
     else markMagicSession();
     await expect(ask(webShop(), bound(grantOf().intent, key), grantOf().typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+});
+
+describe.each(WALLETS)("when an email account signed in with %s takes an on-chain order down", (wallet) => {
+  type Slot = { id?: string; seller?: string; price?: bigint; expiry?: bigint };
+  let restore: () => void;
+  /** What each book holds for token 42; `Error` when it can't be read. */
+  let slots: Record<string, Slot | Error>;
+  /** The account's turn in each book. */
+  let turn: bigint;
+  beforeEach(() => {
+    turn = BigInt(cancelOrderOf(BOOKS[0]!).typed.message.nonce);
+    slots = Object.fromEntries(BOOKS.map((book) => [book.address, {}]));
+    restore = fakeChain({
+      contracts: Object.fromEntries(BOOKS.map((book) => [book.address, {
+        abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI],
+        answer: (fn: string) => {
+          if (fn === "getNonce") return turn;
+          const slot = slots[book.address]!;
+          if (slot instanceof Error) throw slot;
+          return [slot.id ?? ORDER_ID, slot.seller ?? ACCOUNT, COLLECTION, slot.price ?? PRICE, slot.expiry ?? UNTIL];
+        },
+      }])),
+    });
+  });
+  afterEach(() => restore());
+  const removal = (book: ContractData, over: Partial<ResaleReview> = {}): ResaleReview => ({ op: "removeListing", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, disclosed: false, current: reviewedOrder(book), next: null, ...over });
+
+  it.each(BOOKS)("should sign it on its book ($version), for a removal and for a new price", async (book) => {
+    const signer = signIn(wallet);
+    const { intent, typed } = cancelOrderOf(book);
+    for (const review of [removal(book), removal(book, { op: "editPrice", next: { priceWei: NEW_PRICE, expiresAtMs: LATER } })]) {
+      await expect(ask(webShop(), bound(intent, reviewResale(review, () => true)!), typed)).resolves.toBe("0x1234");
+    }
+    expect(signer.signed()).toBe(2);
+  });
+
+  it.each<[string, Slot | Error]>([
+    ["another order", { id: `0x${"c2".repeat(32)}` }],
+    ["it at another price", { price: PRICE - 1n }],
+    ["it until another date", { expiry: UNTIL + 1n }],
+    ["it from another seller", { seller: stranger.address }],
+    ["something it can't read", new Error("offline")],
+  ])("should sign nothing when the book holds %s right before it", async (_, slot) => {
+    const signer = signIn(wallet);
+    const [book] = BOOKS;
+    const { intent, typed } = cancelOrderOf(book!);
+    slots[book!.address] = slot;
+    await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should sign nothing for a turn that isn't the account's next one on the book", async () => {
+    const signer = signIn(wallet);
+    const [book] = BOOKS;
+    const { intent, typed } = cancelOrderOf(book!);
+    const signedFor = turn;
+    for (const now of [signedFor + 1n, signedFor + 2n]) {
+      turn = now;
+      await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), typed)).rejects.toMatchObject({ code: 4100 });
+    }
+    turn = signedFor;
+    const later = { ...typed, message: { ...typed.message, nonce: String(signedFor + 1n) } };
+    await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), later)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should sign nothing past its date, on another book, for another token, or for what wasn't reviewed as an order", async () => {
+    const signer = signIn(wallet);
+    const [book, first] = BOOKS as [ContractData, ContractData];
+    const refused = async (step: ReturnType<typeof cancelOrderOf>, review: ResaleReview) =>
+      expect(ask(webShop(), bound(step.intent, reviewResale(review, () => true)!), step.typed)).rejects.toMatchObject({ code: 4100 });
+    await refused(cancelOrderOf(first), removal(book));
+    await refused(cancelOrderOf(book, 43n), removal(book));
+    await refused(cancelOrderOf(book), removal(book, { current: { ...reviewedOrder(book), order: undefined } }));
+    await refused(cancelOrderOf(book), removal(book, { op: "sell", current: null, next: { priceWei: NEW_PRICE, expiresAtMs: LATER } }));
+    // A signed listing under review is never an order's.
+    const old = await listing();
+    await refused(cancelOrderOf(book), editReview(old));
+    await expect(ask(webShop(), confirmIntent(cancelOrderOf(book).intent), cancelOrderOf(book).typed)).rejects.toMatchObject({ code: 4100 });
+    vi.setSystemTime(LATER);
+    await refused(cancelOrderOf(book), removal(book));
     expect(signer.signed()).toBe(0);
   });
 });

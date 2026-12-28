@@ -154,7 +154,9 @@ describe('when the offer dialog shows its form', () => {
     expect(said).toEqual([words, '', words])
     watch.disconnect()
     // The warning itself, with its figures, isn't a live region.
-    expect(status).not.toContainElement(screen.getByText(/Your open offers add up to 16 MANA/))
+    const warning = screen.getByText(/Your open offers add up to/)
+    expect(warning).toHaveTextContent('Your open offers add up to 16 MANA')
+    expect(status).not.toContainElement(warning)
   })
 
   it('should not say it again when the warning only left while the new amount was checked', () => {

@@ -145,7 +145,12 @@ export function ProfileFriendsAction({
   const dialog = useContext(ProfileDialogNavigation);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openCount, setOpenCount] = useState<number | null>(null);
-  const profiles = useQuery(friendProfilesQuery(identity, preview));
+  const { data } = useQuery(friendProfilesQuery(identity, preview));
+  // A changed batch can fail. Only reuse visible pictures from this signer.
+  const signer = identity.signer;
+  const [previous, setPrevious] = useState({ signer, data });
+  if (previous.signer !== signer || (data && previous.data !== data)) setPrevious({ signer, data });
+  const profiles = data ?? (previous.signer === signer ? previous.data : undefined);
   const showButton = count !== undefined && (!mutualOf || count > 0);
 
   return (
@@ -153,7 +158,7 @@ export function ProfileFriendsAction({
       {showButton ? (
         <ProfileFriendsButton
           mutual={Boolean(mutualOf)}
-          avatars={preview.map((address) => friendAvatar(address, profiles.data?.[address]))}
+          avatars={preview.map((address) => friendAvatar(address, profiles?.[address]))}
           count={count}
           triggerRef={triggerRef}
           onOpen={() => dialog && mutualOf ? dialog.showMutual(mutualOf, count) : setOpenCount(count)}

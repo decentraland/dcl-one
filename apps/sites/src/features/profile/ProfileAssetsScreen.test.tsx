@@ -594,6 +594,108 @@ describe("ProfileAssetsScreen", () => {
     expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
   });
 
+  it("keeps Polygon creators when only Ethereum refreshes successfully", async () => {
+    const polygon = "urn:decentraland:matic:collections-v2:0xabc:1";
+    const eth = "urn:decentraland:ethereum:collections-v1:hat:blue";
+    const other = "0x" + "2".repeat(40);
+    const fresh = "0x" + "3".repeat(40);
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: polygon }), asset(2, { urn: eth, network: "ethereum" })]));
+    let refresh = false;
+    net.creators.mockImplementation(async (urns: string[]) => {
+      if (refresh && !urns.includes(eth)) throw new Error("503");
+      return Object.fromEntries(urns.filter((urn) => !refresh || urn !== polygon)
+        .map((urn) => [urn, urn === polygon ? A : refresh ? fresh : other]));
+    });
+    net.profiles.mockResolvedValue({ [A]: { name: "Anna" }, [other]: { name: "Bob" }, [fresh]: { name: "Cal" } });
+    const { client } = show();
+    await screen.findByText("Anna");
+    await screen.findByText("Bob");
+    refresh = true;
+    await act(() => client.invalidateQueries({ queryKey: ["profile", "asset-creators"] }));
+    await screen.findByText("Cal");
+    expect(within(card("Power Up 1")).getByText("Anna")).toBeTruthy();
+  });
+
+  it.each([true, false])("ignores older cached omissions during a failed refresh (overlapping pages: %s)", async (overlap) => {
+    const first = page([asset(1, { urn: "u" }), asset(2, { urn: "v" })]);
+    const shifted = page([asset(3, { urn: "u" }), asset(4, { urn: "w" })]);
+    net.fetchProfileAssets.mockResolvedValue(first);
+    net.creators.mockResolvedValueOnce({ u: A });
+    net.profiles.mockResolvedValue({ [A]: { name: "Anna" } });
+    const { client } = show();
+    await screen.findByText("Anna");
+    let fail!: (reason: Error) => void;
+    net.creators.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const key = profileKeys.assetCreators(["u", "w"]);
+    client.setQueryData(key, {}, { updatedAt: 1 });
+    act(() => {
+      client.setQueryData(profileKeys.assets(A, null), {
+        pages: overlap ? [first, shifted] : [shifted],
+        pageParams: overlap ? [0, 24] : [0],
+      });
+    });
+    await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("fetching"));
+    expect(within(card("Power Up 3")).getByText("Anna")).toBeTruthy();
+    fail(new Error("503"));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    expect(screen.getAllByText("Anna")).toHaveLength(overlap ? 2 : 1);
+  });
+
+  it("keeps a newer member name when a cached profile batch refresh fails", async () => {
+    const second = "0x" + "2".repeat(40);
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: "u" })]));
+    net.creators.mockResolvedValueOnce({ u: A }).mockResolvedValueOnce({ u: A, v: second });
+    net.profiles.mockResolvedValueOnce({ [A]: { name: "Anna" } }).mockRejectedValueOnce(new Error("503"));
+    const { client } = show();
+    await screen.findByText("Anna");
+    const key = profileKeys.placeOwners([A, second]);
+    client.setQueryData(key, { [A]: { name: "Old" } }, { updatedAt: 1 });
+    act(() => {
+      client.setQueryData(profileKeys.assets(A, null), {
+        pages: [page([asset(1, { urn: "u" }), asset(2, { urn: "v" })])],
+        pageParams: [0],
+      });
+    });
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    expect(within(card("Power Up 1")).getByText("Anna")).toBeTruthy();
+  });
+
+  it("clears a creator omitted from a successful catalog refresh", async () => {
+    net.fetchProfileAssets.mockResolvedValue(page([asset(1, { urn: "first" })]));
+    net.creators.mockResolvedValueOnce({ first: A }).mockResolvedValueOnce({});
+    net.profiles.mockResolvedValue({ [A]: { name: "Anna" } });
+    const { client } = show();
+    await screen.findByText("Anna");
+    await act(() => client.invalidateQueries({ queryKey: profileKeys.assetCreators(["first"]) }));
+    await waitFor(() => expect(within(card("Power Up 1")).queryByText("Anna")).toBeNull());
+  });
+
+  it("keeps creators across a page boundary while the shifted batches load or fail", async () => {
+    const item = (n: number) => asset(n, { urn: "urn:decentraland:matic:collections-v2:0xabc:" + n });
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => item(n));
+    net.fetchProfileAssets.mockResolvedValueOnce(page(first, 25)).mockResolvedValueOnce(page([item(24)], 25));
+    net.creators.mockImplementation(async (urns: string[]) => Object.fromEntries(urns.map((urn) => [urn, A])));
+    net.profiles.mockResolvedValue({ [A]: { name: "Anna" } });
+    const { client } = show();
+    await screen.findAllByText("Anna");
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(screen.getAllByText("Anna")).toHaveLength(25));
+    let fail!: (reason: Error) => void;
+    net.creators.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    act(() => {
+      client.setQueryData(profileKeys.assets(A, null), {
+        pages: [page([item(25), ...first.slice(0, -1)], 26), page([item(23), item(24)], 26)],
+        pageParams: [0, 24],
+      });
+    });
+    await screen.findByRole("link", { name: "Power Up 25" });
+    expect(screen.getAllByText("Anna")).toHaveLength(25);
+    expect(within(card("Power Up 25")).queryByText("Anna")).toBeNull();
+    fail(new Error("503"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(within(card("Power Up 23")).getByText("Anna")).toBeTruthy();
+  });
+
   it("batches creator lookups by page without refetching earlier cards", async () => {
     const creator = "0x" + "2".repeat(40);
     const other = "0x" + "3".repeat(40);

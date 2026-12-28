@@ -159,7 +159,7 @@ describe("when an email account sells its token on Ethereum", () => {
   });
 
   it.each([
-    ["the permission is asked for", false, "Allow", false],
+    ["the permission is asked for", false, "Authorize", false],
     ["it is reviewed", true, /8/, false],
     ["it is reviewed, drawn again since", true, /8/, true],
   ])("should go back to the form for a later date, with nothing paid or signed, when the day chosen starts while %s", async (_, given, button, drawnAgain) => {
@@ -178,17 +178,23 @@ describe("when an email account sells its token on Ethereum", () => {
   it("should ask for the missing permission first, with its fee, and review the listing only once it is given", async () => {
     allowed = false;
     mount();
-    expect(await screen.findByText(/You first allow the Marketplace to sell it, which has a network fee\./)).toBeInTheDocument();
+    expect(await screen.findByText(/You first authorize the Marketplace to sell it, which has a network fee\./)).toBeInTheDocument();
     await fill();
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
-    expect(allow.getByTestId("shop-allow-covers")).toHaveTextContent("every parcel you have");
+    expect(screen.getByText("Step 1 of 2 · Authorize")).toBeInTheDocument();
+    // The form before it shows the parcel, so the step doesn't name it.
+    expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("when you sell them. Nothing is sold yet: you only pay the network fee.");
+    expect(screen.getByRole("group", { name: "Authorize the sale" })).toHaveTextContent("It covers every parcel in your account, now and later. You can't turn it off from the Shop yet.");
     expect(s.seen.filter(Boolean).at(-1)).toMatchObject({ kind: "action", action: { name: "allowSales", args: { owner: SELLER, collection: LAND.toLowerCase(), marketplace: MARKET.toLowerCase() } } });
     confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     // The mocked store tells nobody: the page draws again.
     act(() => primeRemoteFlags({ ...ON }));
-    expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
+    const listing = within(await screen.findByTestId("shop-sell-confirm"));
+    expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to put .+ on sale for 8 MANA until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(listing.getByTestId("shop-sell-price")).toHaveTextContent("8");
     expect(sign).not.toHaveBeenCalled();
     await press();
     await screen.findByTestId("shop-sell-done");
@@ -200,7 +206,7 @@ describe("when an email account sells its token on Ethereum", () => {
     allowed = false;
     mount();
     await fill();
-    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
     change();
     fireEvent.click(allow);
   }
@@ -221,12 +227,12 @@ describe("when an email account sells its token on Ethereum", () => {
     mount();
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     await fill();
-    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
     allowed = true;
     vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
     fireEvent.click(allow);
     expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
-    expect(screen.queryByText(/You first allow the Marketplace to sell it/)).toBeNull();
+    expect(screen.queryByText(/You first authorize the Marketplace to sell it/)).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -235,7 +241,7 @@ describe("when an email account sells its token on Ethereum", () => {
     mount();
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     await fill();
-    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
     whileAsked = () => void vi.spyOn(Date, "now").mockImplementation(() => new Date(`${chosen}T12:00:00`).getTime());
     fireEvent.click(allow);
     expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
@@ -247,7 +253,7 @@ describe("when an email account sells its token on Ethereum", () => {
     mount();
     const chosen = ((await screen.findByLabelText("Expiration date")) as HTMLInputElement).value;
     await fill();
-    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" }));
+    fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     const holds = confirm.mock.calls[0]!.at(-1) as unknown as () => boolean;
     expect(holds()).toBe(true);
@@ -258,6 +264,7 @@ describe("when an email account sells its token on Ethereum", () => {
   it("should go on to the review, paying for nothing, when the permission was given meanwhile", async () => {
     await pressAllow(() => (allowed = true));
     expect(await screen.findByTestId("shop-sell-confirm")).toBeInTheDocument();
+    expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -266,7 +273,7 @@ describe("when an email account sells its token on Ethereum", () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     show({ review: null, send: { kind: "sending", steps: [{ step: "allow", state: "waiting" }] }, mustStayOpen: true });
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(await screen.findByRole("dialog", { name: /^Allowing/ })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Authorizing/ })).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-blocked")).toBeNull();
     show();
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false, "example-other": true }));
@@ -276,7 +283,7 @@ describe("when an email account sells its token on Ethereum", () => {
   it.each<[string, () => void, string]>([
     ["it was sold meanwhile", () => (owner = `0x${"b2".repeat(20)}`), "This isn't in your account anymore. Nothing was listed."],
     ["it went on sale meanwhile", () => (onSale = true), "This item is already on sale. Nothing was listed."],
-    ["the permission was taken back", () => (allowed = false), "The Marketplace isn't allowed to move this item yet."],
+    ["the permission was taken back", () => (allowed = false), "The Marketplace isn't authorized to move this item yet."],
   ])("should sign nothing when %s", async (_, change, text) => {
     mount();
     await fill();
@@ -388,7 +395,7 @@ describe("when an email account sells its token on Ethereum", () => {
     allowed = false;
     const { router, client } = mount();
     await fill();
-    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Allow" });
+    const allow = within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Authorize" });
     booked = [{ id: "row-1", tradeId: "old-1", owner: SELLER, price: MANA(5), status: "open", chainId: 1, contractAddress: LAND, tokenId: ID, marketplaceAddress: MARKET, expiresAt: Date.now() + 86_400_000 }];
     let open: () => void = () => {};
     gate = new Promise((resolve) => (open = resolve));
@@ -539,7 +546,7 @@ describe("when the price of LAND is far below its recent sales", () => {
     await fill("2000");
     const usual = within(await screen.findByTestId("shop-allow-confirm"));
     expect(usual.queryByTestId("shop-allow-price")).toBeNull();
-    expect(usual.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(usual.getByRole("button", { name: "Back" })).toBeInTheDocument();
     expect([confirm.mock.calls.length, sign.mock.calls.length]).toEqual([0, 0]);
   });
 
@@ -553,7 +560,7 @@ describe("when the price of LAND is far below its recent sales", () => {
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     const fee = { likely: ETH.likelyFee, max: ETH.maxFee };
     confirm.mockImplementationOnce(async () => (show({ review: null, send: { kind: "fee-moved", steps: [{ step: "allow", state: "waiting" }], confirmedMax: 1n, fee, ethBalance: ETH.balance } }), false));
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     act(() => primeRemoteFlags({ ...ON }));
     expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
@@ -564,7 +571,7 @@ describe("when the price of LAND is far below its recent sales", () => {
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 
-  it("should not go back while what Allow started is being checked", async () => {
+  it("should not go back while what Authorize started is being checked", async () => {
     allowed = false;
     mount();
     await fill("200");
@@ -572,7 +579,7 @@ describe("when the price of LAND is far below its recent sales", () => {
     await allow.findByTestId("shop-allow-price");
     let checked = () => {};
     gate = new Promise((resolve) => (checked = resolve));
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(allow.getByRole("button", { name: "Back" })).toBeDisabled());
     await act(async () => checked());
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
@@ -586,7 +593,7 @@ describe("when the price of LAND is far below its recent sales", () => {
     const allow = within(await screen.findByTestId("shop-allow-confirm"));
     await allow.findByTestId("shop-allow-price");
     confirm.mockImplementationOnce(async () => ((allowed = true), show({ review: null, done: { kind: "allowed", steps: [] } }), true));
-    fireEvent.click(allow.getByRole("button", { name: "Allow" }));
+    fireEvent.click(allow.getByRole("button", { name: "Authorize" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     // The mocked store tells nobody: the page draws again.
     act(() => primeRemoteFlags({ ...ON }));

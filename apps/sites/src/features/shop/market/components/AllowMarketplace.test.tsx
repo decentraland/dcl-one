@@ -43,7 +43,7 @@ describe("AllowMarketplace", () => {
     s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 3n } }, review: which === "confirmWith" ? { fee, steps: ["allow"] } : null, usd: {}, send: which === "confirmWith" ? null : { kind: "fee-moved", steps: [{ step: "allow", state: "waiting" }], confirmedMax: 1n, fee, ethBalance: 3n }, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, refresh: vi.fn(async () => false), [which]: send };
     const page = (blocked: React.ReactNode) => <AllowMarketplace token={token} reviewed={reviewed} title="Sell item" blocked={blocked} onAllowed={vi.fn()} onClose={vi.fn()} />;
     const { rerender } = render(page(null));
-    await act(async () => void fireEvent.click(screen.getByRole("button", { name: which === "confirmWith" ? "Allow" : "Confirm the new fee" })));
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: which === "confirmWith" ? "Authorize" : "Confirm the new fee" })));
     const holds = send.mock.calls[0]!.at(-1) as () => boolean;
     expect(holds()).toBe(true);
     rerender(page(<p>blocked</p>));
@@ -73,7 +73,7 @@ describe("AllowMarketplace", () => {
         shown.rerender(page());
       };
     });
-    const press = () => fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    const press = () => fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
     async function pressedOnTheOldOne() {
       press();
       rerender({ review: review(4n) });
@@ -107,7 +107,7 @@ describe("AllowMarketplace", () => {
       rerender({ review: next, busy: false, funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 20n, balance: 10n } } });
       expect(screen.queryByTestId(SHOWN)).toBeNull();
       rerender({ funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 4n, balance: 10n } } });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
@@ -120,7 +120,7 @@ describe("AllowMarketplace", () => {
       expect(confirmWith).toHaveBeenCalledOnce();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
       rerender({ review: review(4n), funds: eth(4n) });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
@@ -136,7 +136,7 @@ describe("AllowMarketplace", () => {
       blocked = null;
       rerender();
       rerender({ busy: false, review: review(4n) });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
@@ -148,7 +148,7 @@ describe("AllowMarketplace", () => {
       expect(screen.getByText("buying ETH")).toBeInTheDocument();
       s.buying = null;
       rerender({ busy: false, review: review(4n) });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
@@ -176,7 +176,7 @@ describe("AllowMarketplace", () => {
       s.buying = null;
       rerender({ busy: true, review: null });
       rerender({ busy: false, review: review(4n), funds: eth(4n) });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.getByTestId(SHOWN)).toHaveTextContent(LINE);
     });
 
@@ -189,7 +189,7 @@ describe("AllowMarketplace", () => {
       s.buying = null;
       rerender();
       rerender({ review: review(4n), funds: eth(4n) });
-      expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
       expect(screen.queryByTestId(SHOWN)).toBeNull();
     });
 
@@ -209,7 +209,7 @@ describe("AllowMarketplace", () => {
     });
 
     it("should count Enter held down since the press once, and a new one again", async () => {
-      const button = screen.getByRole("button", { name: "Allow" });
+      const button = screen.getByRole("button", { name: "Authorize" });
       button.focus();
       await pressedOnTheOldOne();
       expect(button).toHaveFocus();
@@ -221,7 +221,7 @@ describe("AllowMarketplace", () => {
     });
 
     it("should give the button back the focus it lost while it was off, and leave it where it is otherwise", async () => {
-      const button = screen.getByRole("button", { name: "Allow" });
+      const button = screen.getByRole("button", { name: "Authorize" });
       const lose = async (to: () => void) => {
         button.focus();
         press();

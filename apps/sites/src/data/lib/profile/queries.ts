@@ -50,6 +50,8 @@ export const profileKeys = {
   /** `all` is the unfiltered list. */
   assets: (address: string, category: AssetCategory | null) =>
     ["profile", "assets", normalizeAddress(address), category ?? "all"] as const,
+  assetCreators: (urns: readonly string[]) =>
+    ["profile", "asset-creators", [...new Set(urns)].sort()] as const,
   assetCount: (address: string, category: OptionalAssetCategory) =>
     ["profile", "asset-count", normalizeAddress(address), category] as const,
   /** The catalogue cards of a set of worn items; the same set, in the same order, is one entry. */
@@ -136,11 +138,11 @@ export const assetCountQuery = (address: string, category: OptionalAssetCategory
   });
 
 export const assetCreatorsQuery = (urns: readonly string[]) => {
-  const items = [...new Set(urns)].sort();
+  const queryKey = profileKeys.assetCreators(urns);
   return queryOptions({
-    queryKey: ["profile", "asset-creators", items] as const,
+    queryKey,
     staleTime: PROFILE_STALE_MS,
-    queryFn: ({ signal }) => fetchAssetCreators(items, { signal }),
+    queryFn: ({ signal }) => fetchAssetCreators(queryKey[2], { signal }),
   });
 };
 

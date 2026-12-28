@@ -29,3 +29,11 @@ describe("switching accounts in the Shop", () => {
     expect(auth.openSignIn).toHaveBeenCalledWith({ redirectTo: "/shop/items" });
   });
 });
+
+it("a sign-in comes back to the page it was opened from, or where its opener asks", () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/shop/cart"]}>{children}</MemoryRouter>;
+  const { result } = renderHook(() => useSitesShopHost(), { wrapper });
+  result.current.onSignIn?.();
+  result.current.onSignIn?.({ returnTo: "/shop/cart#checkout" });
+  expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }], [{ redirectTo: "/shop/cart#checkout" }]]);
+});

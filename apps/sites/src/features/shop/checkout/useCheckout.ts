@@ -260,11 +260,16 @@ function inProgress(state: PurchaseState | null): boolean {
   return !!state && state.groups.some((g) => g.status !== "confirmed");
 }
 
+/** Ends the address a sign-in opened by Checkout comes back to: a sign-in made any other way doesn't finish that checkout. */
+export const CHECKOUT_SIGN_IN_HASH = "#checkout";
+
 export function useCheckout(
   opts: {
     onComplete?(purchased: PurchasedLine[], results: Record<string, GroupResult>, groups: Pick<CartGroup, "keyId" | "key">[]): void;
     /** Back from a top-up whose Credits arrived: the checkout goes on, if the cart is the one it left. */
     autoConfirm?: boolean;
+    /** Back from the sign-in Checkout opened (`CHECKOUT_SIGN_IN_HASH`). */
+    signedIn?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
     shopCheckout?: CheckoutDeps["shopCheckout"];
@@ -279,7 +284,7 @@ export function useCheckout(
   const services = useShopServices();
   const wallet = useShopWallet();
   const qc = useQueryClient();
-  const { session, account } = wallet;
+  const { session, account, resolving } = wallet;
   const snapshot = useCart((s) => s, services.cart);
   const allLines = snapshot.lines;
   const checkout = snapshot.checkout;
@@ -761,20 +766,28 @@ export function useCheckout(
   const keepShownTerms = useCallback(() => {
     const priced = review.kind === "current" && revalidation.pricedFor === revalidationIdentity(allLines);
     if (priced) for (const line of lines) services.cart.markSeen(line.id, offers[line.id] ?? null);
-    return checkoutTerms(allLines, priced ? offers : Object.fromEntries(allLines.map((l) => [l.id, l.seen])), session);
+    return checkoutTerms(allLines, offers, session);
   }, [review.kind, revalidation.pricedFor, allLines, lines, offers, session, services.cart]);
 
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
+  const claimsCartResume = opts.claimsCartResume !== false;
+  // The sign-in Checkout opened: the page came back from it, or it was pressed here and the account arrives without leaving.
+  const signedInFor = useRef(!!opts.signedIn);
   // `whole`: only if the last check of each price leaves every group standing, and no further than a group that fails or
   // is cancelled. Nobody pressed for less.
   const confirm = useCallback(async ({ whole = false }: { whole?: boolean } = {}) => {
     if (!account) {
       const shown = keepShownTerms();
+      if (!claimsCartResume) {
+        wallet.host?.onSignIn?.();
+        return;
+      }
       if (shown !== null) stashResumeIntent({ type: "cart-checkout", cart: shown });
       // Pressed before a line had a price, Checkout is pressed again after the sign-in: an earlier press left behind doesn't stand for it.
       else takeResumeIntent("cart-checkout");
-      wallet.host?.onSignIn?.();
+      signedInFor.current = true;
+      wallet.host?.onSignIn?.({ returnTo: `${window.location.pathname}${window.location.search}${CHECKOUT_SIGN_IN_HASH}` });
       return;
     }
     if (!canConfirm || !partition || confirming.current) return;
@@ -949,18 +962,28 @@ export function useCheckout(
   // The terms Checkout was pressed on before the sign-in or the top-up. The account's own saved lines may join the cart
   // meanwhile, and another tab may change it or accept a new price: none of that was on that screen, so the buyer presses again.
   const pressedTerms = useRef<string | null>(null);
-  const claimsCartResume = opts.claimsCartResume !== false;
   useEffect(() => {
     // The cart's hand-off (a sign-in or a top-up taken from the cart) belongs to the cart's checkout alone: a
     // checkout of its own, as Buy now's, would otherwise consume it and pay a basket the cart never confirmed.
-    if (!account || !claimsCartResume) return;
+    if (!claimsCartResume) return;
+    if (!account) {
+      // Back on the cart still signed out: the sign-in that press left for was given up, and a later one doesn't finish it.
+      if (resolving) return;
+      takeResumeIntent("cart-checkout");
+      const restored = (e: PageTransitionEvent) => {
+        if (e.persisted) takeResumeIntent("cart-checkout");
+      };
+      window.addEventListener("pageshow", restored);
+      return () => window.removeEventListener("pageshow", restored);
+    }
     // Taken even when nothing was credited: a top-up the buyer walked away from never pays the cart later.
     const topUpCart = takePressedCart(account);
-    const pressed = takeResumeIntent("cart-checkout")?.cart ?? (toppedUp.current ? topUpCart : null);
+    const signInCart = takeResumeIntent("cart-checkout")?.cart ?? null;
+    const pressed = (signedInFor.current ? signInCart : null) ?? (toppedUp.current ? topUpCart : null);
     if (pressed === null) return;
     pressedTerms.current = pressed;
     setAutoConfirm(true);
-  }, [account, claimsCartResume]);
+  }, [account, resolving, claimsCartResume]);
   // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
   // confirmation and the lines' removal): the purchase is done, so it finishes as a run does, its lines receipted and
   // removed and the checkout ended. Nothing of it is bought again (payableGroups leaves sent groups out meanwhile).

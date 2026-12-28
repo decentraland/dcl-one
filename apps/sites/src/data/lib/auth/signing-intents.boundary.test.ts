@@ -313,6 +313,10 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
     definedIn: `${SHOP}/market/lib/trades.ts`,
     users: [`${SHOP}/market/purchase/bids.ts`, `${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/lib/import.ts`, `${SHOP}/seller/pages/TokenSell.tsx`],
   },
+  // An on-chain order's cancellation through the relay (`orderCancel`): only as a step of the removal or the price change
+  // its screen reviewed.
+  { name: "relayCancelOrder", definedIn: `${SHOP}/market/purchase/executeOrder.ts`, users: [`${SHOP}/seller/components/listingCancellation.tsx`] },
+  { name: "removeOrderOnce", definedIn: `${SHOP}/seller/components/listingCancellation.tsx`, users: [`${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
   // The marketplace's permission over a whole collection, asked with the listing or acceptance it is for: only the screens
   // that confirm one (`operatorGrant`) may ask it.
   { name: "ensureApproval", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`, `${SHOP}/market/purchase/bids.ts`] },

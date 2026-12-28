@@ -161,12 +161,8 @@
 }
 
 .mutualLabel {
+  composes: text626f64792f6d64 from '../../../foundations/typography/text-styles.module.css';
   color: var(--dcl-neutrals-pearl);
-  font-size: var(--dcl-font-size-body-md);
-  font-weight: 400;
-  line-height: 1.5;
-  letter-spacing: normal;
-  text-transform: none;
 }
 
 .mutualLabel strong {

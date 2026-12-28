@@ -13,6 +13,7 @@ import {
   type CartProvenance,
   type PurchaseOffer,
   type PurchaseState,
+  offerQuote,
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
@@ -245,7 +246,8 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
         lines = lines.map((l) => {
           const seen = visited.get(l.id)?.seen;
           visited.delete(l.id);
-          return seen ? { ...l, seen } : l;
+          // A visitor's offer may have no quote for the way this line is set to pay: then its own is the one to compare.
+          return seen && (!l.method || offerQuote(seen, l.method)) ? { ...l, seen } : l;
         });
         lines = [...lines, ...visited.values()];
         try {
