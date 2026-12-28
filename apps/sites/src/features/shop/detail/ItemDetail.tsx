@@ -112,7 +112,6 @@ type RouteState = { item?: CatalogItem } | null;
 
 const PERSONAL_RAIL_SIZE = 8;
 
-const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now.";
 /** A listing whose own rows don't agree on what it sells. */
 const PURCHASE_REFUSED = "This listing can't be bought right now. Try again later.";
 function rarityTip(rarity: string): string {
@@ -956,7 +955,13 @@ export default function ItemDetail() {
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
   const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
-  const notForSaleHint = `${NOT_FOR_SALE_HINT}${notifies ? " Get notified when it becomes available." : offersResale ? " You can buy a copy from its owners." : ""}`;
+  // LAND and a NAME are one of a kind, not a copy of an item.
+  const isCopy = isTokenRoute && !isLand && current.category !== "ens";
+  const notForSaleHint = isCopy
+    ? "This copy isn't for sale right now."
+    : network === "ethereum" && !isTokenRoute
+      ? `No new copies are for sale.${offersResale ? " You can buy one from its owners." : ""}`
+      : `This item isn't listed for sale right now.${notifies ? " Get notified when it becomes available." : ""}`;
   const buyResale = offersResale ? (
     <Button
       variant={resaleLeads ? "primary" : "text"}

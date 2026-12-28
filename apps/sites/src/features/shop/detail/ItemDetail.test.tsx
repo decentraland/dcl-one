@@ -692,7 +692,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
   });
 
   describe("with copies on resale, by network", () => {
-    const show = (chain: { chainId: number; network: string }, copies: boolean, session: SessionKind = "web3") => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3") => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? [{ ...RESALE_WEARABLE, ...chain }] : [])];
@@ -702,7 +702,9 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         overrides: {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": (url: URL) => {
-            const data = url.searchParams.get("listingType") === "secondary" ? rows.slice(1) : rows;
+            const secondary = url.searchParams.get("listingType") === "secondary";
+            if (secondary && copies === "unread") throw new Error("The copies can't be read.");
+            const data = secondary ? rows.slice(1) : rows;
             return { data, total: data.length };
           },
           "/v1/items": { data: [{ ...ITEM_META, ...chain }], total: 1 },
@@ -720,18 +722,21 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(red(buy)).toBe("primary");
       expect(within(section).queryByText(/notif/i)).toBeNull();
       expect(buy.compareDocumentPosition(await within(section).findByTestId("cta-make-offer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      expect(hint()).toBe("This item isn't listed for sale right now. You can buy a copy from its owners.");
+      expect(hint()).toBe("No new copies are for sale. You can buy one from its owners.");
       fireEvent.click(buy);
       expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
     });
 
-    it("should promise nothing on Ethereum while no copy is on resale", async () => {
-      show(ETHEREUM, false);
+    it.each([
+      ["no copy is on resale", false],
+      ["the copies on resale couldn't be read", "unread"],
+    ] as const)("should promise nothing on Ethereum while %s", async (_, copies) => {
+      show(ETHEREUM, copies);
       const section = await screen.findByTestId("detail-not-for-sale");
       expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
       expect(within(section).queryByText(/notif/i)).toBeNull();
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
-      expect(hint()).toBe("This item isn't listed for sale right now.");
+      expect(hint()).toBe("No new copies are for sale.");
     });
 
     it("should keep Notify me first on Polygon, and Buy resale as a link under it", async () => {
@@ -740,6 +745,27 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(red(buy)).toBe("text");
       expect(screen.getByTestId("notify").compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(hint()).toBe("This item isn't listed for sale right now. Get notified when it becomes available.");
+    });
+
+    it.each([
+      ["a copy on Polygon", MATIC, {}, true, "This copy isn't for sale right now."],
+      ["a copy on Ethereum", ETHEREUM, {}, true, "This copy isn't for sale right now."],
+      ["a NAME, which isn't a copy", ETHEREUM, { category: "ens" }, true, "This item isn't listed for sale right now."],
+      // LAND has a page of its own while the Marketplace is on.
+      ["LAND, which isn't one either", ETHEREUM, { category: "parcel" }, false, "This item isn't listed for sale right now."],
+    ] as const)("should say why %s can't be bought", async (_, chain, asset, marketplace, text) => {
+      onTestFinished(marketplaceOn(marketplace));
+      const row = tokenNft();
+      tokenPage({
+        tokenId: "42",
+        session: "web3",
+        overrides: {
+          "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: ITEM_ID, ...chain, ...asset }, order: null }], total: 1 } : { data: [], total: 0 }),
+          "/v3/catalog/unified": { data: [], total: 0 },
+        },
+      });
+      await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(hint()).toBe(text));
     });
   });
 
