@@ -14697,6 +14697,10 @@
       "sha256": "55d320dd9cf7e7040bad2fcc99fc5cf0dab490542db58c31ad761ef8436a0dfd"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/hiddenWorldAccess.test.tsx",
+      "sha256": "c997331cb63201970bd5fc2709f43041ecf8ae264f296f193957fc001073095c"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
       "sha256": "0595a9c3782283a37b80132ed2a26e6c21dbab70ee700484ebdba214cbe6708b"
     },
@@ -14925,6 +14929,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/hiddenWorldAccess.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/launchGateRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/lobbySession.test.tsx",
@@ -15063,7 +15068,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "463a4af97892f1706970ac84cf9498d7bd8524cca039da0f34346b51a7361fb2"
+      "sha256": "a35cd7404b8fa197a1f2e1008d8b4d699accea5ca2a3c60df0f97a8ab4c239be"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -18867,7 +18872,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "6c3e2cee8d1bbd7a098229559d7083c9624e29a5d4d117726aec3b1e1887bd27"
+      "sha256": "8698e3fd33f334c7c073af52b265d94f1efa6ca0a9b14b47c357a13ef41a4fed"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -98102,6 +98107,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
       "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/hiddenWorldAccess.test.tsx",
+      "to": "library/ui/apps/hud/App.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/hiddenWorldAccess.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/hiddenWorldAccess.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
     {

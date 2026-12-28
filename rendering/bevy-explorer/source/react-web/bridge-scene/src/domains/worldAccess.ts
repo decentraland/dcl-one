@@ -10,6 +10,10 @@ export function registerWorldAccess(ctx: Ctx): void {
   const open = BevyApi.getWorldAccessStream
   if (open == null) return
   relay('worldAccess', async () => await open(), (ev) => {
+    if (ev.type === 'entryRefused') {
+      ctx.send({ kind: 'worldEntryRefused', message: ev.message })
+      return
+    }
     if (ev.type === 'cancelled') {
       ctx.send({ kind: 'worldPasswordWithdrawn' })
       return

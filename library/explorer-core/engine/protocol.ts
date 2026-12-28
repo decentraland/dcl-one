@@ -1385,6 +1385,12 @@ export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
 }
 
+/** A direct World link was refused before the HUD made any travel request. */
+export interface WorldEntryRefusedMessage {
+  kind: 'worldEntryRefused'
+  message: string
+}
+
 /** The player's answer to the world password prompt (page → scene → SystemApi): the password, or
  *  null when they gave up. */
 export interface WorldPasswordResolveRequest {
@@ -3266,6 +3272,7 @@ export type SceneToPage =
   | PermissionRulesMessage
   | WorldPasswordRequestMessage
   | WorldPasswordWithdrawnMessage
+  | WorldEntryRefusedMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | ItemCreatorMessage

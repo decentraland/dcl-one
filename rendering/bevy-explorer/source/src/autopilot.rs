@@ -166,7 +166,7 @@ fn end_run(
     mut exit: EventWriter<AppExit>,
 ) {
     // Boot publishes the refusal in PostUpdate. Record it here in PreUpdate,
-    // before chat consumes it in Update or the run measures the fallback realm.
+    // before the bridge consumes it in Update or the run measures the fallback realm.
     if refusal.is_some() && !matches!(*phase, AutopilotPhase::Ending { .. }) {
         error!(target: LOG_TARGET, "World entry failed during an autopilot run");
         *phase = AutopilotPhase::Ending { exit_code: 1 };
@@ -459,9 +459,9 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_world_link_fails_even_if_chat_consumes_the_refusal_before_measurement() {
+    fn a_refused_world_link_fails_even_if_the_bridge_consumes_the_refusal_before_measurement() {
         let mut app = app(true, Duration::from_secs(1));
-        // Model an open chat stream with its deferred removal flushed ahead of drive_phase.
+        // Model a subscribed World access stream with its deferred removal flushed ahead of drive_phase.
         app.add_systems(
             Update,
             (|mut commands: Commands| {

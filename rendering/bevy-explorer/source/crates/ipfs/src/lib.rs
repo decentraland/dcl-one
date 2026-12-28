@@ -1046,8 +1046,7 @@ pub fn change_realm(
             None
         };
         if let Some(refused) = refused {
-            // The link's own reply waits for chat. Printing it here too would
-            // duplicate the refusal when the chat stream is already open.
+            // The World access bridge reports the held link's refusal once the HUD is ready.
             let mut report = held_link.is_none();
             for request in change_realm_requests.read() {
                 report |= request.report;
@@ -3467,7 +3466,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn bounded_world_link_leaves_the_reason_for_chat_without_printing_twice() {
+    fn bounded_world_link_leaves_the_reason_for_the_bridge_without_printing_twice() {
         use super::*;
 
         let (mut app, _) = realm_change_test_app();

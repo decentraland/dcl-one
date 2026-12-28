@@ -1,6 +1,7 @@
 //! A World link waits on main for the login that will enter it.
 
 use bevy::{ecs::event::EventCursor, prelude::*};
+pub use common::structs::BootWorldRefusal;
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
@@ -21,10 +22,6 @@ pub struct BootWorldRealm {
 /// The lobby starts on main without this marker and keeps its hold on refusal.
 #[derive(Resource)]
 pub struct HeldWorldLink;
-
-/// A link can be refused before chat subscribes on a cold launch.
-#[derive(Resource)]
-pub struct BootWorldRefusal(pub String);
 
 pub struct BootWorldPlugin {
     pub realm: String,
