@@ -192,10 +192,12 @@ fn is_news(
     if is_delete_entity(message) {
         return message_entity(message).is_some_and(|entity| players.holds(entity));
     }
+    // (a removal has no payload)
+    let payload = message.get(24..).map(DclReader::new);
     message_key(message).is_some_and(|(entity, component, timestamp)| {
         let state = held.lww.get(&component);
-        let entry = state.and_then(|state| state.last_write.get(&entity));
-        !entity_map.is_dead(entity) && entry.is_none_or(|entry| entry.timestamp < timestamp)
+        !entity_map.is_dead(entity)
+            && state.is_none_or(|state| state.would_update(entity, timestamp, payload.as_ref()))
     })
 }
 
@@ -576,39 +578,37 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
     let mut received = op_state.try_take::<GlobalUpdates>().unwrap_or_default();
     // only while updates are missing: otherwise every player's leaving is in the updates
     let mut players: Option<HeldPlayers> = None;
-    let mut take_message = |data: Vec<u8>,
-                            localizer: &Localizer,
-                            store: &mut CrdtStore,
-                            entity_map: &mut CrdtContext| {
-        let data = match localizer {
-            Localizer::None => data,
-            Localizer::Unimplemented => {
-                warn!("received global CRDT update with Unimplemented localizer");
-                data
-            }
-            _ => localize_crdt_message(data, localizer, &scene_origin),
-        };
-        let mut stream = DclReader::new(&data);
-        store.process_message_stream(entity_map, &writers, &mut stream, false, None, None);
-        results.push(data);
+    let localized = |data: Vec<u8>, localizer: Localizer| match localizer {
+        Localizer::None => data,
+        Localizer::Unimplemented => {
+            warn!("received global CRDT update with Unimplemented localizer");
+            data
+        }
+        _ => localize_crdt_message(data, &localizer, &scene_origin),
+    };
+    // the removals of the players a message shows to be gone, then the message itself
+    let mut take = |left: Vec<SceneEntityId>,
+                    message: Option<Vec<u8>>,
+                    store: &mut CrdtStore,
+                    entity_map: &mut CrdtContext| {
+        for data in left.iter().map(delete_entity).chain(message) {
+            let mut stream = DclReader::new(&data);
+            store.process_message_stream(entity_map, &writers, &mut stream, false, None, None);
+            results.push(data);
+        }
     };
     loop {
         match global_update_receiver.try_recv() {
             Ok(next) => match next {
                 GlobalCrdtStateUpdate::Crdt(data, localizer) => {
-                    if matches!(received, GlobalUpdates::Incomplete { .. }) {
-                        let players =
-                            players.get_or_insert_with(|| HeldPlayers::of(&renderer_state.0));
-                        for left in players.left_before(&data) {
-                            take_message(
-                                delete_entity(&left),
-                                &Localizer::None,
-                                &mut renderer_state.0,
-                                &mut entity_map,
-                            );
-                        }
-                    }
-                    take_message(data, &localizer, &mut renderer_state.0, &mut entity_map)
+                    let data = localized(data, localizer);
+                    let left = match received {
+                        GlobalUpdates::Complete => Vec::new(),
+                        GlobalUpdates::Incomplete { .. } => players
+                            .get_or_insert_with(|| HeldPlayers::of(&renderer_state.0))
+                            .left_before(&data),
+                    };
+                    take(left, Some(data), &mut renderer_state.0, &mut entity_map)
                 }
                 GlobalCrdtStateUpdate::Snapshot(messages) => {
                     received = GlobalUpdates::Complete;
@@ -616,18 +616,12 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                         .take()
                         .unwrap_or_else(|| HeldPlayers::of(&renderer_state.0));
                     for GlobalCrdtMessage { data, localizer } in messages {
+                        // (localized, as what the scene holds is)
+                        let data = localized(data, localizer);
                         let news = is_news(&data, &players, &renderer_state.0, &entity_map);
-                        for left in players.left_before(&data) {
-                            take_message(
-                                delete_entity(&left),
-                                &Localizer::None,
-                                &mut renderer_state.0,
-                                &mut entity_map,
-                            );
-                        }
-                        if news {
-                            take_message(data, &localizer, &mut renderer_state.0, &mut entity_map);
-                        }
+                        let left = players.left_before(&data);
+                        let message = news.then_some(data);
+                        take(left, message, &mut renderer_state.0, &mut entity_map);
                     }
                 }
                 GlobalCrdtStateUpdate::Missed => received.miss(),
@@ -641,7 +635,10 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
             },
             Err(TryRecvError::Empty) => break,
             // continue on with whatever we can still get
-            Err(TryRecvError::Lagged(_)) => received.miss(),
+            Err(TryRecvError::Lagged(count)) => {
+                debug!("missed {count} global updates");
+                received.miss()
+            }
             Err(TryRecvError::Closed) => {
                 warn!("global receiver shut down");
                 break;

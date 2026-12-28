@@ -223,6 +223,7 @@ fn send_missed_updates(
         let sent = state.snapshot_sent;
         if sent.is_none_or(|sent| now.saturating_sub(sent) >= SNAPSHOT_INTERVAL) {
             state.snapshot_sent = Some(now);
+            debug!("a scene missed updates: sending its context a snapshot");
             state.send_snapshot();
         }
     }

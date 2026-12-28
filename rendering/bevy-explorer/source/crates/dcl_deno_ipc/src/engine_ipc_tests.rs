@@ -464,6 +464,14 @@ async fn updates_dropped_before_the_host_are_reported_in_their_place() {
     host.start_scene(false).await;
     let update = |data| GlobalCrdtStateUpdate::Crdt(data, dcl_component::Localizer::None);
     assert!(host.global.send(update(vec![0; 100 * 1024])).is_ok());
+    // taken, and too large for the connection: nothing more is until the host reads
+    let taken = async {
+        while !host.global.is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let taken = tokio::time::timeout(TIMEOUT, taken).await;
+    taken.expect("the engine took no update");
     for sent in 0..40 {
         assert!(host.global.send(update(vec![sent])).is_ok());
     }

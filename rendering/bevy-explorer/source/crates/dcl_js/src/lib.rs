@@ -1009,6 +1009,46 @@ mod scene_log_budget_tests {
         assert!(scene.tick(MAX_SCENE_DT).1);
     }
 
+    // Positions are sent in world space and held in the scene's.
+    #[test]
+    fn a_snapshot_is_weighed_as_any_other_write_against_what_the_scene_holds() {
+        use common::structs::GlobalCrdtMessage;
+        use dcl_component::{
+            transform_and_parent::DclTransformAndParent, Localizer, SceneComponentId,
+            SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
+        };
+        let mut scene = GlobalReader::new(4);
+        let origin = dcl_component::SceneOrigin(bevy::prelude::Vec3::new(16.0, 0.0, 32.0));
+        scene.state.borrow_mut().put(origin);
+        let at = |x: f32| {
+            let mut transform = DclTransformAndParent {
+                parent: SceneEntityId::WORLD_ORIGIN,
+                ..Default::default()
+            };
+            transform.translation.0[0] = x;
+            let mut value = Vec::new();
+            transform.to_writer(&mut dcl_component::DclWriter::new(&mut value));
+            let (component, timestamp) = (SceneComponentId::TRANSFORM, SceneCrdtTimestamp(1));
+            dcl_types::crdt::put_component(&player(32, 0), &component, &timestamp, Some(&value))
+        };
+        let localizer = Localizer::Transform;
+        scene.send(GlobalCrdtStateUpdate::Crdt(at(20.0), localizer.clone()));
+        let held = scene.tick(0.0).0;
+        assert_eq!(held.len(), 1);
+        assert_ne!(held[0], at(20.0), "moved to the scene's space");
+
+        let mut snapshot = |x: f32| {
+            let (data, localizer) = (at(x), localizer.clone());
+            let message = GlobalCrdtMessage { data, localizer };
+            scene.send(GlobalCrdtStateUpdate::Snapshot(vec![message]));
+            scene.tick(0.1).0
+        };
+        assert!(snapshot(20.0).is_empty(), "the scene has it");
+        // of two values with one timestamp the greater wins: 4.5 is over 4.0 in its bytes
+        assert_eq!(snapshot(20.5).len(), 1);
+        assert!(snapshot(20.0).is_empty(), "the lesser of the two");
+    }
+
     // Emotes come with the engine's reply to a tick, not with the global updates.
     #[test]
     fn a_player_known_only_by_an_emote_is_removed_by_a_snapshot() {
