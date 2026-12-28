@@ -1,6 +1,6 @@
 ---
 name: change-ready
-description: Use before sending a behaviour change for review, and before pushing a fix for a review finding or replying that one is fixed.
+description: Use before sending a behaviour change (code, SQL, configuration, workflows or their tests) for review, and before pushing a fix for a review finding or replying that one is fixed.
 ---
 
 # Check a change before sending it for review

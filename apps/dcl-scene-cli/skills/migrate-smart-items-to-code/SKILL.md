@@ -1,6 +1,6 @@
 ---
 name: migrate-smart-items-to-code
-description: Port Creator Hub smart items (the no-code Actions/Triggers palette from `@dcl/asset-packs`) to plain SDK7 TypeScript, with a verified equivalent for every ActionType, TriggerType and TriggerConditionType plus the wiring the editor supplied (delays, loops, counters, states, sequences). Use when the user wants a smart item's behavior in code, extends a Creator-Hub-authored scene beyond the palette, or names a palette entry, smart items, the Actions panel, no-code triggers or `@dcl/asset-packs`. Do NOT use to author smart-item data in a composite (see composites) or to write a Creator Hub Script component class (see script-components).
+description: Port Creator Hub smart items (the no-code Actions/Triggers palette from `@dcl/asset-packs`) to plain SDK7 TypeScript, with a verified equivalent for every ActionType, TriggerType and TriggerConditionType plus the wiring the editor supplied (delays, loops, counters, states, sequences). Use when the user wants a smart item's behavior in code, extends a Creator-Hub-authored scene beyond the palette, asks "how do I do X when Y" and X or Y is a palette entry, or names smart items, the Actions panel, no-code triggers or `@dcl/asset-packs`. Do NOT use to author smart-item data in a composite (see composites), to write a Creator Hub Script component class (see script-components), or as the general reference for the underlying components (each section names the skill that owns it).
 ---
 
 # Migrate Creator Hub Smart Items to SDK7 Code
