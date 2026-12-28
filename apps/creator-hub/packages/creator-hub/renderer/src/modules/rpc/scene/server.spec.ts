@@ -3,7 +3,7 @@ import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 
 import type { Project } from '/shared/types/projects';
 
-import { ai, fs, pkg, recording } from '#preload';
+import { ai, fs, npm, pkg, recording } from '#preload';
 
 import { store } from '/@/modules/store';
 import { actions as aiActions } from '/@/modules/store/ai';
@@ -373,5 +373,52 @@ describe('SceneRpcServer notify_smart_items', () => {
     expect(store.getState().snackbar.notifications).toContainEqual(
       expect.objectContaining({ type: 'outdated-smart-items', count: 2 }),
     );
+  });
+});
+
+describe('SceneRpcServer update_sdk', () => {
+  describe('when a second update is asked for while the first still reads the installed versions', () => {
+    let inspector: RPC<string, any, any>;
+    let finishRead: (version: string) => void;
+
+    beforeEach(() => {
+      const host = new InMemoryTransport();
+      const iframe = new InMemoryTransport();
+      host.connect(iframe);
+      iframe.connect(host);
+      const project = {
+        ...PROJECT,
+        dependencyAvailableUpdates: { '@dcl/sdk': { current: '7.34.0', latest: '7.35.1' } },
+      } as Project;
+      store.dispatch(
+        workspaceActions.createProject.fulfilled(project, 'request-id', undefined as never),
+      );
+      new SceneRpcServer(host, project);
+      inspector = new RPC('SceneRpcOutbound', iframe);
+      vi.mocked(npm.install).mockClear();
+      vi.mocked(pkg.getPackageVersion).mockReset();
+      vi.mocked(pkg.getPackageVersion).mockReturnValueOnce(
+        new Promise(resolve => {
+          finishRead = resolve;
+        }),
+      );
+    });
+
+    afterEach(() => {
+      vi.mocked(pkg.getPackageVersion).mockReset();
+      store.dispatch(workspaceActions.updateProject({ ...PROJECT }));
+    });
+
+    it('should refuse the second one and install once', async () => {
+      const first = inspector.request('update_sdk', {});
+      await vi.waitFor(() => expect(pkg.getPackageVersion).toHaveBeenCalled());
+
+      const second = await inspector.request('update_sdk', {});
+      finishRead('7.34.0');
+
+      expect(second).toEqual({ ok: false });
+      expect(await first).toEqual({ ok: true });
+      expect(npm.install).toHaveBeenCalledTimes(1);
+    });
   });
 });

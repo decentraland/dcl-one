@@ -44,6 +44,8 @@ export type GenericNotification = CommonNotificationProps<{ type: 'generic' }> &
   severity: Severity;
   message: string;
   description?: string;
+  /** A quiet second line under the message, for a notice without a `description`. */
+  note?: string;
   /** The path of the scene the notice is about: it closes with that scene. */
   scene?: string;
 };

@@ -74,7 +74,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::catalog::{
-    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
+    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, TradeScope, escape_like, unified_trades_cte_scoped,
 };
 use super::catalogue::CatalogueRead;
 use super::item_offer;
@@ -2161,6 +2161,10 @@ mod items_by_keys_parity;
 #[cfg(test)]
 #[path = "discounted_scope_parity.rs"]
 mod discounted_scope_parity;
+
+#[cfg(test)]
+#[path = "creator_scope_parity.rs"]
+mod creator_scope_parity;
 
 #[cfg(test)]
 #[path = "item_offer_tests.rs"]

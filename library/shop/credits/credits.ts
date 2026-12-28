@@ -375,7 +375,7 @@ export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
-): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
+): Promise<{ items: CreditOrder[]; total: number; returned: number; payouts: Payout[] }> {
   const json =
     obj(
       await client.credits.creditOrders<unknown>(address, {
@@ -383,10 +383,11 @@ export async function fetchUserCreditOrders(
         ...(opts.skip != null ? { offset: opts.skip } : {}),
       }),
     ) ?? {};
-  const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const rows = Array.isArray(json.orders) ? json.orders : [];
+  const items = rows.map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
   const earnings = obj(json.earnings);
   const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), returned: rows.length, payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */
