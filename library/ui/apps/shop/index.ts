@@ -62,7 +62,7 @@ export { ShopCreditsAmount, ShopManaAmount } from './ShopCurrencyAmount'
 export { ShopBuyStatus, type ShopBuyStatusState } from './ShopBuyStatus'
 export { ShopNotFoundView } from './ShopNotFoundView'
 export { ShopPurchaseReceipt } from './ShopPurchaseReceipt'
-export { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
+export { ShopConfetti } from './ShopCelebration'
 export { prefetchShopQuery, useInfiniteShopQuery, useShopQuery } from './useShopQuery'
 export {
   ShopCollectionBadge,
@@ -114,6 +114,7 @@ export {
 } from './names/ShopNamesHero'
 export { ShopNamesWhy } from './names/ShopNamesWhy'
 export { ShopNameCardArt } from './names/ShopNameCardArt'
+export { ShopCreditsAdded } from './credits/ShopCreditsAdded'
 export { ShopCreditsCardArt } from './credits/ShopCreditsCardArt'
 export {
   NAME_PRICE_SLIDER_MAX,

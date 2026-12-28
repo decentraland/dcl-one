@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditMark, ShopCreditsCardArt, ShopManaLine, Skeleton } from "@dcl/one-ui";
+import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditsAdded, ShopManaLine, Skeleton } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
@@ -456,18 +456,7 @@ function CreditsScreen() {
               You can find your {CURRENCY.name} in your balance.
             </Alert>
             {granted != null ? (
-              <div className="shop-credits__granted" aria-hidden="true">
-                <span className="shop-credits__granted-art">
-                  <ShopCreditsCardArt plain image={grantedPackArt(granted, packs)} />
-                </span>
-                <ShopCreditMark size={25} className="shop-credits__granted-mark" />
-                <p>
-                  <strong>
-                    {granted.toLocaleString("en-US")} {CURRENCY.name}
-                  </strong>{" "}
-                  <span>Added to your account</span>
-                </p>
-              </div>
+              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs)} aria-hidden="true" />
             ) : null}
             <div className="shop-credits__actions">
               <Button variant="secondary" size="xl" onClick={reset}>

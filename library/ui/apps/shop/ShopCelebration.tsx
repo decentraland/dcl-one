@@ -1,29 +1,8 @@
-// from: shop@2d3bf62:app/src/components/Confetti, app/src/components/Icons/JumpInIcon.tsx
-// The purchase celebration both success surfaces share: the Success page and the Buy now dialog.
+// from: shop@2d3bf62:app/src/components/Confetti
+// The celebration of the purchase dialogs' success.
 import { useEffect, useRef } from 'react'
 
 import { useMediaQuery } from '../../hooks/useMediaQuery'
-
-export const ShopJumpInIcon = () => (
-  <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-    <rect
-      x="0.5"
-      y="0.5"
-      width="27"
-      height="27"
-      rx="7.5"
-      fill="rgba(255,255,255,0.16)"
-      stroke="rgba(255,255,255,0.3)"
-    />
-    <path
-      d="M11 9h8v8M19 9l-10 10"
-      stroke="#fcfcfc"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-)
 
 const CONFETTI_COLORS = [
   '#ff2d55',
