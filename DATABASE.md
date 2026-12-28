@@ -8261,9 +8261,16 @@ evidence clears the label with it. An on-chain receipt alone identifies
 neither the application nor the device.
 
 For a Polygon sale paid through a shared Credits manager, the job
-matches the single sale to the manager's individual debits, buyer,
+matches a single sale to the manager's individual debits, buyer,
 total and MANA transfer amount in the same receipt. This reports the
 MANA equivalent covered by Credits and any MANA paid separately.
+For multiple executions the sender can also prove a fully covered group
+of primary item trades. Every sale in the receipt must be a trade by that
+manager for the same buyer, with one collection item and one MANA price.
+The sum must match one closing debit total. Each card uses its own
+settled price at its log index. Mixed payments, other venues and local
+authorizations are ineligible for this group rule. It reads the same
+receipt in memory without additional RPCs or database queries.
 When that manager is also configured locally, one authorization primary-key
 probe per receipt salt checks whether the node issued any of them. A local
 match requires settlement of the entire purchase for an exact Credits count.
@@ -8308,8 +8315,11 @@ lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
 match. A missing profile leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
-lines carry the name without a separate asset recipient. A legacy order
-can first deliver to a Credits manager. The card omits that intermediary
+lines link valid labels to their registrar tokens without inferring an
+asset recipient. For shared Credits the card apportions the rounded MANA
+equivalent across the two payment parts at four decimal places. Ledger
+amounts and the distinction between Credits and MANA stay unchanged.
+A legacy order can first deliver to a Credits manager. The card omits that intermediary
 because the order alone does not prove whom it forwarded the token to.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
@@ -8329,8 +8339,16 @@ without erasing delivery history. A chain sale uses chain, transaction hash
 and receipt position. The payer is optional. A collection uses network and
 contract. Credits settlement evidence can improve a pending purchase before
 dispatch. Payment records use the grant, reversal transition, dispute or
-expiry episode. Recaps cover a closed UTC day of admitted activity. The
-window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
+expiry episode. Recaps cover a closed UTC day of admitted activity. The private financial
+report can be admitted immediately. For the first minute after report creation
+the sender leaves its source unacknowledged until a scan pass has run before
+building the public recap. If interrupted, the same private key prevents a
+duplicate post. Each purchase is one execution, including a bundle. Item
+counts use its individual lines. Each payment belongs to one purchase,
+with absent or unrecognized methods counted as unclassified. The same
+day snapshot supplies the outstanding sources and up to three distinct
+public transaction links for missing payment or buyer evidence.
+The window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
 holds at most five purchases. A partial index serves the next pending
 batch. The partial transition index on unprocessed live decisions
 finds financial claims interrupted before admission. Beyond 24 hours
@@ -8351,9 +8369,14 @@ exclude broker executors from buyer attribution during reconciliation.
 advance. Its due index allows independent receipt retries for up to a day.
 Proof after the dispatch deadline can contribute to the recap only.
 
-A transaction reserves the batch before the HTTP request. If Slack explicitly
-refuses a sale message with `invalid_blocks` and the message has thumbnails,
-the sender removes all thumbnails and makes one more request in the same
+A transaction reserves the batch before the HTTP request. Live sales check
+each distinct item thumbnail at the configured site without credentials or
+redirects. A missing thumbnail can use that item's image instead. The probes
+share 1.2 seconds across the batch. A failed check drops only that preview.
+Near the dispatch deadline the sender skips the probes and omits images.
+If Slack explicitly refuses a sale message with `invalid_blocks` and the
+message has thumbnails, the sender removes all thumbnails and makes
+one more request in the same
 reservation. Both requests share a ten-second deadline. The second request
 also checks the reservation and sale deadlines before starting. A confirmed
 rate-limit refusal delays the whole sender. Timeouts and lost responses
@@ -8364,8 +8387,10 @@ the independent delivery records and activation positions before restarting
 the sender. Never enable a fork of the live database. Polygon sales, public recaps and
 collection notices expire at 15 minutes. Ethereum sales, including NAME
 registrations, become due on finalized proof without waiting for the
-next grouping window. They expire 30 minutes after the block timestamp
-to allow for finality. A delayed notice shows the original UTC time
+next grouping window. A scan that proves an immediately due purchase
+triggers another dispatch attempt in the same pass, subject to the same
+reservation and source checks. Ethereum sale notices expire 30 minutes
+after the block timestamp to allow for finality. A delayed notice shows the original UTC time
 from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 

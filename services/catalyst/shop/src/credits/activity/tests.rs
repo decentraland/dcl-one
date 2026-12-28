@@ -1085,11 +1085,32 @@ async fn the_operator_gets_the_financial_report_separately_from_the_public_recap
     .execute(pool)
     .await
     .unwrap();
+    // Admission of the private report survives a cancelled scan. Only
+    // the public recap needs the last scan of the closed day.
+    assert!(
+        ledger::intake_phase(pool, &s, start, at + 2, true)
+            .await
+            .unwrap()
+    );
+    let first: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM credits.shop_activity WHERE live")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(first, ["daily_financial"]);
+    let mut bundle = event("bundle", day + 30);
+    bundle.data["lines"] = json!([{"label":"Emote"},{"label":"Wearable"}]);
+    admit(pool, &s, &bundle).await.unwrap();
+    let mut missing = event("missing", day + 40);
+    missing.data["address"] = Value::Null;
+    missing.data["method"] = Value::Null;
+    missing.data["hash"] = json!(format!("0x{}", "f".repeat(64)));
+    admit(pool, &s, &missing).await.unwrap();
     for _ in 0..2 {
         ledger::intake(pool, &s, start, at + 2).await.unwrap();
     }
     let rows = sqlx::query_as::<_, Event>(
-        "SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity ORDER BY kind",
+        "SELECT identity,kind,occurred,due,data,batch FROM credits.shop_activity WHERE kind IN ('daily_financial','daily_summary') ORDER BY kind",
     )
     .fetch_all(pool)
     .await
@@ -1103,6 +1124,13 @@ async fn the_operator_gets_the_financial_report_separately_from_the_public_recap
     assert_eq!(public["channel"], "activity");
     assert!(!public.to_string().contains("expired unused"));
     assert!(public.to_string().contains("Incomplete chain coverage"));
+    let text = public["text"].as_str().unwrap();
+    assert!(text.contains("2 purchases") && text.contains("3 items"));
+    assert!(text.contains("1 unclassified") && text.contains("1 Credits + MANA"));
+    assert!(text.contains("Polygon sales"));
+    assert!(text.contains("Polygon 0xffffff"));
+    assert!(public.to_string().contains("polygonscan.com/tx/"));
+    assert!(!text.contains("polygonscan.com"));
     // The operator must still get a fresh report during the first partial
     // day, before this activation has a complete day of activity to share.
     let shadow = config();
@@ -3470,7 +3498,7 @@ fn the_delayed_sale_label_uses_one_line_break() {
     row.data["network"] = json!("ethereum");
     let card = cards::render_at(&config(), &[row], 300 + FRESH);
     let text = card["text"].as_str().unwrap();
-    assert!(text.starts_with("Delayed · "));
+    assert!(text.starts_with("Delayed · 15 min since block · "));
     assert!(!text.contains("\n\n"));
 }
 
@@ -3496,9 +3524,19 @@ async fn only_an_explicit_image_refusal_gets_one_text_only_attempt_in_the_same_b
             })
         }),
     );
+    let app = app.route(
+        "/lambdas/collections/contents/{pointer}/thumbnail",
+        axum::routing::get(|| async {
+            (
+                [("content-type", "image/png")],
+                b"\x89PNG\r\n\x1a\nmock".as_slice(),
+            )
+        }),
+    );
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     Arc::get_mut(&mut live).unwrap().test_endpoint =
         Some(format!("http://{}/", socket.local_addr().unwrap()));
+    Arc::get_mut(&mut live).unwrap().site = format!("http://{}", socket.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     handoff(pool, &live, at - 600).await.unwrap();
     let http = Outbound::for_tests();
@@ -6581,5 +6619,161 @@ async fn raw_after_shared_sale_keeps_the_sale_proof_until_a_real_correction() {
             assert!(data.get("address").is_none());
         }
     }
+    db.drop().await;
+}
+
+#[test]
+fn registration_links_the_normalized_name_and_preserves_its_case() {
+    let mut row = event("name", 300);
+    row.data["network"] = json!("ethereum");
+    row.data["venue"] = json!("name_fee");
+    row.data["lines"] = json!([{"label":"NAME","name":"SkyDance"}]);
+    let render = |row: &Event| cards::render_at(&config(), std::slice::from_ref(row), 301);
+    let id = crate::types::NameLabel::parse("skydance")
+        .unwrap()
+        .token_id();
+    let registrar = crate::market::nft_index::DCL_REGISTRAR;
+    let card = render(&row);
+    let text = card["blocks"][0]["text"]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("/shop/token/{registrar}/{id}|SkyDance>")));
+    assert_eq!(text.lines().count(), 3);
+    assert!(!card["text"].as_str().unwrap().contains(registrar));
+    row.data["venue"] = json!("order");
+    assert!(!render(&row).to_string().contains(registrar));
+    row.data["venue"] = json!("name_fee");
+    row.data["lines"][0]["name"] = json!("<!here>");
+    let malformed = render(&row).to_string();
+    assert!(!malformed.contains(registrar) && !malformed.contains("<!here>"));
+}
+
+#[tokio::test]
+async fn preview_failures_are_local_to_the_item_and_never_forward_credentials() {
+    use axum::{
+        http::{HeaderMap, StatusCode, Uri},
+        response::{IntoResponse, Redirect},
+    };
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let log = log.clone();
+        async move {
+            log.lock()
+                .unwrap()
+                .push((uri.path().to_owned(), headers.contains_key("authorization")));
+            match uri.path() {
+                "/ok/thumbnail" | "/fallback/image" => (
+                    [("content-type", "image/png")],
+                    b"\x89PNG\r\n\x1a\nmock".as_slice(),
+                )
+                    .into_response(),
+                "/bad/thumbnail" => {
+                    ([("content-type", "image/png")], "<html>not an image</html>").into_response()
+                }
+                "/redirect/thumbnail" => Redirect::temporary("/ok/thumbnail").into_response(),
+                "/slow/thumbnail" => std::future::pending().await,
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut body = json!({"blocks":[{"type":"context"}]});
+    for key in ["fallback", "bad", "redirect", "slow", "missing", "ok", "ok"] {
+        body["blocks"].as_array_mut().unwrap().push(json!({
+            "text":key,"accessory":{"type":"image","image_url":format!("{site}/{key}/thumbnail")}
+        }));
+    }
+    delivery::check_previews(&Outbound::for_tests(), &mut body).await;
+    task.abort();
+    let blocks = &body["blocks"];
+    assert_eq!(blocks[0], json!({"type":"context"}));
+    assert_eq!(
+        blocks[1]["accessory"]["image_url"],
+        format!("{site}/fallback/image")
+    );
+    for i in 2..6 {
+        assert!(blocks[i].get("accessory").is_none());
+        assert!(blocks[i]["text"].is_string());
+    }
+    for i in 6..8 {
+        assert_eq!(
+            blocks[i]["accessory"]["image_url"],
+            format!("{site}/ok/thumbnail")
+        );
+    }
+    let log = requests.lock().unwrap();
+    assert!(log.iter().all(|(_, authorized)| !authorized));
+    assert_eq!(
+        log.iter()
+            .filter(|(path, _)| path == "/ok/thumbnail")
+            .count(),
+        1
+    );
+    assert!(log.iter().any(|(path, _)| path == "/missing/image"));
+}
+
+#[tokio::test]
+async fn financial_wake_sends_ops_first_and_the_scan_pass_sends_one_recap() {
+    let Some(db) = OwnDatabase::create("shop_daily_wake").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let now = Utc::now().timestamp();
+    let day = now.div_euclid(86400) * 86400 - 86400;
+    let date = chrono::DateTime::from_timestamp(day, 0)
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = simulated_live(day - 1);
+    let cfg = Arc::get_mut(&mut s).unwrap();
+    cfg.test_endpoint = Some(format!("{url}/post"));
+    cfg.endpoints = [format!("{url}/ethereum"), format!("{url}/polygon")];
+    let channels = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = channels.clone();
+    let server = axum::Router::new()
+        .route(
+            "/post",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(body["channel"].as_str().unwrap().to_owned());
+                axum::Json(json!({"ok":true,"ts":"123.45"}))
+            }),
+        )
+        .fallback(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE });
+    let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    handoff(pool, &s, day - 1).await.unwrap();
+    sqlx::query(
+        "INSERT INTO credits.alerts(kind,dedupe_key,payload) VALUES('daily_summary',$1,$2)",
+    )
+    .bind(&date)
+    .bind(json!({"day":date}))
+    .execute(pool)
+    .await
+    .unwrap();
+    let http = Outbound::for_tests();
+    for _ in 0..2 {
+        run_pass(pool, &s, &http, false).await.unwrap();
+        assert_eq!(*channels.lock().unwrap(), ["ops"]);
+    }
+    // Advance past the sender's two-second gap between batches.
+    sqlx::query(
+        "UPDATE credits.shop_activity_progress SET position=$1 WHERE live AND source='send'",
+    )
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        run_pass(pool, &s, &http, true).await.unwrap();
+        assert_eq!(*channels.lock().unwrap(), ["ops", "activity"]);
+    }
+    let partial:bool=sqlx::query_scalar("SELECT (data->>'incomplete')::bool FROM credits.shop_activity WHERE kind='daily_summary' AND state='sent'").fetch_one(pool).await.unwrap();
+    assert!(partial);
+    task.abort();
     db.drop().await;
 }
