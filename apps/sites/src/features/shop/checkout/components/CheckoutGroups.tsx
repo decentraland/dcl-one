@@ -5,7 +5,7 @@
 // confirmed, failed with the reason). Different chains cannot promise an atomic basket, so a group is
 // never reported as done because another one was.
 
-import { ShopCreditsAmount, ShopManaAmount } from "@dcl/one-ui";
+import { Alert, ShopCreditsAmount, ShopManaAmount } from "@dcl/one-ui";
 import type { CartGroup } from "@shop/cart/partition";
 import { chainLabel } from "@shop/model/chain";
 import { creditsFloor } from "@shop/model/money";
@@ -78,6 +78,11 @@ export default function CheckoutGroups({ groups, lines, progress, results, walle
         const p = progress.find((x) => x.keyId === group.keyId);
         const status = statusText(group, p, results[group.keyId], walletNeededKeys.includes(group.keyId), inFlight, running, canSendAgain);
         const tx = p?.txHash ? explorerTxUrl(group.key.chainId, p.txHash) : null;
+        const txLink = tx ? (
+          <a href={tx} target="_blank" rel="noopener noreferrer">
+            View transaction
+          </a>
+        ) : null;
         const total = group.total;
         return (
           <li key={group.keyId} className="shop-group" data-method={group.key.method} data-tone={status.tone} data-testid="checkout-group">
@@ -98,17 +103,15 @@ export default function CheckoutGroups({ groups, lines, progress, results, walle
               {venue(group)} · {group.lineIds.map((id) => names.get(id) ?? "Item").join(", ")}
               {total?.method === "credits" && total.quoted > 0 && total.quoted !== total.charged ? " · charged in whole Credits" : ""}
             </p>
-            <p className="shop-group__status" role={status.tone === "failed" ? "alert" : "status"}>
-              {status.text}
-              {tx ? (
-                <>
-                  {" "}
-                  <a href={tx} target="_blank" rel="noopener noreferrer">
-                    View transaction
-                  </a>
-                </>
-              ) : null}
-            </p>
+            {status.tone === "failed" || status.tone === "wait" ? (
+              <Alert tone={status.tone === "failed" ? "error" : "warning"} className="shop-group__status" action={txLink}>
+                {status.text}
+              </Alert>
+            ) : (
+              <p className="shop-group__status" role="status">
+                {status.text} {txLink}
+              </p>
+            )}
           </li>
         );
       })}

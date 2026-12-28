@@ -94,7 +94,7 @@ function PaymentNote({ view, option, chainId, disabled, onRetry }: { view: Payme
           : null;
   if (!view.manaOnly && !lacks) return null;
   return (
-    <Alert tone={lacks ? "warning" : "info"} className="shop-cartline__payment" data-testid="cart-line-payment">
+    <Alert tone={lacks ? "warning" : "info"} className="shop-cartline__note" data-testid="cart-line-payment">
       {view.manaOnly ? (
         <>
           Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. {view.reasons.map(reasonText).join(" ")}{" "}
@@ -289,19 +289,19 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         {view && !unavailable && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
         {max !== null && isMint && !unavailable && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
         {shownChanges.map((c, i) => (
-          <p key={`${c.kind}-${i}`} className="shop-cartline__change" data-kind={c.kind} role="status">
+          <Alert key={`${c.kind}-${i}`} tone="warning" className="shop-cartline__note">
             {changeText(c)}
-          </p>
+          </Alert>
         ))}
         {favorite.failure ? (
-          <p className="shop-cartline__change" data-kind="favorite" role="alert">
+          <Alert tone="error" className="shop-cartline__note">
             {favorite.failure}
-          </p>
+          </Alert>
         ) : null}
         {shownRefusal ? (
-          <p className="shop-cartline__change" data-kind="refused" role="status">
+          <Alert tone="warning" className="shop-cartline__note">
             {refusalText(shownRefusal)}
-          </p>
+          </Alert>
         ) : null}
         {fallback && !unavailable ? (
           <Button variant="text" size="sm" className="shop-cartline__toggle" onClick={() => onMethod(fallback)} disabled={disabled}>

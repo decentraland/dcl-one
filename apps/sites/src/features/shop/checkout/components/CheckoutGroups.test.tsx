@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { GroupProgress } from "@shop/model/purchase";
@@ -27,5 +27,19 @@ describe("the checkout's payments", () => {
     view.rerender(groups("idle", "confirmed"));
     expect(rows().map((r) => r.getAttribute("data-tone"))).toEqual(["idle", "done"]);
     expect(rows()[0]!.textContent).toContain("Ready to confirm");
+  });
+
+  it("draws a payment that failed or waits as a notice, with its transaction, and one under way as a line of progress", () => {
+    const sent = { txHash: `0x${"1".repeat(64)}` as const };
+    const failed = { ...progress("failed", "failed"), ...sent, failure: { message: "The payment was rejected." } } as GroupProgress;
+    render(<CheckoutGroups groups={[]} lines={[]} progress={[failed, progress("held", "idle"), { ...progress("sent", "pending"), ...sent }]} results={{}} walletNeededKeys={[]} running={false} canSendAgain />);
+    const [stopped, waiting, busy] = screen.getAllByTestId("checkout-group") as [HTMLElement, HTMLElement, HTMLElement];
+    const error = within(stopped).getByRole("alert");
+    expect([error.dataset.tone, error.textContent]).toEqual(["error", "The payment was rejected. View transaction"]);
+    expect(within(error).getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(sent.txHash));
+    expect(within(waiting).getByRole("status").dataset.tone).toBe("warning");
+    const line = within(busy).getByRole("status");
+    expect([line.tagName, line.dataset.tone]).toEqual(["P", undefined]);
+    expect(within(line).getByRole("link", { name: "View transaction" })).toBeInTheDocument();
   });
 });

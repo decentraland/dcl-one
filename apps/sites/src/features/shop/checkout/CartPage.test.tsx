@@ -97,6 +97,12 @@ const leaving = () => {
   return event.defaultPrevented;
 };
 
+/** How the notice with that text is drawn and announced. */
+const drawn = (text: string | RegExp) => {
+  const notice = screen.getByText(text).closest<HTMLElement>("[data-tone]");
+  return notice && [notice.dataset.tone, notice.getAttribute("role")];
+};
+
 describe("a cart line's heart", () => {
   const FAILED = "We couldn't update your favorites. Press the heart to try again.";
   type Reply = { status?: number; body: unknown };
@@ -130,7 +136,8 @@ describe("a cart line's heart", () => {
     const { found, press } = heart(() => answer);
     await walletSettled();
     await press();
-    expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
+    await screen.findByText(message);
+    expect(drawn(message)).toEqual(["error", "alert"]);
     expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
     answer = found;
     await press();
@@ -637,7 +644,7 @@ describe("the cart page", () => {
   it("price-check outage: the choices stay, the reason is shown, nothing can be bought", async () => {
     renderCart({ session: "web3", lines: MIXED, offers: "outage" });
     expect(screen.getByRole("alert", { name: "" }).textContent ?? "").toBeDefined();
-    expect(screen.getByText("Prices can't be checked right now")).toBeTruthy();
+    expect(drawn("Prices can't be checked right now")).toEqual(["warning", "alert"]);
     expect(confirmButton()).toBeDisabled();
     await walletSettled();
   });
@@ -674,6 +681,7 @@ describe("the cart page", () => {
     };
     renderCart({ session: "web2", lines: [{ offer: outage, name: "Rainbow Hat" }, MIXED[1]!] });
     await screen.findByText("The Credits price is unavailable right now");
+    expect(drawn("The Credits price is unavailable right now")).toEqual(["warning", "alert"]);
     expect(screen.queryByText("Something changed since you added it")).toBeNull();
     const blockers = within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((li) => li.textContent);
     expect(blockers).toContain("The Credits price is unavailable right now. Try again in a moment.");
@@ -1319,7 +1327,7 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBe("credits");
-    expect(await screen.findByTestId("cart-repriced")).toBeTruthy();
+    expect(await screen.findByTestId("cart-repriced")).toHaveAttribute("data-tone", "warning");
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
     // The second press pays what is now on screen.
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
@@ -1372,7 +1380,7 @@ describe("the cart page", () => {
 
   it("a balance that cannot be read says so and offers no credits fallback to guess with", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], handlers: { userCredits: () => ({ status: 500, body: { error: "down" } }) } });
-    expect(await screen.findByTestId("cart-balance-unknown")).toBeTruthy();
+    expect(await screen.findByTestId("cart-balance-unknown")).toHaveAttribute("data-tone", "warning");
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     expect(screen.queryByTestId("pay-with-credits-topup")).toBeNull();
   });
@@ -2076,7 +2084,7 @@ describe("the cart page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByTestId("cart-checkout")).toBeNull());
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
-    expect(screen.getByText("A purchase from this cart didn't finish")).toBeTruthy();
+    expect(drawn("A purchase from this cart didn't finish")).toEqual(["warning", "status"]);
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     await screen.findByText("SUCCESS PAGE");
@@ -2460,6 +2468,7 @@ describe("the cart page", () => {
   it("resume runs no group at a price the buyer has not accepted", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], offers: "repriced", checkout: seeded("failed") });
     await screen.findByText("Something changed since you added it");
+    expect(drawn("Something changed since you added it")).toEqual(["warning", "status"]);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
@@ -2473,6 +2482,7 @@ describe("the cart page", () => {
   it("resume is refused while the wallet is on another account than the signed session", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], walletAccount: BOOK.reseller, checkout: seeded("failed") });
     await screen.findByText("Your wallet switched accounts");
+    expect(drawn("Your wallet switched accounts")).toEqual(["warning", "alert"]);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);

@@ -7,7 +7,7 @@ import accessibility from "../ShopAccessibility.module.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
-import { Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
+import { Alert, Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
 import Rail from "../discovery/components/Rail";
 import SuggestedForYouRow, { RAIL_SIZE as CART_RAIL_SIZE, useSuggestedForYou } from "../discovery/components/SuggestedForYouRow";
 import { fetchCatalogByIds, fetchListings } from "@shop/discovery/api";
@@ -28,7 +28,6 @@ import CartLineRow from "./components/CartLineRow";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import CheckoutGroups from "./components/CheckoutGroups";
 import { unanswered, UNANSWERED_TEXT } from "./unanswered";
-import { ShopFlowBanner as FlowBanner } from "@dcl/one-ui";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
@@ -270,35 +269,36 @@ function CartScreen() {
         <div className="shop-cart__inner">
           <div className="shop-cart__notices">
             {co.wallet.accountMismatch ? (
-              <FlowBanner
-                tone="error"
+              <Alert
+                tone="warning"
+                role="alert"
                 title="Your wallet switched accounts"
-                action={host?.onSwitchAccount ? <Button size="sm" variant="secondary" onClick={host.onSwitchAccount}>Sign in with this wallet</Button> : undefined}
+                actions={host?.onSwitchAccount ? <Button size="sm" variant="secondary" onClick={host.onSwitchAccount}>Sign in with this wallet</Button> : undefined}
               >
                 You're signed in as {co.account}, but your wallet is on {co.wallet.walletAccount}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
-              </FlowBanner>
+              </Alert>
             ) : null}
             {reviewing ? (
-              <FlowBanner tone="warning" title="Something changed since you added it" action={<Button size="sm" variant="secondary" onClick={co.acceptChanges}>Accept the changes</Button>}>
+              <Alert tone="warning" title="Something changed since you added it" actions={<Button size="sm" variant="secondary" onClick={co.acceptChanges}>Accept the changes</Button>}>
                 Review the items marked below. New prices are only charged after you accept them.
-              </FlowBanner>
+              </Alert>
             ) : null}
             {co.review.kind === "outage" ? (
-              <FlowBanner tone="outage" title="Prices can't be checked right now" action={co.review.reason === "failed" ? <Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button> : undefined}>
+              <Alert tone="warning" role="alert" title="Prices can't be checked right now" actions={co.review.reason === "failed" ? <Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button> : undefined}>
                 Your cart and each item's way to pay are kept. Nothing can be bought until prices and availability are confirmed{co.review.reason === "no-quote-route" ? " by the Shop" : ""}.
-              </FlowBanner>
+              </Alert>
             ) : null}
             {co.review.kind !== "outage" && co.quoteOutage.length > 0 ? (
-              <FlowBanner tone="outage" title={co.quoteOutage.includes("credits") ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"} action={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
+              <Alert tone="warning" role="alert" title={co.quoteOutage.includes("credits") ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"} actions={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
                 Each item keeps its way to pay. Items priced right now can't be bought until the price is back; nothing moves to another way to pay.
-              </FlowBanner>
+              </Alert>
             ) : null}
             {inFlight && !co.running ? (
-              <FlowBanner
+              <Alert
                 tone="warning"
                 title={broadcasting ? "A purchase from this cart is still being confirmed" : "A purchase from this cart didn't finish"}
-                action={
-                  <span className="shop-cart__actions">
+                actions={
+                  <>
                     <Button size="sm" onClick={() => void (broadcasting ? co.checkAgain() : co.resume())} disabled={!co.account || (!broadcasting && !co.canResume)} data-testid="resume-checkout">
                       {broadcasting ? "Check again" : "Resume"}
                     </Button>
@@ -307,7 +307,7 @@ function CartScreen() {
                         Start over
                       </Button>
                     ) : null}
-                  </span>
+                  </>
                 }
               >
                 {lost
@@ -315,12 +315,12 @@ function CartScreen() {
                   : broadcasting
                     ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
                     : "Only the payments that didn't complete will run again."}
-              </FlowBanner>
+              </Alert>
             ) : null}
             {co.settlementIssues?.unsupported.length ? (
-              <FlowBanner tone="info" title="Some items finish on their own page">
+              <Alert tone="info" title="Some items finish on their own page">
                 NAME registrations, rentals and older listings are bought from the item's page. The rest of the cart can be bought here.
-              </FlowBanner>
+              </Alert>
             ) : null}
           </div>
 
@@ -400,17 +400,17 @@ function CartScreen() {
                   onPay={rails.pay}
                 />
                 {rails.notice ? (
-                  <p className="shop-cart__msg" role="status" data-testid="cart-repriced">
+                  <Alert tone="warning" data-testid="cart-repriced">
                     {rails.notice}
-                  </p>
+                  </Alert>
                 ) : null}
                 {balanceUnknown ? (
-                  <p className="shop-cart__msg" role="status" data-testid="cart-balance-unknown">
+                  <Alert tone="warning" data-testid="cart-balance-unknown">
                     Your Credits balance can't be loaded right now. Try again in a moment.
-                  </p>
+                  </Alert>
                 ) : null}
                 {/* A line the cart doesn't sell has its own reason below, once signed in. */}
-                {allUnavailable && (signedOut || co.offMarket.length === 0) ? <p className="shop-cart__msg">None of these items are available anymore. Remove them to keep shopping.</p> : null}
+                {allUnavailable && (signedOut || co.offMarket.length === 0) ? <Alert tone="warning">None of these items are available anymore. Remove them to keep shopping.</Alert> : null}
                 {signedOut ? <p className="shop-cart__msg">You'll be asked to sign in first.</p> : null}
                 {shownBlockers.length > 0 && !signedOut ? (
                   <ul className="shop-cart__blockers" aria-label="Why you can't confirm yet">

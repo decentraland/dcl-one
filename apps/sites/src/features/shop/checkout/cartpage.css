@@ -244,12 +244,6 @@
   list-style: none;
 }
 
-.shop-cart__actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .shop-cart__upsell {
   position: relative;
   flex: 1 0 auto;
