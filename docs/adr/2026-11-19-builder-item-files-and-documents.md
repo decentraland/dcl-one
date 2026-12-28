@@ -163,6 +163,11 @@ The builder answers items as `github.com/decentraland/builder-server` at
   one; the tests
   `a_standard_publication_takes_only_files_each_names_writer_uploaded` and
   `every_refusal_answers_before_anything_is_written` hold it.
+
+  Update, 2026-12-28: the node's own standard publication, with its snapshot
+  and its test, is removed. The third-party publish keeps the rule. A standard
+  collection is deployed by the creator's wallet, and `POST
+  /v1/collections/{id}/publish` records what the chain holds.
 - **Imported records.** Builder-server keeps no uploader, so the import
   attributes every name to the item's owner and records that owner as an
   uploader of every hash the item names, with the blob's size from the blob

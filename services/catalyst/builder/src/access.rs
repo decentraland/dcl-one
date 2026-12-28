@@ -154,7 +154,7 @@ pub struct ItemChange {
     registry: Option<Registry>,
 }
 
-/// May run the node's publication of the collection.
+/// May publish the standard collection, so may have its fee priced.
 #[derive(Debug)]
 pub struct Publisher {
     id: Uuid,
@@ -1232,7 +1232,7 @@ pub async fn edit_collection(
 }
 
 /// The state of a collection a save was confirmed for: whether it is
-/// published, whether the node's own publication of it is in progress,
+/// published, whether an earlier release's publication attempt freezes it,
 /// whether its owner's lock holds, and, for a third-party collection a save
 /// creates, whether its provider is new to the node, so the save creates
 /// the provider's virtual third party with the signer as its manager.
@@ -1436,12 +1436,12 @@ fn missing_collection(id: Uuid) -> ApiError {
 /// [`save_item`]'s decision, builder-server's `upsertItem` rules in its
 /// order: a missing collection (404); a move into, out of or between
 /// third-party collections (409); then the third-party rules (the
-/// provider's manager, 423 while the node publishes the collection, a URN
+/// provider's manager, 423 while a publication attempt holds the collection, a URN
 /// another item holds or the URN of a submitted item, 409) or the standard
 /// ones (the owner of an item with no collection; each collection's owner,
 /// or its on-chain manager once published; on a published collection no
-/// new item, no move in or out and no rarity change, 409; 423 while the node
-/// publishes it). An existing item of a published collection otherwise takes
+/// new item, no move in or out and no rarity change, 409; 423 while an attempt
+/// holds it). An existing item of a published collection otherwise takes
 /// its owner's and its managers' saves.
 pub(crate) async fn confirm_item_save(
     conn: &mut PgConnection,
@@ -2427,8 +2427,7 @@ async fn curated_state(
     })
 }
 
-/// The node's own standard publication routes: the stored owner of a
-/// standard collection.
+/// A standard collection's publication fee: its stored owner.
 pub async fn publisher(
     state: &SharedState,
     signer: &Signer,
@@ -2999,13 +2998,6 @@ pub(crate) mod granted {
             signer: signer.to_string(),
             provider: provider.to_string(),
             registry: Registry::default(),
-        }
-    }
-
-    pub fn publisher(signer: &str, id: Uuid) -> Publisher {
-        Publisher {
-            id,
-            signer: signer.to_string(),
         }
     }
 }

@@ -22,8 +22,8 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
 - `collections.contract_address`: the CREATE2 address upstream computed for
   every standard collection's draft, lowercased, as the node's schema
   requires (`collections_contract_address_lowercase_check`); NULL for a
-  linked collection. `publication_pending` starts false: it marks the node's own
-  publication in progress.
+  linked collection. `publication_pending` starts false: it marks an attempt an
+  earlier release of the node began.
 - `collections.lock`: the owner's last lock as upstream stores it; it holds
   for a day from that instant.
 - `collections.linked_contract_address` (lowercased) and

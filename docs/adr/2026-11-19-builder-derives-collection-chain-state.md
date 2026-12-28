@@ -51,6 +51,11 @@ The node already holds a copy of the Polygon collections subgraph. The shop's
   itself becomes such a record through `POST /v1/collections/{id}/publish`:
   once the copy, or else the Polygon RPC, holds the contract at the stored
   address, each item gets the on-chain id of its place in creation order.
+
+  Update, 2026-12-28: that route is the only way left to record a standard
+  collection's publication. The node's own publication flow is removed, and a
+  receipt it verified before still counts here (`DATABASE.md`, "Retired
+  builder publication attempts").
 - **Approved** is the copy's approval of the contract. A third-party
   collection has no contract and is never approved.
 - **Fail closed.** Every read starts with the copy's readiness:

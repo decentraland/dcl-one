@@ -1281,7 +1281,7 @@ impl FakeOracle {
             "eth_call"
                 if call["data"].as_str().is_some_and(|d| {
                     d.eq_ignore_ascii_case(&alloy_primitives::hex::encode_prefixed(
-                        crate::publication_chain::itemsCountCall::SELECTOR,
+                        crate::collections::deployment::itemsCountCall::SELECTOR,
                     ))
                 }) =>
             {

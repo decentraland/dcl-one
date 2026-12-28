@@ -1,5 +1,5 @@
 //! `CREATE_WRITES_ENABLED`: the one switch in front of every creator-plane
-//! write (the builder drafts, uploads, curation, publication state and the
+//! write (the builder drafts, uploads, curation, publish records and the
 //! newsletter opt-in; the camera-reel uploads, visibility and moderation
 //! share it). Like the social slice, this is local authority peer sync does
 //! not back up: keeping it durable is the operator's job, and the switch

@@ -18,10 +18,8 @@ const WRITES: &[(&str, &str)] = &[
     ("DELETE", "/v1/items/{id}"),
     ("POST", "/v1/items/{id}/files"),
     ("POST", "/v1/newsletter"),
-    ("POST", "/v1/collections/{id}/publication"),
-    ("PUT", "/v1/collections/{id}/publication"),
-    ("PATCH", "/v1/collections/{id}/publication"),
-    ("DELETE", "/v1/collections/{id}/publication"),
+    ("POST", "/v1/collections/{id}/publish"),
+    ("PATCH", "/v1/collections/{id}/curation"),
     ("POST", "/v1/items/{id}/videos"),
 ];
 

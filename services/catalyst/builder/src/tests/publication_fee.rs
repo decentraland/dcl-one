@@ -14,8 +14,7 @@ use super::support::{
 };
 use crate::collections::contract::{self, InitializeItem, initializeCall};
 use crate::network::POLYGON;
-use crate::publication_chain::{ContractItem, createCollectionCall};
-use crate::publication_fee::for_call;
+use crate::publication_fee::{ContractItem, MAX_ITEMS, createCollectionCall, for_call};
 use crate::shared::signed_fetch::test_support::signer;
 
 const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -252,6 +251,56 @@ async fn a_call_that_is_not_the_drafts_own_publication_is_refused() {
     for (case, data, status) in statuses {
         assert_eq!(refusal(&node, OWNER_KEY, &data).await.0, status, "{case}");
     }
+}
+
+/// The call's own items are priced only while the stored draft holds 1 to
+/// [`MAX_ITEMS`] items.
+#[tokio::test]
+async fn a_draft_holding_no_item_or_more_than_a_publication_takes_is_refused() {
+    let Some(node) = node().await else { return };
+    let owner = address(OWNER_KEY);
+    let publication = Publication::of(&owner, &["common"]);
+    draft(&node, &publication).await;
+    let grow = async |by: usize| {
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type) \
+             SELECT gen_random_uuid(), $1, $2, 'More', 'wearable' FROM generate_series(1, $3::int)",
+        )
+        .bind(publication.id)
+        .bind(&owner)
+        .bind(i32::try_from(by).unwrap())
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    };
+    let outside = (
+        400,
+        "Publish a collection containing 1 to 50 items".to_string(),
+    );
+
+    grow(MAX_ITEMS - 1).await;
+    assert!(
+        for_call(&node.state, &signer(&owner), &publication.data())
+            .await
+            .is_ok(),
+        "fifty stored items"
+    );
+    grow(1).await;
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publication.data()).await,
+        outside,
+        "fifty-one stored items"
+    );
+    sqlx::query("DELETE FROM builder.items WHERE collection_id = $1")
+        .bind(publication.id)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publication.data()).await,
+        outside,
+        "no stored item"
+    );
 }
 
 #[tokio::test]

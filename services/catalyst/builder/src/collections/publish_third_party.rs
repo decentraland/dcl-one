@@ -6,9 +6,8 @@
 //! collection, never another's, decides again, counts the provider's
 //! free slots, checks the items and the cheque in builder-server's order, and
 //! writes the cheque, a pending curation for each item and a new pending
-//! curation of the collection; a refusal writes nothing. As the standard
-//! publication, it refuses an item naming a file whose name's writer never
-//! uploaded it. The cheque's signer
+//! curation of the collection; a refusal writes nothing. It refuses an item
+//! naming a file whose name's writer never uploaded it. The cheque's signer
 //! is recovered before the transaction. After the commit the curators are
 //! told on Slack and on the forum.
 

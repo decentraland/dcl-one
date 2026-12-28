@@ -20,9 +20,6 @@ import type { ItemsOut } from "@catalyst-api/builder/ItemsOut";
 import type { ItemsPageOut } from "@catalyst-api/builder/ItemsPageOut";
 import type { ItemStatusPatchOut } from "@catalyst-api/builder/ItemStatusPatchOut";
 import type { NewsletterSubscribeOut } from "@catalyst-api/builder/NewsletterSubscribeOut";
-import type { PublicationItem } from "@catalyst-api/builder/PublicationItem";
-import type { PublicationPreparation } from "@catalyst-api/builder/PublicationPreparation";
-import type { PublicationState } from "@catalyst-api/builder/PublicationState";
 import type { ReviewCurationOut } from "@catalyst-api/builder/ReviewCurationOut";
 import type { ReviewRowOut } from "@catalyst-api/builder/ReviewRowOut";
 import type { UnsentChanges } from "@catalyst-api/builder/UnsentChanges";
@@ -248,36 +245,6 @@ export const NewsletterSubscribeOutSchema = z.object({
   ok: z.boolean(),
 });
 
-export const PublicationItemSchema = z.object({
-  id: z.string(),
-  rarity: z.string(),
-  price: z.string(),
-  beneficiary: z.string(),
-  metadata: z.string(),
-});
-
-export const PublicationPreparationSchema = z.object({
-  id: z.string(),
-  revision: z.string(),
-  chain_id: z.number(),
-  manager: z.string(),
-  factory: z.string(),
-  forwarder: z.string(),
-  salt: z.string(),
-  name: z.string(),
-  symbol: z.string(),
-  base_uri: z.string(),
-  creator: z.string(),
-  items: z.array(PublicationItemSchema),
-});
-
-export const PublicationStateSchema = z.object({
-  preparation: PublicationPreparationSchema,
-  status: z.string(),
-  tx_hash: z.string().nullable(),
-  contract_address: z.string().nullable(),
-});
-
 type AssignableTo<Sub, Sup> = Sub extends Sup ? true : false;
 type Mutual<A, B> = AssignableTo<A, B> extends true ? AssignableTo<B, A> : false;
 type Assert<T extends true> = T;
@@ -301,9 +268,6 @@ export type _AssertItemsOut = Assert<Mutual<ItemsOut, z.infer<typeof ItemsOutSch
 export type _AssertItemsPageOut = Assert<Mutual<ItemsPageOut, z.infer<typeof ItemsPageOutSchema>>>;
 export type _AssertItemStatusPatchOut = Assert<Mutual<ItemStatusPatchOut, z.infer<typeof ItemStatusPatchOutSchema>>>;
 export type _AssertNewsletterSubscribeOut = Assert<Mutual<NewsletterSubscribeOut, z.infer<typeof NewsletterSubscribeOutSchema>>>;
-export type _AssertPublicationItem = Assert<Mutual<PublicationItem, z.infer<typeof PublicationItemSchema>>>;
-export type _AssertPublicationPreparation = Assert<Mutual<PublicationPreparation, z.infer<typeof PublicationPreparationSchema>>>;
-export type _AssertPublicationState = Assert<Mutual<PublicationState, z.infer<typeof PublicationStateSchema>>>;
 export type _AssertReviewCurationOut = Assert<Mutual<ReviewCurationOut, z.infer<typeof ReviewCurationOutSchema>>>;
 export type _AssertReviewRowOut = Assert<Mutual<ReviewRowOut, z.infer<typeof ReviewRowOutSchema>>>;
 export type _AssertUnsentChanges = Assert<Mutual<UnsentChanges, z.infer<typeof UnsentChangesSchema>>>;

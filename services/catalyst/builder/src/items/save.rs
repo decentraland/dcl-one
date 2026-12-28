@@ -212,9 +212,8 @@ pub async fn prepare(
 
 /// The item's id (an advisory lock, so two requests that create one new
 /// item queue and the second decides on the first's row), its collections
-/// (the one it is in and the one it moves to), then the item, `FOR UPDATE`:
-/// publication's parent-then-item order. 409 when another request moved the
-/// item in between.
+/// (the one it is in and the one it moves to), then the item, `FOR UPDATE`,
+/// in that order. 409 when another request moved the item in between.
 pub(crate) async fn lock_item(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -759,11 +758,11 @@ impl ItemsComponent {
 impl ItemsComponent {
     /// `DELETE /v1/items/:id`: builder-server's `deleteItem` rules after the
     /// decision, in one transaction with the item locked: a third-party item
-    /// waits while the node publishes its collection (423) and stays once
+    /// waits while a publication attempt holds its collection (423) and stays once
     /// submitted (409); a standard item of a collection stays once the
-    /// collection is published (409) and waits while the node publishes it
-    /// or its owner's lock holds (423). The item's contents go with it, and the upload records of the
-    /// files no other item names.
+    /// collection is published (409) and waits while an attempt or its
+    /// owner's lock holds it (423). The item's contents go with it, and the
+    /// upload records of the files no other item names.
     pub async fn delete_item(&self, change: &ItemChange) -> Result<(), ApiError> {
         let id = change.id();
         let mut tx = self.pool.begin().await?;

@@ -47,13 +47,6 @@ const SIGNED: &[(&str, &str, &str)] = &[
         "/v1/collections/{id}/items/status",
         r#"{"status":"approved","itemIds":[]}"#,
     ),
-    ("GET", "/v1/collections/{id}/publication", ""),
-    (
-        "POST",
-        "/v1/collections/{id}/publication",
-        r#"{"revision":"r"}"#,
-    ),
-    ("GET", "/v1/collections/{id}/publication/status", ""),
     ("GET", "/v1/collections/{id}/approvalData", ""),
 ];
 
@@ -212,9 +205,6 @@ async fn an_unsigned_request_is_refused_before_its_id_or_body_is_read() {
         ("GET", "/v1/items/not-a-uuid", ""),
         ("DELETE", "/v1/items/not-a-uuid", ""),
         ("POST", "/v1/items/{id}/files", "not multipart"),
-        ("POST", "/v1/collections/{id}/publication", "{}"),
-        ("PUT", "/v1/collections/{id}/publication", "{}"),
-        ("PATCH", "/v1/collections/{id}/publication", "{}"),
         ("POST", "/v1/collections/{id}/publish", "{not json"),
         ("PATCH", "/v1/collections/{id}/items/{id}/status", "{}"),
         ("PATCH", "/v1/collections/{id}/items/status", "{}"),
@@ -231,14 +221,33 @@ async fn an_unsigned_request_is_refused_before_its_id_or_body_is_read() {
 
 #[tokio::test]
 async fn a_path_no_builder_route_serves_is_left_to_the_router_it_is_merged_into() {
-    let app = app(state_with_settings(crate::Settings::default()).await);
-    let response = app
-        .oneshot(Request::get("/v1/projects").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response.headers().get(header::CONTENT_TYPE), None);
-    assert_eq!(response.headers().get(header::CACHE_CONTROL), None);
+    let settings = crate::Settings {
+        writes_enabled: true,
+        ..crate::Settings::default()
+    };
+    let app = app(state_with_settings(settings).await);
+    let publication = format!("/v1/collections/{ID}/publication");
+    let status = format!("{publication}/status");
+    for (method, path) in [
+        ("GET", "/v1/projects"),
+        ("GET", &publication),
+        ("POST", &publication),
+        ("PUT", &publication),
+        ("PATCH", &publication),
+        ("DELETE", &publication),
+        ("GET", &status),
+    ] {
+        let request = Request::builder().method(method).uri(path);
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        for name in [header::CONTENT_TYPE, header::CACHE_CONTROL] {
+            assert_eq!(response.headers().get(&name), None, "{method} {path}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -91,7 +91,7 @@ pub async fn guard_address_change(
 
 /// `DELETE /v1/collections/:id`: a third-party collection stays once
 /// submitted and a standard one once published or deployed (409); either
-/// waits while its lock holds or the node publishes it (423), and a
+/// waits while its lock or a publication attempt holds it (423), and a
 /// standard one whose address changed after the chain was asked about it
 /// answers 503. The items go
 /// with it, their contents and, under the advisory locks of the files they
@@ -207,7 +207,7 @@ fn not_published(id: Uuid) -> ApiError {
     ApiError::conflict("The collection is not published.").with_data(json!({ "id": id }))
 }
 
-/// The collection's contract, whether the node publishes it itself, its
+/// The collection's contract, whether a publication attempt holds it, its
 /// items in creation order with their on-chain ids, and whether the node
 /// already holds it as published.
 struct Snapshot {

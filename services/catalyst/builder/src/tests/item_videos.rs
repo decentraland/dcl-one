@@ -2042,24 +2042,9 @@ async fn a_wallet_at_its_storage_bound_is_refused_the_next_upload_until_it_delet
     super::support::off_chain(&node.pool, &elsewhere).await;
 }
 
-async fn video_missing_for_publication(node: &Node, collection: Uuid) -> bool {
-    match node
-        .state
-        .items
-        .prepare_publication(&crate::access::granted::publisher(
-            &address(OWNER_KEY),
-            collection,
-        ))
-        .await
-    {
-        Ok(_) => false,
-        Err(refused) => refused.to_string().contains("upload missing content"),
-    }
-}
-
 /// An item's `video` is the videos route's own record: bytes `/files` took
-/// for a draft elsewhere, set as a published item's `video`, leave its
-/// publication missing content and never open the file unsigned.
+/// for a draft elsewhere, set as a published item's `video`, never open the
+/// file unsigned.
 #[tokio::test]
 async fn only_a_video_the_videos_route_took_is_the_items_video() {
     let Some(node) = node().await else { return };
@@ -2099,10 +2084,6 @@ async fn only_a_video_the_videos_route_took_is_the_items_video() {
         }),
     )
     .await;
-    assert!(
-        video_missing_for_publication(&node, collection).await,
-        "the item's video is no video the videos route took"
-    );
     let contract = on_chain(&node.pool, collection, true).await;
     assert_eq!(
         read(&node, None, &hash(&page), None).await.0,
@@ -2150,76 +2131,6 @@ async fn a_video_upload_by_another_role_takes_over_the_name_nobody_backed() {
     let contract = on_chain(&node.pool, collection, true).await;
     assert_eq!(read(&node, None, &hash(&video), None).await.0, 200);
     super::support::off_chain(&node.pool, &contract).await;
-}
-
-/// A smart wearable's video counts as uploaded for publication only when the
-/// videos route stored it: the same bytes through `/files` under a second
-/// name of the item, or through a sibling item's files, leave it missing;
-/// an MP4 sent to the videos route makes it uploaded.
-#[tokio::test]
-async fn only_a_video_the_videos_route_took_counts_as_uploaded_for_publication() {
-    let Some(node) = node().await else { return };
-    let model = unique("model");
-    let (collection, item) = smart_wearable(&node, &model).await;
-    let save = async |id: Uuid, contents: Value| {
-        let mut fields = json!({
-            "id": id, "name": "Smart hat", "collection_id": collection, "rarity": "common",
-            "contents": contents,
-        });
-        if let Some(video) = fields["contents"].get(VIDEO_FILE).cloned() {
-            fields["video"] = video;
-        }
-        saved_item(&node.state.items, &address(OWNER_KEY), &fields).await;
-    };
-    let files = async |id: Uuid, parts: &[&[u8]]| {
-        let parts: Vec<(String, &[u8])> = parts.iter().map(|p| (hash(p), *p)).collect();
-        let parts: Vec<(&str, Option<&str>, &[u8])> = parts
-            .iter()
-            .map(|(h, p)| (h.as_str(), Some("blob"), *p))
-            .collect();
-        send(
-            &node.app,
-            Some(OWNER_KEY),
-            &format!("/v1/items/{id}/files"),
-            Body::from(form(&parts)),
-        )
-        .await
-        .0
-    };
-    let page = b"<!DOCTYPE html><p>not a video</p>".to_vec();
-    save(
-        item,
-        json!({ "model.glb": hash(&model), VIDEO_FILE: hash(&page), "extra.bin": hash(&page) }),
-    )
-    .await;
-    assert_eq!(files(item, &[&page, &model]).await, 200);
-    assert!(video_missing_for_publication(&node, collection).await);
-
-    let other_page = b"<!DOCTYPE html><p>another non-video</p>".to_vec();
-    save(
-        item,
-        json!({ "model.glb": hash(&model), VIDEO_FILE: hash(&other_page) }),
-    )
-    .await;
-    let sibling = Uuid::new_v4();
-    save(
-        sibling,
-        json!({ "model.glb": hash(&model), "skin.png": hash(&other_page) }),
-    )
-    .await;
-    assert_eq!(files(sibling, &[&other_page]).await, 200);
-    assert!(video_missing_for_publication(&node, collection).await);
-
-    let video = mp4("checked preview");
-    save(
-        item,
-        json!({ "model.glb": hash(&model), VIDEO_FILE: hash(&video) }),
-    )
-    .await;
-    save(sibling, json!({ "model.glb": hash(&model) })).await;
-    let (status, body) = upload(&node, Some(OWNER_KEY), item, video_form(&video)).await;
-    assert_eq!(status, 200, "{body}");
-    assert!(!video_missing_for_publication(&node, collection).await);
 }
 
 /// A stranger behind a creator's address who declares large uploads and

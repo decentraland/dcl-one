@@ -203,7 +203,7 @@ export function getItemDisplayStatus(item: Item): CollectionDisplayStatus {
 // On-chain metadata string: version:type:name:description:category:bodyShapes, plus loop/props/outcome suffixes
 // for emotes. The legacy builder's getMetadata (modules/item/utils.ts) writes the same text, except that it marks
 // sound for .mp3 only. It feeds the collection initialize calldata, which the server hashes into the contract
-// address; the node's own copy is services/catalyst/builder/src/publication.rs.
+// address.
 export function getItemMetadata(item: Item): string {
   const category = item.data.category
   if (!category) throw new Error(`Item "${item.id}" has no category`)

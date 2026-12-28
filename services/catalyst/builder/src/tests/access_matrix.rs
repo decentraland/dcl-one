@@ -237,11 +237,6 @@ fn collection_keys(full: bool, third_party: bool) -> std::collections::BTreeSet<
     keys
 }
 
-/// The role is admitted: whatever the route answers next, it is not a 401,
-/// 403, 404 or a 5xx.
-fn admitted() -> Option<Expect> {
-    Some(Expect(0, String::new()))
-}
 fn refused(status: u16, error: impl Into<String>) -> Option<Expect> {
     Some(Expect(status, error.into()))
 }
@@ -686,12 +681,6 @@ enum Op {
     Newsletter,
     DraftCollections,
     DraftItems,
-    PublicationPrepare,
-    PublicationBegin,
-    PublicationTransaction,
-    PublicationCancel,
-    PublicationClaim,
-    PublicationStatus,
     CurationQueue,
     ItemStatus,
     ItemsStatus,
@@ -801,7 +790,6 @@ fn router_routes() -> Vec<(String, String)> {
 
 impl Op {
     fn of(method: &str, path: &str) -> Option<Self> {
-        const PUBLICATION: &str = "/v1/collections/{id}/publication";
         Some(match (method, path) {
             ("GET", "/v1/collections/{id}") => Op::ReadCollection,
             ("PUT", "/v1/collections/{id}") => Op::SaveCollection,
@@ -837,12 +825,6 @@ impl Op {
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,
-            ("GET", PUBLICATION) => Op::PublicationPrepare,
-            ("POST", PUBLICATION) => Op::PublicationBegin,
-            ("PUT", PUBLICATION) => Op::PublicationTransaction,
-            ("DELETE", PUBLICATION) => Op::PublicationCancel,
-            ("PATCH", PUBLICATION) => Op::PublicationClaim,
-            ("GET", "/v1/collections/{id}/publication/status") => Op::PublicationStatus,
             ("GET", "/v1/collections/curation") => Op::CurationQueue,
             ("PATCH", "/v1/collections/{id}/items/{item}/status") => Op::ItemStatus,
             ("PATCH", "/v1/collections/{id}/items/status") => Op::ItemsStatus,
@@ -886,18 +868,6 @@ impl Op {
             ("HEAD", "/v1/collections/{id}/pictures/{hash}") => Op::ReviewPictureHead,
             _ => return None,
         })
-    }
-
-    fn publication(self) -> bool {
-        matches!(
-            self,
-            Op::PublicationPrepare
-                | Op::PublicationBegin
-                | Op::PublicationTransaction
-                | Op::PublicationCancel
-                | Op::PublicationClaim
-                | Op::PublicationStatus
-        )
     }
 
     fn small_read(self) -> bool {
@@ -948,8 +918,6 @@ impl Op {
             ]
         } else if self.by_id() {
             &KINDS
-        } else if self.publication() {
-            &[Missing, Draft]
         } else {
             &[Missing]
         }
@@ -1018,10 +986,6 @@ impl Op {
                 | Op::DeleteItem
                 | Op::UploadFiles
                 | Op::UploadVideo
-                | Op::PublicationBegin
-                | Op::PublicationTransaction
-                | Op::PublicationCancel
-                | Op::PublicationClaim
                 | Op::ItemStatus
                 | Op::ItemsStatus
                 | Op::ThirdPartyDelete
@@ -1342,33 +1306,21 @@ impl Op {
             }
             _ => {
                 let c = f.collection_id(kind);
-                let revision = Payload::Json(json!({ "revision": "r" }));
-                let (method, path, payload) = match self {
-                    Op::PublicationPrepare => ("GET", "publication", Payload::None),
-                    Op::PublicationBegin => ("POST", "publication", revision),
-                    Op::PublicationTransaction => (
-                        "PUT",
-                        "publication",
-                        Payload::Json(json!({ "tx_hash": format!("0x{}", "1".repeat(64)) })),
-                    ),
-                    Op::PublicationCancel => ("DELETE", "publication", Payload::None),
-                    Op::PublicationClaim => ("PATCH", "publication", revision),
-                    Op::PublicationStatus => ("GET", "publication/status", Payload::None),
+                let (path, body) = match self {
                     Op::ItemStatus => (
-                        "PATCH",
-                        "items/{item}/status",
-                        Payload::Json(json!({ "status": "approved" })),
+                        format!("items/{}/status", f.item_id(kind)),
+                        json!({ "status": "approved" }),
                     ),
                     _ => (
-                        "PATCH",
-                        "items/status",
-                        Payload::Json(
-                            json!({ "status": "approved", "itemIds": [f.item_id(kind)] }),
-                        ),
+                        "items/status".to_string(),
+                        json!({ "status": "approved", "itemIds": [f.item_id(kind)] }),
                     ),
                 };
-                let path = path.replace("{item}", &f.item_id(kind));
-                (method, format!("/v1/collections/{c}/{path}"), payload)
+                (
+                    "PATCH",
+                    format!("/v1/collections/{c}/{path}"),
+                    Payload::Json(body),
+                )
             }
         }
     }
@@ -1435,18 +1387,6 @@ impl Op {
             )
         {
             return unauthenticated();
-        }
-        if self.publication() {
-            let collection = f.collection_id(kind);
-            return match kind {
-                Missing => not_found(&collection, "collections"),
-                _ if caller == Owner && self == Op::PublicationTransaction => refused(
-                    404,
-                    "Prepare this collection before submitting its transaction",
-                ),
-                _ if caller == Owner => admitted(),
-                _ => unauthorized_user(&caller.address(), "collections", &collection),
-            };
         }
         if self.third_party_record() {
             let not_manager = "You are not the manager of this Third Party.";
@@ -1790,10 +1730,10 @@ async fn reset(m: &Matrix) {
 }
 
 async fn matrix(committee: &FakeCommittee) -> Option<Matrix> {
-    matrix_with(committee, 8, true).await
+    matrix_with(committee, 8).await
 }
 
-async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> Option<Matrix> {
+async fn matrix_with(committee: &FakeCommittee, connections: u32) -> Option<Matrix> {
     let pool = super::cells::world_pool(connections).await?;
     fresh_pass(&pool, 0).await;
     sqlx::query(
@@ -1813,7 +1753,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
-            polygon_rpc_url: if rpc { Some(oracle.url().await) } else { None },
+            polygon_rpc_url: Some(oracle.url().await),
             forum: Some(crate::curation::forum::fake::FakeForum::forum(
                 &forum.start().await,
             )),
@@ -1944,7 +1884,7 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
     let (method, path, payload) = op.request(kind, &f);
     let label = kind;
     let kind = kind.base();
-    let write_checked = op.writes() && !matches!(expected.0, 0 | 200);
+    let write_checked = op.writes() && expected.0 != 200;
     let before = match write_checked {
         true => Some(snapshot(&m.pool).await),
         false => None,
@@ -1960,8 +1900,7 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
         },
     );
     let mut problems = Vec::new();
-    let refusal = matches!(got.0, 401 | 403 | 404) || got.0 >= 500;
-    if (expected.0 == 0 && refusal) || (expected.0 != 0 && got != expected) {
+    if got != expected {
         problems.push(format!("answered {got:?}, expected {expected:?}"));
     }
     if write_checked && Some(snapshot(&m.pool).await) != before {
@@ -2088,7 +2027,6 @@ enum Condition {
     NoPass,
     CommitteeDown,
     RaritiesDown,
-    NoVerifier,
 }
 
 /// A matrix world in `condition`.
@@ -2097,7 +2035,7 @@ async fn matrix_in(condition: Condition) -> Option<Matrix> {
         Condition::CommitteeDown => FakeCommittee::down(),
         _ => FakeCommittee::with(&[&Committee.address()]),
     };
-    let m = matrix_with(&committee, 4, condition != Condition::NoVerifier).await?;
+    let m = matrix_with(&committee, 4).await?;
     match condition {
         Condition::Stale => fresh_pass(&m.pool, 31).await,
         Condition::NoPass => {
@@ -2519,7 +2457,7 @@ async fn an_item_moves_into_or_out_of_a_third_party_collection_never() {
 #[tokio::test]
 async fn a_committee_read_holds_no_database_connection() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
-    let Some(m) = matrix_with(&committee, 1, true).await else {
+    let Some(m) = matrix_with(&committee, 1).await else {
         return;
     };
     for (op, stranger) in [
@@ -2773,73 +2711,17 @@ async fn the_small_reads_cannot_tell_only_without_their_own_source() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Without a Polygon verifier, the publication routes that need one answer
-/// 503 to the collection's owner, and every other caller gets the refusal
-/// the matrix gives it, ahead of the 503.
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_polygon_verifier_publication_answers_503_after_the_refusals() {
-    let mut cells = Vec::new();
-    for op in [
-        Op::PublicationBegin,
-        Op::PublicationTransaction,
-        Op::PublicationClaim,
-    ] {
-        for kind in [Missing, Draft] {
-            for caller in CALLERS {
-                for mount in MOUNTS {
-                    cells.push(Cell::new(op, kind, caller, mount, move |f: &Fixture| {
-                        match (kind, caller) {
-                            (Draft, Owner) => refused(
-                                503,
-                                "Collection publication is unavailable until the Polygon verifier is configured",
-                            ),
-                            _ => op.expect(kind, caller, f),
-                        }
-                    }));
-                }
-            }
-        }
-    }
-    let Some(failures) = failures_in(Condition::NoVerifier, "no verifier", true, cells).await
-    else {
-        return;
-    };
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The node's own publication and item status bodies take only their
-/// fields, and a revision of at most 128 characters; a refused body writes
-/// nothing.
+/// The node's own item status bodies take only their fields; a refused body
+/// writes nothing.
 #[tokio::test]
-async fn the_publication_and_item_status_bodies_refuse_unknown_fields_and_long_revisions() {
+async fn the_item_status_bodies_refuse_unknown_fields() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
     };
     let f = fixture(&m.pool, Draft).await;
     let invalid = json!({ "ok": false, "data": {}, "error": "Invalid request body" });
-    let tx_hash = format!("0x{}", "1".repeat(64));
     for (op, caller, body) in [
-        (
-            Op::PublicationBegin,
-            Owner,
-            json!({ "revision": "r", "extra": 1 }),
-        ),
-        (
-            Op::PublicationBegin,
-            Owner,
-            json!({ "revision": "r".repeat(129) }),
-        ),
-        (
-            Op::PublicationClaim,
-            Owner,
-            json!({ "revision": "r".repeat(129) }),
-        ),
-        (
-            Op::PublicationTransaction,
-            Owner,
-            json!({ "tx_hash": tx_hash, "extra": 1 }),
-        ),
         (
             Op::ItemStatus,
             Admin,
@@ -2861,16 +2743,6 @@ async fn the_publication_and_item_status_bodies_refuse_unknown_fields_and_long_r
         );
         assert_eq!(snapshot(&m.pool).await, before, "{op:?} {body}");
     }
-    let (method, path, _) = Op::PublicationBegin.request(Draft, &f);
-    let (status, body) = call(
-        &m.app,
-        Owner,
-        method,
-        &path,
-        Payload::Json(json!({ "revision": "r".repeat(128) })),
-    )
-    .await;
-    assert_ne!(body["error"], "Invalid request body", "{status} {body}");
 }
 
 /// A collection with its topic: who may post gets the link back and the

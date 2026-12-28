@@ -2100,7 +2100,7 @@ async fn a_save_names_the_networks_or_the_nodes_token_metadata_base() {
 }
 
 #[tokio::test]
-async fn publish_waits_while_the_node_publishes_the_collection_itself() {
+async fn publish_waits_while_a_publication_attempt_holds_the_collection() {
     let oracle = FakeOracle::default();
     let Some(node) = node(Options {
         rpc: Some(oracle.url().await),
@@ -2132,7 +2132,7 @@ async fn publish_waits_while_the_node_publishes_the_collection_itself() {
     assert_eq!(
         chain_ids(&node.pool, id).await,
         vec![None],
-        "the node's own publication assigns the ids"
+        "a collection a publication attempt holds gets no ids"
     );
 }
 
