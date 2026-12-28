@@ -2163,11 +2163,12 @@ describe('in-world shop', () => {
 
   it("marks a MANA price with its network's MANA mark, on the card and in the open item", async () => {
     const marks = (root: Element): string[] => [...root.querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network')!)
-    // an Ethereum wearable, priced in MANA at checkout, and a Polygon resale priced in MANA
+    // a resale on each network, and an item on Ethereum, where nothing sells it new
     serve({
       listings: [
         [
-          listingRow({ chainId: 1, network: 'ETHEREUM' }),
+          listingRow({ chainId: 1, network: 'ETHEREUM', listingType: 'secondary', tokenId: '5', tradeId: 'trade-5', priceCredits: 0, manaWei: '3000000000000000000' }),
+          listingRow({ itemId: '3', name: 'Bronze Armor', chainId: 1, network: 'ETHEREUM', priceCredits: 0, manaWei: '4000000000000000000' }),
           listingRow({ itemId: '2', name: 'Silver Armor', listingType: 'secondary', tokenId: '7', tradeId: 'trade-7', priceCredits: 0, manaWei: '2000000000000000000' })
         ]
       ]
@@ -2179,6 +2180,8 @@ describe('in-world shop', () => {
     const card = (name: string): Element => screen.getByRole('button', { name }).closest('article')!
     expect(marks(card('Golden Armor'))).toEqual(['ethereum'])
     expect(marks(card('Silver Armor'))).toEqual(['polygon'])
+    expect(marks(card('Bronze Armor'))).toEqual([])
+    expect(within(card('Bronze Armor') as HTMLElement).getByText('Not for sale')).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
     expect(marks(screen.getByRole('complementary', { name: 'Golden Armor' }))).toEqual(['ethereum'])

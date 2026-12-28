@@ -172,6 +172,57 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(demo.cart.getSnapshot().lines).toEqual([]);
   });
 
+  it("bought, it leaves the cart it was saved in before; until then it stays there, and so does the rest", async () => {
+    const { demo, line } = buyResale("web3", 10n ** 21n);
+    const hat = storeMint({ kind: "signedOut" });
+    act(() => {
+      demo.cart.add({ asset: hat.asset, display: { name: "Rainbow Hat" } });
+      demo.cart.add(line);
+    });
+    const names = () => demo.cart.getSnapshot().lines.map((l) => l.display.name);
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    expect(names()).toEqual(["Rainbow Hat", "Vintage Jacket"]);
+    expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(names()).toEqual(["Rainbow Hat"]);
+  });
+
+  it("sent and still confirming, it is off that cart already: the dialog can be closed then", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo, line, closed } = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: holdMana(10n ** 21n) });
+    act(() => void demo.cart.add(line));
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
+    fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
+    expect(closed()).toBe(1);
+  });
+
+  it("doesn't wait for the Credits balance, which never pays it", async () => {
+    onTestFinished(marketplaceOn());
+    renderBuy({ session: "web3", handlers: { userCredits: () => new Promise(() => {}) } }, { item: RESALE, tweak: holdMana(10n ** 21n) });
+    const dialog = await settledDialog();
+    expect(phaseOf(dialog)).toBe("ready");
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
+  });
+
+  it("back from a Credits top-up, it waits for a press, since the buyer agreed to no price in MANA", async () => {
+    const { demo } = buyResale("web3", 10n ** 21n, { resume: { credits: 1_000 } });
+    const dialog = await settledDialog();
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
+    expect(phaseOf(dialog)).toBe("ready");
+    expect(demo.wallet.sent).toEqual([]);
+  });
+
+  it("back from a Credits top-up with too little MANA, it says so on its own screen, and offers no pack", async () => {
+    buyResale("web3", 10n ** 18n, { resume: { credits: 1_000 } });
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("mana-short")).toBeTruthy();
+    expect(phaseOf(dialog)).toBe("ready");
+    expect(screen.queryByTestId("credit-packs")).toBeNull();
+  });
+
   it.each(["web2", "web3"] as const)("too little MANA says what the buyer has, and Buy waits: no pack of Credits is offered (%s)", async (session) => {
     const { demo } = buyResale(session, 10n ** 18n);
     const dialog = await settledDialog();
@@ -185,12 +236,15 @@ describe("the dialog on a resale, which only MANA pays", () => {
   });
 
   it("a purchase the wallet declines ends on the failure panel, and Try again goes back to the price in MANA", async () => {
-    const { demo } = buyResale("web3", 10n ** 21n);
+    // The MANA is authorized already, so what the wallet declines is the purchase.
+    const { demo } = buyResale("web3", 10n ** 21n, { tweak: (d) => void d.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.marketplace.contract.toLowerCase()}`, 10n ** 30n) });
     const dialog = await settledDialog();
     demo.wallet.next = "reject";
     await pressBuy(dialog);
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }, { timeout: 5000 }));
-    await waitFor(() => expect(["ready", "error"]).toContain(phaseOf(screen.getByTestId("buy-modal"))));
+    await waitFor(() => expect(phaseOf(screen.getByTestId("buy-modal"))).toBe("error"), { timeout: 5000 });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(phaseOf(screen.getByTestId("buy-modal"))).toBe("ready"));
+    expect(screen.getByTestId("buy-modal-asset")).toHaveTextContent(/2\s*MANA/);
     expect(screen.queryByTestId("credit-packs")).toBeNull();
     expect(demo.relay.posts).toHaveLength(0);
   });

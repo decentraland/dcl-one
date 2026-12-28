@@ -368,6 +368,8 @@ describe("a transfer on Ethereum", () => {
       again.start();
       await until(() => again.snapshot().done !== null);
       expect(again.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] } });
+      // Its owner read now is somebody else: it is gone for sure.
+      expect(again.snapshot().done).not.toHaveProperty("unverified");
     });
   });
 
@@ -448,6 +450,24 @@ describe("a transfer on Ethereum", () => {
       again.start();
       await until(() => again.snapshot().review !== null);
       expect(again.snapshot().done).toBeNull();
+    });
+
+    it("should say after a reload that it went through, unverified, when who holds the token now can't be read", async () => {
+      const first = store(transfer(ANA));
+      await first.refresh();
+      await first.confirm();
+      // Seen to go through: it is gone for sure.
+      expect(first.snapshot().done).toMatchObject({ kind: "transferred" });
+      expect(first.snapshot().done).not.toHaveProperty("unverified");
+      // It came back since, and its owner can't be read after the reload.
+      owner = account;
+      chain.calls.set(`${LAND}:${toFunctionSelector(READS.find((f) => f.name === "ownerOf")!)}`, () => {
+        throw new RpcError("down", null);
+      });
+      const again = store(transfer(ANA));
+      again.start();
+      await until(() => again.snapshot().done !== null);
+      expect(again.snapshot().done).toMatchObject({ kind: "transferred", unverified: true });
     });
 
     it("should make a transfer to somebody else wait for it", async () => {
@@ -609,6 +629,29 @@ describe("a transfer on Ethereum", () => {
       expect([controller, owner]).toEqual([ANA, ANA]);
     });
 
+    it("should keep a new fee the ETH is short for while it can't be read again, and review the transfer at the fee now once it is", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      chain.estimate = () => 300_000n;
+      chain.ethBalance = 360_000n * 21n * GWEI - 1n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", fee: { max: 360_000n * 21n * GWEI }, ethBalance: 360_000n * 21n * GWEI - 1n });
+      // Back from Buy ETH, the node doesn't answer the read: the new fee stays, with no balance to check it against.
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "fee-moved" }, review: null, funds: { eth: null } });
+      // Read again, the balance is known and enough: a new review at the fee now takes its place, and the transfer goes.
+      chain.estimate = () => 300_000n;
+      chain.ethBalance = 10n ** 18n;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["transfer"], fee: { max: 360_000n * 21n * GWEI } } });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirm()).toBe(true);
+      expect(owner).toBe(ANA);
+    });
+
     it("should offer more than a transfer lost since the review, at its nonce", async () => {
       const s = store(transfer(ANA));
       await s.refresh();
@@ -746,6 +789,8 @@ describe("a transfer on Ethereum", () => {
       owner = BETO;
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot()).toMatchObject({ wentTo: BETO, waitsForAnother: null, send: { kind: "failed", reason: "rejected" } });
+      // Nothing is waited for once it is known where it went: no other transaction is said to go first.
+      expect(s.snapshot().send).not.toHaveProperty("cause");
       expect(signer.signed).toEqual([]);
     });
 
@@ -962,6 +1007,37 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ send: { kind: "fee-moved" }, stillOut: [ANA] });
     });
 
+    it("should keep saying that the lost one can still arrive when the failed try is read again and the node doesn't answer", async () => {
+      await lose(ANA);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      signer.signTransaction = async () => Promise.reject(new Error("the wallet didn't load"));
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
+    });
+
+    it("should keep saying it when the failed try is read again and waits for another send", async () => {
+      await lose(ANA);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      signer.signTransaction = async () => Promise.reject(new Error("the wallet didn't load"));
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
+      // Another tab sends another token of the account's, which the node has.
+      const nonce = chain.pendingNonce;
+      const elsewhere = { purchase: purchaseKey(transfer(BETO, { tokenId: "8" }), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b7".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: expect.any(String) }, send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
+    });
+
     it("should open on no transfer once the newest was dismissed", async () => {
       await lose(ANA);
       const s = store(transfer(ANA));
@@ -1004,6 +1080,63 @@ describe("a transfer on Ethereum", () => {
     };
     beforeEach(() => {
       chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 130_000n);
+    });
+
+    /** Its record goes, then the fee rises past what was confirmed before its own step. */
+    const feeRisesAfterRecord = async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        if (isRecord(raw)) chain.baseFee = 50_000_000_000n;
+        return hash;
+      };
+      expect(await s.confirm()).toBe(false);
+      chain.broadcast = broadcast;
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] });
+      return s;
+    };
+
+    it("should say that another transaction goes first when its new fee meets one, say it again while that one is on its way, and send the rest once it ends", async () => {
+      const s = await feeRisesAfterRecord();
+      // Meanwhile another tab sends a transfer of another token, which the node has.
+      const nonce = parseTransaction(raws[0]!).nonce! + 1;
+      const elsewhere = { purchase: purchaseKey(transfer(BETO, { tokenId: "8" }), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b6".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      const refusedForIt = {
+        send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] },
+        waitsForAnother: { hash: elsewhere.hash },
+        stillHeld: true,
+        stillGiven: true,
+      };
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot()).toMatchObject(refusedForIt);
+      expect(raws).toHaveLength(1);
+      // Read again while it is on its way: the same screen.
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ ...refusedForIt, review: null });
+      // Read again once it went through: the rest is reviewed at the fee now, and goes.
+      chain.receipts.set(elsewhere.hash, { status: 1, gasUsed: 130_000n, price: 1n, block: chain.block });
+      chain.minedNonce = BigInt(nonce + 1);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, waitsForAnother: null, review: { steps: ["transfer"] } });
+      expect(await s.confirm()).toBe(true);
+      expect(raws.map(isRecord)).toEqual([true, false]);
+      expect([controller, owner]).toEqual([ANA, ANA]);
+    });
+
+    it("should say that another transaction goes first, with no hash to link, when another send holds the account's turn", async () => {
+      const s = await feeRisesAfterRecord();
+      let release!: () => void;
+      const held = turn(account, TEST_CHAIN, () => new Promise<void>((done) => (release = done)));
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "another-pending" }, waitsForAnother: { hash: null } });
+      expect(raws).toHaveLength(1);
+      release();
+      await held;
     });
 
     it("should say both steps and the fee of both, then hand over the record and give the NAME", async () => {
@@ -1269,6 +1402,39 @@ describe("a transfer on Ethereum", () => {
       chain.pendingNonce = nonce + 1;
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: elsewhere.hash }, stillHeld: true, stillGiven: true, halfway: true });
+    });
+
+    it.each([
+      [
+        "a new try can't reach its recipient",
+        () => {
+          code.set(ANA, "0x6001");
+          chain.estimate = () => {
+            throw new RpcError("execution reverted", 3);
+          };
+        },
+        { send: { kind: "failed", reason: "rejected", cause: "cannot-receive" } },
+      ],
+      [
+        "the node doesn't answer",
+        () => {
+          chain.estimate = () => {
+            throw new RpcError("timeout", null);
+          };
+        },
+        { send: { kind: "failed", reason: "reverted" } },
+      ],
+    ])("should keep what it read of a NAME left halfway when it is read again and %s", async (_, then, shown) => {
+      await leaveHalfway();
+      const s = store(name());
+      await s.refresh();
+      status = 0;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ stillHeld: true, stillGiven: true, halfway: true });
+      status = 1;
+      then();
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ ...shown, stillHeld: true, stillGiven: true, halfway: true });
     });
 
     it("should still say that only the record went when a one-step try is turned down, and after a reload", async () => {

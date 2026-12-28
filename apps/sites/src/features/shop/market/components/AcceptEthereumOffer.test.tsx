@@ -711,6 +711,25 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(s.seen).toEqual([]);
   });
 
+  it("should say that it is checking, not that it still waits for that transfer, while a check that failed is done again", async () => {
+    s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+    open(await offer());
+    await screen.findByRole("dialog", { name: "Another transaction is on its way" });
+    s.rival = null;
+    s.states = { acceptOffer: { kind: "unknown" } };
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    let answer = () => {};
+    s.trade = new Promise<void>((resolve) => (answer = resolve));
+    s.states = { acceptOffer: { kind: "live" } };
+    fireEvent.click(retry);
+    expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    answer();
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+    expect(names()).not.toContain("allowSales");
+  });
+
   it("should say that another send goes first when the sender finds one", async () => {
     s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, send: { kind: "failed", reason: "rejected", steps: [{ step: "accept", state: "waiting" }] } });
     open(await offer());
