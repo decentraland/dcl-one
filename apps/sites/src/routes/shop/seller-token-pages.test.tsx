@@ -1119,9 +1119,9 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       await authorize();
       const unknown = await screen.findByTestId("shop-sell-unknown");
-      expect(unknown).toHaveTextContent("We couldn't tell whether the authorization went through, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Wait a few minutes before you try again.");
+      expect(unknown).toHaveTextContent("We couldn't tell whether the authorization went through, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes before you try again.");
       expect(screen.getByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
-      expect(unknown).not.toHaveTextContent(/taken down|wallet/);
+      expect(unknown).not.toHaveTextContent(/still for sale|wallet/);
       expect(dialog().queryByRole("button", { name: /try again|sell/i })).toBeNull();
       expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
     });
@@ -1158,37 +1158,41 @@ describe("List a token for sale: a resale, MANA only", () => {
       pendingRemoval();
       await authorize();
       expect(await screen.findByTestId("shop-sell-pending")).toHaveTextContent(
-        "Polygon hasn't confirmed the authorization yet, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Set its new price once it does.",
+        "Polygon hasn't confirmed the authorization yet, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price once it does.",
       );
       expect(screen.getByTestId("shop-sell")).toHaveTextContent("hasn't confirmed it yet, and the price wasn't changed.");
       expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("listed");
     });
 
     it.each<[string, "unknown" | "pending", string]>([
-      ["the relay's answer was lost", "unknown", "We couldn't tell whether the authorization went through, so the price of Neon Jacket wasn't changed. Wait a few minutes before you try again."],
-      ["the network hasn't confirmed it", "pending", "Polygon hasn't confirmed the authorization yet, so the price of Neon Jacket wasn't changed. Set its new price once it does."],
-    ])("doesn't say the item is still on sale once its listing's date passed, when %s", async (_, end, text) => {
+      ["the relay's answer was lost", "unknown", "We couldn't tell whether the authorization went through, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes before you try again."],
+      ["the network hasn't confirmed it", "pending", "Polygon hasn't confirmed the authorization yet, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price once it does."],
+    ])("says of a listing whose date passes with the result open only that it wasn't taken down, when %s", async (_, end, text) => {
       const day = 24 * 60 * 60 * 1000;
       const wallet = fakeWallet();
       const row = jacket(wallet);
       row.order!.expiresAt = Date.now() + 10 * day;
       const signed = await trades(wallet);
-      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), book(row), signed, publish()] });
+      const { setHost } = mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), book(row), signed, publish()] });
       await sell("3");
       await dialog().findByRole("group", { name: "Authorize the sale" });
       const now = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       onTestFinished(() => void clock.mockRestore());
-      const pass = () => void clock.mockReturnValue(now + 11 * day);
-      if (end === "pending") setChain({ pending: { has: () => (pass(), true) } as unknown as Set<string> });
+      // The wait for the confirmation ends on this clock.
+      if (end === "pending") setChain({ pending: { has: () => (clock.mockReturnValue(now + day), true) } as unknown as Set<string> });
       const before = globalThis.fetch;
       if (end === "unknown") globalThis.fetch = (async (url: string, init?: RequestInit) => {
         if (!String(url).endsWith("/transactions")) return before(url, init);
-        pass();
         throw new TypeError("Failed to fetch");
       }) as typeof fetch;
       await authorize();
-      expect(await screen.findByTestId(`shop-sell-${end}`)).toHaveTextContent(text);
+      const result = await screen.findByTestId(`shop-sell-${end}`);
+      expect(result).toHaveTextContent(text);
+      clock.mockReturnValue(now + 11 * day);
+      act(() => setHost({ walletKind: "web3" }));
+      expect(result).toHaveTextContent(text);
+      expect(result).not.toHaveTextContent("still for sale");
     });
 
     it.each([true, false])("sends its owner to the wallet's activity when the wallet gave no answer, on Ethereum (with a price to change: %s)", async (listed) => {
@@ -1220,7 +1224,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await authorize();
       expect((await screen.findByTestId("shop-sell-unknown")).textContent).toContain(
         listed
-          ? "We couldn't tell whether the authorization went out, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Check your wallet's activity before you try again."
+          ? "We couldn't tell whether the authorization went out, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Check your wallet's activity before you try again."
           : "We couldn't tell whether the authorization went out, so Neon Jacket wasn't listed. Check your wallet's activity before you try again.",
       );
       expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();

@@ -609,7 +609,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       neverConfirms();
       await changePrice();
       expect(await screen.findByTestId("shop-sell-pending")).toHaveTextContent(
-        "hasn't confirmed the Marketplace's permission yet, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Set its new price once the permission is confirmed.",
+        "hasn't confirmed the Marketplace's permission yet, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price once the permission is confirmed.",
       );
       await waitFor(() => expect(screen.getByTestId("shop-sell")).toHaveTextContent("hasn't confirmed it yet, and the price wasn't changed."));
       expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("listed");
@@ -672,8 +672,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
 
   it.each<[string, () => void, string]>([
     ["the relay sent nothing", () => void (relayOk = false), "The step with no network fee isn't available right now."],
-    ["the relay's answer was lost", () => void (lost = true), "so the price of Neon Jacket wasn't changed. Wait a few minutes"],
-    ["the network hasn't confirmed it", () => neverConfirms(), "so the price of Neon Jacket wasn't changed. Set its new price"],
+    ["the relay's answer was lost", () => void (lost = true), "so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes"],
+    ["the network hasn't confirmed it", () => neverConfirms(), "so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Set its new price"],
   ])("should not say its listing is still on once that listing's date passed, when %s", async (_, fails, why) => {
     approved = false;
     fails();
@@ -733,7 +733,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       press(await review("3"));
       expect(await screen.findByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
       expect(screen.getByTestId("shop-sell-unknown")).toHaveTextContent(
-        "We couldn't tell whether the Marketplace's permission went through, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Wait a few minutes before you try again.",
+        "We couldn't tell whether the Marketplace's permission went through, so the price of Neon Jacket wasn't changed. Its current listing wasn't taken down. Wait a few minutes before you try again.",
       );
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });

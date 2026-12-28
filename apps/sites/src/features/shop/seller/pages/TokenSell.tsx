@@ -109,9 +109,9 @@ type Phase =
   /** The relay sent nothing of the cancellation: the wallet may send it and pay the fee. */
   | { kind: "pays" }
   /** A step before the listing is still confirming: nothing was listed. */
-  | { kind: "pending"; step: "cancel" | "approve"; txHash: string; stillOn?: boolean }
+  | { kind: "pending"; step: "cancel" | "approve"; txHash: string; stillUp?: boolean }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
-  | { kind: "unknown"; wait?: string; step: Step; stillOn?: boolean; relayed?: boolean }
+  | { kind: "unknown"; wait?: string; step: Step; stillUp?: boolean; relayed?: boolean }
   | { kind: "changed" }
   /** `headline`: what failed, when it isn't the listing (a price change whose listing is still on). `at`: the step it failed in. `over`: nothing is left to cancel. */
   | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder; headline?: string; at?: At; over?: boolean }
@@ -204,8 +204,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
   }
   if (step === "publish") return listingRefused(error) ? failed(dateRefused(error) ?? "The Shop didn't accept the listing.") : { kind: "unknown", step };
-  if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillOn };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillOn, relayed: error.relayed };
+  if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash, stillUp };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillUp, relayed: error.relayed };
   const throttle = relayThrottleText(error);
   if (throttle) return stopped(throttle);
   // That listing may be sold or gone already: it isn't said to be on.
@@ -886,9 +886,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.
               </>
             ) : replaces ? (
-              // The permission is asked for before the listing on sale is taken down: that one is still on.
+              // The permission is asked for before the listing on sale is taken down: that one is left as it was.
               <>
-                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once {byEmail ? "the permission is confirmed" : "it does"}.
+                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so the price of {named} wasn&apos;t changed. {phase.stillUp ? <>Its current listing wasn&apos;t taken down. </> : null}Set its new price once {byEmail ? "the permission is confirmed" : "it does"}.
               </>
             ) : (
               <>
@@ -924,9 +924,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
               )
             ) : viaRelay && replaces ? (
-              // The permission is asked for before the listing on sale is taken down: that one is still on.
+              // The permission is asked for before the listing on sale is taken down: that one is left as it was.
               <>
-                We couldn&apos;t tell whether {asked} went through, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Wait a few minutes before you try again.
+                We couldn&apos;t tell whether {asked} went through, so the price of {named} wasn&apos;t changed. {phase.stillUp ? <>Its current listing wasn&apos;t taken down. </> : null}Wait a few minutes before you try again.
               </>
             ) : viaRelay ? (
               <>
@@ -934,7 +934,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               </>
             ) : replaces ? (
               <>
-                We couldn&apos;t tell whether the authorization went out, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Check your wallet&apos;s activity before you try again.
+                We couldn&apos;t tell whether the authorization went out, so the price of {named} wasn&apos;t changed. {phase.stillUp ? <>Its current listing wasn&apos;t taken down. </> : null}Check your wallet&apos;s activity before you try again.
               </>
             ) : (
               <>
