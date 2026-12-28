@@ -137,6 +137,25 @@ fn item(s: &Settings, line: &Value) -> String {
     name
 }
 
+fn sale_item(s: &Settings, e: &Event, line: &Value) -> String {
+    // Registration events contain the label, not a transfer's token id.
+    if e.field("network") == "ethereum"
+        && e.field("venue") == "name_fee"
+        && line["label"] == "NAME"
+        && let Some(raw) = line["name"].as_str()
+        && let Ok(label) = crate::types::NameLabel::parse(raw)
+    {
+        let registrar = crate::market::nft_index::DCL_REGISTRAR;
+        return format!(
+            "<{}/shop/token/{registrar}/{}|{}>",
+            s.site,
+            label.token_id(),
+            safe(raw, 15)
+        );
+    }
+    item(s, line)
+}
+
 // A legacy order may deliver to the manager before it forwards the token.
 // That first transfer alone does not establish a gift recipient.
 fn manager(s: &Settings, address: &str) -> bool {
@@ -183,7 +202,7 @@ fn sale(s: &Settings, e: &Event) -> (String, Value) {
     let mut names = lines
         .iter()
         .take(3)
-        .map(|l| item(s, l))
+        .map(|l| sale_item(s, e, l))
         .collect::<Vec<_>>()
         .join(", ");
     if lines.len() > 3 {
@@ -387,17 +406,58 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
             "Polygon".into(),
         ),
         _ => {
-            let items = d["items"]
-                .as_object()
-                .into_iter()
-                .flatten()
+            let items = d["items"].as_object().into_iter().flatten();
+            let total: u64 = items.clone().filter_map(|(_, n)| n.as_u64()).sum();
+            let items = items
                 .map(|(k, v)| format!("{v} {}", safe(k, 20)))
                 .collect::<Vec<_>>()
                 .join("  ·  ");
+            let mut context = if d["incomplete"] == true {
+                let gaps = d["coverageGaps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| safe(name, 32))
+                    .take(10)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut label = "⚠️ Incomplete chain coverage".to_string();
+                if !gaps.is_empty() {
+                    label.push_str(&format!(" ({gaps})"));
+                }
+                label
+            } else {
+                "Confirmed activity".to_string()
+            };
+            if number("unknownBuyers") > 0 {
+                context.push_str(&format!("  ·  Buyer unknown × {}", number("unknownBuyers")));
+            }
+            // Only link validated public transaction hashes. Several purchases
+            // can share a transaction and only a few examples fit on the card.
+            let links = d["unverified"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(3)
+                .filter_map(|pair| {
+                    let (id, name) = match pair[0].as_str()? {
+                        "matic" => (137, "Polygon"),
+                        "ethereum" => (1, "Ethereum"),
+                        _ => return None,
+                    };
+                    let hash = pair[1].as_str().filter(|v| v.len() == 66)?;
+                    alerts::tx_ref(Some(id), Some(hash))
+                        .map(|link| link.replace("|tx>", &format!("|{name} {} ↗>", &hash[..8])))
+                })
+                .collect::<Vec<_>>();
+            if !links.is_empty() {
+                context.push_str(&format!("\nReview  {}", links.join("  ·  ")));
+            }
             (
                 format!("📊 Shop recap for {}", e.field("day")),
                 format!(
-                    "*{} purchases* by *{} known buyers*  ·  {} collections published\n*Items sold*  {}\n*Payment method*  {} MANA only  ·  {} Credits only  ·  {} Credits + MANA  ·  {} other\n*Stripe*  {} packs sold  ·  {} USD gross\n*Reversals*  {}  ·  {} USD",
+                    "*{} purchases*  ·  *{total} items*  ·  {} known buyers  ·  {} collections\n*Items sold*  {}\n*Payments*  {} MANA only  ·  {} Credits only  ·  {} Credits + MANA  ·  {} other  ·  {} unclassified\n*Stripe*  {} packs sold  ·  {} USD gross\n*Reversals*  {}  ·  {} USD",
                     number("sales"),
                     number("buyers"),
                     number("collections"),
@@ -406,21 +466,13 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
                     number("credits"),
                     number("split"),
                     number("other"),
+                    number("unknown"),
                     number("packs"),
                     cents(number("gross")),
                     number("reversals"),
                     cents(number("reversed"))
                 ),
-                format!(
-                    "{}  ·  {} payments unclassified  ·  {} buyers unavailable",
-                    if d["incomplete"] == true {
-                        "⚠️ Incomplete chain coverage"
-                    } else {
-                        "Confirmed activity"
-                    },
-                    number("unknown"),
-                    number("unknownBuyers")
-                ),
+                context,
             )
         }
     }
@@ -450,7 +502,17 @@ pub(super) fn render_at(s: &Settings, rows: &[Event], now: i64) -> Value {
     let delayed = (head.lifetime() > super::FRESH && now - head.occurred >= super::FRESH)
         .then(|| chrono::DateTime::from_timestamp(head.occurred, 0))
         .flatten()
-        .map(|at| format!("Delayed · {} UTC", at.format("%Y-%m-%d %H:%M:%S")));
+        .map(|at| {
+            let time = at.format("%Y-%m-%d %H:%M:%S");
+            if head.sale() {
+                format!(
+                    "Delayed · {} min since block · {time} UTC",
+                    (now - head.occurred) / 60
+                )
+            } else {
+                format!("Delayed · {time} UTC")
+            }
+        });
     if head.kind == "daily_financial" {
         let report = super::super::daily_summary::message(&head.data);
         let text = match delayed {
