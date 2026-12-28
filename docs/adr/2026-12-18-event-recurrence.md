@@ -8,4 +8,4 @@ The 1,000-date window bounds write cost, ranking fanout and storage. An hourly e
 
 An imported event, and one the node adopted from its mirror, holds only the dates its source had expanded until someone edits it. The same pass extends these shorter series, for rules bounded by an end date and for rules bounded by a count. Only an expansion shows whether a short series is complete, so each one is looked at once a day at most near its end. The index is keyed by the end of the rule and keeps ended series out of the read. The pass adds no occurrence that has already ended, because the community counts take each stored date in the past for an event that was held.
 
-Apply the additive schema update for the partial index before rolling out API replicas. Existing generated occurrence arrays populate the index. No event rewrite is needed. For rollback, the older scheduler can take over the same lease.
+Apply the schema update for the partial index before rolling out API replicas. It replaces the older index of the same name, built from the stored rows. No event rewrite is needed. For rollback, the older scheduler can take over the same lease.
