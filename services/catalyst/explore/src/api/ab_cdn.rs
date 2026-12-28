@@ -5911,10 +5911,42 @@ mod tests {
         assert_eq!(table.list(&key).unwrap(), [bundle.to_string()]);
     }
 
-    /// A write that found a bundle unrecorded is tried again when the bundle's
-    /// own publication has recorded it since, and not when the mount lost it.
+    /// A bundle whose own publication placed its file and records it only after
+    /// the manifest's write found no row: the write is tried again.
     #[tokio::test]
-    async fn a_shared_bundle_recorded_since_the_write_counts_as_recorded() {
+    async fn a_manifest_is_stored_when_its_shared_bundle_is_recorded_during_the_write() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-recorded-meanwhile");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let entity = cid_of("meanwhile");
+        let holdings = holding(&[&entity]);
+        let cache = pod(&dir, "a", &ledger, &holdings);
+        let (published, table) = (cache.published.clone().unwrap(), holdings.table());
+        let barrier = table
+            .unpublished
+            .get_or_init(|| tokio::sync::Barrier::new(2));
+        let bundle = "v49/assets/meanwhile_mac";
+        let path = published.path(bundle).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bundle.as_bytes()).unwrap();
+
+        let origin: Origin = Default::default();
+        let key = format!("manifest/{entity}_mac.json");
+        let body = manifest_json(&["meanwhile_mac"], Some(0));
+        origin.lock().insert(key.clone(), body.clone());
+        bytes_of(cache.serve(&key, origin_fetch(&origin)).await.unwrap());
+        let found = tokio::time::timeout(Duration::from_secs(60), barrier.wait()).await;
+        found.expect("the write finds the bundle with no row");
+        let bytes = Bytes::from_static(bundle.as_bytes());
+        publish_bundle(&published, bundle, bytes).await.unwrap();
+        assert!(published.recorded(bundle).await.unwrap().is_some());
+        barrier.wait().await;
+        wait_stored(&*table, &key, &body).await;
+    }
+
+    /// Each bundle has a row: one recorded already, and one the mount holds
+    /// without a row, which gets it. A bundle the mount lost has none.
+    #[tokio::test]
+    async fn only_a_bundle_the_mount_lost_is_not_recorded_by_now() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-recorded-since");
         let ledger = crate::publication::MemoryLedger::shared();
         let published = pod(&dir, "a", &ledger, &holding(&[]))

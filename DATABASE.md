@@ -1611,9 +1611,10 @@ whatever a mount's attribute cache says.
    ORDER BY key FOR SHARE
   ```
 
-  A row missing stores nothing. A bundle the mount holds with no row (a
-  placement whose commit failed) is then published again, which records
-  it, and the write is tried once more; one a retirement removed since is
+  A row missing stores nothing. The write is tried once more when every
+  bundle it relied on has a row by then: its own publication committed since,
+  or the mount holds it with no row (a placement whose commit failed) and it
+  is published again, which records it. One a retirement removed since is
   published again by the next refresh, which stores the manifest. Then:
 
   ```sql
