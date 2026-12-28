@@ -313,14 +313,28 @@ describe("EthereumPay", () => {
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
   });
 
-  it("should take the token off the cart it was saved in, once it went through", () => {
+  it.each([
+    ["take the token off the cart it was saved in", ACCOUNT, 0],
+    ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
+  ])("should %s, once the purchase is sent", (_what, inCart, left) => {
     const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(inCart);
     cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
-    show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
+    // Its authorization went out, not the purchase itself.
+    show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "sent" }, { step: "buy", state: "waiting" }] } });
     const { update } = mount({}, cart);
     expect(cart.getSnapshot().lines).toHaveLength(1);
-    show({ review: null, send: { kind: "complete", item: base.item, price: 120n * MANA, steps: [{ step: "buy", state: "confirmed" }] } });
+    show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "confirmed" }, { step: "buy", state: "sent" }] } });
     update();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
+  });
+
+  it("should take the token off the cart it was saved in when it opens on a purchase that already went through", () => {
+    const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(ACCOUNT);
+    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
+    show({ review: null, send: { kind: "complete", item: base.item, price: 120n * MANA, steps: [{ step: "buy", state: "confirmed" }] } });
+    mount({}, cart);
     expect(cart.getSnapshot().lines).toEqual([]);
   });
 

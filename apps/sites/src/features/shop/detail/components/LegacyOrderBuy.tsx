@@ -22,7 +22,7 @@ import { useNavigate } from "react-router";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
-import { removeBoughtToken } from "@shop/cart/bought";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -128,7 +128,6 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setPhase({ kind: "success", txHash: hash });
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
-    removeBoughtToken(cart, { chainId, contractAddress, tokenId });
     onDone?.(hash);
   }
 
@@ -148,6 +147,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
+          removeSentToken(cart, asked.buyer, { chainId, contractAddress, tokenId });
         },
         wait,
       });

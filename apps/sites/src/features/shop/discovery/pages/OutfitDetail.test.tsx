@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { createShopClient } from "@shop/api/shop";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogClient, catalogRow, catalogTransport, COLLECTION, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { catalogClient, catalogRow, catalogTransport, COLLECTION, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario } from "../fixtures";
 import { marketplaceOn } from "../../market/testing-flags";
 import OutfitDetail, { readEmoteDefinition } from "./OutfitDetail";
 
@@ -135,6 +135,9 @@ describe("an outfit", () => {
     const twin = (await within(list).findByText("Ethereum Twin")).closest('[data-testid="outfit-detail-item"]');
     expect(twin).toHaveAttribute("data-state", "unavailable");
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
+    // The button says what the one it adds costs. The outfit has no price: not all of it is sold.
+    expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(new RegExp(`to cart\\D*${STORE_EMOTE.priceCredits}Credits$`));
+    expect(screen.queryByTestId("outfit-total")).toBeNull();
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
     expect(shopCart.getSnapshot().lines[0]!.asset.token).toEqual({ kind: "item", itemId: "8" });

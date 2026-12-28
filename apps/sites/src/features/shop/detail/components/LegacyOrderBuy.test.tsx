@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
-import { createDemo, DemoShell } from "../../checkout/demo";
+import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
@@ -65,15 +65,19 @@ const SALE = `0x${"d".repeat(64)}`;
 /** The wallet's node knows what it sent, unless a test says otherwise. */
 const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
 
+/** It, saved in a cart before the cart stopped selling tokens. */
+const SAVED = { asset: tokenAsset(137, BOOK.collection, "42"), listing: { orderId: "order-1" }, display: { name: "Vintage Jacket" } };
+
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding a MANA balance, and presses Buy. */
-async function buy() {
+async function buy({ saved = false } = {}) {
   onPending = vi.fn();
   const demo = buyerDemo();
-  render(
-    <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+  if (saved) demo.cart.add(SAVED);
+  const page = (shown: typeof demo) => (
+    <DemoShell demo={shown} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
       <LegacyOrderBuy
         name="Vintage Jacket"
@@ -85,8 +89,9 @@ async function buy() {
         onPending={onPending}
         watchMs={5}
       />
-    </DemoShell>,
+    </DemoShell>
   );
+  const { rerender } = render(page(demo));
   act(() => void pageQueries!.setQueryData(balance, 10n ** 21n));
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   expect(invalidated(balance)).toBe(false);
@@ -95,7 +100,9 @@ async function buy() {
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-  return demo;
+  /** Another account signs in with the dialog open. */
+  const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
+  return { ...demo, signIn };
 }
 
 /** The sale went out (its hash reached `onSubmitted`) and then its wait ran out. */
@@ -120,20 +127,52 @@ describe("LegacyOrderBuy", () => {
     };
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
-    it("a sale that confirms is a purchase completed, and the token leaves the cart it was saved in", async () => {
+    it("a sale that confirms is a purchase completed", async () => {
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
-      const { cart } = await buy();
-      act(() => void cart.add({ asset: tokenAsset(137, BOOK.collection, "42"), listing: { orderId: "order-1" }, display: { name: "Vintage Jacket" } }));
+      await buy();
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
-      expect(cart.getSnapshot().lines).toHaveLength(1);
       // Confirmed only now, so that the wait is still on screen above however slow the machine is.
       vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
-      expect(cart.getSnapshot().lines).toEqual([]);
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    });
+
+    it("the token leaves the cart it was saved in once the sale is sent, so closing the dialog before it confirms leaves nothing behind", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      const { cart } = await buy({ saved: true });
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toEqual([]);
+    });
+
+    it.each([
+      ["with only its approval sent", approvalStillConfirming, "still confirming"],
+      ["declined in the wallet", async () => Promise.reject(new Error("User rejected the request.")), "went wrong"],
+    ])("%s, the token stays in the cart", async (_, end, shown) => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(end);
+      const { cart } = await buy({ saved: true });
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(new RegExp(shown, "i")));
+      expect(cart.getSnapshot().lines).toHaveLength(1);
+    });
+
+    it.each(["before the sale is sent", "while it confirms"])("another account that signs in %s keeps its own cart", async (when) => {
+      let send = () => {};
+      const asked = new Promise<void>((resolve) => (send = resolve));
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+        if (when === "before the sale is sent") await asked;
+        return saleStillConfirming(opts);
+      });
+      const { cart, signIn } = await buy();
+      signIn(BOOK.reseller);
+      expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase());
+      act(() => void cart.add(SAVED));
+      await act(async () => send());
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
     });
 
     it.each([

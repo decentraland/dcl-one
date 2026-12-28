@@ -290,7 +290,7 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   }, [rows]);
   const inCartCount = rows.filter((r) => r.state === "in_cart").length;
   const ownCount = rows.filter((r) => r.state === "own_listing").length;
-  const allCredits = resolved.length > 0 && resolved.every((i) => cardEligibility(i, session)?.allowed.includes("credits") && i.priceCredits > 0);
+  const inCredits = (items: CatalogItem[]) => items.length > 0 && items.every((i) => cardEligibility(i, session)?.allowed.includes("credits") && i.priceCredits > 0);
   const outfitCredits = resolved.reduce((n, i) => n + i.priceCredits, 0);
   const ctaCredits = purchasable.reduce((n, i) => n + i.priceCredits, 0);
 
@@ -376,7 +376,7 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
       rows={rows.map((row) => <OutfitRow key={row.key} row={row} loading={loading} />)}
       loading={loading} failed={!!itemsQ.error} onRetry={itemsQ.refetch}
       hasOwnListing={ownCount > 0} showTotal={resolved.length > 0}
-      totalCredits={allCredits ? outfitCredits : undefined} addCredits={allCredits ? ctaCredits : undefined}
+      totalCredits={inCredits(resolved) ? outfitCredits : undefined} addCredits={inCredits(purchasable) ? ctaCredits : undefined}
       available={purchasable.length} inCart={inCartCount > 0} adding={adding} onAdd={() => void addOutfit()} status={status}
     />
   );

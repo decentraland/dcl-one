@@ -187,6 +187,18 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(names()).toEqual(["Rainbow Hat"]);
   });
 
+  it("sent and still confirming, it is off that cart already: the dialog can be closed then", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo, line, closed } = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: holdMana(10n ** 21n) });
+    act(() => void demo.cart.add(line));
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
+    fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
+    expect(closed()).toBe(1);
+  });
+
   it("doesn't wait for the Credits balance, which never pays it", async () => {
     onTestFinished(marketplaceOn());
     renderBuy({ session: "web3", handlers: { userCredits: () => new Promise(() => {}) } }, { item: RESALE, tweak: holdMana(10n ** 21n) });
