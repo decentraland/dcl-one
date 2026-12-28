@@ -507,7 +507,8 @@ impl InputManager<'_, '_> {
             }
         }
 
-        for event in keyboard.filter(|event| !event.repeat) {
+        let keyboard: Vec<_> = keyboard.collect();
+        for (index, event) in keyboard.iter().enumerate() {
             let input = InputIdentifier::Key(event.key_code);
             match event.state {
                 ButtonState::Pressed => {
@@ -515,6 +516,16 @@ impl InputManager<'_, '_> {
                     // gate admission; the ordered keyboard events provide the sequence.
                     if !self.input_just_down(&input)
                         || !self.check_priority(&input, InputPriority::Scene)
+                    {
+                        continue;
+                    }
+                    // A repeat presses again a key that focus loss or a shortcut released while
+                    // it was held. `just_pressed` can also come from a later press in the batch:
+                    // that one is the edge then, and the repeat belongs to the hold before it.
+                    if event.repeat
+                        && keyboard[index + 1..].iter().any(|later| {
+                            later.key_code == event.key_code && later.state == ButtonState::Pressed
+                        })
                     {
                         continue;
                     }
@@ -1242,6 +1253,8 @@ mod tests {
             });
         }
         world.run_system_once(keyboard_input_system).unwrap();
+        // cached: it remembers the modifiers of the frame before
+        world.run_system_cached(handle_modifier_keys).unwrap();
         let result = world.run_system(edges).unwrap();
         world.resource_mut::<Events<KeyboardInput>>().clear();
         world.resource_mut::<Events<KeyboardFocusLost>>().clear();
@@ -1358,6 +1371,102 @@ mod tests {
         world.send_event(KeyboardFocusLost);
         assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
         assert_eq!(scene_frame(&mut world, scene, &[]), SceneEdges::default());
+    }
+
+    /// Focus leaving the canvas releases a key the player still holds, and the page forwards its
+    /// repeats: the first one presses the action again.
+    #[test]
+    fn a_repeat_after_focus_loss_presses_the_held_key_again() {
+        let (mut world, _receiver) = world();
+        let scene = world.register_system(scene_edges_system);
+        let forward = CommonInputAction::IaForward;
+        let down = (KeyCode::KeyW, ButtonState::Pressed, false);
+        let up = (KeyCode::KeyW, ButtonState::Released, false);
+        let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
+
+        assert_eq!(scene_frame(&mut world, scene, &[down]), pressed(forward));
+        world.send_event(KeyboardFocusLost);
+        assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
+        assert_eq!(scene_frame(&mut world, scene, &[repeat]), pressed(forward));
+        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
+    }
+
+    /// An unbound modifier keeps a key from scenes while it is held. The key's next repeat after
+    /// the modifier goes up presses the action.
+    #[test]
+    fn a_repeat_after_an_unbound_modifier_releases_presses_the_held_key() {
+        let (mut world, _receiver) = world();
+        let scene = world.register_system(scene_edges_system);
+        let forward = CommonInputAction::IaForward;
+        let alt_down = (KeyCode::AltLeft, ButtonState::Pressed, false);
+        let alt_up = (KeyCode::AltLeft, ButtonState::Released, false);
+        let down = (KeyCode::KeyW, ButtonState::Pressed, false);
+        let up = (KeyCode::KeyW, ButtonState::Released, false);
+        let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
+
+        for suppressed in [alt_down, down, repeat, repeat, alt_up] {
+            assert!(scene_frame(&mut world, scene, &[suppressed]).is_empty());
+        }
+        assert_eq!(scene_frame(&mut world, scene, &[repeat]), pressed(forward));
+        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
+    }
+
+    #[test]
+    fn repeats_of_a_held_key_add_no_edges() {
+        let (mut world, _receiver) = world();
+        let scene = world.register_system(scene_edges_system);
+        let forward = CommonInputAction::IaForward;
+        let down = (KeyCode::KeyW, ButtonState::Pressed, false);
+        let up = (KeyCode::KeyW, ButtonState::Released, false);
+        let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
+        let pressed_again = [
+            (forward, ButtonState::Released),
+            (forward, ButtonState::Pressed),
+        ];
+
+        assert_eq!(
+            scene_frame(&mut world, scene, &[down, repeat]),
+            pressed(forward)
+        );
+        assert!(scene_frame(&mut world, scene, &[repeat, repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[up, down, repeat]),
+            pressed_again
+        );
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat, up, down, repeat]),
+            pressed_again
+        );
+        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
+    }
+
+    /// A key a HUD surface took stays out of scenes for the rest of its hold, also when its last
+    /// repeat, its release and a new press share a frame: only the new press reaches them.
+    #[test]
+    fn repeats_of_a_key_a_hud_surface_took_give_scenes_no_press() {
+        let (mut world, _receiver) = world();
+        let scene = world.register_system(scene_edges_system);
+        let forward = CommonInputAction::IaForward;
+        let down = (KeyCode::KeyW, ButtonState::Pressed, false);
+        let up = (KeyCode::KeyW, ButtonState::Released, false);
+        let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
+
+        world
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        assert!(scene_frame(&mut world, scene, &[down]).is_empty());
+        world
+            .resource_mut::<InputPriorities>()
+            .release(InputType::All, InputPriority::Ui);
+        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat, up, down]),
+            pressed(forward)
+        );
+        assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
     }
 
     #[test]
