@@ -62,7 +62,7 @@ def run_hud(root, page, sites, host="play"):
 def check_gateway_option(rows, root):
     """The page's ?gateway= reaches the endpoints the engine's --gateway does. The engine takes
     the gateway itself; a service the gateway leaves keeps the page's own destination, which a
-    dcl-one page hands its engine explicitly."""
+    dcl-one page hands its engine explicitly. The unconfigured ABGen base is a fallback."""
     for gateway, key in (("https://gateway.example.test", "vhost"), ("https://example.test", "direct")):
         page = f"https://play.decentraland.org/play?gateway={gateway}"
         hud = run_hud(root, page, False)
@@ -94,6 +94,9 @@ def check_gateway_option(rows, root):
             if row[key] is not None:
                 assert node["urls"][name] == row[key], (gateway, name, node["urls"][name])
                 assert name not in node["options"], (gateway, name)
+            elif name == "abgenCdn":
+                assert name not in node["options"], (gateway, name)
+                assert node["options"]["abgenCdnFallback"] == node["urls"][name] == row["fallback"], gateway
             else:
                 assert node["options"][name] == node["urls"][name], (gateway, name)
 

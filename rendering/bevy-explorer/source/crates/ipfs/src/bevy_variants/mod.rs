@@ -327,67 +327,59 @@ impl Variant {
 /// The feature flag that names the variants base (`explorer-bevy-variants-endpoint` in Unleash).
 pub(crate) const ENDPOINT_FLAG: &str = "bevy-variants-endpoint";
 
-/// Whether a flag may name `url` as the variants base: `https` on a Decentraland host (one of
-/// [`base_domain::DECENTRALAND_DOMAINS`] or under it), on the default port, with no userinfo,
-/// query or fragment.
-fn is_decentraland_base(url: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|parsed| {
-        parsed.scheme() == "https"
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.port().is_none()
-            && parsed.query().is_none()
-            && parsed.fragment().is_none()
-            && base_domain::decentraland_domain(url).is_some()
-    })
+/// Both discovery and the flag require a plain HTTPS base on the default port.
+fn plain_https_base(raw: &str) -> Option<url::Url> {
+    let parsed = url::Url::parse(raw).ok()?;
+    (parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none())
+    .then_some(parsed)
 }
 
-/// The variants base [`ENDPOINT_FLAG`] chooses, None for off, and how it chose it. Its enabled
-/// variant decides: `off` turns the variants off, `on` keeps `default`, and any other carries the
-/// base as a `string` payload. Anything else keeps `default` (None: off): the flag disabled or
-/// unread, no enabled variant, or a payload [`is_decentraland_base`] refuses, so a flag cannot
-/// send the variants' requests elsewhere.
-pub(crate) fn flagged_base(
+/// Only the flag's default needs to wait for discovery. A decisive flag can
+/// settle the session immediately, even if the gateway is still responding.
+fn flagged_base(
     variant: Option<&FlagVariant>,
-    default: Option<&str>,
-) -> (Option<String>, String) {
-    let default = || default.map(str::to_owned);
-    let Some(variant) = variant.filter(|variant| variant.enabled) else {
-        return (
-            default(),
-            "endpoint flag: no variant, the default".to_owned(),
-        );
-    };
-    match variant.name.as_str() {
-        "off" => return (None, "endpoint flag: `off`".to_owned()),
-        "on" => return (default(), "endpoint flag: `on`, the default".to_owned()),
-        _ => (),
-    }
-    let url = variant
-        .payload
-        .as_ref()
-        .filter(|payload| payload.kind == "string")
-        .map(|payload| payload.value.trim());
-    match url {
-        Some(url) if is_decentraland_base(url) => (
-            Some(url.to_owned()),
-            format!("endpoint flag: `{}`", variant.name),
-        ),
-        _ => {
-            warn!(
-                "bevy variants: the `{ENDPOINT_FLAG}` variant `{}` names no https Decentraland \
-                 base url; keeping the default",
-                variant.name
-            );
-            (
-                default(),
-                format!(
-                    "endpoint flag: `{}` names no https Decentraland base url, the default",
-                    variant.name
-                ),
-            )
+    fallback: impl FnOnce() -> Option<(Option<String>, String)>,
+) -> Option<(Option<String>, String)> {
+    let enabled = variant.filter(|v| v.enabled);
+    if let Some(variant) = enabled {
+        match variant.name.as_str() {
+            "off" => return Some((None, "endpoint flag: `off`".to_owned())),
+            "on" => (),
+            _ => {
+                if let Some(url) = variant
+                    .payload
+                    .as_ref()
+                    .filter(|payload| payload.kind == "string")
+                    .map(|payload| payload.value.trim())
+                    .filter(|url| {
+                        plain_https_base(url).is_some()
+                            && base_domain::decentraland_domain(url).is_some()
+                    })
+                {
+                    return Some((
+                        Some(url.to_owned()),
+                        format!("endpoint flag: `{}`", variant.name),
+                    ));
+                }
+            }
         }
     }
+    let (base, source) = fallback()?;
+    let reason = match enabled.map(|v| v.name.as_str()) {
+        None => "no variant".to_owned(),
+        Some("on") => "`on`".to_owned(),
+        Some(name) => {
+            let reason = format!("`{name}` names no https Decentraland base url");
+            warn!("bevy variants: the `{ENDPOINT_FLAG}` variant {reason}; keeping the default");
+            reason
+        }
+    };
+    Some((base, format!("endpoint flag: {reason}; default: {source}")))
 }
 
 #[derive(Debug)]
@@ -1485,25 +1477,28 @@ impl IpfsIo {
     }
 }
 
-/// A gateway can also name its own CDN. Keep the flag's trust policy unchanged.
+/// A gateway can also name its own CDN. Check the literal authority because
+/// URL parsing erases empty userinfo and normalizes malformed separators.
 fn gateway_base(gateway: &url::Url, raw: &str) -> Option<String> {
-    let base = url::Url::parse(raw).ok()?;
+    let base = plain_https_base(raw)?;
     let host = base.domain()?;
-    let (scheme, rest) = raw.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("https")
-        || !rest.split('/').next()?.eq_ignore_ascii_case(host)
-        || raw.contains(['\\', '?', '#'])
+    let authority = raw.split_once("://")?.1.split('/').next()?;
+    if !authority
+        .strip_suffix(":443")
+        .unwrap_or(authority)
+        .eq_ignore_ascii_case(host)
+        || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return None;
     }
-    if !is_decentraland_base(raw) {
+    if base_domain::decentraland_domain(raw).is_none() {
         let label = base_domain::Service::AbgenCdn.composition().1;
         if gateway.scheme() != "https" || host != format!("{label}.{}", gateway.domain()?) {
             return None;
         }
     }
-    normalized_base(raw)
+    Some(base.as_str().trim_end_matches('/').to_owned())
 }
 
 /// Ask the launch gateway directly. A realm change or service override must never
@@ -1512,22 +1507,40 @@ async fn discover_base(client: reqwest::Client, prefix: &str) -> Option<String> 
     let gateway = common::gateway::Gateway::parse(prefix).ok()?;
     let url = url::Url::parse(gateway.prefix()).ok()?;
     if url.scheme() != "https" && !url.is_loopback() {
+        warn!("bevy variants: skipping discovery on an insecure gateway");
         return None;
     }
     let provider = gateway.service(base_domain::Service::RealmProvider)?;
     let about = format!("{provider}/about");
-    platform::within(Duration::from_secs(2), async {
+    let result = platform::within(Duration::from_secs(2), async {
         let response = platform::TracedJsonResponse::send(client.get(&about))
             .await
-            .ok()?;
-        if !response.status().is_success() || response.url().as_str() != about {
+            .map_err(|_| "request failed")?;
+        // An unhealthy realm can still report the deployment's static CDN.
+        let unavailable = response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE;
+        if response.url().as_str() != about || !(response.status().is_success() || unavailable) {
             response.discard();
-            return None;
+            return Err("unexpected status or redirect");
         }
-        let doc: serde_json::Value = response.json_bounded(64 * 1024).await.ok()?;
-        gateway_base(&url, doc.pointer("/configurations/abgenCdn")?.as_str()?)
+        let doc: serde_json::Value = response
+            .json_bounded(64 * 1024)
+            .await
+            .map_err(|_| "invalid or oversized about document")?;
+        if unavailable && doc["healthy"] != false {
+            return Err("unrecognized 503 response");
+        }
+        let Some(value) = doc.pointer("/configurations/abgenCdn") else {
+            return Ok(None);
+        };
+        let raw = value.as_str().ok_or("invalid abgenCdn field")?;
+        gateway_base(&url, raw).map(Some).ok_or("refused CDN base")
     })
-    .await?
+    .await
+    .unwrap_or(Err("timeout"));
+    result.unwrap_or_else(|reason| {
+        warn!("bevy variants: gateway discovery failed ({reason}), keeping the default");
+        None
+    })
 }
 
 fn route_by_endpoint_flag(
@@ -1561,27 +1574,18 @@ fn resolve_endpoint(
     if flags.source() == FlagsSource::Pending {
         return;
     }
-    let discovered = if let Some(task) = lookup {
-        let Some(result) = task.complete() else {
-            return;
-        };
+    let route = flagged_base(flags.variant(ENDPOINT_FLAG).as_ref(), || {
+        if let Some(task) = lookup {
+            if let Some(base) = task.complete()? {
+                return Some((Some(base), "gateway about".to_owned()));
+            }
+        }
+        ipfs.bevy_variants.pending_fallback()
+    });
+    if let Some((base, source)) = route {
         *lookup = None;
-        result
-    } else {
-        None
-    };
-    let Some((mut fallback, mut fallback_source)) = ipfs.bevy_variants.pending_fallback() else {
-        return;
-    };
-    if let Some(base) = discovered {
-        fallback = Some(base);
-        fallback_source = "gateway about".to_owned();
+        ipfs.bevy_variants.settle(base.as_deref(), &source);
     }
-    let (base, source) = flagged_base(flags.variant(ENDPOINT_FLAG).as_ref(), fallback.as_deref());
-    ipfs.bevy_variants.settle(
-        base.as_deref(),
-        &format!("{source}; default: {fallback_source}"),
-    );
 }
 
 /// Settles the variants base after the endpoint flag and optional gateway lookup.

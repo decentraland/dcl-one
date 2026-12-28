@@ -195,6 +195,16 @@ describe("abgen's CDN behind the gateway", () => {
     expect((await load(configured, gateway + '&abgenCdn=' + explicit)).engineServiceOptions().abgenCdn).toBe(explicit)
   })
 
+  it('keeps an explicit pin equal to the fallback across gateway URL sync', async () => {
+    const base = 'https://abgen-cdn.decentraland.org'
+    const entry = '/?gateway=https://node.example.test&abgenCdn=' + base
+    const m = await load(undefined, entry)
+    expect(m.engineServiceOptions().abgenCdn).toBe(base)
+    expect(m.engineServiceOptions().abgenCdnFallback).toBeUndefined()
+    expect(m.hostDefaultOption('abgenCdn')).toBeNull()
+    expect((await load(base, entry)).hostDefaultOption('abgenCdn')).toBe(base)
+  })
+
   it('is not repeated into the address bar', async () => {
     const m = await load('https://abgen-cdn.example.test/node-a')
     expect(m.hostDefaultOption('abgenCdn')).toBe('https://abgen-cdn.example.test/node-a')

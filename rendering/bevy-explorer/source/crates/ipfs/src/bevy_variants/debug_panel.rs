@@ -106,7 +106,7 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
     let session = variants.session.lock_ignore_poison();
     let state = match (&route.base, &session.disabled, variants.bc.get()) {
         (Base::Off, _, _) => "off".to_owned(),
-        (Base::Pending(_), _, _) => "waiting for the endpoint flag".to_owned(),
+        (Base::Pending(_), _, _) => "waiting for the endpoint flag or gateway".to_owned(),
         (Base::On(..), Some(reason), _) => format!("off for this session: {reason}"),
         (Base::On(..), None, None) => "on, waiting for the renderer's texture formats".to_owned(),
         // the web build's table has rows that need no BC textures (`glb-br`, `ogg-mono`); the
@@ -166,7 +166,7 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
         }),
         "recentFallbacks": (!recent.is_empty()).then(|| recent.join("\n")),
         "unavailable": {
-            "base": "Off, or waiting for the `bevy-variants-endpoint` flag: see State and Base set by.",
+            "base": "Off, or waiting for the endpoint flag or gateway. See State and Base set by.",
             "manifests": "No scene has asked for a manifest yet.",
             "servedByFormat": "No variant has been served.",
             "fallbacksByFormat": "No chosen variant has fallen back.",

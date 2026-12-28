@@ -256,6 +256,8 @@ export const classicSatelliteMap = GATEWAY == null && SERVICE_OVERRIDES.satellit
  * with every service; an override that differs stays in the url.
  */
 export function hostDefaultOption(name: string): string | null {
+  // An explicit pin must survive URL sync even when it equals the discovery fallback.
+  if (name === 'abgenCdn' && GATEWAY != null && ABGEN_CDN == null) return null
   if (name === 'imposterSource') return BASE_DOMAIN === ONE_GATEWAY_HOST ? `${window.location.origin}${IMPOSTER_PREFIX}` : null
   if (!SERVICES.some((s) => s.name === name)) return null
   try {

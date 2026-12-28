@@ -147,7 +147,10 @@ Excluded from variants: source maps, video and scene code.
   Discovery requires HTTPS (loopback may serve the document over HTTP).
   The advertised CDN must use HTTPS on a Decentraland host or exactly
   `abgen-cdn.<gateway-host>` under the selected HTTPS gateway. Credentials,
-  ports, queries and fragments are refused. Redirected, invalid or missing
+  alternate ports, queries and fragments are refused. A 503 about document
+  with `healthy: false` can still supply the same static base. An endpoint
+  flag that picks a base or disables variants does not wait for discovery.
+  Redirected, invalid or missing
   replies, bodies over 64 KiB and reads exceeding two seconds leave the
   fallback in place. The selection belongs to this session across teleports.
 - Preview mode, local scenes (`b64-` ids) and entities served

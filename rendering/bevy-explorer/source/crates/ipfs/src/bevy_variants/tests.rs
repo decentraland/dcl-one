@@ -453,6 +453,13 @@ const NOT_FOUND: &[u8] =
 
 /// Serves `routes` (path → 200 body; anything else 404) and logs every requested path.
 async fn serve(routes: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_status(routes, "200 OK").await
+}
+
+async fn serve_status(
+    routes: Vec<(String, Vec<u8>)>,
+    status: &'static str,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -481,7 +488,7 @@ async fn serve(routes: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>
                 let response = match routes.iter().find(|(route, _)| *route == path) {
                     Some((_, body)) => [
                         format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         )
                         .into_bytes(),
@@ -1279,7 +1286,13 @@ fn the_endpoint_flag_routes_only_to_decentraland_hosts() {
             value: value.to_owned(),
         }),
     };
-    let base = |v: Option<FlagVariant>| flagged_base(v.as_ref(), Some(DEFAULT)).0;
+    let base = |v: Option<FlagVariant>| {
+        flagged_base(v.as_ref(), || {
+            Some((Some(DEFAULT.to_owned()), "domain".to_owned()))
+        })
+        .unwrap()
+        .0
+    };
     let staging = Some(("string", "https://abgen-cdn.decentraland.zone/"));
 
     // unread, disabled or without an enabled variant: the default
@@ -1302,6 +1315,11 @@ fn the_endpoint_flag_routes_only_to_decentraland_hosts() {
         base(Some(variant("zone", true, staging))).as_deref(),
         Some("https://abgen-cdn.decentraland.zone/")
     );
+    for name in ["off", "zone"] {
+        let v = variant(name, true, staging);
+        assert!(flagged_base(Some(&v), || None).is_some());
+    }
+    assert!(flagged_base(None, || None).is_none());
     // a payload that is not an https Decentraland base keeps the default
     for payload in [
         None,
@@ -1446,7 +1464,11 @@ fn the_flag_settles_the_base_once_the_flags_are_read() {
         let source = snapshot_of(&io.bevy_variants)["baseSource"].clone();
         let source = source.as_str().unwrap();
         assert!(source.starts_with("endpoint flag"), "{ff}: {source}");
-        assert!(source.ends_with("default: config"), "{ff}: {source}");
+        assert_eq!(
+            source.ends_with("default: config"),
+            expected.is_some(),
+            "{ff}: {source}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -1522,7 +1544,10 @@ fn gateway_trust_is_scoped_to_the_launch_host() {
     let gateway = url::Url::parse("https://node.example/mount").unwrap();
     let own = "https://abgen-cdn.node.example/a";
     assert_eq!(gateway_base(&gateway, own).as_deref(), Some(own));
-    assert!(!is_decentraland_base(own));
+    assert_eq!(
+        gateway_base(&gateway, "https://abgen-cdn.node.example:443/a").as_deref(),
+        Some(own)
+    );
     for raw in [
         "http://abgen-cdn.node.example",
         "https://abgen-cdn.other.example",
@@ -1627,4 +1652,25 @@ async fn gateway_discovery_rejects_missing_malformed_oversized_and_stalled_respo
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn an_unhealthy_realm_can_still_advertise_its_cdn() {
+    let client = platform::http_client_builder().build().unwrap();
+    let base = "https://abgen-cdn.decentraland.org/node";
+    for (healthy, expected) in [(false, Some(base)), (true, None)] {
+        let doc = serde_json::json!({"healthy": healthy, "configurations":{"abgenCdn":base}});
+        let (gateway, _) = serve_status(
+            vec![(
+                "/realm-provider-ea/about".to_owned(),
+                doc.to_string().into_bytes(),
+            )],
+            "503 Service Unavailable",
+        )
+        .await;
+        assert_eq!(
+            discover_base(client.clone(), &gateway).await.as_deref(),
+            expected
+        );
+    }
 }

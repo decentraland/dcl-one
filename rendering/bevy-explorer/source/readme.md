@@ -173,10 +173,10 @@ The base comes from the first applicable setting below.
 2. `--abgen-cdn` or `?abgenCdn=`, then a configured Sites base. These and the Bevy option pin the session immediately.
 3. The `explorer-bevy-variants-endpoint` feature flag, with `?ff=` applied on top. The enabled `off` variant disables variants. The enabled `on` variant keeps the fallback. Other enabled variants can supply a string payload with an HTTPS Decentraland base on the default port without userinfo, query or fragment. A disabled, unreadable or invalid flag keeps the fallback. Try `?ff=bevy-variants-endpoint:off` to disable variants for a session.
 4. The local `bevy_variants_url` setting.
-5. With `--gateway` or `?gateway=`, the launch gateway's `configurations.abgenCdn` from `GET /realm-provider-ea/about`, including any path. Discovery runs once alongside flag loading. HTTPS is required except for a loopback gateway. The CDN must use HTTPS on a Decentraland host or the selected HTTPS gateway's exact `abgen-cdn.<gateway-host>` domain, without credentials, port, query or fragment.
+5. With `--gateway` or `?gateway=`, the launch gateway's `configurations.abgenCdn` from `GET /realm-provider-ea/about`, including any path. Discovery runs once alongside flag loading. HTTPS is required except for a loopback gateway. The CDN must use HTTPS on a Decentraland host or the selected HTTPS gateway's exact `abgen-cdn.<gateway-host>` domain on the default port, without credentials, query or fragment. An unhealthy gateway can still supply that field in its about document with HTTP 503 and `healthy: false`.
 6. The host fallback (Sites supplies its usual default) or the base domain's CDN. This covers older gateways, failed or redirected reads, invalid values, replies over 64 KiB and timeouts after two seconds.
 
-The route settles once per session. Manifests and both LOD levels wait for it. A file waits for its manifest, with the manifest deadline starting at the later of request and settlement.
+An endpoint flag that selects a URL or turns variants off settles immediately without waiting for the gateway. The route settles once per session. Manifests and both LOD levels wait for it. A file waits for its manifest, with the manifest deadline starting at the later of request and settlement.
 
 With a base url:
 

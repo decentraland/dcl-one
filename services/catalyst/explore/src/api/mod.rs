@@ -389,15 +389,15 @@ impl Settings {
                 &config.ab_cdn.satellite_maps_base_source_version,
             ),
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
-            public_abgen_cdn: config
-                .ab_cdn
-                .public_abgen_cdn
-                .as_deref()
-                .map(str::trim)
-                .filter(|raw| crate::http::is_safe_http_url(raw))
-                .and_then(crate::Settings::parse_public_base)
-                .filter(|url| url.scheme() == "https" && url.port().is_none())
-                .map(|url| url.as_str().trim_end_matches('/').to_owned()),
+            public_abgen_cdn: Config::non_empty(&config.ab_cdn.public_abgen_cdn).and_then(|raw| {
+                let base = crate::Settings::parse_public_base(&raw).filter(|url| {
+                    url.scheme() == "https" && url.port().is_none() && crate::http::is_safe_http_url(&raw)
+                });
+                if base.is_none() {
+                    tracing::warn!("Ignoring invalid PUBLIC_ABGEN_CDN, expected a public HTTPS base without credentials, alternate port, query or fragment");
+                }
+                base.map(|url| url.as_str().trim_end_matches('/').to_owned())
+            }),
             ab_cdn_results: value_or(
                 config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
                 String::new(),
