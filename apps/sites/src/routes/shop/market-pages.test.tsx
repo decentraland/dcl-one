@@ -1111,6 +1111,7 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     return wallet;
   }
   const send = () => fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+  const marks = (step: string) => [...screen.getByRole("group", { name: step }).querySelectorAll("[data-network]")].map((mark) => mark.getAttribute("data-network"));
   const said = (text: string) => screen.findByText((_, node) => node?.getAttribute("role") === "alert" && node.textContent === text);
 
   it("says both when the wallet moves to another account right after, and approves nothing for that one", async () => {
@@ -1131,8 +1132,10 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
 
   it("goes on to the signature once the new one is in, and sends the offer with nothing more to approve", async () => {
     const wallet = await offer();
+    expect(marks("Authorize MANA")).toEqual(["ethereum"]);
     send();
     const sign = await screen.findByRole("button", { name: "Sign offer" });
+    expect(marks("Sign your offer")).toEqual(["ethereum"]);
     // Held while it says its account, which is asked for right before the allowance is read again: nothing is announced yet.
     let say = () => {};
     const answer = vi.mocked(wallet.request).getMockImplementation()!;

@@ -60,6 +60,18 @@ function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: Man
   }
 }
 
+/**
+ * Reads again what `patchManageCaches` writes, without writing to it: for a change that isn't known for sure, which a
+ * patch would make count as just read.
+ */
+export function invalidateManageCaches(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget): void {
+  if (!contractAddress || !tokenId) return;
+  void qc.invalidateQueries({ queryKey: ["owned-token", contractAddress, tokenId] });
+  void qc.invalidateQueries({ queryKey: address ? ["my-assets", address] : ["my-assets"] });
+  void qc.invalidateQueries(address ? { queryKey: myLandKey(address, "owned") } : { predicate: isMyLand });
+  void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
+}
+
 /** Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId } = target;

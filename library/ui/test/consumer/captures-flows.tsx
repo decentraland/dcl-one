@@ -355,6 +355,29 @@ function Hovers() {
   )
 }
 
+/** A button whose press puts a panel over the whole window but its corner: is it hovered once the image is taken? */
+function Uncovers() {
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    onEffects = () => {
+      effects.hovered = document.querySelectorAll('[data-testid=panel]:hover').length
+    }
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      {open && (
+        <div data-testid="panel" style={{ position: 'fixed', inset: 4 }}>
+          Opened
+        </div>
+      )}
+    </main>
+  )
+}
+
 /** A row picked as a checkbox, as a payment row is: with `dead`, a press that never picks it (a swallowed click). */
 function Picker({ dead = false }: { dead?: boolean }) {
   const [picked, setPicked] = useState(false)
@@ -410,6 +433,7 @@ const PAGES: Record<string, () => ReactNode> = {
   picker: () => <Picker />,
   pressed: () => <Pressed />,
   hovers: () => <Hovers />,
+  uncovers: () => <Uncovers />,
   'dead-picker': () => <Picker dead />,
   'late-unpick': () => <LateUnpick />,
   disabled: () => (
@@ -620,6 +644,13 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     title: 'A view that hovers',
     view: true,
     steps: [{ ...START, shows: ['Hover: yes'] }]
+  },
+  {
+    id: 'test/flow/uncovers',
+    page: 'uncovers',
+    title: 'A press that draws something under the mouse',
+    effects: { hovered: 0 },
+    steps: [START, { id: 'open', title: 'Open', act: click('Open'), shows: ['Opened'] }]
   },
   {
     id: 'test/flow/pressed',

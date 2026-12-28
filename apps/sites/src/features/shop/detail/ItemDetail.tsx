@@ -844,8 +844,8 @@ export default function ItemDetail() {
     : null;
   const showCompareAt = saleActive && !!eligibility?.allowed.includes("credits") && current.compareAtCredits != null;
   // Signed in, an item Credits can pay for is bought over the page, as upstream's, in every host today (the Explorer's
-  // native shop included, as upstream's web view). A MANA-only resale keeps the payment choice on the page, and so would
-  // a host that installs its own purchase flow (ShopPurchaseProvider, none does yet). The page offers no split of Credits
+  // native shop included, as upstream's web view). A host that installs its own purchase flow (ShopPurchaseProvider, none
+  // does yet) would keep the payment choice on the page. The page offers no split of Credits
   // and MANA (Buy now's dialog does): MANA chosen on the page goes to the launcher as MANA, priced in full.
   const inPlace = buysInPlace && session.kind !== "signedOut" && !!cartInput && !!eligibility?.allowed.includes("credits");
   const supply = isTokenRoute ? null : (current.available ?? null);
@@ -1213,8 +1213,6 @@ export default function ItemDetail() {
                   wallet={{
                     account: wallet.account,
                     walletAccount: wallet.walletAccount,
-                    chainId: wallet.chainId,
-                    pendingChainId: wallet.pendingChainId,
                     accountMismatch: wallet.accountMismatch,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
