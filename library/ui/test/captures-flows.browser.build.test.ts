@@ -325,6 +325,11 @@ describe('when a flow breaks a rule', () => {
     ],
     ['expects a text its step never shows', 'never-shown', 'step 2 (go):\ndoes not show "Arrived"'],
     [
+      'names only texts shown before its action',
+      'already-shown',
+      'step 2 (go):\nshowed its texts before its action: name one the action brings'
+    ],
+    [
       'leaves the app on a step that does not hand off',
       'early-handoff',
       'step 2 (docs):\nleft the app for https://docs.example.com/guide'

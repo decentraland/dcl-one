@@ -696,6 +696,12 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Arrived'] }]
   },
   {
+    id: 'test/flow/already-shown',
+    page: 'plain',
+    title: 'A step that names only what the page showed before it',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Start'] }]
+  },
+  {
     id: 'test/flow/early-handoff',
     page: 'link',
     title: 'Leaving the app on a step that does not hand off',

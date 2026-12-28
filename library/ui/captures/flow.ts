@@ -22,7 +22,10 @@ export type CaptureStep = {
   title: string
   /** None for the page as it opens, and for a step the page reaches on its own. */
   act?: CaptureAction
-  /** Texts that prove the page is at this step, read in `within` when given. */
+  /**
+   * Texts that prove the page is at this step, read in `within` when given: with an action, one of them at least is not
+   * there before it, unless the step hands off or leaves a control checked.
+   */
   shows: readonly string[]
   /** The region `shows` is read in (a CSS selector; its last visible match), so text behind a dialog proves nothing. */
   within?: string

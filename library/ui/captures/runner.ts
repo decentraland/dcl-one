@@ -621,12 +621,19 @@ export async function capture(
           const found: string[] = []
           // What the step was doing, for a step that runs out of time.
           let doing = 'mounting the flow'
+          // Whether every text was on screen before the action: they then can't tell when the step is reached, and its
+          // image could be the last step's again. A handoff or a checked control tells it on its own.
+          let early = false
           try {
             await within(
               (async () => {
                 if (index === 0)
                   await evaluate(opened, `window.captureMount(${JSON.stringify(id)})`)
                 doing = 'acting'
+                if (step.act && !step.handoff && !step.checked) {
+                  const before = await evaluate<string>(opened, REGION(step.within))
+                  early = missingTexts(before, step.shows).length === 0
+                }
                 if (step.act)
                   await act(opened, step.act, {
                     touch,
@@ -678,6 +685,7 @@ export async function capture(
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
             found.push(`does not show ${JSON.stringify(text)}`)
+          if (early) found.push('showed its texts before its action: name one the action brings')
           // Read again just before the frame: the settled page is the one captured.
           if (step.checked) {
             const control = step.checked
