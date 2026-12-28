@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { flushSync } from 'react-dom'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
@@ -61,26 +62,65 @@ describe('opening a conversation focuses the chat input', () => {
 })
 
 describe('chat drafts', () => {
-  it.each(['removal', 'refresh'])('keeps a community draft out of Nearby after a membership %s', async (event) => {
+  async function openCommunityChat() {
     const { session, driver } = await renderHud()
     const user = userEvent.setup()
     const team = { id: 'c1', name: 'Builders', thumbnail: '', role: 'member' as const }
-    act(() => driver.emit({ kind: 'communityChannels', communities: [team] }))
-    act(() => session().chat.openCommunity(team))
-    act(() => driver.emit({ kind: 'dmUserState', address: 'community:c1', state: 'connected', online: true }))
+    driver.emit({ kind: 'communityChannels', communities: [team] })
+    await act(async () => session().chat.openCommunity(team))
+    driver.emit({ kind: 'dmUserState', address: 'community:c1', state: 'connected', online: true })
     const input = screen.getByRole('textbox')
-    await user.type(input, 'members only')
+    expect(input).toHaveFocus()
+    // Commit the switch, including the blur, before the next key or frame.
+    function leave(event: 'removal' | 'refresh'): void {
+      act(() => flushSync(() => {
+        driver.emit(event === 'removal' ? { kind: 'communityChannelRemoved', id: team.id } : { kind: 'communityChannels', communities: [] })
+      }))
+    }
+    return { session, driver, user, input, leave }
+  }
+
+  it.each(['removal', 'refresh'] as const)('keeps a community draft out of Nearby after a membership %s', async (event) => {
+    const { session, driver, user, input, leave } = await openCommunityChat()
+    await user.keyboard('members only')
     expect(input).toHaveFocus()
     expect(input).toHaveValue('members only')
 
-    act(() => driver.emit(event === 'removal' ? { kind: 'communityChannelRemoved', id: team.id } : { kind: 'communityChannels', communities: [] }))
+    leave(event)
     expect(session().chat.channel).toBe('Nearby')
     expect(input).not.toHaveFocus()
     await user.keyboard('{Enter}')
     expect(driver.sentOf('sendChat')).toEqual([])
     expect(input).toHaveValue('')
-    await user.type(input, 'hello nearby{Enter}')
+    // The engine may relay the unfocused Enter as the Chat action.
+    await act(async () => driver.emit({ kind: 'focusChat' }))
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('')
+    expect(screen.getByText('Nearby')).toBeVisible()
+    expect(driver.sentOf('sendChat')).toEqual([])
+    await user.keyboard('hello nearby{Enter}')
     expect(driver.sentOf('sendChat')).toEqual([{ kind: 'sendChat', channel: 'Nearby', message: 'hello nearby' }])
+  })
+
+  it('ignores a pending emoji insertion when the community disappears before the next frame', async () => {
+    const { driver, user, input, leave } = await openCommunityChat()
+    await user.keyboard(':smile')
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    const pending: FrameRequestCallback[] = []
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => pending.push(callback))
+    try {
+      await user.keyboard('{Enter}')
+      expect(input).not.toHaveValue(':smile')
+      expect(input).not.toHaveValue('')
+      leave('removal')
+      expect(input).not.toHaveFocus()
+      act(() => pending.forEach((callback) => callback(performance.now())))
+      expect(input).not.toHaveFocus()
+      expect(input).toHaveValue('')
+      expect(driver.sentOf('sendChat')).toEqual([])
+    } finally {
+      frames.mockRestore()
+    }
   })
 
   it('keeps the draft when refocusing the same DM and clears it when opening another', async () => {
