@@ -286,8 +286,14 @@ fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog], local: bo
         {
             return;
         }
-        let Some(payment) = gross.and_then(|total| super::shared_credits::sale(logs, payer, total))
-        else {
+        let Some(payment) = gross.and_then(|total| {
+            super::shared_credits::sale(logs, payer, total).or_else(|| {
+                if local || f.kind != "trade" || d["primary"] != true {
+                    return None;
+                }
+                super::shared_credits::primary_group(logs, payer, total, f.log_index)
+            })
+        }) else {
             return;
         };
         if !local {
@@ -2084,6 +2090,60 @@ mod tests {
         funding(&s, NET, &mut direct, &logs[..1], false);
         assert_eq!(direct.facts["payment"], "20 MANA");
         assert_eq!(direct.facts["address"], BUYER);
+    }
+
+    #[test]
+    fn one_shared_debit_proves_two_primary_prices_but_never_allocates_a_split() {
+        use super::super::shared_credits::fixtures::*;
+        use trade_events::tests::{primary_trade_log, traded_log};
+        let s = super::super::tests::config();
+        let mana = listings::mana_token(137).unwrap();
+        let market = trade_events::marketplaces(NET)[0].0;
+        let leg = |i, amount, buyer: &str, currency: &str| {
+            let log = traded_log(1, i, market, MANAGER, BUYER, "1234", 1, true);
+            primary_trade_log(log, buyer, currency, amount)
+        };
+        let run = |logs: &[RpcLog], index, amount: u128, local| {
+            let mut f = bought(index);
+            f.kind = "trade".into();
+            f.facts = json!({"payer":MANAGER,"settled":true,"primary":true,"gross":amount.to_string(),"currency":mana});
+            funding(&s, NET, &mut f, logs, local);
+            f.facts
+        };
+        let mut logs = vec![leg(0, PRICE, BUYER, mana), leg(1, PRICE * 2, BUYER, mana)];
+        logs.extend(debits(PRICE * 3, PRICE * 3));
+        for (index, gross, display) in [(0, PRICE, 20), (1, PRICE * 2, 40)] {
+            let result = run(&logs, index, gross, false);
+            assert_eq!(result["address"], BUYER);
+            assert_eq!(result["method"], "sharedCredits");
+            assert_eq!(
+                result["payment"],
+                format!("Credits ({display} MANA equivalent)")
+            );
+            assert!(result.get("funding").is_none() && result.get("source").is_none());
+        }
+        let unknown = |data: Value| {
+            assert_eq!(data["method"], "unknown");
+            assert!(data.get("address").is_none());
+        };
+        unknown(run(&logs, 0, PRICE * 2, false));
+        unknown(run(&logs, 0, PRICE, true));
+        unknown(run(&logs, 9, PRICE, false));
+        for bad in [
+            leg(1, PRICE * 2, MANAGER, mana),
+            leg(1, PRICE * 2, BUYER, MANAGER),
+            leg(1, PRICE, BUYER, mana),
+            leg(0, PRICE * 2, BUYER, mana),
+            traded_log(1, 1, market, MANAGER, BUYER, "1234", 1, true),
+            log(1, STORE_MATIC, &[TOPIC_BOUGHT.to_string()], "0x"),
+        ] {
+            let mut changed = logs.clone();
+            changed[1] = bad;
+            unknown(run(&changed, 0, PRICE, false));
+        }
+        let mut split = logs[..2].to_vec();
+        split.extend(debits(PRICE * 3, PRICE));
+        unknown(run(&split, 0, PRICE, false));
     }
 
     #[tokio::test]

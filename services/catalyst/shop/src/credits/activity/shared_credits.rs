@@ -4,7 +4,7 @@
 use super::chain;
 use crate::chain_index::rpc::RpcLog;
 use crate::credits::usage;
-use crate::market::{chain_walk::ChainNet, sale_fold};
+use crate::market::{chain_walk::ChainNet, listings, sale_fold, trade_events};
 use crate::{policy_entry, types::ChainId};
 use alloy_primitives::{Address, U256};
 use serde_json::{Value, json};
@@ -128,6 +128,66 @@ pub(super) fn sale(logs: &[RpcLog], payer: &str, gross: U256) -> Option<Payment>
         return None;
     }
     payment(logs, payer, gross, pos)
+}
+
+// Only full coverage can be assigned to individual trades without knowing
+// how the wallet apportioned a mixed payment. Bind every sibling to the
+// manager and recipient, then report only the anchored execution's gross.
+pub(super) fn primary_group(
+    logs: &[RpcLog],
+    payer: &str,
+    gross: U256,
+    index: i32,
+) -> Option<Payment> {
+    let mana = listings::mana_token(137)?;
+    let mut total = U256::ZERO;
+    let mut recipient = None;
+    let mut target = None;
+    let mut last = None;
+    let mut count = 0;
+    for (pos, log) in logs.iter().enumerate() {
+        let Some(kind) = sale_fold::venue_event(ChainNet::Matic, log) else {
+            continue;
+        };
+        if kind != "trade" {
+            return None;
+        }
+        let trade = trade_events::decode_log(log, 0).ok()??;
+        let assets = trade.assets?;
+        let [item] = assets["sent"].as_array()?.as_slice() else {
+            return None;
+        };
+        let [price] = assets["received"].as_array()?.as_slice() else {
+            return None;
+        };
+        let to = item["beneficiary"].as_str()?;
+        let amount = price["value"].as_str()?.parse::<U256>().ok()?;
+        if trade.caller != payer
+            || item["assetType"] != "4"
+            || !matches!(price["assetType"].as_str()?, "1" | "2")
+            || price["contractAddress"] != mana
+            || amount.is_zero()
+            || recipient.as_deref().is_some_and(|prior| prior != to)
+        {
+            return None;
+        }
+        recipient = Some(to.to_owned());
+        total = total.checked_add(amount)?;
+        if trade.log_index == index && target.replace(amount).is_some() {
+            return None;
+        }
+        last = Some(pos);
+        count += 1;
+    }
+    if count < 2 || target? != gross {
+        return None;
+    }
+    let mut paid = payment(logs, payer, total, last?)?;
+    if !paid.extra.is_zero() || paid.buyer != recipient? {
+        return None;
+    }
+    paid.covered = gross;
+    Some(paid)
 }
 
 #[cfg(test)]
