@@ -1000,6 +1000,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
       expect(confirm.getByText("$12.50")).toBeInTheDocument();
       expect(confirm.queryByText("12.5")).toBeNull();
       expect(confirm.getByTestId("shop-remove-in-usd")).toHaveTextContent(HINT);
+      expect(confirm.getByTestId("shop-remove-in-usd").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
       await remove();
       expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
       expect([relayedCalls(), signatures(wallet), wallet.sent.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);

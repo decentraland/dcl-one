@@ -364,13 +364,14 @@ function LocationProbe() {
  * The dialog over a LAND page that has a control of its own, which Tab must never reach while the dialog is open.
  * `quoted` is the price the page showed; `walletChainId` the network the wallet is on.
  */
-function open({ quoted = PRICE, walletChainId, category = "parcel", mana }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint } = {}) {
+function open({ quoted = PRICE, walletChainId, category = "parcel", mana, listed = trade }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint; listed?: Trade } = {}) {
   const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
+  if (mana !== undefined) demo.chain.manaBalances.set(`${listed.chainId}:${BOOK.buyer.toLowerCase()}`, mana);
   render(
     <DemoShell demo={demo} path="/shop/lands" routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => trade} />
+      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => listed} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" });
@@ -524,6 +525,19 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
     expect(dialog).not.toHaveTextContent("Paid with");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it.each([
+    [1, "Ethereum", "ethereum"],
+    [137, "Polygon", "polygon"],
+  ])("says how it is paid, and that its price moved, with its own network's mark (chain %i)", async (chainId, network, mark) => {
+    const listed = { ...trade, chainId, received: [{ ...trade.received[0]!, contractAddress: manaToken(chainId as 1 | 137).address }] } as Trade;
+    const dialog = open({ listed, walletChainId: chainId, quoted: PRICE * 2n, mana: PRICE });
+    const moved = await within(dialog).findByTestId("order-price-moved");
+    expect(dialog).toHaveTextContent(`Paid with MANA from your wallet on ${network}.`);
+    const marks = (part: Element) => [...part.querySelectorAll("[data-network]")].map((shown) => shown.getAttribute("data-network"));
+    expect(marks(within(dialog).getByText(/^Paid with/))).toEqual([mark]);
+    expect(marks(moved)).toEqual([mark, mark]);
   });
 
   it("just enough MANA buys it", async () => {
