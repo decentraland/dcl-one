@@ -40,7 +40,9 @@
 //! past that time, with its failures kept; a kept bake resets them. Another
 //! key of the tile is another row, which neither holds back. A bake
 //! that kept nothing because its archives could not be published, or
-//! conflict with healthy ones, rests without counting. A renderer that fails
+//! conflict with healthy ones, rests without counting. A conflict on the
+//! requested archive also rests without counting if children were kept.
+//! A renderer that fails
 //! or outlives the timeout has the archives it finished published;
 //! it counts as a failure unless it timed out having placed
 //! an archive that was not there. So has one that ends without the archive it
@@ -1114,7 +1116,7 @@ impl RowBakes {
                     Err(e) if e.is::<PublishUnavailable>() || e.is::<BakeConflict>() => {
                         let error = format!("{e:#}");
                         if e.is::<BakeConflict>() {
-                            tracing::warn!(tile = %tile.label(), %error, "bake not kept, its archives conflict with their publications");
+                            tracing::warn!(tile = %tile.label(), %error, "bake deferred by a conflicting publication");
                         } else {
                             tracing::warn!(tile = %tile.label(), %error, "bake not kept, publications unavailable");
                         }

@@ -26,8 +26,8 @@
 //! be published is skipped, and one that conflicts
 //! with a healthy archive published under its key is dropped and logged. A
 //! bake that kept nothing for either reason is not counted against the tile
-//! nor as its success, but still waits out the cooldown. One that kept others
-//! and not the archive asked for is no success either. The queue is then
+//! nor as its success, but still waits out the cooldown. A conflict on the
+//! requested archive has the same outcome even if children were kept. The queue is then
 //! rows of `ops.imposter_bakes` ([`super::bake_rows`]), not the markers
 //! below, and `IMPOSTER_BAKES_DIR`, which is required, holds only each
 //! bake's staging. Without publications, `IMPOSTER_BAKES_DIR` moves the
@@ -239,9 +239,8 @@ impl std::fmt::Display for PublishUnavailable {
 
 impl std::error::Error for PublishUnavailable {}
 
-/// A bake that kept nothing because each zip it could publish conflicts with
-/// a healthy archive already published under its key: the tile has an
-/// archive, so this is neither its failure nor a new success.
+/// A healthy publication conflicts with the requested archive or with all
+/// the bake could publish. Preserve the existing failure count in either case.
 #[derive(Debug)]
 pub struct BakeConflict(pub usize);
 
@@ -1176,10 +1175,14 @@ pub async fn run_bake(
         }
         .into());
     }
+    // A competing writer may have published a healthy copy of the requested
+    // tile while the renderer ran. Keeping children does not change that.
+    if matches!(harvested.requested, Some(Outcome::Conflict(_)))
+        || (harvested.kept == 0 && harvested.conflicted > 0)
+    {
+        return Err(BakeConflict(harvested.conflicted).into());
+    }
     if harvested.kept == 0 {
-        if harvested.conflicted > 0 {
-            return Err(BakeConflict(harvested.conflicted).into());
-        }
         if harvested.unpublished > 0 {
             return Err(PublishUnavailable(harvested.unpublished).into());
         }
@@ -1193,7 +1196,7 @@ pub async fn run_bake(
     }
     // An old, damaged publication can still exist after only the children
     // were kept. Also check for eviction from a budgeted local store.
-    if !harvested.kept_requested_archive || !target.holds(&archive).await {
+    if harvested.requested.is_none() || !target.holds(&archive).await {
         return Err(Unfinished {
             unpublished: harvested.unpublished > 0,
             baked: harvested.into(),
@@ -1219,8 +1222,9 @@ fn file_fault(e: &anyhow::Error) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Harvested {
     kept: usize,
-    /// The requested archive itself passed verification and was stored.
-    kept_requested_archive: bool,
+    /// The outcome for the requested key alone. Absent if it was missing,
+    /// failed verification or could not be stored.
+    requested: Option<Outcome>,
     /// Those of `kept` that were not there before.
     placed: usize,
     unpublished: usize,
@@ -1354,7 +1358,7 @@ fn harvest(target: &BakeTarget, staging: &Path, requested: ImposterKey) -> Resul
                     }
                 };
                 let rel = key.rel();
-                let placed = if let Some(published) = &target.published {
+                let outcome = if let Some(published) = &target.published {
                     // Harvest runs on a blocking thread of the runtime.
                     let body = bytes::Bytes::from(bytes);
                     let publish = || {
@@ -1374,12 +1378,7 @@ fn harvest(target: &BakeTarget, staging: &Path, requested: ImposterKey) -> Resul
                         outcome => outcome,
                     };
                     match outcome {
-                        Ok(Outcome::Placed) => true,
-                        Ok(Outcome::Kept) => false,
-                        Ok(Outcome::Conflict(_)) => {
-                            harvested.conflicted += 1;
-                            continue;
-                        }
+                        Ok(outcome) => outcome,
                         Err(e) => {
                             tracing::warn!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed");
                             harvested.unpublished += 1;
@@ -1391,13 +1390,19 @@ fn harvest(target: &BakeTarget, staging: &Path, requested: ImposterKey) -> Resul
                     // which may lie on another filesystem.
                     let held = store.path(&rel).is_some_and(|path| path.is_file());
                     store.land_blocking(&rel, &bytes)?;
-                    !held
+                    if held { Outcome::Kept } else { Outcome::Placed }
                 } else {
                     continue;
                 };
-                harvested.kept_requested_archive |= key == requested;
+                if key == requested {
+                    harvested.requested = Some(outcome);
+                }
+                if matches!(outcome, Outcome::Conflict(_)) {
+                    harvested.conflicted += 1;
+                    continue;
+                }
                 harvested.kept += 1;
-                harvested.placed += usize::from(placed);
+                harvested.placed += usize::from(outcome == Outcome::Placed);
                 harvested.degraded += usize::from(degraded);
             }
         }
@@ -1552,10 +1557,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn fake_bake_harvests_all_levels() {
-        let dir = tempdir("bake-harvest");
-        let store = store(&dir);
+    fn multi_level_bake_script(dir: &TempDir) -> String {
         let fixtures = dir.0.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         std::fs::write(
@@ -1577,7 +1579,15 @@ mod tests {
             "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\" \"$out/imposters/v1/1\"\ncp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/1/\"\ncp '{f}/2,4.00000000000003780000000000000378.zip' \"$out/imposters/v1/0/\"\ncp '{f}/3,5.00000000000003e700000000000003e7.zip' \"$out/imposters/v1/0/\"",
             f = fixtures.display()
         );
-        let script = write_script(&dir.0, "fake-impost.sh", &body);
+        write_script(&dir.0, "fake-impost.sh", &body)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_bake_harvests_all_levels() {
+        let dir = tempdir("bake-harvest");
+        let store = store(&dir);
+        let script = multi_level_bake_script(&dir);
         let tile = TileKey::new(1, 2, 4).unwrap();
         let harvested = run_bake_tile(
             &test_cfg(&script),
@@ -1903,6 +1913,43 @@ mod tests {
             !dir.0.join("bakes/wanted").exists() && !dir.0.join("bakes/quarantine.json").exists(),
             "the queue and its failures are rows, not files"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conflicting_parent_is_uncounted_even_when_its_children_are_kept() {
+        let dir = tempdir("bake-parent-conflict");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
+        let parent = asked(TileKey::new(1, 2, 4).unwrap());
+        assert!(target.needs_bake(&parent).await);
+
+        // Another writer wins between the worker's check and the harvest.
+        let other = zips::stored_zip_bytes(&[
+            (parent.spec_member_name(), zips::test_spec(1, parent.key)),
+            ("2,4.boimp".into(), vec![9; 32]),
+            ("2,4-floor.boimp".into(), vec![9; 32]),
+        ])
+        .unwrap();
+        let rel = parent.rel();
+        crate::imposters::publish_verified(&published, &rel, &parent, other.clone().into())
+            .await
+            .unwrap();
+        let cfg = test_cfg(&multi_level_bake_script(&dir));
+        let error = run_bake_tile(&cfg, &target, parent.tile, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.downcast_ref::<BakeConflict>().map(|e| e.0), Some(1));
+        assert_eq!(std::fs::read(published.path(&rel).unwrap()).unwrap(), other);
+        let child = ImposterKey::new(1, 0, 2, 4, k(888)).unwrap();
+        assert!(!target.needs_bake(&child).await);
     }
 
     /// A bake whose archives conflict with healthy publications keeps the
@@ -2637,7 +2684,7 @@ exit 1"#,
             harvested,
             Harvested {
                 kept: 2,
-                kept_requested_archive: true,
+                requested: Some(Outcome::Placed),
                 placed: 2,
                 unpublished: 0,
                 conflicted: 0,
@@ -2749,7 +2796,7 @@ exit 1"#,
             harvested,
             Harvested {
                 kept: 1,
-                kept_requested_archive: false,
+                requested: None,
                 placed: 1,
                 unpublished: 0,
                 conflicted: 0,
@@ -2800,7 +2847,7 @@ exit 1"#,
         published.faults().hash_read_fails.store(ATTEMPTS, SeqCst);
         let harvested = harvest();
         assert_eq!((harvested.kept, harvested.unpublished), (1, 0));
-        assert!(harvested.kept_requested_archive);
+        assert_eq!(harvested.requested, Some(Outcome::Kept));
         assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
         published
             .faults()
@@ -2808,7 +2855,7 @@ exit 1"#,
             .store(2 * ATTEMPTS, SeqCst);
         let harvested = harvest();
         assert_eq!((harvested.kept, harvested.unpublished), (0, 1));
-        assert!(!harvested.kept_requested_archive);
+        assert_eq!(harvested.requested, None);
         assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
     }
 
@@ -2894,7 +2941,7 @@ exit 1"#,
         let archive = ImposterKey::new(1, 0, 2, 4, k(888)).unwrap();
         let harvested = harvest(&target, &staging, archive).unwrap();
         assert_eq!(harvested.kept, 1);
-        assert!(harvested.kept_requested_archive);
+        assert_eq!(harvested.requested, Some(Outcome::Placed));
         assert_eq!(
             std::fs::read(
                 store

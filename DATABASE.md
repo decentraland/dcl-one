@@ -1954,7 +1954,9 @@ Invariants:
   that made the archive asked for rests the row for the cooldown (600 seconds) with
   `failures = 0`. A bake that kept nothing because its
   archives could not be published, or conflict with healthy published ones,
-  rests it for the cooldown with `failures` unchanged. A renderer that fails
+  rests it for the cooldown with `failures` unchanged. A conflict on the
+  requested archive keeps that same cooldown and failure count even if
+  the worker stored child archives. A renderer that fails
   or runs past the timeout has the archives it finished published. A timeout that published an archive that was not
   there rests the row for the cooldown with `failures` unchanged: the tile
   only needs more time. A renderer that ends well without the archive the row
