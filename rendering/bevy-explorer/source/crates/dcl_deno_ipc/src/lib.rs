@@ -736,14 +736,7 @@ pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Resu
                     continue;
                 };
 
-                ENGINE_IPC_CONTEXT.with(|ctx| {
-                    let mut ctx = ctx.borrow_mut();
-                    let ctx = ctx.as_mut().unwrap();
-
-                    if let Some(token) = ctx.ipc_channel_registry.remove(&id) {
-                        token.cancel();
-                    }
-                })
+                close_channel(id);
             }
             SceneToEngine::SystemApi(system_command) => {
                 SYSTEM_API_SENDER.with(|sender| {
@@ -819,6 +812,15 @@ pub async fn write_msg<T: Serialize>(
     write_frame(stream, &[&bytes]).await
 }
 
+/// Ends a channel whose scene gets no more on it: what still sends on it finds it closed.
+fn close_channel(id: u64) {
+    ENGINE_IPC_CONTEXT.with_borrow_mut(|ctx| {
+        if let Some(token) = ctx.as_mut().unwrap().ipc_channel_registry.remove(&id) {
+            token.cancel();
+        }
+    });
+}
+
 /// Data over this is written from where it is.
 const LARGE_DATA: usize = 64 * 1024;
 
@@ -836,6 +838,7 @@ async fn write_ipc_msg(
     // the format holds no longer data: this channel ends, and the other scenes go on
     let Ok(len) = u32::try_from(data.len()) else {
         warn!("dropping a reply of {} bytes: too long to send", data.len());
+        close_channel(channel);
         let closed = EngineToScene::IpcMessage(channel, IpcMessage::Closed);
         return write_msg(stream, &closed).await;
     };
