@@ -462,25 +462,34 @@ class PlayImportTests(unittest.TestCase):
         self.write(source + 'crates/comms/Cargo.toml', '[package]\nname = "comms"')
         lock = '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n'
         self.write(contract.PREVIEW + 'Cargo.lock', lock)
-        preview = contract.preview_inputs(self.root)
+        files = sorted([contract.PREVIEW + 'src/lib.rs', source + 'crates/renderer/src/lib.rs',
+                        source + 'crates/renderer/build.rs'])
+        for path in files:
+            self.write(path, 'original')
+        deps = {part: files for part in contract.PREVIEW_PARTS}
+
+        def key():
+            return contract.preview_inputs(self.root, dependencies=deps)
+
+        preview = key()
         for name in ('src/lib.rs', 'crates/comms/src/lib.rs', 'local-harness/benchmark/src/main.rs'):
             with self.subTest(name=name):
                 engine, whole = contract.engine_inputs(self.root), contract.inputs(self.root)
                 self.write(source + name, 'changed')
-                self.assertEqual(contract.preview_inputs(self.root), preview)
+                self.assertEqual(key(), preview)
                 self.assertNotEqual(contract.engine_inputs(self.root), engine)
                 self.assertNotEqual(contract.inputs(self.root), whole)
         for name in ('crates/renderer/src/lib.rs', 'crates/renderer/build.rs',
                      'deploy/web/engine/content_cache.js', 'unknown-input'):
             with self.subTest(name=name):
                 self.write(source + name, 'changed')
-                self.assertNotEqual(contract.preview_inputs(self.root), preview)
-                preview = contract.preview_inputs(self.root)
+                self.assertNotEqual(key(), preview)
+                preview = key()
         # An unresolved path dependency makes even engine-only changes invalidate the preview.
         self.write(contract.PREVIEW + 'Cargo.lock', lock + '[[package]]\nname = "other"\n')
-        before = contract.preview_inputs(self.root)
+        before = key()
         self.write(source + 'src/lib.rs', 'changed again')
-        self.assertNotEqual(contract.preview_inputs(self.root), before)
+        self.assertNotEqual(key(), before)
 
     def test_production_cannot_import_local_builds_or_only_print_a_path(self):
         for option in (['--from-build', str(self.build)], ['--print-directory']):
@@ -1089,7 +1098,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision else 'moved-on'
 
         with patch.object(contract, 'inputs', side_effect=inputs), \
@@ -1155,7 +1164,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision == SHA else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision == SHA else 'moved-on'
 
         with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},

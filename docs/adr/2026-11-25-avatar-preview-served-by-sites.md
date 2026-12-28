@@ -33,9 +33,10 @@ every other client file with `max-age=0`, so each visit revalidates those.
   local package or a locked local crate absent from either backend keeps the full
   fingerprint. The engine and assembled artifact retain independent integrity checks.
 - CI looks up previous file lists separately for the branch and main. Missing or stale lists can
-  cause a cache miss. A hit must pass verification against the cached modules' own lists,
-  current inputs, optimization mode and checksums. A fresh build saves under the key
-  computed from the dependencies it actually used.
+  cause a cache miss. Builds without lists use the full fingerprint. A hit must pass
+  verification against the cached modules' own lists, current inputs, optimization mode
+  and checksums. A fresh build saves under the key computed from the dependencies it
+  actually used.
 - `rendering/avatar-preview/tools/package.py` lays the build out for publication: the page
   (`index.html`) and, under `assets/`, every file it loads with a content hash in its name.
   Each module directory is named by the hash of its contents, so the wasm-bindgen glue keeps

@@ -89,38 +89,24 @@ class EngineCacheTests(unittest.TestCase):
     def pack(self, optimized=True):
         return artifact.pack_engine(self.cache, self.root, optimized=optimized, revision=SHA)
 
-    def test_preview_cache_follows_the_producers_locked_crates(self):
+    def test_preview_without_compiler_lists_verifies_the_full_producer_tree(self):
         lock = artifact.PREVIEW + 'Cargo.lock'
-        packages = '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n'
-        self.write(lock, packages)
-        for name in ('avatar', 'comms'):
-            self.write(artifact.SOURCE + f'crates/{name}/Cargo.toml', f'[package]\nname = "{name}"')
-            self.write(artifact.SOURCE + f'crates/{name}/src/lib.rs', 'original')
-        subprocess.run(['git', 'add', lock, artifact.SOURCE + 'crates'], cwd=self.root, check=True)
+        self.write(lock, '[[package]]\nname = "dcl_avatar_preview"\n')
+        crate = artifact.SOURCE + 'crates/comms/'
+        self.write(crate + 'Cargo.toml', '[package]\nname = "comms"')
+        self.write(crate + 'src/lib.rs', 'original')
+        subprocess.run(['git', 'add', lock, crate], cwd=self.root, check=True)
         tree = subprocess.check_output(['git', 'write-tree'], cwd=self.root, text=True).strip()
-        self.preview_outputs()
-        cache = self.root / '.cache/avatar-preview'
-        info = artifact.pack_preview(cache, self.root, revision=SHA)
-        self.write(artifact.SOURCE + 'crates/comms/src/lib.rs', 'changed')
-        self.assertEqual(artifact.restore_preview(cache, self.root), info)
-        self.write(artifact.SOURCE + 'crates/avatar/src/lib.rs', 'changed')
+        full = artifact.input_files(self.root, tree, engine_only=True, preview=True)
+        self.assertIn(crate + 'src/lib.rs', full)
+        info = {'inputs': artifact.digest(json.dumps(full, sort_keys=True).encode()),
+                'revision': SHA, 'optimized': True}
+        self.write(crate + 'src/lib.rs', 'changed')
+        self.assertEqual(artifact.verify_preview_info(info, self.root, producer=tree), info)
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
-            artifact.restore_preview(cache, self.root)
-        self.write(lock, packages + '[[package]]\nname = "comms"\n')
-        current = artifact.preview_inputs(self.root)
-        self.write(artifact.SOURCE + 'crates/comms/src/lib.rs', 'changed again')
-        self.assertNotEqual(artifact.preview_inputs(self.root), current)
-        self.assertEqual(artifact.preview_inputs(self.root, tree), info['inputs'])
-        # A main build with no lists may have recorded the full tree at its producer.
-        full = artifact.input_files(self.root, tree, engine_only=True, preview=True, full_preview=True)
-        self.assertIn(artifact.SOURCE + 'crates/comms/src/lib.rs', full)
-        old = {**info, 'inputs': artifact.digest(json.dumps(full, sort_keys=True).encode())}
-        self.assertNotEqual(old['inputs'], info['inputs'])
-        self.assertEqual(artifact.verify_preview_info(old, self.root, producer=tree), old)
+            artifact.verify_preview_info({**info, 'inputs': 'bad'}, self.root, producer=tree)
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
-            artifact.verify_preview_info({**old, 'inputs': 'bad'}, self.root, producer=tree)
-        with self.assertRaisesRegex(ValueError, 'inputs differ'):
-            artifact.verify_preview_info(old, self.root)
+            artifact.verify_preview_info(info, self.root)
 
     def test_preview_keeps_full_tree_for_backend_specific_or_optional_crates(self):
         lib = artifact.PREVIEW + 'src/lib.rs'
@@ -132,7 +118,7 @@ class EngineCacheTests(unittest.TestCase):
         self.write(lib, 'root')
         self.write(source, 'original')
         subprocess.run(['git', 'add', artifact.PREVIEW, artifact.SOURCE], cwd=self.root, check=True)
-        full = artifact.input_files(self.root, engine_only=True, preview=True, full_preview=True)
+        full = artifact.input_files(self.root, engine_only=True, preview=True)
         for gpu in ([lib], sorted([lib, source])):
             deps = {'pkg': gpu, 'pkg-gl': [lib]}
             with self.subTest(gpu=gpu):

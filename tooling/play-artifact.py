@@ -158,16 +158,10 @@ def preview_sources(hashes, manifests, dependencies):
             directory = path.removesuffix('Cargo.toml')
             if package['name'] in local:
                 crates[package['name']] = directory
-            elif dependencies is None or directory == SOURCE:
+            elif directory == SOURCE:
                 excluded.append(directory + 'src/')
             else:
                 excluded.append(directory)
-    if dependencies is None:
-        if local != crates.keys():
-            return hashes
-        prefixes = tuple(excluded)
-        return {p: h for p, h in hashes.items() if not p.startswith(prefixes)}
-
     if not isinstance(dependencies, dict) or dependencies.keys() != PREVIEW_PARTS.keys():
         raise ValueError('Expected both avatar preview backends')
     required = {directory + 'src/lib.rs' for directory in crates.values()}
@@ -209,15 +203,16 @@ def preview_sources(hashes, manifests, dependencies):
             if p in used or p.startswith(watched) or not p.startswith(prefixes)}
 
 
-def input_files(root=ROOT, revision=None, engine_only=False, preview=False, dependencies=None, full_preview=False):
+def input_files(root=ROOT, revision=None, engine_only=False, preview=False, dependencies=None):
     shared = shared_inputs.input_hashes(root, revision) if not engine_only else {}
     manifests = {}
 
     def fingerprint(path, data):
         # Read metadata from the same tree as the source, including historical producers.
-        if preview and (path in (PREVIEW + 'Cargo.lock', SOURCE + 'Cargo.toml')
-                        or re.fullmatch(SOURCE + r'crates/[^/]+/Cargo\.toml', path)):
-            manifests[path] = data
+        if preview and dependencies is not None:
+            if path in (PREVIEW + 'Cargo.lock', SOURCE + 'Cargo.toml') or re.fullmatch(
+                    SOURCE + r'crates/[^/]+/Cargo\.toml', path):
+                manifests[path] = data
         return input_digest(data)
 
     def selected(path):
@@ -303,7 +298,8 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False, depe
             path not in hashes for path in INPUTS):
         raise ValueError('Incomplete Explorer source inputs')
     hashes.update(shared)
-    if preview and not full_preview and PREVIEW + 'Cargo.lock' in manifests:
+    # Without compiler lists, preserve the full fingerprint used by earlier Sites imports.
+    if PREVIEW + 'Cargo.lock' in manifests:
         return preview_sources(hashes, manifests, dependencies)
     return hashes
 
@@ -413,13 +409,7 @@ def verify_preview_info(info, root=ROOT, allow_unoptimized=True, producer=None, 
     if not isinstance(info, dict):
         raise ValueError('Missing compiled avatar preview')
     if not trust_inputs:
-        expected = (preview_inputs(root, producer, info['dependencies']) if 'dependencies' in info
-                    else preview_inputs(root, producer))
-        # Sites can import an earlier main build by producer commit. Older manifests
-        # without compiler lists hashed the full preview tree at that commit.
-        if producer and 'dependencies' not in info and info.get('inputs') != expected:
-            full = input_files(root, producer, engine_only=True, preview=True, full_preview=True)
-            expected = digest(json.dumps(full, sort_keys=True).encode())
+        expected = preview_inputs(root, producer, info.get('dependencies'))
         if info.get('inputs') != expected:
             raise ValueError('Compiled avatar preview inputs differ; rebuild the preview')
     if not re.fullmatch(r'(?:[0-9a-f]{40}|local)', str(info.get('revision', ''))):
