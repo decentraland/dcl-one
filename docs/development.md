@@ -451,7 +451,16 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests.
+
+When a PR explicitly skips Rust and needs full web tests, Sites splits its unit
+tests into three shards and Play runs its unit tests separately from the browser
+tests. This uses five Linux jobs instead of two, repeating setup on three more
+runners. Both browser suites stay together. Each type check runs once. Other
+full runs keep two web jobs, including when selection is unavailable. A
+contracts-only run still uses one job.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

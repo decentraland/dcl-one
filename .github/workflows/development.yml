@@ -492,7 +492,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
+        # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.rust == 'false' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -530,7 +531,7 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play'
+        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.rust != 'false')
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
@@ -539,9 +540,9 @@ jobs:
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites'
+        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test
+        run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.rust == 'false' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
@@ -557,7 +558,7 @@ jobs:
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
-        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
+        if: ${{ !cancelled() && (matrix.app == 'sites' || matrix.app == 'contracts') && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck

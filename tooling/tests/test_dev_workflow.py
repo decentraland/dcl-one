@@ -59,16 +59,18 @@ def runner_jobs(path):
 class DevelopmentWorkflowTest(unittest.TestCase):
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
-        for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
+        for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (WORKFLOW, 'gate', 'web'),
+                                      (WORKFLOW, 'gate', 'rust'), (CREATOR_HUB, 'result', 'lint'),
                                       (WORKFLOW.with_name('bevy-explorer-ci.yml'), 'gate', 'clippy')]:
             body = path.read_text().split(f'\n  {job}:\n', 1)[1]
             script = textwrap.dedent(re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', body).group(1))
             for status in ('success', 'skipped', 'failure', 'cancelled'):
-                with self.subTest(workflow=path.name, status=status):
+                with self.subTest(workflow=path.name, dependency=dependency, status=status):
                     env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', ACTION='synchronize', HELD='false',
-                               CHANGES='success', RUST='success', CLIPPY='success', SMOKE=status,
+                               CHANGES='success', RUST='success', CLIPPY='success', SMOKE='success',
                                INDEX_REQUIRED='true', INDEX_RESULT='success',
                                TOOLING='success', WEB='success', RESULTS=json.dumps({dependency: {'result': status}}))
+                    env[dependency.upper()] = status
                     result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if status in ('success', 'skipped') else 1,
@@ -183,7 +185,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn("run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.rust == 'false' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -751,23 +753,28 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}""", web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.rust == 'false' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}""", web)
         self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
-        for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', 'sites test'),
+        for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
+                             ('sites', "sites test ${{ needs.changes.outputs.rust == 'false' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
-            self.assertIn(f"if: matrix.app == '{app}'\n", step)
+            if app == 'play-unit':
+                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.rust != 'false')\n", step)
+            elif app == 'sites':
+                self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'\n", step)
+            else:
+                self.assertIn(f"if: matrix.app == '{app}'\n", step)
         play = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)
         self.assertIn('id: play-types', play)
         self.assertIn("if: matrix.app == 'play' || matrix.app == 'contracts'\n", play)
         contracts = next(step for step in steps if 'pnpm --dir apps/sites typecheck\n' in step)
         self.assertLess(steps.index(play), steps.index(contracts))
-        self.assertIn("!cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure')", contracts)
+        self.assertIn("!cancelled() && (matrix.app == 'sites' || matrix.app == 'contracts') && (success() || steps.play-types.outcome == 'failure')", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))
