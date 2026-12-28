@@ -325,12 +325,14 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const methodMode = phase === "ready" && !manaOnly && (manaRail || (holdsMana && priceManaWei > 0n));
 
   const bought = phase === "complete";
+  // This dialog's for its whole life: another account's is another one (its `key`).
+  const buyer = co.account;
   // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it.
   const { chainId: boughtOn, contract: boughtFrom } = line.asset;
   const boughtToken = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
   useEffect(() => {
-    if (bought && boughtToken !== null) removeBoughtToken(buyerCart, { chainId: boughtOn, contractAddress: boughtFrom, tokenId: boughtToken });
-  }, [bought, buyerCart, boughtOn, boughtFrom, boughtToken]);
+    if (bought && boughtToken !== null) removeBoughtToken(buyerCart, buyer, { chainId: boughtOn, contractAddress: boughtFrom, tokenId: boughtToken });
+  }, [bought, buyerCart, buyer, boughtOn, boughtFrom, boughtToken]);
   const sent = phase === "complete" || phase === "pending";
   const tellSent = useRef(onSent);
   tellSent.current = onSent;

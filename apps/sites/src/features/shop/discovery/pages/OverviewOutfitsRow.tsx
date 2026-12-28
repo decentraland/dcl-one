@@ -184,12 +184,14 @@ export default function OverviewOutfitsRow() {
   const resolving = ids.length > 0 && itemsQ.isLoading;
 
   const visible = useMemo(() => {
-    if (resolving || itemsQ.error) return outfits;
+    // Nothing read yet, or the read failed with nothing kept: no look can be told apart, and none can be added. Rows kept
+    // from an earlier read decide even if reading them again failed, since they are what Add takes.
+    if (resolving || (itemsQ.error && !itemsQ.data)) return outfits;
     return outfits.filter((o) => o.items.length > 0 && o.items.every((ref) => {
       const item = itemFor(ref);
       return !!item && isBuyableFromCreator(item);
     }));
-  }, [outfits, itemFor, resolving, itemsQ.error]);
+  }, [outfits, itemFor, resolving, itemsQ.error, itemsQ.data]);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const [pageCount, setPageCount] = useState(1);

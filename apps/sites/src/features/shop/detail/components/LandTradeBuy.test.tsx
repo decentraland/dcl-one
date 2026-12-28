@@ -8,7 +8,7 @@ import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
-import { createDemo, DemoShell } from "../../checkout/demo";
+import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
@@ -88,12 +88,13 @@ let onPending = vi.fn();
 async function buy(land?: typeof LAND, listed = trade) {
   onPending = vi.fn();
   const demo = buyerDemo();
-  render(
-    <DemoShell demo={demo} path="/shop/lands">
+  const page = (shown: typeof demo) => (
+    <DemoShell demo={shown} path="/shop/lands">
       <QueryProbe />
       <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
-    </DemoShell>,
+    </DemoShell>
   );
+  const { rerender } = render(page(demo));
   act(() => {
     for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, null);
   });
@@ -102,7 +103,9 @@ async function buy(land?: typeof LAND, listed = trade) {
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-  return demo;
+  /** Another account signs in with the dialog open. */
+  const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
+  return { ...demo, signIn };
 }
 
 /** The page's invalidations since Buy's dialog opened over those queries. */
@@ -159,6 +162,18 @@ describe("LandTradeBuy", () => {
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
       // It was sent once, for the signed-in account: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: buyerOf }));
+    });
+
+    it("a sale that confirms once another account signed in leaves that one's cart alone", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const { cart, signIn } = await buy(LAND);
+      await screen.findByTestId("order-pending");
+      signIn(BOOK.reseller);
+      expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase());
+      act(() => void cart.add({ asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.tokenId), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } }));
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
     });
 
     it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {

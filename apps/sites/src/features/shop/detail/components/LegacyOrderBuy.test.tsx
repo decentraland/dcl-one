@@ -8,7 +8,7 @@ import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
-import { createDemo, DemoShell } from "../../checkout/demo";
+import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
@@ -72,8 +72,8 @@ let onPending = vi.fn();
 async function buy() {
   onPending = vi.fn();
   const demo = buyerDemo();
-  render(
-    <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+  const page = (shown: typeof demo) => (
+    <DemoShell demo={shown} path={`/shop/token/${BOOK.collection}/42`}>
       <QueryProbe />
       <LegacyOrderBuy
         name="Vintage Jacket"
@@ -85,8 +85,9 @@ async function buy() {
         onPending={onPending}
         watchMs={5}
       />
-    </DemoShell>,
+    </DemoShell>
   );
+  const { rerender } = render(page(demo));
   act(() => void pageQueries!.setQueryData(balance, 10n ** 21n));
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   expect(invalidated(balance)).toBe(false);
@@ -95,7 +96,9 @@ async function buy() {
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-  return demo;
+  /** Another account signs in with the dialog open. */
+  const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
+  return { ...demo, signIn };
 }
 
 /** The sale went out (its hash reached `onSubmitted`) and then its wait ran out. */
@@ -134,6 +137,18 @@ describe("LegacyOrderBuy", () => {
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    });
+
+    it("a sale that confirms once another account signed in leaves that one's cart alone", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      const { cart, signIn } = await buy();
+      await screen.findByTestId("order-pending");
+      signIn(BOOK.reseller);
+      expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase());
+      act(() => void cart.add({ asset: tokenAsset(137, BOOK.collection, "42"), listing: { orderId: "order-1" }, display: { name: "Vintage Jacket" } }));
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
     });
 
     it.each([

@@ -198,9 +198,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     if (!complete || bought.current) return;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
-    removeBoughtToken(cart, token);
+    removeBoughtToken(cart, account, token);
     onBought();
-  }, [complete, qc, cart, token, onBought]);
+  }, [complete, qc, cart, account, token, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.

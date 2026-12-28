@@ -17,7 +17,7 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { applyEvent, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
+import { applyEvent, groupUnderWay, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
 import type { CartStorage } from "./storage";
@@ -65,6 +65,11 @@ export type CartStore = {
    * stands, or took one of `lineIds` out of it. Read before anything that pays, so two tabs never pay for one cart twice.
    */
   changedElsewhere(lineIds?: readonly string[]): boolean;
+  /**
+   * The lines that a checkout of this cart is paying or bought, as this page holds it and as it is stored now: another page may
+   * have started it. One of them taken out would leave its purchase with no line to follow.
+   */
+  linesUnderWay(): ReadonlySet<string>;
   /** Takes the stored cart and checkout when `changedElsewhere`, and says whether it did. */
   syncCheckout(lineIds?: readonly string[]): boolean;
   /** Takes the stored cart and checkout, whatever this page holds. */
@@ -343,6 +348,11 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const stored = readCheckout(storage(), account);
       const kept = new Set((linesMoved(account) ? parseLines(rawLines(account) ?? null) : lines).map((l) => l.id));
       return startedElsewhere(stored, checkout) || movedElsewhere(stored, checkout) || lineIds.some((id) => !kept.has(id));
+    },
+    linesUnderWay() {
+      const { account, checkout } = current();
+      const groups = [checkout, readCheckout(storage(), account)].flatMap((c) => c?.groups ?? []);
+      return new Set(groups.filter(groupUnderWay).flatMap((g) => g.lineIds));
     },
     syncCheckout(lineIds) {
       if (!store.changedElsewhere(lineIds)) return false;
