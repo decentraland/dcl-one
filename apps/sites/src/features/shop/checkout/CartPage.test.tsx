@@ -20,6 +20,7 @@ import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
+import SuccessPage from "../history/SuccessPage";
 import { batchAuthorization, createFakeLocks, creatorTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
@@ -142,6 +143,32 @@ describe("what holds the payment, under its buttons", () => {
     await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(title));
     expect(confirmButton()).toBeDisabled();
     await waitFor(() => expect(summary().queryByRole("status")).toBeNull());
+    await walletSettled();
+  });
+
+  it.each<[string, DemoScenario, string, string]>([
+    ["a missing Credits price", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }, "The Credits price is unavailable right now", "Try again"],
+    ["a changed price", { session: "web3", lines: [HAT_LINE], offers: "repriced" }, "Something changed since you added it", ""],
+    ["an item that is gone", { session: "web3", lines: [HAT_LINE, { ...HAT_LINE, offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" }], offers: "sold" }, "Something changed since you added it", ""],
+  ])("says only that prices can't be checked, when the read after %s fails", async (_found, scenario, title, retry) => {
+    let down = false;
+    const { demo } = renderCart(scenario, ({ services }) => {
+      const read = services.fetchOffers!;
+      services.fetchOffers = async (...asked) => {
+        if (down) throw new Error("quote route unavailable");
+        return read(...asked);
+      };
+    });
+    await screen.findByText(title);
+    await walletSettled();
+    down = true;
+    if (retry) await clickWhenEnabled(() => screen.getByRole("button", { name: retry }));
+    else act(() => demo.cart.setQuantity(demo.cart.getSnapshot().lines.at(-1)!.id, 2));
+    const outage = "Prices can't be checked right now";
+    await screen.findByText(outage);
+    expect(screen.queryByText(title)).toBeNull();
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(outage));
+    expect(summary().queryByRole("status")).toBeNull();
     await walletSettled();
   });
 
@@ -449,6 +476,9 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("cart-empty")).toBeNull();
     expect(screen.getByTestId("cart-checkout")).toBeTruthy();
     expect(screen.getByText("Rainbow Hat")).toBeTruthy();
+    // The purchase is done, so the page can be left while the receipt's is on its way.
+    await waitFor(() => expect(leaving()).toBe(false));
+    expect(screen.getByTestId("cart-checkout")).toBeTruthy();
     await act(async () => open({ default: () => <p>SUCCESS PAGE</p> }));
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
   });
@@ -474,6 +504,20 @@ describe("the cart page", () => {
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
     await act(async () => demo.wallet.release());
     expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it("shows each item bought on the receipt as the cart had it: its rarity's glow and its category", async () => {
+    const demo = createDemo({ session: "web3", lines: [{ ...HAT_LINE, category: "wearable", wearableCategory: "mask", rarity: "epic" }] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <SuccessPage /> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(confirmButton);
+    const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+    expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Rainbow Hat", category: "wearable", wearableCategory: "mask", rarity: "epic" })]);
+    const [card] = within(done).getAllByRole("listitem");
+    expect(card!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {

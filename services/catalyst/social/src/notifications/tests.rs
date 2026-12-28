@@ -1028,6 +1028,55 @@ async fn a_confirmation_the_provider_did_not_take_is_not_counted() {
     }
 }
 
+/// The mails of an address that one network may ask for are counted by the pinned client address.
+#[tokio::test]
+async fn a_confirmation_counts_for_the_network_that_asks() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let set = "/notifications/set-email";
+    let ask = async |email: &str, ip: Option<&str>| {
+        let wallet = alloy::signers::local::PrivateKeySigner::random();
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let mut headers = signed_headers_by(&wallet, "put", set, signer, true, &now).await;
+        if let Some(ip) = ip {
+            headers.insert("x-real-ip", ip.parse().unwrap());
+        }
+        let body = Some(json!({ "email": email }));
+        send(app(state.clone()), "PUT", set, headers, body).await.0
+    };
+    // No mailer is configured: a request within its budgets fails there, and is given back.
+    let admitted = StatusCode::INTERNAL_SERVER_ERROR;
+    // An internal address is no client's: its share, used up too, refuses nobody.
+    for (network, internal, same, others) in [
+        (
+            "203.0.113.9",
+            "10.0.0.5",
+            ["203.0.113.9", "::ffff:203.0.113.9"],
+            [Some("203.0.113.10"), Some("10.0.0.5"), None],
+        ),
+        (
+            "2001:db8:1::/48",
+            "fd00::/48",
+            ["2001:db8:1::5", "2001:db8:1:2::5"],
+            [Some("2001:db8:2::5"), Some("fd00::5"), None],
+        ),
+    ] {
+        let email = format!("new-{}@example.com", Uuid::new_v4().simple());
+        for asker in [network, internal] {
+            super::store::test_support::use_up_share(state.store.pool(), &email, asker).await;
+        }
+        for ip in same {
+            let status = ask(&email, Some(ip)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{ip}");
+        }
+        for ip in others {
+            assert_eq!(ask(&email, ip).await, admitted, "{ip:?}");
+        }
+    }
+}
+
 /// The profile is read before a mail is counted, and not to clear or refuse an address.
 #[tokio::test]
 async fn a_request_that_ends_during_the_profile_read_counts_no_mail() {

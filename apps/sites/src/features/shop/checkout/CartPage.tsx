@@ -25,6 +25,7 @@ import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
 import { authorizationOf, usePurchaseSteps } from "./components/PurchaseSteps";
 import CartLineRow from "./components/CartLineRow";
+import { LeaveHoldReleased } from "./components/CheckoutDialog";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import UnfinishedPurchase from "./components/UnfinishedPurchase";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
@@ -209,7 +210,7 @@ function CartScreen() {
     }
   }
 
-  if (leaving) return leaving;
+  if (leaving) return <LeaveHoldReleased.Provider value>{leaving}</LeaveHoldReleased.Provider>;
   if (co.lines.length === 0 && !inFlight) {
     return (
       <main className="shop-cart" aria-labelledby="shop-cart-title">
@@ -251,7 +252,8 @@ function CartScreen() {
   const saidAbove: Partial<Record<(typeof shownBlocks)[number]["kind"], string>> = {
     ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
     ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
-    ...(co.review.kind === "outage" ? { outage: titleIds.prices } : {}),
+    // What an earlier read found stays until the next one answers, and the outage holds it all.
+    ...(co.review.kind === "outage" ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices } : {}),
     ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };
@@ -480,7 +482,8 @@ function CartScreen() {
       ) : null}
     </main>
   );
-  return drawn.current;
+  // Under the same parent as the kept one, which React then leaves mounted.
+  return <LeaveHoldReleased.Provider value={false}>{drawn.current}</LeaveHoldReleased.Provider>;
 }
 
 export default function CartPage() {

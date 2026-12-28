@@ -666,7 +666,7 @@ describe('the shell purchase', () => {
     await before.until('pending')
     return { storage, operation }
   }
-  const listed = (status: string, txHash?: string) => [{ id: '0x' + 'a1'.repeat(32), status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
+  const listed = (status: string, txHash?: string) => [{ id: `0x${'a1'.repeat(32)}:0`, status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
 
   it.each([
     ['was never written', 0],

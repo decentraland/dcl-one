@@ -51,7 +51,6 @@ import { manaNetworkOf } from "../../market/components/kit";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
@@ -173,6 +172,24 @@ function holdLine(cart: CartStore, line: CartAddInput): void {
   else if (!settlingIn(cart) && line.seen) cart.markSeen(id, line.seen);
 }
 
+/** The dialogs' carts `clearWhenSent` listens to already. */
+const watched = new WeakSet<CartStore>();
+
+/**
+ * Takes the token off the buyer's own cart once the dialog's purchase of it went out, which may be after the buyer left
+ * the page: the dialog's cart outlives it, so this listens for as long as that cart does. What the wallet sends counts
+ * from its hash on, since the wallet may still decline it before.
+ */
+function clearWhenSent(cart: CartStore, buyerCart: CartStore, buyer: string | null, asset: CartAddInput["asset"]): void {
+  if (asset.token.kind !== "token" || watched.has(cart)) return;
+  watched.add(cart);
+  const token = { chainId: asset.chainId, contractAddress: asset.contract, tokenId: asset.token.tokenId };
+  cart.subscribe(() => {
+    const sent = cart.getSnapshot().checkout?.groups.some((g) => g.status === "pending" || g.status === "confirmed" || (g.status === "submitted" && g.txHash !== null));
+    if (sent) removeSentToken(buyerCart, buyer, token);
+  });
+}
+
 /** For tests: forget every dialog's cart. */
 export function resetBuyNowCarts(): void {
   stores.clear();
@@ -188,7 +205,7 @@ export type BuyModalProps = {
   /** The dialog took the resume (paid with it, or set it aside for a press): the page drops it, so no remount reuses it. */
   onResumeUsed?(): void;
   onClose(): void;
-  /** The purchase went out: it is confirmed, or still confirming. What the page shows for sale is no longer so. */
+  /** The purchase went out: it is confirmed, or still confirming. The stock and the copies the page shows are no longer so. */
   onSent?(): void;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
@@ -207,6 +224,7 @@ export default function BuyModal(props: BuyModalProps) {
   const services = useMemo(() => ({ cart }), [cart]);
   // The buyer's own cart, which the dialog's stands in for below.
   const { cart: buyerCart } = useShopServices();
+  useEffect(() => clearWhenSent(cart, buyerCart, account, lineRef.current.asset), [cart, buyerCart, account]);
   if (typeof document === "undefined") return null;
   return createPortal(
     <EnsureQueryClient>
@@ -261,7 +279,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
-  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, onDone: () => invalidateShopQueries(), changed });
+  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed });
   const run = combined.phase;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
@@ -331,7 +349,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const sent = phase === "complete" || phase === "pending";
   // This dialog's for its whole life: another account's is another one (its `key`).
   const buyer = co.account;
-  // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it.
+  // A token's copy is gone from sale; an item's mint stays in the cart, which may hold another copy of it. This covers one
+  // that may have been sent, with no answer to say so, and `clearWhenSent` one sent after the dialog is gone.
   const { chainId: tokenChain, contract: tokenContract } = line.asset;
   const tokenId = line.asset.token.kind === "token" ? line.asset.token.tokenId : null;
   useEffect(() => {
