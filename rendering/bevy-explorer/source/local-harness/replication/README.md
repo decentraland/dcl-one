@@ -153,7 +153,7 @@ holds at. `--help` defines each row.
 | M5 | the receiver's pairs | n/a: needs the receiver's per-pair class, step and arrival times |
 | M6 | stops: overshoot, return, `v_back`, settle, unsettled | ≤ 5 cm; ≤ 5 cm (2); ≤ 0.4 m/s; unsettled 0 at N0–N2 |
 | M7 | take-off lag, dip, gravity ratio, `peak_cm` | ≤ 1 frame; ≤ 1 cm; 0.92–1.30 |
-| M8 | backward, freeze ≥ 100 ms, ghost_move, rest drift | 0 at N0–N2 |
+| M8 | backward, freeze ≥ 100 ms, ghost_move, rest drift, ghost steps over 2 m no teleport explains | 0 at N0–N2 |
 | M9 | heading off by > 45°, turns not made, yaw overshoot and lag, corner cut E⊥ | 0 at N0–N1; 0; ≤ 5°; ≤ 30 ms |
 | M10 | rate change per frame, tempo C3 P1/P99, hard resets | 0.90–1.06 |
 | M11 | sideways speed of the ghost and the player; foot slip | comparative; slip n/a: needs each clip's stride |
