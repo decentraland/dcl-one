@@ -43,7 +43,7 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
       RaycastResult.createOrReplace(entity, { globalOrigin, direction, hits, tickNumber: frame })
     }
     const commands = edges.map(state => ({ button: jump, state, hit: undefined, timestamp: ++timestamp, tickNumber: frame }))
-    for (const command of commands.reverse()) {
+    for (const command of commands) {
       PointerEventsResult.addValue(engine.RootEntity, command)
     }
     await engine.update(seconds)
