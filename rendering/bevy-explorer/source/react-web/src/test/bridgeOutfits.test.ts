@@ -141,7 +141,16 @@ describe('the bridge outfits domain', () => {
     vi.stubGlobal('localStorage', localStorage)
     active.mockImplementation(async () => [{ id: 'latest', metadata: stored }])
     deployOutfits.mockImplementation(async (_address, metadata) => {
-      stored = metadata
+      // The engine stores each colour component as f32.
+      stored = structuredClone(metadata)
+      for (const { outfit } of stored.outfits) {
+        for (const { color } of [outfit.eyes, outfit.hair, outfit.skin]) {
+          color.r = Math.fround(color.r)
+          color.g = Math.fround(color.g)
+          color.b = Math.fround(color.b)
+          color.a = Math.fround(color.a)
+        }
+      }
     })
     readOwnedNames.mockResolvedValue([])
     captureAvatarThumbnail.mockResolvedValue(PICTURE)
@@ -223,6 +232,66 @@ describe('the bridge outfits domain', () => {
       expect(failures()).toHaveLength(1)
       await request({ kind: 'deleteOutfit', slot: 6 })
       expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1])
+    })
+
+    it('can confirm a replacement after the loss of a NAME hides the changed extra row', async () => {
+      stored = { outfits: [{ slot: 6, outfit: deployed(['urn:old']) }], namesForExtraSlots: ['sold'] }
+      getJson.mockResolvedValue({ id: 'older', metadata: stored })
+      const { request, failures, lastOutfits } = await bridge()
+      await request({ kind: 'getOutfits' })
+      stored = { outfits: [{ slot: 6, outfit: deployed(['urn:replacement']) }], namesForExtraSlots: ['sold'] }
+      getJson.mockResolvedValue({ id: 'latest', metadata: { outfits: [], namesForExtraSlots: [] } })
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+      await request({ kind: 'getOutfits' })
+      expect(lastOutfits()?.outfits[0]?.outfit.wearables).toEqual(['urn:replacement'])
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      expect(stored.outfits).toEqual([])
+    })
+
+    it('rejects matching reads from before a local save and recovers when the node catches up', async () => {
+      const { request, failures, lastOutfits } = await bridge()
+      const previous = { id: 'older', timestamp: Date.now() - 1000, metadata: stored }
+      await request({ kind: 'saveOutfit', slot: 1 })
+      active.mockResolvedValueOnce([previous])
+      getJson.mockResolvedValue(previous)
+      await request({ kind: 'saveOutfit', slot: 2 })
+      expect(failures()).toHaveLength(1)
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 1])
+      await request({ kind: 'saveOutfit', slot: 2 })
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1, 2])
+    })
+
+    it('keeps a picked colour on a second save while the list lags', async () => {
+      const { request, failures } = await bridge()
+      look = { ...look!, eyes: { r: 221 / 255, g: 0, b: 1 } }
+      await request({ kind: 'saveOutfit', slot: 1 })
+      await request({ kind: 'saveOutfit', slot: 2 })
+      expect(failures()).toEqual([])
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1, 2])
+    })
+
+    it('deletes a look with a picked colour on the first attempt after the list catches up', async () => {
+      const { request, failures } = await bridge()
+      look = { ...look!, hair: { r: 0, g: 221 / 255, b: 1 } }
+      await request({ kind: 'saveOutfit', slot: 1 })
+      getJson.mockResolvedValue({ id: 'latest', metadata: stored })
+      await request({ kind: 'deleteOutfit', slot: 1 })
+      expect(failures()).toEqual([])
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0])
+    })
+
+    it('keeps the local picture for a picked colour across a refresh from another session', async () => {
+      const { request, lastOutfits } = await bridge()
+      look = { ...look!, skin: { r: 1, g: 0, b: 221 / 255 } }
+      await request({ kind: 'saveOutfit', slot: 1 })
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 2, outfit: deployed(['urn:new']) }] }
+      active.mockResolvedValueOnce([{ id: 'latest', timestamp: Date.now() + 1000, metadata: stored }])
+      getJson.mockResolvedValue({ id: 'latest', metadata: stored })
+      await request({ kind: 'saveOutfit', slot: 3 })
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 1, 2, 3])
+      expect(lastOutfits()?.outfits[1]?.thumbnail).toBe(PICTURE)
     })
 
     it('refuses the edit while the outfits list still serves the older entity', async () => {

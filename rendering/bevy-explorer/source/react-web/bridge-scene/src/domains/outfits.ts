@@ -54,6 +54,8 @@ const MAX_THUMBNAIL_LENGTH = 1024 * 1024
 
 // The catalyst's lambdas lag a deploy, so this session's last known outfits win over a fresh read.
 const known = new Map<string, OutfitsMetadata>()
+// The engine timestamps the entity after the bridge requests deployment, on the same device clock.
+const lastDeployStart = new Map<string, number>()
 
 // One picture per slot, so a save rewrites one image. It is kept with the outfit it shows: another
 // device or explorer can refill the slot, and then the picture counts as missing.
@@ -172,7 +174,9 @@ async function store(
     if (kept.namesForExtraSlots.length === 0 && kept.outfits.some((o) => o.slot >= FREE_SLOTS)) {
       throw new Error('Extra outfits require an owned NAME')
     }
+    const started = Date.now()
     await BevyApi.deployOutfits(address, toDeploy(kept))
+    lastDeployStart.set(address.toLowerCase(), started)
   }
   known.set(address.toLowerCase(), kept)
   return kept
@@ -207,7 +211,7 @@ async function loadMetadata(address: string, isGuest: boolean): Promise<OutfitsM
   return metadata
 }
 
-type OutfitEntity = { id: string; metadata: OutfitsData }
+type OutfitEntity = { id: string; timestamp: number; metadata: OutfitsData }
 
 // The outfits service filters wearables by ownership and can lag the active content pointer.
 // Reuse our last deploy while it is still active. Otherwise edit only the matching filtered list.
@@ -221,18 +225,23 @@ async function currentMetadata(address: string, shown: OutfitsMetadata): Promise
   if (typeof active?.id !== 'string' || !active.id || !Array.isArray(active.metadata?.outfits)) throw new Error('Missing active outfits')
   const slots = normalizedMetadata(active.metadata).outfits
   if (sameSlots(slots, shown.outfits)) return shown
+  // Both reads can agree on a previous entity while this node catches up with the one we wrote to.
+  const started = lastDeployStart.get(address.toLowerCase())
+  if (started != null && (!Number.isFinite(active.timestamp) || active.timestamp <= started)) {
+    throw new Error('Waiting for the last outfit deployment')
+  }
   const latest = await getJson<OutfitEntity>(`${base}/lambdas/outfits/${address}`)
   if (latest?.id !== active.id) throw new Error('Waiting for the latest outfits')
   const filtered = normalizedMetadata(latest.metadata)
-  // Losing the last NAME hides the extra row in the list even while its slots
-  // are still active. Keep the row the player can confirm deleting.
-  const extras = shown.outfits.filter((o) => o.slot >= FREE_SLOTS)
-  if (extras.length && !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)) {
-    const held = slots.filter((o) => o.slot >= FREE_SLOTS)
-    if (held.length) {
-      if (!sameSlots(held, extras)) throw new Error('The hidden outfit row changed')
-      filtered.outfits.push(...extras)
-    }
+  // Losing the last NAME hides the extra row. Show the active row so a changed
+  // look can be confirmed on the next attempt. The current confirmation still
+  // applies only to the looks the player saw.
+  if (
+    shown.outfits.some((o) => o.slot >= FREE_SLOTS) &&
+    filtered.namesForExtraSlots?.length === 0 &&
+    !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)
+  ) {
+    filtered.outfits.push(...slots.filter((o) => o.slot >= FREE_SLOTS))
   }
   return filtered
 }
@@ -243,7 +252,8 @@ function sameSlots(a: OutfitsMetadata['outfits'], b: OutfitsMetadata['outfits'])
 
 // The outfit's look whatever the key order. Outfits are normalized: opaque colours, a forceRender list.
 function outfitPrint(o: Outfit): string {
-  const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a]
+  // Match the engine's f32 colours for comparisons and stored thumbnail keys.
+  const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a].map(Math.fround)
   return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), o.wearables, o.forceRender])
 }
 
