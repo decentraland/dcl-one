@@ -5,11 +5,12 @@ import { describe, expect, it, vi } from 'vitest'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
+import { StoreRoyalties } from './StoreAudience'
 import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
 import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
 import { StoreAmount, StoreCurrencyContext, StoreDelta } from './StoreFigures'
 import { StoreCurrencySwitch, StoreTabsBar } from './StoreHeader'
-import { StoreRecentSales } from './StoreOverview'
+import { StoreBestSellers, StoreRecentSales } from './StoreOverview'
 import { StoreSalesPanel } from './StoreSalesPanel'
 import { tRich } from './format'
 import { CurrencyTips } from '../../../components/CurrencyTip/CurrencyTip'
@@ -187,6 +188,56 @@ describe("the network each of the store's amounts is paid on", () => {
     expect(marks(screen.getByTestId('store-collection-earned'))).toEqual([mark])
     expect(marks(screen.getByTestId('store-collection-stats'))).toEqual([mark])
     expect(marks(screen.getByTestId('store-item'))).toEqual([mark])
+  })
+
+  it("should take each best seller's own network", () => {
+    render(
+      <StoreBestSellers
+        stats={stats([collection(1, { network: 'MATIC' }), collection(2, { network: 'ETHEREUM' })])}
+        period="30d"
+        currency="mana"
+        itemUsd={new Map()}
+        itemHref={() => '#'}
+      />
+    )
+    expect(screen.getAllByTestId('store-best').map(row => [within(row).getByTestId('store-best-item').textContent, marks(row)])).toEqual([
+      ['Item 2', ['ethereum']],
+      ['Item 1', ['polygon']]
+    ])
+  })
+
+  it('should take the network of the resale for its price and its royalty', () => {
+    const resale = (id: string, network: string) => ({
+      id,
+      timestamp: 1,
+      contractAddress: '0xc',
+      itemId: null,
+      tokenId: '1',
+      priceWei: String(2n * MANA),
+      royaltyWei: String(MANA),
+      collector: null,
+      buyer: '0xb',
+      seller: '0xs',
+      network
+    })
+    render(
+      <StoreRoyalties
+        read={{ data: [resale('a', 'ETHEREUM'), resale('b', 'MATIC')], total: 2, royaltiesWei: String(2n * MANA) }}
+        failed={false}
+        page={0}
+        pages={1}
+        onPage={() => {}}
+        itemsByKey={new Map()}
+        profiles={undefined}
+        rateBook={new Map()}
+        itemHref={() => '#'}
+        accountHref={() => '#'}
+      />
+    )
+    expect(screen.getAllByTestId('store-royalty').map(marks)).toEqual([
+      ['ethereum', 'ethereum'],
+      ['polygon', 'polygon']
+    ])
   })
 })
 

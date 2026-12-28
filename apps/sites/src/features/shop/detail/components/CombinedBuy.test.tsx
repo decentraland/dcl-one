@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
@@ -31,6 +31,7 @@ import type { ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { ASSET_TYPE } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
+import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import { readSplitHold, readSplitHoldRecord, SPLIT_EXPIRY_CONFIRM_MS, SPLIT_HOLD_MS, splitHoldLine, type SplitHold } from "@dcl/one-ui/apps/shop/checkout/purchase/splitHold";
 import { splitEnvelope, type SplitSale } from "@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
@@ -1071,6 +1072,29 @@ describe("a split whose outcome is not known", () => {
     expect(demo.relay.posts).toHaveLength(1);
     expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(0);
     expect(readSplitHold(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
+  });
+
+  it("read as bought only after its screen closed, has the Shop's pages read again: they last read before it", async () => {
+    const { demo, unmount } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    const read = demo.chain.receipt;
+    demo.chain.receipt = async () => {
+      throw new DOMException("Aborted", "AbortError");
+    };
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await screen.findByTestId("combined-sent", {}, { timeout: 5000 });
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    demo.chain.receipt = async (...args) => {
+      await slow;
+      return read(...args);
+    };
+    await act(async () => fireEvent.click(screen.getByTestId("combined-check-again")));
+    unmount();
+    const readAgain = vi.fn();
+    onTestFinished(subscribeShopQueries(readAgain));
+    answer();
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
   });
 
   it.each([

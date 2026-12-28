@@ -5,12 +5,14 @@ import { getEnvOverride } from './electron';
 const PEER_URLS: Record<Env, string> = {
   [Env.DEV]: 'https://peer.decentraland.zone',
   [Env.DCL_ONE]: 'https://dcl.dev',
+  [Env.DCL2]: 'https://dcl2.dev',
   [Env.PROD]: 'https://peer.decentraland.org',
 };
 
 const WORLDS_CONTENT_URLS: Record<Env, string> = {
   [Env.DEV]: 'https://worlds-content-server.decentraland.zone',
   [Env.DCL_ONE]: 'https://dcl.dev/worlds-content-server',
+  [Env.DCL2]: 'https://dcl2.dev/worlds-content-server',
   [Env.PROD]: 'https://worlds-content-server.decentraland.org',
 };
 

@@ -54,7 +54,9 @@ import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
+import { offerPerformanceIssueReport, PERFORMANCE_ISSUE_TOAST_KEY } from '../performance/performanceIssueToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
+import { openBugReport } from '../../lib/openBugReport'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
@@ -252,6 +254,8 @@ const SKYBOX_SETTLE_MS = 300
 // Unity's wording (BackpackEquipStatusController's in-world warning) when a profile deploy fails.
 export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar profile. Please try again.'
 
+const NO_OUTFITS: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
+
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
@@ -344,6 +348,10 @@ export interface BackpackState {
   warnAboutClearingExtraOutfits: boolean
   /** The saved outfits have arrived: until then no slot says whether it holds one. */
   outfitsLoaded: boolean
+  /** The saved outfits could not be read. */
+  outfitsFailed?: boolean
+  /** Ask for the saved outfits again after a failed read. */
+  retryOutfits?: () => void
   /** The save or delete asked of the scene and not yet ended; null when none. */
   outfitOperation: OutfitOperation | null
   /** The slot whose outfit is being put on, from the request to its end; null when none. */
@@ -882,6 +890,12 @@ export interface GalleryState {
 
 export interface EmotesState {
   list: Emote[]
+  /** Asked for, and not answered yet. */
+  loading?: boolean
+  /** The owned emotes could not be read: `list` has at most the base ones. */
+  failed?: boolean
+  /** Ask for the emotes again after a failed read. */
+  retry?: () => void
   open: boolean
   toggle: () => void
   play: (urn: string) => void
@@ -1299,6 +1313,10 @@ function waitForRender(delay: number, busy: () => boolean | undefined, reveal: (
   timer = setTimeout(tick, delay)
   return () => clearTimeout(timer)
 }
+
+/** A list the Backpack asks for once, and how a read of it stands until it is there. */
+type ListRequest = 'getEmotes' | 'getOutfits'
+type ListRead = 'loading' | 'failed'
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -2093,7 +2111,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Mirror of catalogItems for equipWearables' optimistic equipped-set rebuild (avoids stale closure).
   const catalogItemsRef = useRef<Wearable[]>([])
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
-  const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
+  const [outfits, setOutfits] = useState<OutfitsMetadata>(NO_OUTFITS)
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
   const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number; refusal?: string } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
@@ -2339,6 +2357,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const skyboxSentAt = useRef(0)
   // Catalog fetches done once per session (cache; relays re-emit on change).
   const fetchedRef = useRef<Set<string>>(new Set())
+  // The Backpack's emotes and saved outfits that are being read or could not be. A read nobody answers
+  // counts as failed, and after a failed one the next opening asks again, as Retry does.
+  const [listReads, setListReads] = useState<Partial<Record<ListRequest, ListRead | null>>>({})
+  const emotesTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const outfitsTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const setListRead = useCallback((kind: ListRequest, read: ListRead | null) => {
+    const timer = kind === 'getEmotes' ? emotesTimer : outfitsTimer
+    timer.clear()
+    if (read === 'loading') timer.start(() => setListRead(kind, 'failed'))
+    if (read === 'failed') fetchedRef.current.delete(kind)
+    setListReads((prev) => ({ ...prev, [kind]: read }))
+  }, [emotesTimer, outfitsTimer])
+  // `nav` for the engine message handler, which is set up once, before `nav` is declared.
+  const navRef = useRef<(action: NavAction, options?: { preAuth?: true }) => void>(() => undefined)
 
   useEffect(() => {
     const driver = createDriver()
@@ -2472,6 +2504,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'textureOptimization':
           // a scene preview's texture import; Reload drops the scene as a preview file save does
           showTextureOptimization(msg, (scene) => driver.send({ kind: 'reloadScene', scene }))
+          break
+        case 'performanceIssue':
+          // an unattended run has nobody to ask
+          if (unattendedRun() != null) break
+          offerPerformanceIssueReport(msg.issue, { popupOpen: hasOpenPopup(), report: () => openBugReport(navRef.current) })
           break
         case 'hover': {
           const next = msg.actions
@@ -2871,6 +2908,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'emotes':
           setEmotes(msg.emotes)
+          setListRead('getEmotes', msg.failed ? 'failed' : null)
           break
         case 'skyTime': {
           // read before the engine applied what the footer just sent
@@ -2900,6 +2938,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             lookTimer.clear()
             setLookRequest('failed')
           }
+          if (msg.request === 'getEmotes' || msg.request === 'getOutfits') setListRead(msg.request, 'failed')
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2952,7 +2991,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'outfits':
           if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
-          setOutfitsLoaded(true)
+          setOutfitsLoaded(!msg.failed)
+          setListRead('getOutfits', msg.failed ? 'failed' : null)
           setOutfitFailure(msg.needsRowConfirmation ? 'confirmRow' : null)
           break
         case 'outfitEquipped':
@@ -4036,10 +4076,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setLookRequest('failed')
         })
       }
+      if (kind === 'getEmotes' || kind === 'getOutfits') setListRead(kind, 'loading')
+      // an answer to the account before this one may have come after its sign-out
+      if (kind === 'getOutfits') setOutfitsLoaded(false)
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
-    [lookTimer, requestCommunities]
+    [lookTimer, requestCommunities, setListRead]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -4277,6 +4320,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
+  const retryEmotes = useCallback(() => ensure('getEmotes'), [ensure])
+  const retryOutfits = useCallback(() => ensure('getOutfits'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
     ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
@@ -5683,6 +5728,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (action === 'support') track('open_support', {}, options)
     driverRef.current?.send({ kind: 'navAction', action })
   }, [closeAllPanels])
+  navRef.current = nav
 
   const setEditorMode = useCallback((mode: EditorHudMode) => {
     if (mode !== 'off') panelSetters.forEach((set) => set(false))
@@ -5813,6 +5859,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCatalogItems([])
     setCatalogTotal(0)
     setLookRequest(null)
+    setListRead('getEmotes', null)
+    setEmotes([])
+    setListRead('getOutfits', null)
+    setOutfits(NO_OUTFITS)
+    setOutfitsLoaded(false)
     setEquippedWearables([])
     setBodyShape(undefined)
     setForceRenderState([])
@@ -5821,6 +5872,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the offer reports the session that is ending
+    dismissToast(PERFORMANCE_ISSUE_TOAST_KEY)
     // the hosts the signed-out account chose to always allow
     resetTrustedLinks()
     // the engine sends its state again after an account change
@@ -5874,7 +5927,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     travelSeq.current++
     setPendingTeleport(null)
     setTravellingTo(null)
-  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setUiHidden])
+  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setListRead, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -6941,7 +6994,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       close: closeNotifications,
       markAllRead: markNotificationsRead
     },
-    emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
+    emotes: {
+      list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote,
+      loading: listReads.getEmotes === 'loading', failed: listReads.getEmotes === 'failed', retry: retryEmotes
+    },
     queryGifting,
     backpack: {
       list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
@@ -6950,6 +7006,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       query: queryCatalog, retry: retryCatalog,
       loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
+      outfitsFailed: listReads.getOutfits === 'failed', retryOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit, selfPreview
     },

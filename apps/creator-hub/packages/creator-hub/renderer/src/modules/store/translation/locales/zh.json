@@ -1427,7 +1427,9 @@
     "details": {
       "name": "世界名称",
       "description_placeholder": "在此写一些关于你的世界的内容",
-      "thumbnail_hint": "PNG 或 JPG | 1920x1080 (16:9)",
+      "length": "请使用 {min} 到 {max} 个字符。",
+      "thumbnail_hint": "PNG 或 JPG | 1920x1080 (16:9) | 最大 1 MB",
+      "thumbnail_too_large": "该图片超过 1 MB，请选择更小的图片。",
       "change_thumbnail": "更换缩略图",
       "saved": "更改已保存",
       "categories": "类别",

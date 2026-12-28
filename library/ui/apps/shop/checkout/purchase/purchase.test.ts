@@ -730,7 +730,7 @@ describe("running a credits group through the state machine", () => {
     const h = await harness({
       relay: "down",
       handlers: {
-        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
       },
     });
     const result = await runGroup(h.deps, h.group, h.resolved);
@@ -760,7 +760,7 @@ describe("running a credits group through the state machine", () => {
     const h = await harness({
       relay: "down",
       handlers: {
-        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
       },
     });
     expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending", txHash: null });
@@ -786,7 +786,7 @@ describe("running a credits group through the state machine", () => {
     { failStatus: 504, failBody: { ok: false, error: "unknown", message: "transaction may have been broadcast" } },
   ])("a relay $failStatus after it broadcast keeps the credit until the server reconciles it, and signs nothing again", async ({ failStatus, failBody }) => {
     const settled = {
-      userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+      userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
     };
     const authorizations = (h: Harness) => h.shop.log.filter((r) => r.name === "authorizeCreditBatch").length;
     // An in-app wallet: a released credit would let TRY AGAIN sign a second one while the first lands.
@@ -807,6 +807,59 @@ describe("running a credits group through the state machine", () => {
     expect(web3Wallet.relay.posts).toHaveLength(1);
     expect(web3Wallet.wallet.sent).toHaveLength(0);
     expect(web3Wallet.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
+  });
+});
+
+describe("a Credits payment whose answer was lost, checked in the buyer's purchases", () => {
+  const CREDIT = `0x${"a1".repeat(32)}`;
+  const HASH = `0x${"b".repeat(64)}`;
+  const line = (status: string, more: Record<string, unknown> = {}) => ({ id: `${CREDIT}:0`, status, usdCents: 100, createdAt: 1, ...more });
+  /** `count` lines of other purchases, none of them this one's. */
+  const others = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `0x${(n + 1).toString(16).padStart(64, "0")}:0`, status: "SETTLED", usdCents: 10, createdAt: 2, txHash: null }));
+  /** The node's history route over `lines`: its pages by offset and limit, and the total. */
+  const history = (lines: unknown[]) => ({ query }: { query: URLSearchParams }) => {
+    const from = Number(query.get("offset") ?? 0);
+    return { purchases: lines.slice(from, from + Number(query.get("limit"))), total: lines.length };
+  };
+
+  /** The group paid with its answer lost, then checked once against what the node lists by then. */
+  async function check(userPurchases: NonNullable<FakeHandlers["userPurchases"]>) {
+    const h = await harness({ relay: "down", handlers: { userPurchases } });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending", txHash: null });
+    const result = await watchGroup(h.deps, statusOf(h));
+    const asked = (name: string) => h.shop.log.filter((r) => r.name === name).length;
+    // Whatever the check finds, it asks for no other credit, sends nothing and gives nothing back.
+    expect({ credits: asked("authorizeCreditBatch"), relayed: h.relay.posts.length, sent: h.wallet.sent.length, released: asked("cancelCreditAuthorizations") }).toEqual({ credits: 1, relayed: 1, sent: 0, released: 0 });
+    return { h, result };
+  }
+
+  it("is bought once its credit was spent, however many purchases are listed before it", async () => {
+    const { h, result } = await check(history([...others(450), line("SETTLED", { txHash: HASH })]));
+    expect(result).toEqual({ status: "confirmed", txHash: HASH });
+    expect(statusOf(h)).toMatchObject({ status: "confirmed", txHash: HASH });
+  });
+
+  it("ends as not bought once its credit expired unspent, and the buyer can pay again with another", async () => {
+    const { h, result } = await check(history([line("EXPIRED")]));
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "rejected", message: expect.stringContaining("Nothing was bought") } });
+    expect(statusOf(h).status).toBe("failed");
+    h.relay.state.mode = "ok";
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(h.shop.log.filter((r) => r.name === "authorizeCreditBatch")).toHaveLength(2);
+  });
+
+  it.each<[string, NonNullable<FakeHandlers["userPurchases"]>]>([
+    ["its credit is still reserved", history([line("PENDING")])],
+    ["only one of its lines reads as expired", history([line("EXPIRED"), { ...line("PENDING"), id: `${CREDIT}:1` }])],
+    ["its credit isn't listed", history(others(3))],
+    ["the history doesn't reach its end", () => ({ purchases: others(200), total: 900 })],
+    ["the history can't be read", () => ({ status: 503, body: { error: "try again" } })],
+  ])("stays pending, and can't be paid again, while %s", async (_case, purchases) => {
+    const { h, result } = await check(purchases);
+    expect(result).toEqual({ status: "pending", txHash: null });
+    expect(statusOf(h).status).toBe("submitted");
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "skipped", reason: "submitted" });
+    expect(h.relay.posts).toHaveLength(1);
   });
 });
 
@@ -1135,6 +1188,68 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(result).toMatchObject({ status: "failed" });
     expect(h.shop.log.filter((r) => r.name === "authorizeCreditBatch")).toHaveLength(1);
     expect(h.shop.log.find((r) => r.name === "authorizeCreditBatch")!.body).not.toHaveProperty("operationId");
+  });
+});
+
+describe("a credits group whose request is kept until its credit comes back (keepCreditRequests)", () => {
+  const ok = ({ body }: { body: unknown }) => batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+  const lost = () => {
+    throw new Error("the connection dropped");
+  };
+  /** A harness whose batch route answers each post in turn, and the ids it was asked under. */
+  async function kept(answers: ((r: { body: unknown }) => unknown)[]) {
+    let n = 0;
+    const h = await harness({ handlers: { authorizeCreditBatch: (r) => answers[Math.min(n++, answers.length - 1)]!(r) } });
+    const run = () => runGroup({ ...h.deps, keepCreditRequests: true }, h.group, h.resolved);
+    const asked = () => h.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => (r.body as { operationId?: string }).operationId);
+    return { h, run, asked };
+  }
+
+  it("fails when no answer is read, and asks under the same id on the next try", async () => {
+    const { h, run, asked } = await kept([lost, lost, ok]);
+    expect(await run()).toMatchObject({ status: "failed", released: [], failure: { kind: "error", message: expect.stringMatching(/didn't get an answer about your Credits/) } });
+    expect(statusOf(h)).toMatchObject({ status: "failed", creditIds: [] });
+    expect(h.relay.posts).toHaveLength(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+    expect(asked()[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("keeps the id when the node refuses the next try: the first request may still hold a credit", async () => {
+    const busy = () => ({ status: 429, body: { ok: false, error: "Too many requests" } });
+    const { run, asked } = await kept([lost, lost, busy, ok]);
+    await run();
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(1);
+  });
+
+  it("asks under another id after too few Credits: the node holds none under the first", async () => {
+    const short = () => ({ status: 402, body: { ok: false, error: "Insufficient credits", balanceCents: 0, requiredCents: 100 } });
+    const { h, run, asked } = await kept([short, ok]);
+    expect(await run()).toMatchObject({ status: "failed", topUp: { requiredCents: 100, balanceCents: 0 } });
+    expect(h.store.creditsAsked([h.group])).toBe(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
+  });
+
+  it("says what the node said when it can't serve it now, and keeps the id", async () => {
+    const off = () => ({ status: 503, body: { ok: false, error: "The index is not ready" } });
+    const { run, asked } = await kept([off, off, ok]);
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.not.stringMatching(/didn't get an answer/) } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+  });
+
+  it("asks under another id once a credit came back, whatever became of it", async () => {
+    const { h, run, asked } = await kept([ok]);
+    h.wallet.next = "reject";
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "rejected" }, released: [`0x${"a1".repeat(32)}`] });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
   });
 });
 
