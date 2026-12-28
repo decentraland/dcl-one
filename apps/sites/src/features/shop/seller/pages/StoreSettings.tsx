@@ -14,7 +14,7 @@ import { EnsureQueryClient, LoadFailure, Loading, useWrite, WriteStatus } from "
 import { useStore } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import "./sellerpages.css";
-import { draftFromStore, emptyStore, isValidLink, LINK_PREFIX, LINK_TYPES, type LinkType, type StoreDraft } from "@shop/market/creatorStore";
+import { draftFromStore, isValidLink, LINK_PREFIX, LINK_TYPES, type LinkType, type StoreDraft } from "@shop/market/creatorStore";
 import { saveStore, templateHash } from "../lib/store";
 
 const MAX_COVER_BYTES = 1_000_000;
@@ -175,8 +175,9 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
         void write.run("Saving your store…", "Store saved.", async () => {
           await saveStore(address, draft, host.identity!);
           setBase(draft);
-          await qc.invalidateQueries({ queryKey: ["store", address.toLowerCase()] });
           navigate(shopPath("creator", { address }));
+          // Dropped, not refreshed: if reading it again failed, the form would open with the store from before this save.
+          qc.removeQueries({ queryKey: ["store", address.toLowerCase()] });
           return null;
         });
       }}
@@ -195,10 +196,11 @@ export function StoreSettingsView({ address }: { address: string }) {
     <ShopStoreSettingsPage backHref={backTo} onBack={onBack} guestHref={shopPath("creator", { address })}>
       {store.isPending ? (
         <Loading label="Loading your store…" />
-      ) : store.isError ? (
+      ) : store.data === undefined ? (
+        // Only without a store: a later read that fails leaves the open form, and what was typed in it, as they are.
         <LoadFailure error={store.error} what="Your store" onRetry={() => void store.refetch()} />
       ) : (
-        <StoreSettingsForm key={JSON.stringify(store.data)} address={address} initial={draftFromStore(store.data ?? emptyStore())} />
+        <StoreSettingsForm key={JSON.stringify(store.data)} address={address} initial={draftFromStore(store.data)} />
       )}
     </ShopStoreSettingsPage>
   );
