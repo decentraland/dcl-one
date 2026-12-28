@@ -244,7 +244,7 @@ runs of the same cases against it:
 
 ```sh
 uv run local-harness/replication/replication_metrics.py <headed run>... --min-fps 58 --write-reference reference.json --sha client=<sha> --sha server=<sha>
-uv run local-harness/replication/replication_metrics.py <layer's run>... --reference reference.json
+uv run local-harness/replication/replication_metrics.py <layer's run>... --min-fps 58 --reference reference.json
 ```
 
 A run's case is its mark's label up to `#`, or without marks the file name up to `__`; the rest of the
@@ -258,6 +258,12 @@ early (under 80 % of the reference runs' length, 40 % on a pause), or when a cas
 (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
 another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
+
+A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch. It says
+nothing of what the ghost does while the player stands: M8 of the self-replica table's `--perception`
+reads that. Nor does the observer's frame rate decide anything: `hitch_share`, `steady_s` and `b_fps`
+say how much motion was left out, and `--min-fps` leaves slow observers out of the check as it does
+of the reference.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:

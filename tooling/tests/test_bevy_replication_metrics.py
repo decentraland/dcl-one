@@ -1319,6 +1319,26 @@ class ReferenceTest(unittest.TestCase):
             self.assertIs(lag['ok'], True)
             self.assertAlmostEqual(lag['shift'], 50, delta=2)
 
+    def test_a_fitted_lag_shift_reads_only_the_cases_that_are_compared(self):
+        # `n3` played otherwise, or with one run only, is not judged, so its 100 ms more lag moves no shift
+        def write(directory, case, play, late, runs):
+            directory.mkdir(exist_ok=True)
+            for seed in range(runs):
+                write_recording(directory / f'{case}__{play}_s{seed}.jsonl', [
+                    (k, t, a, b and {**b, 'pos': player(t - late)})
+                    for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
+        ref = self.dir / 'two.json'
+        write(self.dir / 'ref', 'clean', 'reverse', 0.2, rm.MIN_RUNS)
+        write(self.dir / 'ref', 'n3', 'reverse', 0.2, rm.MIN_RUNS)
+        run_cli([str(self.dir / 'ref'), '--write-reference', str(ref), '--sha', 'client=abc'])
+        for name, play, runs in (('other', 'zigzag', rm.MIN_RUNS), ('one', 'reverse', 1)):
+            with self.subTest(n3=name):
+                write(self.dir / name, 'clean', 'reverse', 0.2, rm.MIN_RUNS)
+                write(self.dir / name, 'n3', play, 0.3, runs)
+                code, text = run_cli([str(self.dir / name), '--reference', str(ref), '--lag-shift', 'fit'])
+                rows = {(r['case'], r['metric']): r for r in map(json.loads, text.splitlines())}
+                self.assertEqual((code, rows['clean', 'lag_ms_med']['ok']), (3, True))
+
     def test_repeats_in_one_input_are_one_run_and_slow_observers_are_left_out(self):
         (_, raw), = rm.measure_raw(rm.from_recording(self.headed / 'clean__60fps_s0.jsonl'))
         windows = [('x/r1', 'pause#0', raw), ('x/r1', 'pause#1', raw), ('x/r2', 'pause#0', raw)]
