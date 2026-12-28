@@ -9,7 +9,7 @@ import type { EngineSession } from '../session/useEngineSession'
 import { CreatePage } from './CreatePage'
 import { confirmDeployment, confirmUndeploy } from './DeployConfirm'
 import { bridgeScene, bridgeTravel } from '@explorer-core/features/editorHost/host/bridge'
-import { guardUrlSync, loadEditor, type EditorPackage } from '@explorer-core/features/editorHost/host/host'
+import { editorSignedOut, guardUrlSync, loadEditor, type EditorPackage } from '@explorer-core/features/editorHost/host/host'
 import { editorFeatures } from '@explorer-core/features/editorHost/config'
 import { editorEntry, editorSource, hasEditor, type EditorSource } from '@explorer-core/features/editorHost/source'
 
@@ -73,14 +73,15 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
             login: async () => {
               const me = latest.current.profile.data
               const stored = await getLogin()
-              if (me == null || me.isGuest || stored == null) return null
+              if (me == null || stored == null) return null
               return rootAddress(stored.identity).toLowerCase() === me.address.toLowerCase() ? stored.identity : null
             },
             confirmDeployment,
             confirmUndeploy,
             setMode: (mode) => latest.current.editor.setMode(mode),
             showCreatePage: (open) => latest.current.create.show(open),
-            travel: bridgeTravel,
+            travel: (realm, parcel) => latest.current.editor.travel(() => bridgeTravel(realm, parcel)),
+            returnToLobby: () => latest.current.editor.returnToLobby(),
             scene: bridgeScene
           },
           flag
@@ -92,14 +93,19 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
     [offered, entrySearch, flag, features]
   )
 
-  // once: Create opens when the player is first in-world
+  // once: Create opens over the startup lobby, or in-world for a link that names a place too
   const auto = useRef(entry.open)
-  const inWorld = session.phase === 'world'
+  const ready = session.phase === 'world' || (session.phase === 'lobby' && !session.login.busy)
   useEffect(() => {
-    if (!offered || !auto.current || !inWorld) return
+    if (!offered || !auto.current || !ready) return
     auto.current = false
     latest.current.create.show(true)
-  }, [offered, inWorld])
+  }, [offered, ready])
+
+  const signedOut = session.phase === 'login'
+  useEffect(() => {
+    if (signedOut) editorSignedOut()
+  }, [signedOut])
 
   return useMemo(() => (offered ? { load, loading } : null), [offered, load, loading])
 }
@@ -115,6 +121,6 @@ export default function EditorHost({
 }): React.JSX.Element | null {
   const entry = useEditorHost(entrySearch, session)
   // a travel (back to scenes) is 'entering': the page stays over it, the loading overlay yields to it
-  if (entry == null || (session.phase !== 'world' && session.phase !== 'entering') || session.menuOpen) return null
+  if (entry == null || (session.phase !== 'world' && session.phase !== 'entering' && session.phase !== 'lobby') || session.menuOpen) return null
   return <CreatePage entry={entry} create={session.create} profile={session.profile} onNavigate={onNavigate} />
 }

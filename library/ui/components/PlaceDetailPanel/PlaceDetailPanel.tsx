@@ -41,7 +41,24 @@ const CATEGORIES: { id: string; name: string; icon?: string }[] = [
   ...PLACE_CATEGORIES.map((c) => ({ ...c, icon: categoryIcons[c.id] }))
 ]
 
+export type PlaceDetailPanelLabels = {
+  live: string
+  online: (count: number) => string
+  visits: string
+  likeRate: string
+  details: string
+  description: string
+  empty: string
+  categories: string
+  location: string
+  parcels: string
+  favorites: string
+  updated: string
+  categoryNames: Record<string, string>
+}
+
 export type PlaceDetailPanelProps = {
+  labels?: PlaceDetailPanelLabels
   title: string
   image?: string | null
   description?: string | null
@@ -67,6 +84,7 @@ export type PlaceDetailPanelProps = {
 
 export function PlaceDetailPanel({
   title,
+  labels,
   image,
   description,
   location,
@@ -120,15 +138,20 @@ export function PlaceDetailPanel({
               <span
                 className={styles.live}
                 tabIndex={liveName ? 0 : undefined}
-                aria-label={liveName ? `Live: ${liveName}` : 'Live'}
+                aria-label={
+                  liveName ? `${labels?.live ?? 'Live'}: ${liveName}` : (labels?.live ?? 'Live')
+                }
               >
                 <GeneralLive size={16} aria-hidden="true" />
-                LIVE
+                {labels?.live.toUpperCase() ?? 'LIVE'}
               </span>
             </Tooltip>
           )}
           {online > 0 && (
-            <span className={styles.online} aria-label={`${online} online`}>
+            <span
+              className={styles.online}
+              aria-label={labels?.online(online) ?? `${online} online`}
+            >
               <MaskIcon src={playersIcon} size={16} />
               {online}
             </span>
@@ -149,13 +172,13 @@ export function PlaceDetailPanel({
       <div className={styles.actions}>
         <p className={styles.stats}>
           {visits != null && (
-            <span aria-label="Visits">
+            <span aria-label={labels?.visits ?? 'Visits'}>
               <MaskIcon src={visitsIcon} size={24} />
               {visits}
             </span>
           )}
           {likeRate != null && (
-            <span aria-label="Like rate">
+            <span aria-label={labels?.likeRate ?? 'Like rate'}>
               <MaskIcon src={likeRateIcon} size={24} />
               {likeRate}
             </span>
@@ -169,23 +192,23 @@ export function PlaceDetailPanel({
         ref={scroller}
         className={styles.body}
         role="region"
-        aria-label="Place details"
+        aria-label={labels?.details ?? 'Place details'}
         tabIndex={0}
       >
         <section className={styles.section}>
-          <h3 className={styles.label}>DESCRIPTION</h3>
-          <p className={styles.description}>{description || 'No description.'}</p>
+          <h3 className={styles.label}>{labels?.description ?? 'DESCRIPTION'}</h3>
+          <p className={styles.description}>{description || labels?.empty || 'No description.'}</p>
         </section>
         {categories.length > 0 && (
           <section className={styles.section}>
-            <h3 className={styles.label}>CATEGORIES</h3>
+            <h3 className={styles.label}>{labels?.categories ?? 'CATEGORIES'}</h3>
             <ul className={styles.chips}>
               {categories.map((c) => (
                 <li key={c.id} className={styles.chip}>
                   {c.icon != null && (
                     <img src={c.icon} alt="" width={24} height={24} draggable={false} />
                   )}
-                  {c.name.toUpperCase()}
+                  {(labels?.categoryNames[c.id] ?? c.name).toUpperCase()}
                 </li>
               ))}
             </ul>
@@ -193,7 +216,7 @@ export function PlaceDetailPanel({
         )}
         <div className={styles.location}>
           <section className={styles.section}>
-            <h3 className={styles.label}>LOCATION</h3>
+            <h3 className={styles.label}>{labels?.location ?? 'LOCATION'}</h3>
             <p className={styles.value}>
               <GeneralPin size={22} aria-hidden="true" />
               {location}
@@ -201,7 +224,7 @@ export function PlaceDetailPanel({
           </section>
           {parcels != null && (
             <section className={styles.section}>
-              <h3 className={styles.label}>PARCELS</h3>
+              <h3 className={styles.label}>{labels?.parcels ?? 'PARCELS'}</h3>
               <p className={styles.value}>
                 <MaskIcon src={parcelsIcon} size={14} />
                 {parcels}
@@ -213,13 +236,13 @@ export function PlaceDetailPanel({
         <div className={styles.facts}>
           {favorites != null && (
             <section className={styles.section}>
-              <h3 className={styles.label}>FAVORITES</h3>
+              <h3 className={styles.label}>{labels?.favorites ?? 'FAVORITES'}</h3>
               <p className={styles.value}>{favorites}</p>
             </section>
           )}
           {updated != null && (
             <section className={styles.section}>
-              <h3 className={styles.label}>UPDATED</h3>
+              <h3 className={styles.label}>{labels?.updated ?? 'UPDATED'}</h3>
               <p className={styles.value}>{updated}</p>
             </section>
           )}

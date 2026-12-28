@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { commsDocTitle, updateCommsDocs } from "./docs-comms-prose.mts";
+import { fmField } from "./docs-frontmatter.mts";
 import { validateDocs } from "./docs-validation.mts";
 import { DocsMedia, rasterKind, webpName } from "./docs-images.mts";
 import { RemoteImages } from "./docs-remote-images.mts";
@@ -120,10 +121,13 @@ function cleanUrl(srcRel: string): string {
 function resolveLink(fromRel: string, target: string, fuzzy = false): string {
   if (!target) return target;
   const trimmed = target.trim();
+  if (trimmed === "https://decentraland.org/storage") return "/storage";
   if (trimmed.startsWith("/docs/")) return target;
   if (trimmed.startsWith("<") && trimmed.endsWith(">")) return "<" + resolveLink(fromRel, trimmed.slice(1, -1), fuzzy) + ">";
   const [rawPath, hash] = splitHash(trimmed);
   const anchor = hash ? "#" + hash : "";
+  const paper = rawPath.match(/^https:\/\/decentraland\.org(\/whitepaper2?\.pdf)$/);
+  if (paper) return paper[1] + anchor;
   if (/^https?:\/\//i.test(rawPath)) {
     const m = rawPath.match(/^https?:\/\/docs\.decentraland\.org\/?(.*)$/i);
     if (!m) return target;
@@ -286,10 +290,6 @@ function stripFrontMatter(raw: string): { fm: string; body: string } {
   if (end === -1) return { fm: "", body: raw };
   const nl = raw.indexOf("\n", end + 1);
   return { fm: raw.slice(3, end), body: nl === -1 ? "" : raw.slice(nl + 1) };
-}
-function fmField(fm: string, key: string): string | null {
-  const m = fm.match(new RegExp(`^${key}:\\s*(.+)$`, "m"));
-  return m ? m[1].trim().replace(/^["']|["']$/g, "") : null;
 }
 
 // YouTube embeds keep their click-to-load placeholder (src/features/docs wires the button);
@@ -455,7 +455,8 @@ async function writePage(srcRel: string): Promise<void> {
   const url = cleanUrl(srcRel);
   let cleaned = updateCommsDocs(srcRel, rewriteLinks(embeds(repairSource(body)), srcRel)).trim();
   const title = commsDocTitle(url) ?? (fmField(fm, "title") || (cleaned.match(/^#\s+(.+)$/m)?.[1]?.trim()) || path.basename(srcRel, ".md"));
-  const description = fmField(fm, "description");
+  // One line: the page opens with it as a blockquote and the search index and share card quote it.
+  const description = fmField(fm, "description")?.replace(/\s+/g, " ").trim() || null;
   if (!/^#\s+/.test(cleaned)) cleaned = `# ${title}\n\n${cleaned}`;
   if (collisions.has(url) && collisions.get(url) !== srcRel)
     console.warn(`[docs-content] url collision ${url}: ${collisions.get(url)} vs ${srcRel}`);

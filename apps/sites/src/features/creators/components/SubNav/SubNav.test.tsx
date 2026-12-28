@@ -4,7 +4,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sectionField } from '@dcl/one-ui'
+import { sectionField, SitesLocaleContext } from '@dcl/one-ui'
 import { SubNav } from './SubNav'
 
 vi.hoisted(() => {
@@ -16,6 +16,18 @@ vi.mock('@/data/lib/creators/idle', () => ({ afterLoadIdle: () => () => undefine
 afterEach(cleanup)
 
 describe('SubNav', () => {
+  it('should name its tabs in the language of the site', () => {
+    render(
+      <SitesLocaleContext.Provider value={{ locale: 'es', onSelect: () => {} }}>
+        <MemoryRouter initialEntries={['/create/collections']}>
+          <SubNav />
+        </MemoryRouter>
+      </SitesLocaleContext.Provider>
+    )
+    expect(screen.getByRole('navigation', { name: 'Secciones de Creator Hub' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Colecciones', current: 'page' })).toHaveAttribute('href', '/create/collections')
+  })
+
   describe('when on the overview', () => {
     beforeEach(() => {
       render(

@@ -1,15 +1,19 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 
 import { hashKey, skipToken, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { MemberProfile } from "@/data/lib/catalyst/social/member-profiles";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   OPTIONAL_ASSET_CATEGORIES,
   type AssetCategory,
+  type CollectiblePage,
+  type ProfileAsset,
   type CreationsCategory,
 } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import {
   assetCountQuery,
+  assetCreatorsQuery,
   assetsQuery,
   canReadProfile,
   badgesQuery,
@@ -54,6 +58,63 @@ export function useProfileCreations(address: string, category: CreationsCategory
 /** The tokens a wallet owns, every category or one, a page at a time. */
 export function useProfileAssets(address: string, category: AssetCategory | null) {
   return useInfiniteQuery({ ...assetsQuery(address, category), enabled: canReadProfile(address) });
+}
+
+function uniqueBatches<T extends { queryKey: readonly unknown[] }>(queries: T[]): T[] {
+  return [...new Map(queries.map((query) => [hashKey(query.queryKey), query])).values()];
+}
+
+/** A cached page can be older than another page with the same item. Keep the newest
+ * successful answer per visible key, including omissions, even if a refresh fails. */
+function useBatchRows<T>(
+  keys: readonly (readonly string[])[],
+  results: readonly { data?: Record<string, T>; dataUpdatedAt: number }[],
+) {
+  type Row = { value: T | undefined; updatedAt: number };
+  const [previous, setPrevious] = useState(() => new Map<string, Row>());
+  const latest = new Map<string, Row>();
+  keys.forEach((batch, index) => {
+    const { data, dataUpdatedAt } = results[index];
+    for (const key of batch) {
+      const known = latest.get(key) ?? previous.get(key);
+      if (data && (!known || dataUpdatedAt > known.updatedAt)) {
+        latest.set(key, { value: data[key], updatedAt: dataUpdatedAt });
+      } else if (known) {
+        latest.set(key, known);
+      }
+    }
+  });
+  const rows = new Map<string, T>();
+  let changed = latest.size !== previous.size;
+  for (const [key, row] of latest) {
+    if (row !== previous.get(key)) changed = true;
+    if (row.value !== undefined) rows.set(key, row.value);
+  }
+  if (changed) setPrevious(latest);
+  return rows;
+}
+
+/** A failed network keeps its last result independently. The two networks still share a profile read per page. */
+export function useAssetCreators(pages: readonly CollectiblePage<ProfileAsset>[] = []) {
+  const batches = pages.map(({ items }) => items.flatMap(({ urn, network }) => urn ? [{ urn, network }] : []));
+  const queries = uniqueBatches(batches.flatMap((items) =>
+    ["polygon", "ethereum"].flatMap((network) => {
+      const urns = items.flatMap((item) => item.network === network ? [item.urn] : []);
+      return urns.length ? [assetCreatorsQuery(urns)] : [];
+    }),
+  ));
+  const catalogs = useQueries({ queries });
+  const urns = queries.map((q) => q.queryKey[2]);
+  const wallets = useBatchRows<string>(urns, catalogs);
+  const pending = new Set(urns.flatMap((batch, index) => catalogs[index].isPending ? batch : []));
+  const memberQueries = uniqueBatches(batches.flatMap((items) => {
+    const addresses = items.flatMap((item) => wallets.get(item.urn) ?? []);
+    if (!addresses.length) return [];
+    return [{ ...placeOwnersQuery(addresses), enabled: !items.some((item) => pending.has(item.urn)) }];
+  }));
+  const profiles = useQueries({ queries: memberQueries });
+  const members = useBatchRows<MemberProfile>(memberQueries.map((q) => q.queryKey[2]), profiles);
+  return { wallets, members: Object.fromEntries(members) };
 }
 
 /** Confirm a category from the entire owned catalogue. A failed read leaves its filter accessible. */

@@ -471,7 +471,6 @@ async fn finalize_upload(
         state.apply_verdict(&verdict).await;
     }
 
-    state.db.wake_photo_goals();
     let response = UploadResponse {
         image,
         user_data: UserDataResponse {
@@ -536,6 +535,9 @@ impl RankingSchedule {
 
 #[derive(Debug, Default)]
 pub(crate) struct RankingRepairProgress {
+    // An empty tail page alone says nothing about earlier rows or the
+    // other age cohort. Only a fresh scan can justify a longer delay.
+    pub(crate) empty_from_start: bool,
     pub(crate) pages: usize,
     pub(crate) fetched: usize,
     pub(crate) inspected: usize,
@@ -544,6 +546,21 @@ pub(crate) struct RankingRepairProgress {
     pub(crate) published: usize,
     pub(crate) errors: usize,
     pub(crate) timed_out: bool,
+}
+
+impl RankingRepairProgress {
+    pub(crate) fn next_delay(&self, legacy_writers: bool) -> Duration {
+        if !legacy_writers
+            && self.empty_from_start
+            && self.fetched == 0
+            && self.errors == 0
+            && !self.timed_out
+        {
+            RANKING_COLD_RETRY
+        } else {
+            RANKING_TICK
+        }
+    }
 }
 
 impl crate::State {
@@ -561,6 +578,7 @@ impl crate::State {
             let rows = self.db.pending_rankings(sweep.after).await?;
             progress.fetched = rows.len();
             if rows.is_empty() {
+                progress.empty_from_start = sweep.after.is_nil();
                 sweep.after = Uuid::nil();
                 sweep.cutoff = None;
                 sweep.next_due = Instant::now()
@@ -646,6 +664,8 @@ impl crate::State {
                 .repair_ranking_publications(&mut schedule.sweeps[index], index == 1, deadline)
                 .await?;
             progress.pages += 1;
+            // A trailing empty page cannot turn a busy pass into an idle one.
+            progress.empty_from_start = page.empty_from_start && progress.fetched == 0;
             progress.fetched += page.fetched;
             progress.inspected += page.inspected;
             progress.deferred += page.deferred;
@@ -660,14 +680,18 @@ impl crate::State {
         Ok(progress)
     }
 
-    /// Older writers can commit a pending photo after startup. Keep checking
-    /// the partial index under the same lease as the standalone repair loop.
-    pub fn register_ranking_repair(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// Keep the fleet lease and revisit the index even after cutover.
+    /// A restore can introduce pending photos at any time.
+    pub fn register_ranking_repair(
+        self: &Arc<Self>,
+        jobs: &crate::jobs::Jobs,
+        legacy_writers: bool,
+    ) {
         let state = self.clone();
         let schedule = Arc::new(tokio::sync::Mutex::new(
             RankingSchedule::new(Instant::now()),
         ));
-        jobs.register_delivery(
+        jobs.register_delivery_with_delay(
             "camera-photo-ranking",
             crate::jobs::PeriodicCfg::every(RANKING_TICK),
             move |ctx| {
@@ -684,7 +708,7 @@ impl crate::State {
                         progress.published, progress.pages, progress.inspected,
                         progress.deferred, progress.errors, progress.timed_out,
                     ));
-                    Ok(())
+                    Ok(progress.next_delay(legacy_writers))
                 }
             },
         );
@@ -731,7 +755,6 @@ async fn delete_image_row(
     image_id: &str,
     owner: Option<&str>,
 ) -> Result<DeletedImage, ApiError> {
-    let _verdict = state.blob_verdict.lock().await;
     let deleted = state
         .db
         .delete_image_owned(image_id, owner, chrono::Utc::now().naive_utc())
@@ -741,6 +764,7 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+    let _verdict = state.blob_verdict.lock().await;
     state
         .apply_verdict(&BlobVerdict {
             withheld: deleted.withheld.clone(),

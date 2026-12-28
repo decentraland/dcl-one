@@ -5,7 +5,7 @@ import { DEFAULT_STATUS_PAGE_URL, DEFAULT_STATUS_SERVICES } from "./status";
 
 describe("helpConfig", () => {
   describe("when nothing is configured", () => {
-    it("should use the production services, status page and Intercom workspace", () => {
+    it("should use the local services, status page and Intercom workspace", () => {
       expect(helpConfig({})).toEqual({
         services: DEFAULT_STATUS_SERVICES,
         statusPageUrl: DEFAULT_STATUS_PAGE_URL,

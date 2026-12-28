@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { action } from "@/routes/routes/internal.pair";
 import { buildEphemeralMessage, generateEphemeralKey } from "./identity";
-import { allowPairCreate, createMemoryPairStore, pairStore, rateKey } from "./pair-store.server";
+import { rateKey } from "../client-ip.server";
+import { allowPairCreate, createMemoryPairStore, pairStore } from "./pair-store.server";
 import type { PairStore } from "./pair-store.server";
 
 async function mustCreate(store: PairStore) {

@@ -56,6 +56,11 @@ const DOMAIN: &str = "DecentralandMarket";
 const LIST_LIMIT: i64 = 500;
 const DEFAULT_CHANGES: i64 = 500;
 const MAX_CHANGES: i64 = 5000;
+/// The body of a signed action: an envelope of a few short fields.
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
+/// The item half of an item id: a uint256 decimal has at most 78 digits, a
+/// v1 wearable id is a short name.
+const MAX_ITEM_CHARS: usize = 128;
 
 /// Federation calls per signer: 120 a minute, one budget for the node.
 static LIMITER: LazyLock<FleetLimiter> =
@@ -396,6 +401,47 @@ fn valid_price(price: &str) -> Result<(), Response> {
     }
 }
 
+/// `0x` and exactly `digits` hex digits.
+fn is_hex(text: &str, digits: usize) -> bool {
+    text.strip_prefix("0x")
+        .is_some_and(|hex| hex.len() == digits && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A bid's item is a `<contract>-<item>` id (`split_item`) of a bounded
+/// length; its fingerprint is empty, `0x`, or a bytes32 (an estate's).
+fn valid_bid_fields(m: &BidPlace) -> Result<(), Response> {
+    if !split_item(&m.item_id).is_some_and(|(_, item)| item.len() <= MAX_ITEM_CHARS) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "item_id must be <contract address>-<item id>",
+        ));
+    }
+    if !(m.fingerprint.is_empty() || m.fingerprint == "0x" || is_hex(&m.fingerprint, 64)) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "fingerprint must be empty or 0x and 64 hex digits",
+        ));
+    }
+    Ok(())
+}
+
+/// A trade's buyer is an address and its transaction a 32-byte hash.
+fn valid_trade_fields(m: &TradeRecord) -> Result<(), Response> {
+    if !super::is_valid_eth_address(&m.buyer) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "buyer must be an address",
+        ));
+    }
+    if !is_hex(&m.tx_hash, 64) {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "tx_hash must be 0x and 64 hex digits",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Row0<'a> {
     kind: &'a str,
@@ -526,6 +572,9 @@ pub async fn place_bid(
         return r;
     }
     let m = &signed.message;
+    if let Err(r) = valid_bid_fields(m) {
+        return r;
+    }
     let row = Row0 {
         kind: "bid",
         item_id: Some(&m.item_id),
@@ -707,6 +756,9 @@ pub async fn record_trade(
             Err(r) => return r,
         };
     let m = &signed.message;
+    if let Err(r) = valid_trade_fields(m) {
+        return r;
+    }
     // Only the order's signer reports its fill; nothing verifies a third party's.
     match lookup(&state.pool, "order", &m.order_signature_hash).await {
         Ok(Some((original, _))) if !original.eq_ignore_ascii_case(&signer) => {
@@ -1395,6 +1447,33 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "a non-integer price");
+        for (what, odd) in [
+            (
+                "an item id that is not <contract>-<item>",
+                BidPlace {
+                    item_id: "x".repeat(200),
+                    ..bid.clone()
+                },
+            ),
+            (
+                "a fingerprint that is not a bytes32",
+                BidPlace {
+                    fingerprint: "f".repeat(200),
+                    ..bid.clone()
+                },
+            ),
+        ] {
+            let signed = sign(&bidder, market.clone(), odd, now());
+            let (status, body) = post(&app, &bidder, "/v1/federation/bid", to_json(&signed)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+            assert_eq!(
+                lookup(&state.pool, "bid", &signed.signature_hash())
+                    .await
+                    .unwrap(),
+                None,
+                "{what} is not logged"
+            );
+        }
 
         let (status, body) = post(
             &app,
@@ -1536,7 +1615,7 @@ mod tests {
             order_signature_hash: order_hash.clone(),
             buyer: "0xBBBB000000000000000000000000000000000000".into(),
             taken_at: now(),
-            tx_hash: "0xtx".into(),
+            tx_hash: format!("0x{}", "ab".repeat(32)),
             signed_at: now(),
         };
         let (status, body) = post(
@@ -1780,6 +1859,93 @@ mod tests {
             .execute(&state.pool)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn bid_and_trade_fields_have_a_shape_and_a_bound() {
+        let contract = format!("0x{}", "22".repeat(20));
+        let bid = |item_id: String, fingerprint: String| BidPlace {
+            item_id,
+            price: "1".into(),
+            expires_at: 2,
+            fingerprint,
+            signed_at: 3,
+        };
+        let ok = |b: &BidPlace| valid_bid_fields(b).is_ok();
+        assert!(ok(&bid(format!("{contract}-3"), String::new())));
+        assert!(ok(&bid(format!("{contract}-hat_1"), "0x".into())));
+        assert!(ok(&bid(
+            format!("{contract}-{}", "9".repeat(78)),
+            format!("0x{}", "aB".repeat(32))
+        )));
+        assert!(!ok(&bid("nope".into(), String::new())));
+        assert!(!ok(&bid(format!("{contract}-"), String::new())));
+        assert!(!ok(&bid(
+            format!("{contract}-{}", "9".repeat(MAX_ITEM_CHARS + 1)),
+            String::new()
+        )));
+        assert!(!ok(&bid(format!("{contract}-3"), "abc".into())));
+        assert!(!ok(&bid(
+            format!("{contract}-3"),
+            format!("0x{}", "ab".repeat(33))
+        )));
+        assert!(!ok(&bid(
+            format!("{contract}-3"),
+            format!("0x{}", "zz".repeat(32))
+        )));
+
+        let trade = |buyer: String, tx_hash: String| TradeRecord {
+            order_signature_hash: "h".into(),
+            buyer,
+            taken_at: 1,
+            tx_hash,
+            signed_at: 2,
+        };
+        let ok = |t: &TradeRecord| valid_trade_fields(t).is_ok();
+        let tx = format!("0x{}", "cd".repeat(32));
+        assert!(ok(&trade(contract.clone(), tx.clone())));
+        assert!(ok(&trade(
+            contract.to_uppercase().replacen("0X", "0x", 1),
+            tx.clone()
+        )));
+        assert!(!ok(&trade("0xb".into(), tx.clone())));
+        assert!(!ok(&trade(format!("{contract}00"), tx)));
+        assert!(!ok(&trade(contract.clone(), "0xtx".into())));
+        assert!(!ok(&trade(contract.clone(), "cd".repeat(33))));
+        assert!(!ok(&trade(contract, format!("0x{}", "cd".repeat(64)))));
+    }
+
+    /// A signed action is a small envelope: a larger body is refused before
+    /// it is read, on each write route.
+    #[tokio::test]
+    async fn a_body_above_the_limit_is_refused() {
+        let app = crate::market::market_router(
+            crate::market::tests::support::state_without_db_settings(crate::market::Settings {
+                data_writes_enabled: true,
+                ..crate::market::Settings::for_tests()
+            }),
+        );
+        for path in [
+            "/v1/federation/bid",
+            "/v1/federation/bid/cancel",
+            "/v1/federation/bid/accept",
+            "/v1/federation/order",
+            "/v1/federation/order/cancel",
+            "/v1/federation/trade",
+        ] {
+            let request = |len: usize| {
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(vec![b' '; len]))
+                    .unwrap()
+            };
+            let (status, _) = call(&app, request(MAX_BODY_BYTES + 1)).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            let (status, _) = call(&app, request(MAX_BODY_BYTES)).await;
+            assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
     }
 
     #[test]

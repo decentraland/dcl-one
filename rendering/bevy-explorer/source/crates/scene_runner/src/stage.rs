@@ -87,7 +87,9 @@ impl Stage {
 
     /// Why a scene at this stage will never be ready, for one that failed to load or is halted
     /// ([`scene_is_halted`]: broken, or frozen with its glTFs loaded); `None` while it still
-    /// may be. A settling wait ends on this or on [`Self::is_ready`].
+    /// may be. A settling wait ends on this or on [`Self::is_ready`]. A failed entity is never
+    /// ready, so the wait ends on it; after a failure that may pass the lifecycle loads the
+    /// scene again later as a new entity, which the ended wait does not follow.
     pub(crate) fn halted(self, context: Option<&RendererSceneContext>) -> Option<&'static str> {
         match self {
             Self::Failed => Some("failed"),

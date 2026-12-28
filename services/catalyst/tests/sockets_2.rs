@@ -17,6 +17,8 @@ mod db;
 mod fence;
 #[path = "support/gate.rs"]
 mod gate;
+#[path = "support/held_port.rs"]
+mod held_port;
 #[path = "support/nats_broker.rs"]
 mod nats_broker;
 

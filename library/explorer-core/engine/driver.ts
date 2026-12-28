@@ -87,8 +87,16 @@ export interface LoginDriver {
    *  the login footer bar. Optional — the mock has no engine to download. */
   loadProgress?(): number
   loadStep?(): string | null
+  /** How many times the engine loader has reported, the boot's sign of life. Optional — as above. */
+  loadReports?(): number
   /** Last Rust panic text captured from the engine, or null. Optional — the mock has no engine. */
   enginePanic?(): { message: string } | null
+  /** A start-up failure the page saw (its boot module not loading, or its initialisation, GPU set-up
+   *  or launched run failing to start), or null. Optional — the mock has no engine. */
+  bootFailure?(): string | null
+  /** Whether the launched engine drew its first frame. Optional — a driver without it, or that
+   *  answers undefined, is watched for a panic after its launch but not for a first frame. */
+  engineFirstFrame?(): boolean | undefined
   /** Clear the stashed panic once consumed, so a later read can't surface a stale one. Optional — mock. */
   clearEnginePanic?(): void
   /** Re-arm the engine crash watchdog after the host dismisses a runtime crash (resets its `shown`

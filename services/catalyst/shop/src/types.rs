@@ -1089,6 +1089,28 @@ mod tests {
     }
 
     #[test]
+    fn a_usd_amount_settles_for_the_floored_mana() {
+        let wad = U256::from(10u64).pow(U256::from(18u64));
+        for text in [
+            "0.26960836",
+            "1",
+            "0.000000000000000001",
+            "12345.678901234567890123",
+        ] {
+            let rate = ManaUsdRate::parse_usd_per_mana(text).unwrap();
+            let largest = U256::MAX / wad;
+            for usd_wei in [U256::ZERO, U256::from(1), wad + U256::from(3), largest] {
+                assert_eq!(
+                    ManaWei::from_usd_wei(usd_wei, rate),
+                    Some(ManaWei(usd_wei * wad / rate.rate())),
+                    "{text} {usd_wei}"
+                );
+            }
+            assert_eq!(ManaWei::from_usd_wei(largest + U256::from(1), rate), None);
+        }
+    }
+
+    #[test]
     fn the_asset_type_codes_are_the_ones_from_code_reads() {
         for (code, kind) in [
             (ASSET_TYPE_ERC20, TradeAssetType::Erc20),

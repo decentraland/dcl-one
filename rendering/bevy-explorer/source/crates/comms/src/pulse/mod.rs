@@ -32,7 +32,7 @@ use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 pub mod grant;
 pub(crate) mod movement_pacing;
-pub use movement_pacing::REST_SPEED;
+pub use movement_pacing::{REGULAR_SPACING_SECONDS, REST_SPEED};
 pub mod pacing;
 pub mod plugin;
 pub mod reconnect;
@@ -245,8 +245,8 @@ pub enum PulseEvent {
 }
 
 /// Why a Pulse movement state reached this client. Only a regular delta left the server close to
-/// its `server_tick`; every other kind can carry the tick of an older state, so its arrival says
-/// nothing about the network.
+/// its `server_tick`, at most a sweep and the sender's uplink jitter (up to 250 ms) after it; every
+/// other kind can carry the tick of an older state, so its arrival says nothing about the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PulseSampleKind {
     /// A delta in the regular stream.
@@ -315,6 +315,9 @@ pub struct PulseCtx<'a> {
     /// The scene files this connection has registered, for an input to name by index.
     pub(crate) scene_content: &'a mut SceneContentIndices,
     pub now: f64,
+    /// When this frame sampled the player's state, in milliseconds modulo 2^16. Sent to every
+    /// server, because a server that does not read it skips it.
+    pub sample_ms: u32,
 }
 
 /// The handshake's `protocol_features` bit that asks the server for the scene-driven animation of
@@ -613,6 +616,9 @@ struct SubjectState {
     point_at: Vec3,
 }
 
+/// A player who rises faster than this, in m/s, no longer slides: a slide goes down its face.
+const SLIDE_END_RISE: f32 = 1.0;
+
 impl SubjectState {
     /// Dequantize a wire full state into the float baseline.
     fn from_player_state(s: &pulse::PlayerState) -> Self {
@@ -648,6 +654,12 @@ impl SubjectState {
     /// accessors); absent fields carry forward. Discrete fields (parcel, flags, glide, jump) are
     /// plain; position/velocity/head/point-at are quantized.
     fn apply_delta(&mut self, delta: &pulse::PlayerStateDeltaTier0) {
+        // Only the server's nearest tier carries the slide blend, so the end of a slide may never
+        // arrive. A player on the ground, or rising (below), is taken to have ended it: the delta
+        // does not tell a blend left out from one that has not changed.
+        if flag(self.state_flags, pulse::PlayerAnimationFlags::Grounded) {
+            self.slide_blend = 0.0;
+        }
         if let Some(parcel) = delta.parcel_index {
             self.parcel_index = parcel;
         }
@@ -677,6 +689,9 @@ impl SubjectState {
         }
         if let Some(slide_blend) = delta.slide_blend_dequantized() {
             self.slide_blend = slide_blend;
+        } else if self.velocity.y > SLIDE_END_RISE {
+            // A jump off a landing that fell between two updates.
+            self.slide_blend = 0.0;
         }
         if let Some(head_yaw) = delta.head_yaw_dequantized() {
             self.head_yaw = Some(head_yaw);
@@ -1819,8 +1834,8 @@ impl PulseDecoder {
         let flags = state.state_flags;
 
         rfc4::Movement {
-            // Pulse has no client-side send timestamp; the unified server clock (ms→s) is
-            // monotonic per subject, which is what the interpolator needs.
+            // The Pulse server tick (ms→s) is monotonic per subject, which is what the
+            // interpolator needs.
             // The Pulse server tick rides `PulseEvent::Movement::timestamp` as an `f64`; this
             // proto float is too narrow to hold it (see there). Left at 0: nothing reads it on
             // this path, and the LiveKit path sets its own sender-clock value.

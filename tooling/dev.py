@@ -693,6 +693,10 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
             # The dcl-dev satellite map's KTX2 tiles, served as JPEG for the HUD and Shop's LAND map.
             'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps',
+            # The map's base chunks, until that tile source names a set: the community repository's, at the
+            # commit `catalyst posture show mirror` names.
+            'SATELLITE_MAPS_BASE_SOURCE_URL': 'https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg',
+            'SATELLITE_MAPS_BASE_SOURCE_VERSION': '62a56381989c6db753198e7e3e544e82a47050ab',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',
@@ -793,11 +797,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # The catalogue's chainId for MATIC items, and the chain the Shop's coupons pair with: the pages ask the
         # node to settle on it, and the node refuses a catalogue chain that differs from COLLECTIONS_CHAIN_ID.
         'POLYGON_CHAIN_ID': '80002',
-        # A USD-priced trade settles at the MANA/USD feed of the marketplace it runs on. Amoy's off-chain
-        # marketplaces read this one (manaUsdAggregator()) and refuse a round older than 27 s
-        # (manaUsdAggregatorTolerance()), so the node checks the same age before it converts.
-        'MANA_USD_AGGREGATOR_ADDRESS': '0xdcf00f5f60b62b07e668a84c0cedaf6f453d416e',
-        'USD_PEGGED_ORACLE_MAX_AGE_SECS': '27',
         # Credits settle through dcl-one's own CreditsManagerPolygon on Amoy. The settlement gate refuses the
         # shared upstream manager (0x8052…2fb3 in contracts.decentraland.org's `amoy` list), so this one is
         # ours: not paused, primary sales on, secondary sales off, no NAME executor allowlisted, funded with
@@ -1004,7 +1003,8 @@ def project(config, postgres_only=False):
     # Pulse exits when it loses its generation lease (a PostgreSQL restart, a keepalive slower than its lease
     # after sleep or under load); a new start takes a fresh generation. Restarts are unlimited (0) because the
     # supervisor never resets the count; a Pulse that keeps failing still times out the wait, which names it.
-    pulse['availability'] = {'restart': 'on_failure', 'backoff_seconds': 2, 'max_restarts': 0}
+    # Always, not only on failure: a Pulse still waiting for PostgreSQL fails its probe, is stopped and exits 0.
+    pulse['availability'] = {'restart': 'always', 'backoff_seconds': 2, 'max_restarts': 0}
     valkey = process('valkey')
     valkey['readiness_probe'] = {'exec': {'command': command('valkey-ready')},
                                  'period_seconds': 1, 'timeout_seconds': 15, 'failure_threshold': 60}
@@ -1030,7 +1030,7 @@ def project(config, postgres_only=False):
     if message_router_bin(config):
         # The router exits when it cannot stay in the room (LiveKit or the API restarting); restart it as Pulse.
         router = process('message-router', {'livekit': 'process_healthy', 'api': 'process_healthy'})
-        router['availability'] = dict(pulse['availability'])
+        router['availability'] = {**pulse['availability'], 'restart': 'on_failure'}
         router['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': message_router_metrics_port(config),
                                                   'path': '/health/ready'}, 'period_seconds': 2, 'failure_threshold': 300}
         processes['message-router'] = router

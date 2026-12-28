@@ -11,7 +11,10 @@ use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 
 /// The end hash is accepted only after the closing witness. A stable window
 /// with a changed predecessor sets `diverged`. The caller must recover
-/// before committing any returned logs.
+/// before committing any returned logs. When adding verification fields,
+/// audit `shop::market::chain_walk` and `shop::market::chain_group`. Both
+/// destructure the result with `..`.
+#[non_exhaustive]
 pub struct VerifiedWindow {
     pub window: Window,
     pub times: HashMap<i64, i64>,
@@ -51,7 +54,7 @@ pub async fn window_times(
     Ok(times)
 }
 
-/// Validate the prefix and its ordered log positions before reading times or committing.
+/// Check ordering and block evidence before timestamp resolution combines logs by height.
 pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyhow::Result<()> {
     anyhow::ensure!(
         super::coverage::fits(
@@ -63,6 +66,8 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
     );
     let range = i64::try_from(from)?..=i64::try_from(reached)?;
     let mut previous = None;
+    let mut known_hash: Option<&str> = None;
+    let mut known_time = None;
     for log in logs {
         let position = (
             hex_to_i64(&log.block_number).context("invalid log height")?,
@@ -78,6 +83,29 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
                 )),
             "invalid or unordered log position {position:?}"
         );
+        // Logs at a height are contiguous. A missing field must not erase
+        // evidence supplied by an earlier log in the same block.
+        if previous.is_some_and(|(height, _)| height != position.0) {
+            known_hash = None;
+            known_time = None;
+        }
+        if let Some(hash) = log.block_hash.as_deref() {
+            anyhow::ensure!(
+                known_hash.is_none_or(|value| value.eq_ignore_ascii_case(hash)),
+                "conflicting log hashes at {}",
+                position.0
+            );
+            known_hash = Some(hash);
+        }
+        if let Some(time) = log.block_timestamp.as_deref() {
+            let timestamp = hex_to_i64(time).context("invalid log timestamp")?;
+            anyhow::ensure!(
+                known_time.is_none_or(|value| value == timestamp),
+                "conflicting log timestamps at {}",
+                position.0
+            );
+            known_time = Some(timestamp);
+        }
         previous = Some(position);
     }
     Ok(())
@@ -115,26 +143,38 @@ pub async fn read_window(
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
     check_coverage(from, to, window.reached, &window.logs)?;
-    let times = window_times(source, &window.logs, &before)
-        .await
-        .context("block times")?;
-    requests += times.requests;
-    let reached = if window.reached == to {
-        None
-    } else {
-        let read = source.header(window.reached).await?;
-        requests += read.requests;
-        Some(read.value)
+    // Keep at most two reads in flight. Timestamp batches and the prefix
+    // header share one lane. The predecessor depends only on the opening
+    // checkpoint. Both lanes must finish inside the original bracket.
+    let prefix = async {
+        let times = window_times(source, &window.logs, &before)
+            .await
+            .context("block times")?;
+        let reached = if window.reached == to {
+            None
+        } else {
+            Some(source.header(window.reached).await?)
+        };
+        Ok::<_, anyhow::Error>((times, reached))
     };
-    let diverged = if let Some((number, hash)) = checkpoint {
-        let read = source
-            .header(u64::try_from(number).context("negative checkpoint height")?)
-            .await?;
-        requests += read.requests;
-        !read.value.hash.eq_ignore_ascii_case(hash)
-    } else {
-        false
+    let predecessor = async {
+        let Some((number, hash)) = checkpoint else {
+            return Ok::<_, anyhow::Error>((false, 0));
+        };
+        let number = u64::try_from(number).context("negative checkpoint height")?;
+        let read = source.header(number).await?;
+        anyhow::ensure!(read.value.number == number, "checkpoint height mismatch");
+        Ok((!read.value.hash.eq_ignore_ascii_case(hash), read.requests))
     };
+    // Poll the prefix first for deterministic scripted header queues.
+    // Production correctness depends only on both lanes finishing before close.
+    let ((times, reached), (diverged, checked)) = tokio::try_join!(biased; prefix, predecessor)?;
+    requests += times.requests + checked;
+    let reached = reached.map(|read| {
+        requests += read.requests;
+        read.value
+    });
+    // A fresh closing observation must follow every successful interior read.
     let after = source.header(to).await?;
     requests += after.requests;
     anyhow::ensure!(
@@ -146,6 +186,7 @@ pub async fn read_window(
         header.number == window.reached,
         "window end header mismatch"
     );
+    check_end_evidence(&window.logs, &times.value, &header)?;
     Ok(VerifiedWindow {
         window,
         times: times.value,
@@ -155,11 +196,47 @@ pub async fn read_window(
     })
 }
 
+fn check_end_evidence(
+    logs: &[RpcLog],
+    times: &HashMap<i64, i64>,
+    header: &BlockHeader,
+) -> anyhow::Result<()> {
+    // Positions are ordered. Only the trailing logs can name the end
+    // block. Check all supplied evidence before a caller can advance.
+    let end = i64::try_from(header.number)?;
+    for log in logs
+        .iter()
+        .rev()
+        .take_while(|log| hex_to_i64(&log.block_number) == Some(end))
+    {
+        if let Some(hash) = &log.block_hash {
+            anyhow::ensure!(
+                hash.eq_ignore_ascii_case(&header.hash),
+                "end log hash mismatch"
+            );
+        }
+        if let Some(timestamp) = &log.block_timestamp {
+            anyhow::ensure!(
+                hex_to_i64(timestamp) == Some(header.timestamp),
+                "end log timestamp mismatch"
+            );
+        }
+    }
+    if let Some(time) = times.get(&end) {
+        anyhow::ensure!(*time == header.timestamp, "end time mismatch");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rpc::RpcError;
     use std::{collections::VecDeque, sync::Mutex};
+
+    fn at(number: u64, hash: &str) -> (u64, BlockHeader) {
+        (number, header(number, hash))
+    }
 
     fn header(number: u64, hash: &str) -> BlockHeader {
         BlockHeader {
@@ -172,7 +249,11 @@ mod tests {
     #[derive(Default)]
     struct Source {
         reached: u64,
-        headers: Mutex<VecDeque<BlockHeader>>,
+        headers: Mutex<VecDeque<(u64, BlockHeader)>>,
+        delayed: bool,
+        time_requests: usize,
+        fail_times: bool,
+        predecessor_ms: Option<u64>,
     }
 
     #[async_trait::async_trait]
@@ -187,13 +268,21 @@ mod tests {
             panic!("unexpected finalized read")
         }
         async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
-            let value = self
+            let (requested, value) = self
                 .headers
                 .lock()
                 .unwrap()
                 .pop_front()
                 .expect("extra header read");
-            assert_eq!(number, value.number);
+            assert_eq!(number, requested);
+            if self.delayed {
+                let ms = if number == 1 {
+                    self.predecessor_ms.unwrap_or(100)
+                } else {
+                    100
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
             Ok(Read { value, requests: 1 })
         }
         async fn window(
@@ -211,12 +300,184 @@ mod tests {
             })
         }
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
-            assert!(logs.is_empty());
-            Ok(Read {
-                value: HashMap::new(),
-                requests: 0,
-            })
+            if self.delayed {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            if self.fail_times {
+                return Err(RpcError::Rpc("times unavailable".into()));
+            }
+            let mut value = HashMap::new();
+            let mut requests = self.time_requests;
+            for log in logs {
+                let timestamp = log
+                    .block_timestamp
+                    .as_deref()
+                    .map(|s| hex_to_i64(s).unwrap())
+                    .unwrap_or_else(|| {
+                        requests += 1;
+                        123
+                    });
+                value.insert(hex_to_i64(&log.block_number).unwrap(), timestamp);
+            }
+            Ok(Read { value, requests })
         }
+    }
+
+    #[tokio::test]
+    async fn opening_time_only_fills_missing_times_for_the_same_block() {
+        let source = Source::default();
+        let opening = header(9, "0xab");
+        let mut log = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x9".into(),
+            log_index: "0x1".into(),
+            block_timestamp: None,
+            block_hash: Some("0xAB".into()),
+            transaction_hash: None,
+        };
+        let read = window_times(&source, std::slice::from_ref(&log), &opening)
+            .await
+            .unwrap();
+        assert_eq!((read.requests, read.value[&9]), (0, 42));
+
+        let mut supplied = log.clone();
+        supplied.log_index = "0x0".into();
+        supplied.block_timestamp = Some("0x63".into());
+        let read = window_times(&source, &[supplied, log.clone()], &opening)
+            .await
+            .unwrap();
+        assert_eq!((read.requests, read.value[&9]), (0, 99));
+
+        for (height, hash) in [(9, Some("0xac")), (8, Some("0xab")), (9, None)] {
+            log.block_number = format!("0x{height:x}");
+            log.block_hash = hash.map(str::to_owned);
+            let read = window_times(&source, std::slice::from_ref(&log), &opening)
+                .await
+                .unwrap();
+            assert_eq!(read.requests, 1);
+            assert_eq!(read.value, HashMap::from([(height, 123)]));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_opening_and_shortened_end_heights() {
+        for (headers, expected) in [
+            (
+                vec![(9, header(8, "tip"))],
+                "window opening header mismatch",
+            ),
+            (
+                vec![at(9, "tip"), (6, header(7, "prefix")), at(9, "tip")],
+                "window end header mismatch",
+            ),
+        ] {
+            let source = Source {
+                reached: 6,
+                headers: Mutex::new(headers.into()),
+                ..Default::default()
+            };
+            let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
+            assert_eq!(result.err().unwrap().to_string(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_prefix_outside_either_bound_before_reading_more_headers() {
+        for reached in [1, 10] {
+            let source = Source {
+                reached,
+                ..Default::default()
+            };
+            let result = read_window(
+                &source,
+                2,
+                9,
+                &[],
+                &mut 1,
+                &mut Some(header(9, "tip")),
+                None,
+            )
+            .await;
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                format!(
+                    "source ended at {reached} outside requested range [2..=9] or signed cursor range"
+                )
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checkpoint_overlaps_times_but_closing_header_waits_for_both() {
+        let source = Source {
+            reached: 9,
+            delayed: true,
+            time_requests: 1,
+            headers: Mutex::new([at(1, "previous"), at(9, "tip")].into()),
+            ..Default::default()
+        };
+        let start = tokio::time::Instant::now();
+        let read = read_window(
+            &source,
+            2,
+            9,
+            &[],
+            &mut 1,
+            &mut Some(header(9, "tip")),
+            Some((1, "previous")),
+        )
+        .await
+        .unwrap();
+        // The 200 ms timestamp lane overlaps the 100 ms predecessor, then close takes 100 ms.
+        assert!((300..310).contains(&start.elapsed().as_millis()));
+        assert_eq!(read.requests, 6);
+        assert!(!read.diverged);
+    }
+
+    fn shortened_source(predecessor_ms: u64, fail_times: bool) -> Source {
+        Source {
+            reached: 6,
+            delayed: true,
+            time_requests: 1,
+            fail_times,
+            predecessor_ms: Some(predecessor_ms),
+            headers: Mutex::new([at(1, "previous"), at(6, "prefix"), at(9, "tip")].into()),
+        }
+    }
+
+    async fn shortened(source: &Source) -> anyhow::Result<VerifiedWindow> {
+        read_window(
+            source,
+            2,
+            9,
+            &[],
+            &mut 1,
+            &mut Some(header(9, "tip")),
+            Some((1, "previous")),
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shortened_window_closes_after_the_slower_lane() {
+        for (predecessor_ms, expected) in [(100, 400), (500, 600)] {
+            let source = shortened_source(predecessor_ms, false);
+            let start = tokio::time::Instant::now();
+            assert_eq!(shortened(&source).await.unwrap().requests, 7);
+            assert!((expected..expected + 10).contains(&start.elapsed().as_millis()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_times_cancel_the_slow_predecessor_before_prefix_or_close() {
+        let source = shortened_source(500, true);
+        let start = tokio::time::Instant::now();
+        let error = shortened(&source).await.err().unwrap();
+        assert!(format!("{error:#}").contains("times unavailable"));
+        assert!((200..210).contains(&start.elapsed().as_millis()));
+        assert_eq!(source.headers.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -229,7 +490,8 @@ mod tests {
     async fn matching_finalized_header_opens_once_but_still_requires_a_closing_read() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(9, "tip")].into()),
+            headers: Mutex::new([at(9, "tip")].into()),
+            ..Default::default()
         };
         let mut finalized = Some(header(9, "tip"));
         let read = read_window(&source, 2, 9, &[], &mut 1, &mut finalized, None)
@@ -258,7 +520,8 @@ mod tests {
         // schema both enforce lowercase hashes for production checkpoints.
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(1, "0xAb"), header(9, "tip")].into()),
+            headers: Mutex::new([at(1, "0xAb"), at(9, "tip")].into()),
+            ..Default::default()
         };
         let read = read_window(
             &source,
@@ -280,13 +543,14 @@ mod tests {
             reached: 6,
             headers: Mutex::new(
                 [
-                    header(9, "tip"),
-                    header(6, "prefix"),
-                    header(1, "replacement"),
-                    header(9, "tip"),
+                    at(9, "tip"),
+                    at(6, "prefix"),
+                    at(1, "replacement"),
+                    at(9, "tip"),
                 ]
                 .into(),
             ),
+            ..Default::default()
         };
         let mut finalized = Some(header(10, "later"));
         let read = read_window(
@@ -306,11 +570,90 @@ mod tests {
         assert_eq!(finalized, Some(header(10, "later")));
     }
 
+    #[test]
+    fn block_evidence_survives_gaps_and_resets_at_the_next_height() {
+        let first = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x5".into(),
+            log_index: "0x0".into(),
+            block_hash: Some("0xab".into()),
+            block_timestamp: Some("0x2a".into()),
+            transaction_hash: None,
+        };
+        let mut logs = [first.clone(), first.clone(), first.clone(), first];
+        logs[1].log_index = "0x1".into();
+        logs[1].block_hash = None;
+        logs[1].block_timestamp = None;
+        logs[2].log_index = "0x2".into();
+        logs[2].block_hash = Some("0xAB".into());
+        logs[2].block_timestamp = Some("0x02A".into());
+        logs[3].block_number = "0x6".into();
+        logs[3].block_hash = Some("0xcd".into());
+        logs[3].block_timestamp = Some("0x2b".into());
+        check_coverage(2, 9, 6, &logs).unwrap();
+
+        logs[2].block_hash = Some("0xcd".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
+        logs[2].block_hash = None;
+        logs[2].block_timestamp = Some("0x2b".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
+        logs[2].block_timestamp = Some("invalid".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
+    }
+
+    #[test]
+    fn every_end_log_and_the_resolved_time_must_agree_with_the_header() {
+        let end = header(6, "0xab");
+        let mut times = HashMap::from([(6, 42)]);
+        let last = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x6".into(),
+            log_index: "0x1".into(),
+            block_hash: Some("0xAB".into()),
+            block_timestamp: None,
+            transaction_hash: None,
+        };
+        let mut first = last.clone();
+        first.log_index = "0x0".into();
+        first.block_timestamp = Some("0x2a".into());
+        first.block_hash = Some("0xcd".into());
+        assert!(check_end_evidence(&[first.clone(), last.clone()], &times, &end).is_err());
+        first.block_number = "0x5".into();
+        let logs = [first, last];
+        check_end_evidence(&logs, &times, &end).unwrap();
+        times.insert(6, 99);
+        assert_eq!(
+            check_end_evidence(&logs, &times, &end)
+                .unwrap_err()
+                .to_string(),
+            "end time mismatch"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_checkpoint_at_the_wrong_height_even_if_the_hash_matches() {
+        let source = Source {
+            reached: 9,
+            headers: Mutex::new([at(9, "tip"), (1, header(2, "parent")), at(9, "tip")].into()),
+            ..Default::default()
+        };
+        let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, Some((1, "parent"))).await;
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "checkpoint height mismatch"
+        );
+    }
+
     #[tokio::test]
     async fn changed_closing_header_rejects_the_entire_window() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(9, "old"), header(9, "new")].into()),
+            headers: Mutex::new([at(9, "old"), at(9, "new")].into()),
+            ..Default::default()
         };
         let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
         assert_eq!(

@@ -1946,9 +1946,12 @@ CREATE TABLE social.translation_cache (
 -- keyed index into the ONE blob store (blob_cid, the bytes' CIDv1, which
 -- storage::gc counts as a reference). A profile entity never changes, so a
 -- rendered row is current until the PROFILE_IMAGES_CACHE_MAX_BYTES sweep
--- drops it, oldest first; a copy of the origin's picture also ages out after
--- PROFILE_IMAGES_CACHE_TTL_SECONDS. Either way the next request derives it
--- again. entity_id names the profile, not a blob.
+-- drops it, pictures no current profile here has first, then the oldest; a
+-- replaced profile's rows also go after 30 days, and a copy of the origin's
+-- picture also ages out after PROFILE_IMAGES_CACHE_TTL_SECONDS. A request brings a dropped picture back
+-- from the origin, or, for a current profile and with
+-- PROFILE_IMAGES_RENDER_ENABLED, by a render.
+-- entity_id names the profile, not a blob.
 CREATE TABLE social.profile_images (
     entity_id text NOT NULL,
     kind text NOT NULL,
@@ -1961,6 +1964,9 @@ CREATE TABLE social.profile_images (
     CONSTRAINT profile_images_source_check CHECK (source IN ('render', 'origin')),
     CONSTRAINT profile_images_size_check CHECK (byte_size > 0 AND byte_size <= 8388608)
 );
+
+-- Whether a profile picture has these bytes (`storage::gc`).
+CREATE INDEX profile_images_blob_cid_idx ON social.profile_images (blob_cid);
 
 -- The profile entities whose face and body are to be drawn: one row per
 -- entity, written by the deployment trigger below, by a /profile-images
@@ -2418,6 +2424,8 @@ CREATE TABLE social.livekit_webhook_events (
 );
 CREATE INDEX livekit_webhook_events_due_idx
     ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_recovery_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed AND attempts < 300;
 CREATE INDEX livekit_webhook_events_retention_idx
     ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
 CREATE INDEX livekit_webhook_events_room_sid_idx
@@ -2990,6 +2998,8 @@ CREATE TABLE social.room_presenters (
     suppressed_sid text,
     observed_suppressed_sid text,
     participant_sid text,
+    -- The other wallet that last gave this role by hand; NULL when none did.
+    granted_by text,
     PRIMARY KEY (room_name, room_sid, identity)
 );
 CREATE INDEX room_presenters_authority_idx

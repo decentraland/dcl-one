@@ -5,6 +5,8 @@
 //! a search on the routes that use it. The index window is 100,000 rows.
 //! A live legacy order takes precedence over the owner's open v3 listing.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -14,8 +16,8 @@ use serde_json::{Value, json};
 use super::orders::{Order, order_from_graph};
 use super::readers::{self, GraphPage, Ttl, seconds_to_ms};
 use super::wire::{
-    ApiError, ChainId, Network, NftCategory, Params, body_shapes_for_genders,
-    emote_play_mode_clause, fix_urn,
+    ApiError, ChainId, InvalidParameterError, Network, NftCategory, Params,
+    body_shapes_for_genders, emote_play_mode_clause, fix_urn,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -98,6 +100,7 @@ impl NftErrors {
     pub const INVALID_SEARCH_BY_TENANT_AND_OWNER: &'static str =
         "Owner or tenant can be set, but not both.";
     pub const INVALID_TOKEN_ID: &'static str = "Invalid token id, token ids must be numbers";
+    pub const INVALID_ITEM_ID: &'static str = "Invalid item id, item ids must be numbers";
     pub const MISSING_CONTRACT_ADDRESS: &'static str =
         "NFTs can't be queried by token id if no contract address is provided";
 }
@@ -268,6 +271,9 @@ fn parse_optional_bool(p: &Params, key: &str) -> Option<bool> {
     }
 }
 
+/// The most different `rentalDays` a page takes; the LAND pages offer seven.
+const MAX_RENTAL_DAYS_VALUES: usize = 50;
+
 pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError> {
     let p = Params::new(pairs);
     let category = p
@@ -294,11 +300,18 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
             None,
         )
         .and_then(|s| NftSortBy::parse_str(&s));
-    let rental_days: Vec<i64> = p
+    let rental_days: BTreeSet<i64> = p
         .get_list("rentalDays", &[])
         .into_iter()
-        .filter_map(|d| d.parse::<i64>().ok())
+        .filter_map(|d| d.parse::<i64>().ok().filter(|days| *days > 0))
         .collect();
+    if rental_days.len() > MAX_RENTAL_DAYS_VALUES {
+        return Err(InvalidParameterError::new(
+            "rentalDays",
+            format!("{} days (max {MAX_RENTAL_DAYS_VALUES})", rental_days.len()),
+        )
+        .into());
+    }
     Ok(NftFilters {
         first: p.get_integer("first"),
         skip: p.get_integer("skip"),
@@ -337,7 +350,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
         emote_has_geometry: p.get_boolean("emoteHasGeometry"),
         emote_has_sound: p.get_boolean("emoteHasSound"),
         emote_outcome_type: p.get_string("emoteOutcomeType", None),
-        rental_days,
+        rental_days: rental_days.into_iter().collect(),
         ids: p.get_list("id", &[]),
         unclaimed_land: Vec::new(),
         account_generation: None,
@@ -702,7 +715,8 @@ pub fn nft_from_graph(n: &Value, network: Network, now_ms: i64) -> NftResult {
 
 /// The old component's rental legs around the page: `isOnRent` over a LAND
 /// category (or `isLand`) narrows it to the assets of the newest listings
-/// in `rentalStatus`, and its parcels and estates carry their listing. A
+/// in `rentalStatus` (of a `tenant`, those it rents now; with `rentalDays`,
+/// those it can be rented for), and its parcels and estates carry their listing. A
 /// walker reads the listings on its catalogue snapshot. The compatibility reader
 /// logs a failed rental read and serves the page without listings.
 pub async fn list_nfts(
@@ -824,11 +838,25 @@ pub async fn list_nfts(
     let mut prefetched = None;
     let narrowed;
     if wants_rentals {
+        let rented_now = match &f.tenant {
+            Some(tenant) if statuses.iter().any(|s| s == "executed") => {
+                let conn = snapshot.as_mut().map(|(conn, _)| conn);
+                rented_now(state, conn, chain_id, tenant, now).await?
+            }
+            _ => Vec::new(),
+        };
+        let narrowing = super::rentals::Narrowing {
+            tenant: f.tenant.as_deref(),
+            rented_now: &rented_now,
+            days: &f.rental_days,
+        };
         let listings = match snapshot.as_mut() {
-            Some((conn, _)) => super::rentals::newest_listings(&mut **conn, chain_id, &statuses)
-                .await
-                .map_err(super::readers::index_read_error)?,
-            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses)
+            Some((conn, _)) => {
+                super::rentals::newest_listings(&mut **conn, chain_id, &statuses, &narrowing)
+                    .await
+                    .map_err(super::readers::index_read_error)?
+            }
+            None => super::rentals::newest_listings(&state.pool, chain_id, &statuses, &narrowing)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(error = %e, "/v1/nfts: the rentals read failed");
@@ -996,6 +1024,30 @@ pub async fn list_nfts(
     Ok((data, total))
 }
 
+/// The LAND and estates `tenant` rents now, on the page's snapshot when it
+/// has one; the unavailable envelope while the rentals index is not published.
+async fn rented_now(
+    state: &MarketplaceState,
+    conn: Option<&mut super::nft_reads::ReadConn>,
+    chain_id: i64,
+    tenant: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<String>, Response> {
+    use crate::rentals::{active::tenant_nft_ids, index::RentalsChain};
+    let ids = match (RentalsChain::from_id(chain_id), conn) {
+        (None, _) => Ok(None),
+        (Some(chain), Some(conn)) => tenant_nft_ids(&mut **conn, chain, tenant, now).await,
+        (Some(chain), None) => tenant_nft_ids(&state.pool, chain, tenant, now).await,
+    };
+    ids.map_err(super::readers::index_read_error)?
+        .ok_or_else(|| {
+            super::unavailable(
+                super::Source::RentalsIndex,
+                "The rentals index is not ready",
+            )
+        })
+}
+
 fn validate(f: &NftFilters) -> Result<(), Response> {
     if f.owner.is_some() && f.tenant.is_some() {
         return Err(
@@ -1008,6 +1060,15 @@ fn validate(f: &NftFilters) -> Result<(), Response> {
         }
         if f.contract_addresses.is_empty() {
             return Err(ApiError::bad_request(NftErrors::MISSING_CONTRACT_ADDRESS).into_response());
+        }
+    }
+    // Plain (`7`), or behind its contract (`0x…-7`).
+    if let Some(id) = &f.item_id {
+        let number = id
+            .rsplit_once('-')
+            .map_or(id.as_str(), |(_, number)| number);
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::bad_request(NftErrors::INVALID_ITEM_ID).into_response());
         }
     }
     Ok(())
@@ -1372,10 +1433,28 @@ mod tests {
         assert!(expired.order.is_none() && expired.nft.active_order_id.is_none());
     }
 
+    #[test]
+    fn an_item_id_that_is_not_a_number_is_a_bad_request() {
+        let check = |id: &str| validate(&parse_filters(&pairs(&[("itemId", id)])).unwrap());
+        for good in ["7", "007", "0xab-7", "0xab-1-7"] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in ["", "abc", "0xab-", "0xab-x", "1e3", " 7"] {
+            let Err(resp) = check(bad) else {
+                panic!("{bad:?} is refused")
+            };
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::BAD_REQUEST,
+                "{bad:?}"
+            );
+        }
+    }
+
     /// The rental filters no longer answer a deferred envelope: `isOnRent`
     /// over LAND with no listing in the statuses is the old empty page, and
-    /// `tenant`/`rentalDays` pass through to the reader as the old builder
-    /// let them (here without the nft index: the index's own envelope). A
+    /// `tenant`/`rentalDays` without a rented LAND page are left out, as
+    /// upstream (here without the nft index: the index's own envelope). A
     /// database of its own, so no other test's published index reaches it.
     #[tokio::test]
     async fn the_rental_filters_are_served() {

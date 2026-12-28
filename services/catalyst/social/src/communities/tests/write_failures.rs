@@ -11,6 +11,9 @@ impl super::super::VoiceEviction for VoiceCalls {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
+    fn seats(&self, _: CommunityId) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["0x00000000000000000000000000000000000000aa".into()]) })
+    }
 }
 #[tokio::test]
 async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
@@ -185,6 +188,10 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
             let mut places = vec![old_place, new_place];
             places.sort();
             expected["places"] = json!(places);
+        }
+        if name.starts_with("update-") && case["response"]["status"] == 500 {
+            // here the community becomes public last, together with the acceptance
+            expected["private"] = json!(true);
         }
         assert_eq!(
             json!({"private":state.0,"members":state.1,"likes":state.2,"bans":state.3,"requests":state.4,"places":state.5}),

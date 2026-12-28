@@ -17,6 +17,7 @@ import {
 import { ProfileBadges, type ProfileBadgeItem } from './ProfileBadges'
 import { useBrokenImage } from '../useBrokenImage'
 import styles from './ProfileOverview.module.css'
+import { useProfileCopy } from './profile-copy'
 
 const INFO_ICONS: Record<string, ReactNode> = {
   country: <ProfileCountry size={20} />,
@@ -49,6 +50,7 @@ export function AvatarBody({
   name: string
   preview?: { content: ReactNode; ready: boolean }
 }) {
+  const copy = useProfileCopy()
   const snapshot = preview?.ready ? undefined : imageUrl
   const { broken, ref, onError } = useBrokenImage(snapshot)
   return (
@@ -58,7 +60,7 @@ export function AvatarBody({
           ref={ref}
           className={styles.bodyImage}
           src={snapshot}
-          alt={`${name}'s avatar`}
+          alt={copy.avatarAlt(name)}
           onError={onError}
         />
       ) : null}
@@ -66,7 +68,7 @@ export function AvatarBody({
         <div
           className={styles.bodyPreview}
           role="img"
-          aria-label={`${name}'s avatar`}
+          aria-label={copy.avatarAlt(name)}
           aria-hidden={!preview.ready}
         >
           {preview.content}
@@ -77,9 +79,10 @@ export function AvatarBody({
 }
 
 export function EquippedItems({ children }: { children: ReactNode }) {
+  const copy = useProfileCopy()
   return (
     <div className={styles.section}>
-      <h2 className={styles.title}>Equipped items</h2>
+      <h2 className={styles.title}>{copy.equippedItems}</h2>
       {children}
     </div>
   )
@@ -108,9 +111,8 @@ export function ProfileOverview({
   editHref,
   equipped
 }: ProfileOverviewProps) {
-  const emptyBio = own
-    ? 'No information yet. Jump in world and complete your bio!'
-    : 'This member has not added a bio yet.'
+  const copy = useProfileCopy()
+  const emptyBio = own ? copy.emptyBioOwn : copy.emptyBioMember
   const links = profileLinks.filter((link) => isHttpUrl(link.url))
   return (
     <div className={styles.root}>
@@ -121,33 +123,36 @@ export function ProfileOverview({
             variant="dark"
             size="md"
             href={editHref}
-            aria-label="Edit profile in Decentraland"
+            aria-label={copy.editProfile}
             trailingIcon={<GeneralEdit size={18} aria-hidden="true" />}
           >
-            Edit
+            {copy.edit}
           </Button>
         ) : null}
         <div className={styles.section}>
           <ProfileBadges
             badges={badges}
             loading={badgesLoading}
-            emptyText="No badges yet. Jump in world and start collecting badges!"
+            copy={copy}
+            emptyText={copy.noBadges}
             // A failed background re-read keeps the badges already shown.
-            errorText={badgesError ? 'Badges are unavailable right now.' : undefined}
+            errorText={badgesError ? copy.badgesUnavailable : undefined}
           />
         </div>
         <div className={styles.section}>
-          <h2 className={styles.title}>About</h2>
+          <h2 className={styles.title}>{copy.about}</h2>
           {bio ? <p className={styles.bio}>{bio}</p> : <p className={styles.empty}>{emptyBio}</p>}
           {info.length > 0 ? (
             <dl className={styles.info}>
               {info.map((item) => {
-                const icon = INFO_ICONS[item.key]
+                const icon = Object.hasOwn(INFO_ICONS, item.key) ? INFO_ICONS[item.key] : null
                 return (
                   <div key={item.key} className={styles.infoItem}>
                     <dt className={styles.infoLabel}>
                       {icon ? <span className={styles.infoIcon}>{icon}</span> : null}
-                      {item.label}
+                      {Object.hasOwn(copy.infoLabels, item.key)
+                        ? copy.infoLabels[item.key]
+                        : item.label}
                     </dt>
                     <dd className={styles.infoValue}>{item.value}</dd>
                   </div>
@@ -158,7 +163,7 @@ export function ProfileOverview({
         </div>
         {links.length > 0 ? (
           <div className={styles.section}>
-            <h2 className={styles.title}>Links</h2>
+            <h2 className={styles.title}>{copy.links}</h2>
             <ul className={styles.links}>
               {links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>

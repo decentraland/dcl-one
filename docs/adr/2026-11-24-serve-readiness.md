@@ -13,7 +13,7 @@ Each service owns its readiness predicate. Serve runs the applicable checks conc
 | `map` | Its first grid is loaded. This check applies to replicas configured with the sources for a mainnet map. |
 | `storage` | HTTP only, when [storage protection](2026-12-18-storage-readiness.md) applies. Every configured blob tree passes its writable directory probe. |
 
-Serve requires `NATS_URL` at startup so that replicas cannot silently start independent Social socket populations. Set `SERVE_STANDALONE=true` (or pass `--serve-standalone`) only for a deployment with one Serve process. This permits brokerless local delivery. A configured broker still requires the initial subscription. A deployment with `ARCHIPELAGO_CONTROL_V4_AUDIENCE` always requires a broker for island assignments. Once the first subscription is ready, a later broker outage leaves socket admission open.
+Serve requires `NATS_URL` at startup so that replicas cannot silently start independent Social socket populations. Set `SERVE_STANDALONE=true` (or pass `--serve-standalone`) only for a deployment with one Serve process. With no broker configured, standalone Serve delivers events locally and accepts sockets without starting `social-event-fanout`. A configured broker still requires the initial subscription. A deployment with `ARCHIPELAGO_CONTROL_V4_AUDIENCE` always requires a broker for island assignments. Once the first subscription is ready, a later broker outage leaves socket admission open.
 
 ## Shared dependencies
 

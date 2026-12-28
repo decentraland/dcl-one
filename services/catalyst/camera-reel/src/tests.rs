@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::db::{BlobVerdict, Database, NewImage, Page, WITHHELD_DELETED, WITHHELD_REJECTED};
 use super::dto::{Image, Metadata, ScreenRect, User};
-use super::handlers::images::{RankingSchedule, RankingSweep};
+use super::handlers::images::{RankingRepairProgress, RankingSchedule, RankingSweep};
 use super::http::{ApiError, ForbiddenError, ForbiddenReason};
 use super::{Settings, SharedState, State, router};
 use crate::auth::{AuthLink, AuthLinkType, hash_bytes_v1};
@@ -40,6 +40,7 @@ use tokio::time::{Duration, Instant};
 
 mod captures;
 mod import;
+mod shared_files;
 mod signed_fetch;
 
 const API_URL: &str = "http://127.0.0.1:5149/camera-reel-service";
@@ -428,7 +429,7 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries_at_the_cap() {
+async fn upload_rolls_back_the_photo_and_ranking_on_event_failure_then_retries_at_the_cap() {
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;
     settings.max_images_per_user = 1;
@@ -481,12 +482,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
         .bind(community)
     };
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| {
-            Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-        });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -495,10 +491,10 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
     assert!(events_of(&s, &owner).await.is_empty());
     assert_eq!(s.withheld(&hash).await.as_deref(), Some(WITHHELD_DELETED));
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
@@ -525,7 +521,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
 }
 
 #[tokio::test]
-async fn photo_receipt_uses_publication_time_after_upload_work() {
+async fn photo_event_uses_publication_time_after_upload_work() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -533,21 +529,7 @@ async fn photo_receipt_uses_publication_time_after_upload_work() {
     let bytes = bytes::Bytes::from_static(b"photo");
     let hash = s.hash(&hash_bytes_v1(&bytes));
     let photo = image(&owner, &hash, &hash, true, "");
-    let mut db = s.db().clone();
-    db.attach_photo_receipt(|conn, _, event, _, created| {
-        Box::pin(async move {
-            let published: bool = sqlx::query_scalar(
-                "SELECT created_at = $2 AND created_at > transaction_timestamp()
-             FROM camera_reel.photo_events WHERE id = $1",
-            )
-            .bind(event)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(published, "Credits received the publication timestamp");
-            Ok(())
-        })
-    });
+    let db = s.db();
     let mut tx = db.pool().begin().await.unwrap();
     Database::insert_image_within_limit_on(&mut tx, &photo, 500, None, None)
         .await
@@ -757,13 +739,70 @@ async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
     s.done().await;
 }
 
+#[test]
+fn ranking_repair_backs_off_only_after_a_clean_scan() {
+    let mut pass = RankingRepairProgress::default();
+    let minute = Duration::from_secs(60);
+    assert_eq!(pass.next_delay(false), minute);
+    pass.empty_from_start = true;
+    assert_eq!(pass.next_delay(true), minute);
+    assert_eq!(pass.next_delay(false), Duration::from_secs(3600));
+    pass.timed_out = true;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.timed_out = false;
+    pass.errors = 1;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.errors = 0;
+    pass.fetched = 1;
+    assert_eq!(pass.next_delay(false), minute);
+}
+
+#[tokio::test]
+async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let mut schedule = RankingSchedule::new(Instant::now());
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let clean = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert_eq!(clean.next_delay(false), Duration::from_secs(3600));
+
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"restored upload");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let photo = image(&owner, &hash, &hash, false, "");
+    s.db()
+        .insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    // Make the next hourly pass due without changing the database clock.
+    for sweep in &mut schedule.sweeps {
+        sweep.next_due = Instant::now();
+    }
+    let busy = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert!(!busy.empty_from_start);
+    assert_eq!(busy.next_delay(false), Duration::from_secs(60));
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
 #[tokio::test]
 async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let jobs = crate::jobs::Jobs::new();
-    s.state.register_ranking_repair(&jobs);
+    s.state.register_ranking_repair(&jobs, true);
     assert_eq!(jobs.delivery_names(), ["camera-photo-ranking"]);
     assert!(jobs.report().is_empty());
     jobs.start_notification_dispatcher();
@@ -805,7 +844,7 @@ async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
 }
 
 #[tokio::test]
-async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once() {
+async fn photo_event_failure_rolls_back_publication_and_repair_records_it_once() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -817,36 +856,21 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
         false,
         "",
     );
-    let mut db = s.db().clone();
+    let db = s.db();
     db.insert_image_within_limit(&photo, 500)
         .await
         .unwrap()
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| {
-        Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     assert!(db.publish_ranking(photo.id).await.is_err());
     assert!(events_of(&s, &owner).await.is_empty());
-    db.attach_photo_receipt(|conn, id, event, address, created| {
-        Box::pin(async move {
-            let found: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM camera_reel.photo_events WHERE id=$1 AND photo_id=$2
-             AND user_address=$3 AND created_at=$4 AND kind='photo-taken')",
-            )
-            .bind(event)
-            .bind(id)
-            .bind(address)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(found);
-            Ok(())
-        })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
         .await
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| panic!("duplicate receipt"));
     db.publish_ranking(photo.id).await.unwrap();
     assert_eq!(events_of(&s, &owner).await.len(), 1);
     s.done().await;
@@ -854,7 +878,8 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
 
 #[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
@@ -886,8 +911,7 @@ async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomp
         true,
         &place,
     );
-    // Own the final keyset range: other parallel tests deliberately insert
-    // invalid placeholder hashes and do not share this test's blob store.
+    // Put the photo at the end of the keyset to exercise cursor wraparound.
     photo.id = Uuid::from_u128(u128::MAX - 1);
     s.db()
         .insert_image_within_limit(&photo, 500)
@@ -1004,7 +1028,8 @@ async fn repair_photo(s: &Scratch, owner: &str, id: Uuid, hash: &str, thumb: &st
 
 #[tokio::test]
 async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());

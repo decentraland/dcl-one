@@ -1,0 +1,6 @@
+/* The box the avatar preview fills: its frame is laid out against it. */
+.previewBox {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}

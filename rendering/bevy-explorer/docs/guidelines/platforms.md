@@ -36,6 +36,10 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   runs the app world; the render world lives in its own worker. The scene loop may sleep for a
   bounded wait between passes (`SCENE_REPLY_POLL`) because it runs on the engine worker; other
   systems and tasks may not block.
+- **No WebSocket pings.** The browser answers a server's pings without showing them to the page and
+  has no way to send one. `WebSocketSplitSink::ping` does nothing there, so the archipelago socket
+  notices a server that vanished without closing it on native only; the web keeps such a socket
+  until the browser or a proxy ends it. Only the handshake has a deadline on both.
 - **The startup filter is compiled in.** `RUST_LOG` does nothing at runtime on wasm; replace the
   filter with `/log_filter` instead.
 - **Engine switches are page params, not launch options.** A web-only knob is a `?param=` the

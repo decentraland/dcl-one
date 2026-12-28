@@ -12,8 +12,13 @@ import {
 } from './library.js'
 import { readMappingFile, type MappingLocal, type ParsedMapping } from './mapping-file.js'
 import { importSpecifier, validateAgainstFigma, validateAgainstLibrary } from './validate.js'
-import { resolveByName, setsFittingVariantProperties } from './name-identity.js'
-import { MANIFEST_FILE, orphanedSets } from './mapping-manifest.js'
+import { identifyByManifest, resolveByName, setsFittingVariantProperties } from './name-identity.js'
+import {
+  MANIFEST_FILE,
+  findMappingManifest,
+  manifestPath,
+  orphanedSets
+} from './mapping-manifest.js'
 
 type ResolveContext = {
   mappingRoot?: string
@@ -261,7 +266,21 @@ function renderUsage(
       values.set(local.local, (input.texts && own(input.texts, local.layer)) ?? local.layer)
     }
   }
-  const usage = mapping.example!.replace(/\$\{([^}]+)\}/g, (_, expression: string) => {
+  // An attribute whose variant property was not given is left out whole, never written with an empty value.
+  const example = mapping.locals.reduce(
+    (text, local) =>
+      local.kind === 'enum' && own(selection, local.figmaProperty) === undefined
+        ? text.replace(
+            new RegExp(
+              `\\s[\\w-]+=(?:"\\$\\{${local.local}\\}"|\\{\\$\\{${local.local}\\}\\}|\\$\\{${local.local}\\})`,
+              'g'
+            ),
+            ''
+          )
+        : text,
+    mapping.example!
+  )
+  const usage = example.replace(/\$\{([^}]+)\}/g, (_, expression: string) => {
     const value = values.get(expression.trim())
     if (value === undefined) {
       errors.push(
@@ -364,6 +383,9 @@ type LibrarySource = {
   limits: Readonly<Record<string, AcceptedLimit[]>> | { error: Diagnostic }
   captureRevision?: string
   captureWarning?: Diagnostic
+  // The sets of the tracked mapping manifest, read only without a capture; empty when the library ships none.
+  manifestSets: FigmaSet[]
+  manifestWarning?: Diagnostic
 }
 
 const notConfigured = (message: string, details?: Record<string, unknown>) => ({
@@ -474,13 +496,31 @@ async function loadSource(ctx: ResolveContext): Promise<LibrarySource | { error:
       { lock: `${library.name}/upstream.lock.json` }
     )
   }
+  // The tracked manifest stands in for the capture when a name is looked up. A library that ships none keeps the
+  // names its mappings declare; one that cannot be read is reported, never a reason to refuse the resolve.
+  let manifestSets: FigmaSet[] = []
+  let manifestWarning: Diagnostic | undefined
+  if (ctx.figmaSets.length === 0 && !ctx.identitySource) {
+    try {
+      manifestSets = (await findMappingManifest(manifestPath(mappingRoot))) ?? []
+    } catch (error) {
+      const code = errorCode(error)
+      manifestWarning = diagnostic(
+        'mapping-manifest-unreadable',
+        `The mapping manifest of the library is not used: ${code ? `${MANIFEST_FILE} cannot be read (${code})` : (error as Error).message}.`,
+        { manifest: `${library.name}/${MANIFEST_FILE}` }
+      )
+    }
+  }
   return {
     library,
     mappingRoot,
     mappings,
     limits: await registryLimits(library, mappingRoot),
     captureRevision,
-    captureWarning
+    captureWarning,
+    manifestSets,
+    manifestWarning
   }
 }
 
@@ -505,6 +545,7 @@ async function resolveComponent(
   }
 
   if (loaded.captureWarning) warnings.push(loaded.captureWarning)
+  if (loaded.manifestWarning) warnings.push(loaded.manifestWarning)
   const context: FailureContext = {
     library: { name: library.name, version: library.version },
     ...(captureRevision ? { capture: { revision: captureRevision } } : {})
@@ -537,14 +578,16 @@ async function resolveComponent(
     ])
   }
   if (identity.byName !== undefined) {
-    const named = resolveByName(
-      mappings,
-      identity.byName,
-      input,
-      ctx.componentNames,
-      library,
-      captureRevision ? { captureRevision } : {}
-    )
+    const named =
+      identifyByManifest(loaded.manifestSets, mappings, identity.byName, input.variantProperties) ??
+      resolveByName(
+        mappings,
+        identity.byName,
+        input,
+        ctx.componentNames,
+        library,
+        captureRevision ? { captureRevision } : {}
+      )
     if ('errors' in named) return failure(named.errors)
     identity.setId = named.setId
     warnings.push(named.warning)
@@ -956,7 +999,8 @@ async function checkMappingsReport(ctx: ResolveContext) {
           diagnostic(
             'capture-unchecked',
             'No Figma capture: mappings were checked against the library only; the capture node, drift and supersession checks did not run.'
-          )
+          ),
+          ...(source.manifestWarning ? [source.manifestWarning] : [])
         ],
     results
   }

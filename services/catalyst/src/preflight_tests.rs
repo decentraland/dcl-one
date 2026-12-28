@@ -53,6 +53,24 @@ fn serve_keeps_the_shared_posture_refusals() {
     assert!(err.contains("SYNC_ENABLED=true"), "{err}");
 }
 
+#[test]
+fn serve_refuses_a_trial_for_every_buyer_whose_relay_is_closed_before_it_starts() {
+    let trial = ("CREDITS_TRIAL_MODE", "true");
+    let everyone = ("CREDITS_TRIAL_ALL_BUYERS", "true");
+    let err = run(&[DB, STANDALONE, trial, everyone])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"), "{err}");
+    run(&[
+        DB,
+        STANDALONE,
+        trial,
+        everyone,
+        ("CREDITS_TRIAL_RELAY_ALL_WALLETS", "true"),
+    ])
+    .unwrap();
+}
+
 /// A single brokerless process, so the messaging check has nothing to refuse.
 const STANDALONE: (&str, &str) = ("SERVE_STANDALONE", "true");
 
@@ -87,4 +105,55 @@ fn serve_refuses_a_mirror_taking_user_writes_without_a_score_api() {
     run(&off_mirror).unwrap();
     let warning = catalyst_config::posture::unscored_votes(&parsed(&off_mirror).0);
     assert!(matches!(warning, Ok(Some(_))), "{warning:?}");
+}
+
+#[test]
+fn serve_refuses_populated_satellite_download_settings_without_printing_values() {
+    let (config, map) = parsed(&[DB, STANDALONE]);
+    for &name in catalyst_config::posture::RETIRED_SATELLITE_SETTINGS {
+        for retired in [name.to_owned(), format!("{name}_FILE")] {
+            let check = |value: &str| {
+                crate::serve_preflight(&config, &|key| {
+                    if key == retired {
+                        Some(value.to_owned())
+                    } else {
+                        map.get(key).cloned()
+                    }
+                })
+            };
+            check("").unwrap();
+            check("  ").unwrap();
+            let error = check("private-fixture").unwrap_err().to_string();
+            assert!(error.contains(&retired), "{error}");
+            assert!(!error.contains("private-fixture"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn serve_rejects_world_manifest_copy_settings_before_opening_the_database() {
+    let (mut config, _) = parsed(&[DB, STANDALONE]);
+    for enabled in [false, true] {
+        config.explore.explorer_mirrors_enabled = enabled;
+        for (key, value) in [
+            (
+                "WORLD_MANIFEST_UPSTREAM_URL",
+                "https://manifest.example/city",
+            ),
+            ("WORLD_MANIFEST_MIRROR_INTERVAL_SECS", "86400"),
+            ("WORLD_MANIFEST_UPSTREAM_URL_FILE", "/example/source"),
+            (
+                "WORLD_MANIFEST_MIRROR_INTERVAL_SECS_FILE",
+                "/example/interval",
+            ),
+        ] {
+            let check = |raw: &str| {
+                crate::serve_preflight(&config, &|k| (k == key).then(|| raw.to_owned()))
+            };
+            let error = check(value).unwrap_err().to_string();
+            assert!(error.contains(key) && !error.contains(value), "{error}");
+            check("").unwrap();
+            check("  ").unwrap();
+        }
+    }
 }

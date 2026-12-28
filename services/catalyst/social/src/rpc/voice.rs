@@ -31,6 +31,8 @@ pub mod fake {
         /// A wallet banned from the community while its join grant is
         /// minted: the race a join re-reads the ban for.
         pub ban_during_grant: Mutex<Option<String>>,
+        /// Suspends the community while its next room opens.
+        pub suspend_during_start: Mutex<bool>,
         pool: sqlx::PgPool,
     }
 
@@ -42,6 +44,7 @@ pub mod fake {
                     Default::default(),
                 ),
                 ban_during_grant: Mutex::new(None),
+                suspend_during_start: Mutex::new(false),
                 pool,
                 calls: Mutex::new(Vec::new()),
                 absent: Mutex::new(Vec::new()),
@@ -195,6 +198,12 @@ pub mod fake {
             }
             if action == CommunityVoiceAction::Create {
                 self.live.lock().insert(community_id);
+                if std::mem::take(&mut *self.suspend_during_start.lock()) {
+                    sqlx::query("UPDATE social.communities SET suspended = TRUE, suspended_at = now(), suspended_by = 'op' WHERE id = $1")
+                        .bind(community_id)
+                        .execute(&self.pool)
+                        .await?;
+                }
             }
             Ok(format!(
                 "wss://livekit.test/voice-chat-community-{community_id}?for={address}"
