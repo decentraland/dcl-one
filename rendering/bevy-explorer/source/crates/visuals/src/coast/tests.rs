@@ -227,8 +227,8 @@ fn nearby_cliffs_spawn_in_the_first_frame() {
     use scene_runner::initialize_scene::ScenePointers;
 
     let mut pointers = ScenePointers::default();
-    pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
-    pointers.reset_terrain(false);
+    // wide enough that most of the coast is out of the player's reach
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(150));
 
     let mut app = App::new();
     app.add_plugins((
@@ -255,7 +255,8 @@ fn nearby_cliffs_spawn_in_the_first_frame() {
     let range = cliff_range(app.world().resource::<LandscapeDistance>().0);
     let player = parcel_to_vec3(IVec2::ZERO);
     let near: HashSet<_> = near_chunks(coast, player, range).into_iter().collect();
-    assert!(!near.is_empty());
+    let whole: i32 = (0..4).map(|side| chunks(coast, side)).sum();
+    assert!(!near.is_empty() && near.len() < whole as usize);
     let mut cliffs = app
         .world_mut()
         .query_filtered::<&Cliff, (With<Mesh3d>, With<MeshMaterial3d<CliffMaterial>>)>();
