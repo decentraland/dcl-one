@@ -162,6 +162,15 @@ function back to the interpreter at the instruction it had reached.
   compile only what a few updates make hot. No test yet plays a scene with every function
   compiled.
 
+### Functions without their text on a server
+
+QuickJS keeps the text of every function for `Function.prototype.toString`, so a nested
+function's text is there again in each function around it: several times the script's size
+together. On a server the native host calls `dcl_set_function_text(0)` before the scene
+starts, and the guest keeps none. There `toString` gives `function name() { [native code] }`,
+as for a function that is not a script's. Names, line numbers and error stacks do not come
+from the text and stay. The clients, which do not call it, keep the text.
+
 ## What a client needs built
 
 `just scene-runtime` builds the interpreter guest, the rewrite as a module of its own, and its
