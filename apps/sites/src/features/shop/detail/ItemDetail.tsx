@@ -937,6 +937,8 @@ export default function ItemDetail() {
   };
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
+  // With only this account's own copies in that list there is nothing for it to buy: the button leads there and says no more.
+  const onlyOwnResales = offersResale && [...resales, ...(classicQ.data ?? [])].every((r) => sameAddress(r.seller, account));
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
   // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
   // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
@@ -969,22 +971,22 @@ export default function ItemDetail() {
     isCopy
       ? ["itemDetail.copyNotForSale"]
       : network === "ethereum" && !isTokenRoute
-        ? ["itemDetail.noNewCopies", ...(offersResale ? ["itemDetail.fromOwners"] : [])]
+        ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
         : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
     .map((key) => pdpText(key))
     .join(" ");
   const buyResale = offersResale ? (
     <Button
-      variant={resaleLeads ? "primary" : "text"}
+      variant={!resaleLeads ? "text" : onlyOwnResales ? "secondary" : "primary"}
       size="lg"
       className="shop-pdp__resale"
-      startIcon={<ShopSale size={20} aria-hidden="true" />}
+      startIcon={onlyOwnResales ? undefined : <ShopSale size={20} aria-hidden="true" />}
       data-testid="buy-resale"
       aria-controls="shop-resales"
       onClick={openResales}
     >
-      {pdpText("itemDetail.buyResale")}
+      {pdpText(onlyOwnResales ? "itemDetail.viewListings" : "itemDetail.buyResale")}
     </Button>
   ) : null;
   const reportedNotice = reported ? (

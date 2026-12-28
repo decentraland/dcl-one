@@ -12,6 +12,7 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.favoriteFailed": "Couldn't update favorites.",
   "itemDetail.favoriteRetry": "Try again",
   "itemDetail.buyResale": "Buy resale",
+  "itemDetail.viewListings": "View listings",
   "itemDetail.makeOffer": "Make offer",
   "itemDetail.copyNotForSale": "This copy isn't for sale right now.",
   "itemDetail.noNewCopies": "No new copies are for sale.",
