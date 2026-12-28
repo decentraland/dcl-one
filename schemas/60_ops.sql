@@ -104,9 +104,8 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 -- projections of `ledger` (signed sum per bucket) written in the SAME
 -- transaction as the ledger row, under `SELECT ... FOR UPDATE` on this row
 -- (the wallet lock every spend, grant, refund, revoke and authorization
--- takes); the reconciler asserts the equality and records any drift as an
--- explicit adjustment ledger row rather than tolerating it. Earned credits
--- no longer expire (old migration 0017), so no expiry column.
+-- takes); the reconciler checks the equality and reports any drift. Earned
+-- credits no longer expire (old migration 0017), so no expiry column.
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
@@ -1297,9 +1296,10 @@ CREATE INDEX usages_salt_idx ON credits.usages (salt);
 -- `folded_block_time` its chain time (the bound of the authorization expiry
 -- sweep: a pledge is expired only once the index has read past its
 -- expiry) and `folded_at` the wall clock of that publish (readers trust
--- the index while it is at most 10 minutes old and folded_block =
--- last_block). `contract` refuses a node reconfigured to another manager
--- without a replay.
+-- the index while it is at most 10 minutes old, also while a later pass has
+-- read past `folded_block`: a purchase not settled yet keeps its pledge held).
+-- `contract` refuses a node reconfigured to another manager without a
+-- replay.
 CREATE TABLE credits.usage_index_cursor (
     chain_id bigint NOT NULL,
     contract text NOT NULL,
@@ -1308,6 +1308,7 @@ CREATE TABLE credits.usage_index_cursor (
     folded_block_time timestamp without time zone,
     folded_at timestamp without time zone,
     full_replay_started boolean NOT NULL DEFAULT false,
+    handover_block bigint,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT usage_index_cursor_pkey PRIMARY KEY (chain_id),
     CONSTRAINT usage_index_cursor_contract_check CHECK (contract ~ '^0x[0-9a-f]{40}$'),

@@ -5,11 +5,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::OnceCell;
 use tokio::time::{Instant, timeout_at};
 
 use crate::http::{Outbound, SendError, read_body_capped};
@@ -74,17 +74,31 @@ struct JsonRpcErrorBody {
 
 type Answer = Result<Option<Value>, RpcError>;
 
+/// A read that failed within this time may be sent again, and then has as
+/// long: a node that fails slowly holds a request no longer for it.
+const SENT_AGAIN: Duration = Duration::from_secs(1);
+
+/// A read's answer and the time it took, once it has one.
+type Read = Arc<tokio::sync::Mutex<Option<(Answer, Duration)>>>;
+
 /// The reads of one request: each distinct one is sent once and its answer
-/// shared, a failure included, and none is sent or awaited past the deadline.
+/// shared, and none is sent or awaited past the deadline. One that soon failed
+/// to get an answer from the node ([`SENT_AGAIN`]) is sent again for the next
+/// caller, one at a time and until one fails again: a node that is down gets
+/// one read more in all.
 pub struct Reads {
     deadline: Instant,
-    answers: parking_lot::Mutex<HashMap<String, Arc<OnceCell<Answer>>>>,
+    /// Whether a failed read may be sent again: taken by the one that is, and
+    /// given back when the node answers it.
+    again: AtomicBool,
+    answers: parking_lot::Mutex<HashMap<String, Read>>,
 }
 
 impl Reads {
     pub fn until(deadline: Instant) -> Self {
         Self {
             deadline,
+            again: AtomicBool::new(true),
             answers: Default::default(),
         }
     }
@@ -137,28 +151,44 @@ impl Rpc {
         let Some(reads) = &self.reads else {
             return self.send(method, params).await;
         };
-        let answer = reads
+        let read = reads
             .answers
             .lock()
             .entry(format!("{} {method} {params}", self.url))
             .or_default()
             .clone();
+        // Held while the read is out: the callers that wait share its answer.
+        let mut kept = read.lock().await;
+        let now = Instant::now();
+        let mut until = reads.deadline;
+        let again = match &*kept {
+            None => false,
+            Some((Err(RpcError::Transport(_)), took))
+                if *took < SENT_AGAIN
+                    && now < until
+                    && reads.again.swap(false, Ordering::Relaxed) =>
+            {
+                until = until.min(now + SENT_AGAIN);
+                true
+            }
+            Some((known, _)) => return known.clone(),
+        };
         let late = || {
             Err(RpcError::Transport(format!(
-                "{method}: the request's time for chain reads is spent"
+                "{method}: no answer in the time the request has for it"
             )))
         };
-        answer
-            .get_or_init(|| async {
-                if Instant::now() >= reads.deadline {
-                    return late();
-                }
-                timeout_at(reads.deadline, self.send(method, params))
-                    .await
-                    .unwrap_or_else(|_| late())
-            })
-            .await
-            .clone()
+        let sent = if now >= until {
+            late()
+        } else {
+            timeout_at(until, self.send(method, params))
+                .await
+                .unwrap_or_else(|_| late())
+        };
+        if again && !matches!(sent, Err(RpcError::Transport(_))) {
+            reads.again.store(true, Ordering::Relaxed);
+        }
+        kept.insert((sent, now.elapsed())).0.clone()
     }
 
     async fn send(&self, method: &str, params: Value) -> Answer {

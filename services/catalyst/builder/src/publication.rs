@@ -325,7 +325,12 @@ fn prepare_item(row: &Value, signer: &str) -> Result<PublicationItem, ApiError> 
             .ok_or_else(|| invalid("choose an emote play mode"))?;
         metadata.push_str(if looped { ":1" } else { ":0" });
         let mut props = String::new();
-        if item.contents.keys().any(|p| p.contains(".mp3")) {
+        // The same text as `getItemMetadata` in apps/sites/src/data/lib/creators/items.ts.
+        if item
+            .contents
+            .keys()
+            .any(|p| p.contains(".mp3") || p.contains(".ogg"))
+        {
             props.push('s');
         }
         if row["metrics"]["props"].as_u64().unwrap_or(0) > 0 {

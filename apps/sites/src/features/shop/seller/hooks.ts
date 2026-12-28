@@ -272,10 +272,10 @@ export function useTopOwners(address: string | null, sort: ColumnSort<TopOwnersS
   return useQuery({
     queryKey: ["store-top-owners", address, sort.key, sort.dir, page, perPage],
     enabled: enabled && !!address,
-    // Holders change slowly, and the server caches them for ten minutes anyway.
+    // Holders change slowly.
     staleTime: 5 * 60_000,
     placeholderData: keepPreviousData,
-    retry: (count, error) => !(error instanceof TopOwnersUnavailableError) && count < 1,
+    retry: (count, error) => !(error instanceof TopOwnersUnavailableError && error.tooLarge) && count < 1,
     queryFn: () => fetchTopOwners(address!, { sortBy: sort.key, orderDirection: sort.dir, first: perPage, skip: page * perPage }, shopClient()),
   });
 }

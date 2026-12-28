@@ -1,5 +1,5 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { skills, workspace } from '#preload';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { npm, pkg, skills, workspace } from '#preload';
 
 import type { Project } from '/shared/types/projects';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
@@ -68,6 +68,37 @@ describe('snackbar slice', () => {
       expect(
         store.getState().snackbar.notifications.some($ => $.type === 'new-dependency-version'),
       ).toBe(false);
+    });
+  });
+
+  describe('when a dependency update ends', () => {
+    const noteOfUpdate = (store: ReturnType<typeof createTestStore>) =>
+      store.getState().snackbar.notifications.find($ => $.id === 'updatePackages');
+
+    afterEach(() => {
+      vi.mocked(pkg.getPackageVersion).mockReset();
+    });
+
+    it('should say the versions before and after the install, read from the scene', async () => {
+      let installed = '7.8.0';
+      vi.mocked(pkg.getPackageVersion).mockImplementation(async () => installed);
+      vi.mocked(npm.install).mockImplementationOnce(async () => {
+        installed = '7.10.0';
+      });
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.8.0 → 7.10.0' });
+    });
+
+    it('should name the version it asked for when the scene cannot be read', async () => {
+      vi.mocked(pkg.getPackageVersion).mockResolvedValue(null);
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.0.0 → 7.9.9' });
     });
   });
 

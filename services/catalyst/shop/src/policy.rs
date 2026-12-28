@@ -42,6 +42,8 @@ pub enum MissingFact {
     NameRegistry,
     /// The MANA/USD reference rate (the marketplace's aggregator).
     ManaUsdRate,
+    /// The node's endpoint for the line's chain, which has not said what it serves.
+    ChainEndpoint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

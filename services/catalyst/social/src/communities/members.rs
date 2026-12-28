@@ -2,8 +2,9 @@
 //! viewers, refused to signed non-members, open to the admin bearer), the
 //! join/leave/kick/role/ban/unban writes and the per-wallet community
 //! listings. A ban deletes the member row and the wallet's pending requests
-//! in source-defined independent commits; a leave, kick or ban of a private
-//! community's member reaches the voice-eviction seam.
+//! in source-defined independent commits. A leave, kick, ban or role change
+//! reaches the community's live voice call (`voice`). The writes of a kick, a
+//! ban and a role change run with their effects in a task of their own.
 
 use std::collections::HashMap;
 
@@ -30,8 +31,8 @@ use super::standing::{
     load_standing_pair_from_database,
 };
 use super::write_support::{
-    acquire_membership, load_client_standing, load_client_standing_pair, map_db,
-    parse_community_id, refusal_response,
+    MembershipGuard, acquire_membership, finish_in_task, load_client_standing,
+    load_client_standing_pair, map_db, parse_community_id, refusal_response,
 };
 use super::{SharedState, queries, signed_path};
 use crate::notifications::community::{Audience, now_ms};
@@ -617,30 +618,30 @@ pub async fn add_member(
     ));
     let gate: Option<(bool, bool, bool, bool, Option<uuid::Uuid>)> = try_resp!(map_db(
         sqlx::query_as(
-            "WITH c AS (SELECT active, private FROM social.communities WHERE id = $1), \
+            "WITH c AS (SELECT active AND NOT suspended AS open, private FROM social.communities WHERE id = $1), \
                   b AS (SELECT COALESCE(bool_or(active), FALSE) AS banned FROM social.community_bans \
                         WHERE community_id = $1 AND banned_address = $2), \
                   ins AS (INSERT INTO social.community_members (community_id, member_address, role) \
                           SELECT $1, $2, 'member' FROM c, b \
-                          WHERE c.active AND NOT c.private AND NOT b.banned \
+                          WHERE c.open AND NOT c.private AND NOT b.banned \
                           ON CONFLICT (community_id, member_address) DO NOTHING RETURNING community_id), \
                   requests AS (DELETE FROM social.community_requests \
                                WHERE community_id = $1 AND member_address = $2 \
                                  AND EXISTS (SELECT 1 FROM ins) RETURNING id) \
-             SELECT c.active, c.private, b.banned, EXISTS (SELECT 1 FROM ins), (SELECT id FROM requests LIMIT 1) FROM c, b",
+             SELECT c.open, c.private, b.banned, EXISTS (SELECT 1 FROM ins), (SELECT id FROM requests LIMIT 1) FROM c, b",
         )
         .bind(uuid)
         .bind(&signer)
         .fetch_optional(&mut *tx)
         .await
     ));
-    let Some((active, private, banned, inserted, request_id)) = gate else {
+    let Some((open, private, banned, inserted, request_id)) = gate else {
         return err_json(
             StatusCode::NOT_FOUND,
             format!("Community not found: {uuid}"),
         );
     };
-    if !active {
+    if !open {
         return CommError::not_found(format!("Community not found: {uuid}")).into_response();
     }
     if private {
@@ -734,6 +735,18 @@ pub async fn remove_member(
             );
         }
     }
+    finish_in_task(delete_member(state, id, uuid, signer, target)).await
+}
+
+/// Deletes the member and tells everyone it concerns. A repeated kick finds no
+/// member to delete and still clears the wallet's seat in the voice call.
+async fn delete_member(
+    state: SharedState,
+    id: String,
+    uuid: CommunityId,
+    signer: Address,
+    target: Address,
+) -> Response {
     let removed = !try_resp!(map_db(
         sqlx::query(
             "WITH removed AS (DELETE FROM social.community_members \
@@ -764,21 +777,21 @@ pub async fn remove_member(
         // upstream `leaveCommunity` / `kickMember`: OFFLINE to the members
         // and the wallet that left
         state.member_status_changed(uuid, &target, false).await;
+    }
+    if removed || target != signer {
+        state.call_follows_exit(uuid, &target).await;
+    }
+    if removed && target != signer {
+        // upstream `kickMember`: MEMBER_REMOVED to the kicked wallet
         state
-            .evict_from_private_community_voice(uuid, &target)
+            .notify_community_event(
+                "community_member_removed",
+                format!("{uuid}-{target}-{}", now_ms()),
+                uuid,
+                json!({}),
+                Audience::One(&target),
+            )
             .await;
-        if target != signer {
-            // upstream `kickMember`: MEMBER_REMOVED to the kicked wallet
-            state
-                .notify_community_event(
-                    "community_member_removed",
-                    format!("{uuid}-{target}-{}", now_ms()),
-                    uuid,
-                    json!({}),
-                    Audience::One(&target),
-                )
-                .await;
-        }
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -862,6 +875,15 @@ pub async fn update_member_role(
             ),
         );
     }
+    finish_in_task(assign_role(state, uuid, target, new_role)).await
+}
+
+async fn assign_role(
+    state: SharedState,
+    uuid: CommunityId,
+    target: Address,
+    new_role: CommunityRole,
+) -> Response {
     let upd = try_resp!(map_db(
         sqlx::query("UPDATE social.community_members SET role = $3 WHERE community_id = $1 AND member_address = $2 AND role <> 'owner'")
             .bind(uuid)
@@ -873,6 +895,9 @@ pub async fn update_member_role(
     if upd.rows_affected() == 0 {
         return err_json(StatusCode::NOT_FOUND, "member not found in community");
     }
+    state
+        .call_follows_role(uuid, &target, new_role.as_stored_text())
+        .await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -912,6 +937,22 @@ async fn transfer_ownership(
         return CommError::bad_request(format!("The user {target} doesn't have any names"))
             .into_response();
     }
+    finish_in_task(store_transfer(
+        state.clone(),
+        uuid,
+        signer.clone(),
+        target.clone(),
+    ))
+    .await
+}
+
+async fn store_transfer(
+    state: SharedState,
+    uuid: CommunityId,
+    signer: Address,
+    target: Address,
+) -> Response {
+    let (signer, target) = (&signer, &target);
     let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
     let mut tx = try_resp!(map_db(guard.begin().await));
     let old_owner: Address = try_resp!(map_db(
@@ -957,6 +998,8 @@ async fn transfer_ownership(
     }
     try_resp!(map_db(tx.commit().await));
     drop(guard);
+    state.call_follows_role(uuid, target, "owner").await;
+    state.call_follows_role(uuid, signer, "moderator").await;
     state
         .notify_community_event(
             "community_ownership_transferred",
@@ -1003,7 +1046,18 @@ pub async fn ban_member(
             return CommError::bad_request("Invalid member address".to_string()).into_response();
         }
     };
-    let mut guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
+    let guard = try_resp!(map_db(acquire_membership(&state.pool, uuid).await));
+    finish_in_task(store_ban(state, guard, id, uuid, signer, target)).await
+}
+
+async fn store_ban(
+    state: SharedState,
+    mut guard: MembershipGuard,
+    id: String,
+    uuid: CommunityId,
+    signer: Address,
+    target: Address,
+) -> Response {
     let (actor_standing, target_standing) = try_resp!(map_db(
         load_standing_pair_from_database(&mut *guard, uuid, &signer, &target).await
     ));
@@ -1067,9 +1121,7 @@ pub async fn ban_member(
     ));
 
     drop(guard);
-    state
-        .evict_from_private_community_voice(uuid, &target)
-        .await;
+    state.call_follows_ban(uuid, &target).await;
     // upstream `banMember`: OFFLINE to the members and the banned wallet,
     // a member or not
     state.member_status_changed(uuid, &target, false).await;

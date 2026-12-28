@@ -103,15 +103,27 @@ export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", "Decentraland Marketplace", "2"),
 };
 
+/** The first Polygon marketplace, which the one above replaced. Its orders are still open, and only removed from here. */
+const FIRST_POLYGON_MARKETPLACE = c(CHAIN.POLYGON, "0x02080031b45a3c67d338dd4a2cc309d28756a160", "Decentraland Marketplace", "1");
+
 /** Every book whose orders the seller can remove, including the first Polygon marketplace. */
-export function orderMarketplaces(chainId: number): string[] {
-  const book = LEGACY_MARKETPLACE[chainId]?.address;
+function orderBooks(chainId: number): ContractData[] {
+  const book = LEGACY_MARKETPLACE[chainId];
   if (!book) return [];
-  return chainId === CHAIN.POLYGON ? [book, "0x02080031b45a3c67d338dd4a2cc309d28756a160"] : [book];
+  return chainId === CHAIN.POLYGON ? [book, FIRST_POLYGON_MARKETPLACE] : [book];
+}
+
+/** The book at `address` on `chainId`, with the domain its meta-transactions are signed for; null when it is none of them. */
+export function orderBook(chainId: number, address: string): ContractData | null {
+  return orderBooks(chainId).find((book) => book.address === address.toLowerCase()) ?? null;
+}
+
+export function orderMarketplaces(chainId: number): string[] {
+  return orderBooks(chainId).map((book) => book.address);
 }
 
 export function isOrderMarketplace(chainId: number, address: string): boolean {
-  return orderMarketplaces(chainId).includes(address.toLowerCase());
+  return orderBook(chainId, address) !== null;
 }
 
 /** The legacy on-chain Bid contracts (a bid without a trade id). */
@@ -253,6 +265,7 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
   "function executeOrder(address nftAddress, uint256 assetId, uint256 price)",
   "function safeExecuteOrder(address nftAddress, uint256 assetId, uint256 price, bytes fingerprint)",
   "function cancelOrder(address nftAddress, uint256 assetId)",
+  "event OrderCancelled(bytes32 id, uint256 indexed assetId, address indexed seller, address nftAddress)",
 ]);
 
 export const LEGACY_BID_ABI = parseAbi([

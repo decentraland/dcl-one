@@ -96,24 +96,28 @@ const REVOCATION_DEAD_RELEASE_MAX_AGE_DAYS: i32 = 7;
 /// Logs one settlement statement lists (keyset over the log key).
 const SETTLE_BATCH: i64 = 200;
 
-/// The shared upstream managers v2 refuses to issue credits for
-/// (docs/shop/CONTRACTS.md, "Refuse shared managers").
-pub const SHARED_MANAGERS: [&str; 4] = [
-    "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5",
-    "0xe9f961e6ded4e1476bbee4faab886d63a2493eb9",
-    "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3",
-    "0x037566bc90f85e76587e1b07f9184585f09c1420",
+/// The registry's Polygon CreditsManager. Keep historical payment evidence
+/// recognizable regardless of which service now signs for the contract.
+pub const HANDOVER_MANAGER: Address = crate::policy_entry::SHARED_UPSTREAM_MANAGERS[0];
+
+/// The deprecated Polygon manager and both shared Amoy managers never issue here.
+pub const SHARED_MANAGERS: [Address; 3] = [
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[1],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[2],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[3],
 ];
 
-/// Why `CREDITS_MANAGER_CONTRACT` issues nothing when it names a manager
-/// this node does not own; `None` when it names one it does.
-pub fn shared_manager(manager: Address) -> Option<String> {
-    let lower = format!("{manager:#x}");
-    SHARED_MANAGERS.contains(&lower.as_str()).then(|| {
-        format!(
-            "CREDITS_MANAGER_CONTRACT {lower} is a shared upstream manager (docs/shop/CONTRACTS.md)"
-        )
-    })
+pub(super) fn handover_manager(contract: &str) -> bool {
+    contract.parse::<Address>().ok() == Some(HANDOVER_MANAGER)
+}
+
+/// Selecting a registry entry alone conveys no signing authority.
+pub(super) fn shared_manager(manager: Address, handover_block: Option<i64>) -> Option<String> {
+    if SHARED_MANAGERS.contains(&manager) {
+        return Some("CREDITS_MANAGER_CONTRACT is a shared upstream manager".into());
+    }
+    (manager == HANDOVER_MANAGER && handover_block.is_none())
+        .then(|| "the shared upstream manager requires CREDITS_MANAGER_HANDOVER_BLOCK".into())
 }
 
 /// The pass-through NAME executors (CORAL/Squid and Across), whose
@@ -203,6 +207,7 @@ pub trait IssuanceGate: Send + Sync {
 
 /// The gate over a JSON-RPC endpoint of the credits chain.
 pub struct ChainGate {
+    handover_block: Option<i64>,
     chain: Arc<ChainComponent>,
     chain_id: u64,
     memo: TtlMap<(Address, Address), Result<(), String>>,
@@ -215,10 +220,16 @@ impl ChainGate {
         Self {
             chain,
             chain_id,
+            handover_block: None,
             memo: TtlMap::new(GATE_TTL),
             publication_memo: TtlMap::new(GATE_TTL),
             name_route_memo: TtlMap::new(GATE_TTL),
         }
+    }
+
+    pub(super) fn with_handover(mut self, block: Option<i64>) -> Self {
+        self.handover_block = block;
+        self
     }
 
     async fn evaluate_name_route(
@@ -394,7 +405,7 @@ impl ChainGate {
     }
 
     async fn evaluate(&self, manager: Address, signer: Address) -> Result<(), String> {
-        if let Some(refusal) = shared_manager(manager) {
+        if let Some(refusal) = shared_manager(manager, self.handover_block) {
             return Err(refusal);
         }
         let chain =
@@ -968,6 +979,8 @@ fn settled_lines(
 impl Credits {
     /// One retry of the headroom the purchase settled at `(block_number,
     /// log_index)` still owes; `None` when another pass paid it meanwhile.
+    /// No hold ever covered the headroom, so the debit is measured against
+    /// the balance net of the wallet's live pledges.
     async fn settle_headroom(
         &self,
         chain_id: i64,
@@ -991,7 +1004,7 @@ impl Credits {
         };
         let key = headroom_key(&tx_ref);
         let spent = match self
-            .settle_in_tx(&mut tx, &address, &unpaid, &key, Some(&key))
+            .settle_in_tx(&mut tx, &address, &unpaid, &key, Some(&key), false)
             .await
         {
             Ok(spent) => spent,
@@ -1041,10 +1054,11 @@ impl Credits {
         }))
     }
 
-    /// One log's settlement in one transaction: the authorization row is
-    /// locked, the kind decided from the settlements already recorded, the
-    /// status flipped to `consumed` (so its own pledge no longer counts as
-    /// held against the debit), the debit made under an idempotency key, the
+    /// One log's settlement in one transaction: the wallet row and then the
+    /// authorization row are locked, in a reservation's order, the kind
+    /// decided from the settlements already recorded, the status flipped to
+    /// `consumed` (so its own pledge no longer counts as held against the
+    /// debit), the debit made under an idempotency key, the
     /// settlement row inserted and the revocation queued. A concurrent
     /// pass loses on the settlement PK and moves nothing. A first use that
     /// consumed headroom debits it after the charge, behind a savepoint: a
@@ -1058,14 +1072,21 @@ impl Credits {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
-        // The settlement facts are read in their own statements once the lock
-        // is held, at a pinned READ COMMITTED: a statement that waited for
-        // the lock still reads from the snapshot it started with, so a count
+        // The settlement facts are read in their own statements once the locks
+        // are held, at a pinned READ COMMITTED: a statement that waited for
+        // a lock still reads from the snapshot it started with, so a count
         // taken alongside the lock could miss the settlement the previous
         // holder just committed, and two passes would both settle a purchase.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "SELECT 1 FROM credits.wallets WHERE address = \
+                 (SELECT address FROM credits.authorizations WHERE id = $1) FOR UPDATE",
+        )
+        .bind(&c.salt)
+        .execute(&mut *tx)
+        .await?;
         let row = sqlx::query(
             "SELECT address, usd_cents, amount_wei::text AS amount_wei, purchase_wei::text AS purchase_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
@@ -1086,7 +1107,7 @@ impl Credits {
         // A later log of an already consumed credit (a remainder) moves no pledge.
         let newly_consumed = status != "consumed";
         let trade_id: Option<String> = row.get("trade_id");
-        // Another pass settled this log while this one waited for the lock.
+        // Another pass settled this log while this one waited for the locks.
         if let Some(recorded) = sqlx::query(
             "SELECT kind, debited_credits::text AS debited FROM credits.usage_settlements \
              WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
@@ -1231,6 +1252,9 @@ impl Credits {
         } else {
             paid_as
         };
+        // A credit's first use pays with the price it held; a remainder, or a
+        // use after the hold ended, holds nothing.
+        let was_held = settled == 0 && newly_consumed && !recovered;
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
         // the one being paid, not a hold against it. A refused debit rolls
@@ -1241,7 +1265,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let spent = match self
-            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key))
+            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key), was_held)
             .await
         {
             Ok(spent) => spent,
@@ -1280,7 +1304,9 @@ impl Credits {
             }
         };
         // The hold covered the charge alone, so the headroom is tried behind
-        // a savepoint: refused, it takes back only its own claim, the charge
+        // a savepoint, as a debit without a hold (measured against the balance
+        // net of the wallet's live pledges, whatever the charge was measured
+        // against): refused, it takes back only its own claim, the charge
         // and the settlement stand, and the row carries what is still owed.
         let mut spent = spent;
         let mut unpaid: Option<String> = None;
@@ -1290,7 +1316,7 @@ impl Credits {
             let key = headroom_key(&key);
             let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
             match self
-                .settle_in_tx(&mut savepoint, &address, &owed, &key, Some(&key))
+                .settle_in_tx(&mut savepoint, &address, &owed, &key, Some(&key), false)
                 .await
             {
                 Ok(paid) => {
@@ -1592,6 +1618,7 @@ pub struct Revoker {
     pub credits: Credits,
     pub signer: Arc<DirectSigner>,
     pub chain_id: i64,
+    pub(super) handover_block: Option<i64>,
 }
 
 impl Revoker {
@@ -1617,6 +1644,7 @@ impl Revoker {
             credits,
             signer: Arc::new(signer),
             chain_id,
+            handover_block: None,
         })
     }
 
@@ -1634,6 +1662,23 @@ impl Revoker {
             Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
         }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
+        if !rows.is_empty()
+            && let Some(first) = self.handover_block
+        {
+            let bound = super::usage::cursor(&self.credits.pool, self.chain_id)
+                .await?
+                .is_some_and(|c| {
+                    c.handover_block == Some(first)
+                        && handover_manager(&c.contract)
+                        && c.full_replay_started
+                        && c.last_block >= first
+                });
+            if self.chain_id != super::usage::CHAIN_POLYGON || !bound {
+                return Err(ApiError::Internal(
+                    "revocation cursor does not match the manager handover".into(),
+                ));
+            }
+        }
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
                 break;
@@ -1665,6 +1710,10 @@ impl Revoker {
     /// that state (the status and, past `pending`, the recorded hash), so a
     /// pass working from a stale read changes nothing another pass moved.
     pub(super) async fn step(&self, row: &RevocationRow) -> Result<RevocationStep, ApiError> {
+        // A queued row cannot select the manager on the other side of a handover.
+        if handover_manager(&row.contract) != self.handover_block.is_some() {
+            return Ok(RevocationStep::Nothing);
+        }
         if row.status == "pending" {
             return self.broadcast(row).await;
         }

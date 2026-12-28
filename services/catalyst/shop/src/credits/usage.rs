@@ -38,8 +38,8 @@
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
-//!   short. Readers trust it through [`index_ready`]: folded at the last
-//!   indexed block, at most [`READY_WINDOW`] ago.
+//!   short. Readers trust it through [`index_ready`]: folded at most
+//!   [`READY_WINDOW`] ago, whatever a later pass has read since.
 //!
 //! Consumers: `POST /credits/authorize` mints a pledge only while the index
 //! is ready (503 envelope naming this source otherwise), and the expiry
@@ -92,6 +92,9 @@ pub const START_BLOCK_AMOY: u64 = 20_612_932;
 
 /// How old a published fold may be before the authorize lane closes again.
 pub const READY_WINDOW: ChronoDuration = ChronoDuration::minutes(10);
+/// How far ahead of a reader's clock `folded_at`, stamped by the replica that
+/// holds the job, may be and still count.
+const CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes(1);
 /// The longest wait after a failed pass: the lane reopens this soon after an RPC outage.
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(60);
 /// Publish only when the finalized head moved at most this far during the
@@ -117,6 +120,8 @@ pub struct Settings {
     pub contract: Option<String>,
     /// `CREDITS_USAGE_START_BLOCK`, else the chain's known start.
     pub start_block: u64,
+    /// Explicit first block for the Polygon manager under exclusive custody.
+    pub handover_block: Option<i64>,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub interval: Duration,
     /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
@@ -135,6 +140,7 @@ impl std::fmt::Debug for Settings {
             .field("chain_id", &self.chain_id)
             .field("contract", &self.contract)
             .field("start_block", &self.start_block)
+            .field("handover_block", &self.handover_block)
             .field("interval", &self.interval)
             .field("requests_per_pass", &self.requests_per_pass)
             .field("replay_from_block", &self.replay_from_block)
@@ -151,6 +157,7 @@ impl Default for Settings {
             chain_id: CHAIN_POLYGON,
             contract: None,
             start_block: START_BLOCK_POLYGON,
+            handover_block: None,
             interval: Duration::from_secs(30),
             requests_per_pass: 50,
             replay_from_block: None,
@@ -174,6 +181,16 @@ impl Settings {
             CHAIN_AMOY => START_BLOCK_AMOY,
             _ => 0,
         }
+    }
+
+    fn verify_binding(&self, contract: &str) -> bool {
+        self.handover_block.is_none_or(|first| {
+            first > 0
+                && u64::try_from(first).ok() == Some(self.start_block)
+                && self.chain_id == CHAIN_POLYGON
+                && self.contract.as_deref() == Some(contract)
+                && super::settlement::handover_manager(contract)
+        })
     }
 
     /// The job runs (and the sweep waits for it) only with all three.
@@ -557,10 +574,11 @@ pub struct Cursor {
     pub folded_block_time: Option<NaiveDateTime>,
     pub folded_at: Option<NaiveDateTime>,
     pub full_replay_started: bool,
+    pub handover_block: Option<i64>,
     pub updated_at: NaiveDateTime,
 }
 
-const CURSOR_COLUMNS: &str = "chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started, updated_at";
+const CURSOR_COLUMNS: &str = "chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started, handover_block, updated_at";
 
 pub async fn cursor(pool: &PgPool, chain_id: i64) -> Result<Option<Cursor>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -578,18 +596,26 @@ pub async fn ensure_cursor(
     settings: &Settings,
     contract: &str,
 ) -> anyhow::Result<Cursor> {
+    anyhow::ensure!(
+        settings.verify_binding(contract),
+        "invalid manager handover binding"
+    );
     sqlx::query(
-        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, full_replay_started) \
-         VALUES ($1, $2, $3, true) ON CONFLICT (chain_id) DO NOTHING",
+        "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, full_replay_started, handover_block) \
+         VALUES ($1, $2, $3, true, $4) ON CONFLICT (chain_id) DO NOTHING",
     )
     .bind(settings.chain_id)
     .bind(contract)
     .bind(block_column(settings.start_block)? - 1)
+    .bind(settings.handover_block)
     .execute(pool)
     .await?;
     let row = cursor(pool, settings.chain_id)
         .await?
         .context("the usage cursor row vanished after its insert")?;
+    if row.handover_block != settings.handover_block {
+        bail!("CreditUsed cursor does not match the manager handover block");
+    }
     if row.contract != contract {
         bail!(
             "credits.usage_index_cursor for chain {} was indexed from CreditsManager {} but this node is configured with {}: \
@@ -646,10 +672,15 @@ pub async fn begin_replay(
     contract: &str,
     from: u64,
 ) -> Result<bool, sqlx::Error> {
+    if !settings.verify_binding(contract)
+        || (settings.handover_block.is_some() && from < settings.start_block)
+    {
+        return Ok(false);
+    }
     let full = from <= settings.start_block;
     let written = sqlx::query(
-        "INSERT INTO credits.usage_index_cursor AS c (chain_id, contract, last_block, full_replay_started) \
-         VALUES ($1, $2, $3, $4) \
+        "INSERT INTO credits.usage_index_cursor AS c (chain_id, contract, last_block, full_replay_started, handover_block) \
+         VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (chain_id) DO UPDATE SET \
              last_block = CASE WHEN c.contract = EXCLUDED.contract \
                  THEN LEAST(c.last_block, EXCLUDED.last_block) ELSE EXCLUDED.last_block END, \
@@ -657,12 +688,14 @@ pub async fn begin_replay(
              full_replay_started = c.full_replay_started OR EXCLUDED.full_replay_started, \
              contract = EXCLUDED.contract, \
              updated_at = timezone('UTC', now()) \
-         WHERE c.contract = EXCLUDED.contract OR EXCLUDED.full_replay_started",
+         WHERE c.handover_block IS NOT DISTINCT FROM EXCLUDED.handover_block \
+           AND (c.contract = EXCLUDED.contract OR (c.handover_block IS NULL AND EXCLUDED.full_replay_started))",
     )
     .bind(settings.chain_id)
     .bind(contract)
     .bind(block_column(from)? - 1)
     .bind(full)
+    .bind(settings.handover_block)
     .execute(pool)
     .await?;
     Ok(written.rows_affected() == 1)
@@ -691,15 +724,19 @@ pub async fn mark_folded<'e>(
     Ok(updated.rows_affected() == 1)
 }
 
-/// The readiness rule: the last indexed block is folded, and recently.
+/// The readiness rule: a fold published at most [`READY_WINDOW`] ago. A pass
+/// that has read past it and not settled yet, or failed there, does not close
+/// the lane: a signed credit holds its price until its purchase settles or the
+/// fold passes its expiry, so a purchase read and not settled still counts.
 pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
-    let Some(folded_at) = cursor.folded_at else {
+    let folded = cursor
+        .folded_block
+        .is_some_and(|block| block <= cursor.last_block);
+    let Some(folded_at) = cursor.folded_at.filter(|_| folded) else {
         return false;
     };
     let age = now.naive_utc().signed_duration_since(folded_at);
-    cursor.folded_block == Some(cursor.last_block)
-        && age >= ChronoDuration::zero()
-        && age <= READY_WINDOW
+    age >= -CLOCK_SKEW && age <= READY_WINDOW
 }
 
 /// Appends `usages` (`ON CONFLICT DO NOTHING`); returns the rows written.
@@ -863,7 +900,13 @@ impl UsageIndex {
         match cursor(&self.pool, self.settings.chain_id).await {
             Ok(Some(row))
                 if index_ready(&row, now)
-                    && Some(&row.contract) == self.settings.contract.as_ref() =>
+                    && self.settings.verify_binding(&row.contract)
+                    && Some(&row.contract) == self.settings.contract.as_ref()
+                    && row.handover_block == self.settings.handover_block
+                    && row.handover_block.is_none_or(|first| {
+                        row.full_replay_started
+                            && row.folded_block.is_some_and(|fold| fold >= first)
+                    }) =>
             {
                 Some(row)
             }
@@ -1006,9 +1049,9 @@ impl UsageIndex {
     /// One pass: replay if asked, catch up to the finalized block under the
     /// request budget, fold the new usages, publish when still at the head.
     /// With `fold_enabled` false (`OPS_WRITES_ENABLED` off: the fold debits
-    /// the ledger) the pass indexes the log
-    /// and stops before the fold, so nothing is published and the authorize
-    /// lane stays closed.
+    /// the ledger) the pass indexes the log and stops before the fold, so
+    /// nothing is published and the authorize lane closes once the last fold
+    /// is [`READY_WINDOW`] old (the write gate refuses it at once).
     pub(super) async fn run_pass(
         &self,
         ctx: Option<&JobContext>,
@@ -1043,9 +1086,10 @@ impl UsageIndex {
         // never rewinds another manager's cursor.
         let full = replay.filter(|&from| from <= settings.start_block);
         if let Some(from) = full {
-            begin_replay(&self.pool, settings, contract, from)
+            let started = begin_replay(&self.pool, settings, contract, from)
                 .await
                 .context("beginning the replay")?;
+            anyhow::ensure!(started, "the replay conflicts with the manager handover");
             self.replay_requested.store(true, Ordering::SeqCst);
         }
         let mut row = ensure_cursor(&self.pool, settings, contract).await?;
@@ -1402,7 +1446,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn index_readiness_requires_a_complete_recent_fold() {
+    fn index_readiness_requires_a_recent_fold() {
         let now = Utc::now();
         let row = |last: i64, folded: Option<i64>, at: Option<DateTime<Utc>>| Cursor {
             chain_id: CHAIN_POLYGON,
@@ -1412,18 +1456,33 @@ mod unit_tests {
             folded_block_time: at.map(|t| t.naive_utc()),
             folded_at: at.map(|t| t.naive_utc()),
             full_replay_started: true,
+            handover_block: None,
             updated_at: now.naive_utc(),
         };
         assert!(!index_ready(&row(100, None, None), now));
-        assert!(!index_ready(&row(101, Some(100), Some(now)), now));
+        assert!(
+            index_ready(&row(101, Some(100), Some(now)), now),
+            "a pass has read past the fold"
+        );
+        assert!(
+            !index_ready(&row(99, Some(100), Some(now)), now),
+            "a replay stands under the fold"
+        );
         assert!(!index_ready(
             &row(100, Some(100), Some(now - ChronoDuration::minutes(11))),
             now
         ));
         assert!(!index_ready(
-            &row(100, Some(100), Some(now + ChronoDuration::seconds(1))),
+            &row(100, Some(100), Some(now + ChronoDuration::minutes(2))),
             now
         ));
+        assert!(
+            index_ready(
+                &row(100, Some(100), Some(now + ChronoDuration::seconds(30))),
+                now
+            ),
+            "stamped by a clock a little ahead"
+        );
         assert!(index_ready(
             &row(100, Some(100), Some(now - ChronoDuration::minutes(2))),
             now

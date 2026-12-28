@@ -2452,7 +2452,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Drawn {
         pos: Vec3,
-        /// The path's own velocity, which the animation reads.
+        /// The velocity the animation reads: the one drawn on the ground, the path's own in the air.
         vel: Vec3,
         probe: PlaybackProbe,
         snaps: u64,
@@ -2680,7 +2680,11 @@ mod tests {
                 "{} frames past the newest state",
                 held.len()
             );
-            assert!(held.iter().all(|drawn| drawn.vel == Vec3::ZERO), "{held:?}");
+            // the last millimetres of a correction may still close under it
+            assert!(
+                held.iter().all(|drawn| drawn.vel.length() < 0.1),
+                "{held:?}"
+            );
         }
     }
 

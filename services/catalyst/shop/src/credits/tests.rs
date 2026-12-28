@@ -1192,8 +1192,8 @@ async fn sub_f64_amounts_keep_ledger_and_balance_in_lockstep() {
 }
 
 #[tokio::test]
-async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched() {
-    let Some(db) = OwnDatabase::create("realign").await else {
+async fn a_balance_that_differs_from_its_ledger_is_reported() {
+    let Some(db) = OwnDatabase::create("reconcile").await else {
         return;
     };
     let pool = db.pool.clone();
@@ -1221,44 +1221,6 @@ async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched
     assert!(!report.ok);
     assert_eq!(report.ledger_balance_mismatches.len(), 3);
     assert_eq!(report.earned_balance_mismatches.len(), 3);
-
-    let applied = credits
-        .realign_ledger_to_balances_in_batches("test: batched walk", 1)
-        .await
-        .unwrap();
-    for addr in &addrs {
-        assert!(
-            applied.iter().any(|a| &a.address == addr),
-            "batching must not skip {addr}: {applied:?}"
-        );
-        assert_reconciles(&pool, addr, "after batched realignment").await;
-    }
-    let adjustments: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT kind, bucket, amount::text FROM credits.ledger WHERE address = $1 AND tx_ref = $2 ORDER BY id",
-    )
-    .bind(&addrs[0])
-    .bind(super::reconcile::REALIGN_TX_REF)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        adjustments,
-        vec![("consume".into(), "earned".into(), "40".into())],
-        "earned ledger sum 50 vs stored 10 -> a -40 earned adjustment"
-    );
-    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'ledger_realign'").fetch_one(&pool).await.unwrap();
-    assert_eq!(audited, 3, "one audit row per adjustment");
-
-    let second = credits
-        .realign_ledger_to_balances("test: rerun")
-        .await
-        .unwrap();
-    assert!(
-        second.is_empty(),
-        "realignment must be idempotent: {second:?}"
-    );
-    let report = credits.reconcile().await.unwrap();
-    assert!(report.ok, "{report:?}");
 
     db.drop().await;
 }
@@ -1662,46 +1624,61 @@ async fn an_operator_revoke_reports_the_signed_credits_it_leaves_uncovered() {
 }
 
 #[tokio::test]
-async fn progress_keeps_missing_rows_and_balances_in_one_query() {
-    let Some(pool) = pool().await else { return };
-    let credits = Credits::new(pool.clone());
-    let missing = scratch_wallet().address;
-    let program = scratch_wallet().address;
-    let credit = scratch_wallet().address;
-    let both = scratch_wallet().address;
-    let flagged = scratch_wallet().address;
-    credits.mark_started(&program).await.unwrap();
-    sqlx::query("INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'test')")
-        .bind(&flagged)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO credits.wallets (address, available, earned_available, is_blocked_for_claiming, has_started_program) VALUES ($1, 12.5, 2.5, TRUE, FALSE), ($2, 10, 4, FALSE, FALSE)")
-        .bind(&credit)
-        .bind(&both)
-        .execute(&pool)
-        .await
-        .unwrap();
-    for (address, started, values) in [
-        (&missing, false, None),
-        (&program, true, Some((0, 0, false))),
-        (&credit, false, Some((125, 25, true))),
-        (&both, false, Some((100, 40, false))),
-        (&flagged, false, Some((0, 0, true))),
-    ] {
-        let (actual_started, actual_credits) = credits.user_progress(address).await.unwrap();
-        assert_eq!(actual_started, started, "{address}");
-        assert_eq!(
-            actual_credits.map(|c| (c.available_cents, c.earned_cents, c.is_blocked_for_claiming)),
-            values,
-            "{address}: integer cents at the peg"
-        );
+async fn wallet_views_show_only_the_claim_block_for_either_source() {
+    let Some(db) = OwnDatabase::create("claim_block_views").await else {
+        return;
+    };
+    let api = app(fast_refresh_state(db.pool.clone()));
+    let linked = scratch_wallet().address;
+    for admin_block in [false, true] {
+        let wallet = scratch_wallet();
+        let addr = &wallet.address;
+        let path = format!("/credits/users/{addr}");
+        if admin_block {
+            sqlx::query(
+                "INSERT INTO credits.wallets(address,is_blocked_for_claiming) VALUES($1,true)",
+            )
+            .bind(addr)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        } else {
+            sqlx::query("INSERT INTO credits.wallet_flags(address,source,ip,linked_addresses) VALUES($1,'web_ip_multi_accounting','192.0.2.1',ARRAY[$1,$2]::text[])").bind(addr).bind(&linked).execute(&db.pool).await.unwrap();
+        }
+        for suffix in ["credits", "progress", "credits/stream"] {
+            let (status, v) =
+                call(&api, &wallet, "get", &format!("{path}/{suffix}"), &[], None).await;
+            assert_eq!(
+                status,
+                if suffix == "credits/stream" {
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    StatusCode::OK
+                }
+            );
+            let data = if suffix == "progress" {
+                &v["credits"]
+            } else {
+                &v
+            };
+            assert_eq!(data["isBlockedForClaiming"], true);
+            if suffix != "progress" {
+                assert_eq!(data["message"], "Claiming is unavailable");
+            }
+            assert!(data.get("reason").is_none());
+            for private in [
+                addr.as_str(),
+                linked.as_str(),
+                "192.0.2.1",
+                "web_ip_multi_accounting",
+                "flaggedAt",
+            ] {
+                assert!(!v.to_string().contains(private));
+            }
+        }
     }
-    for a in [&missing, &program, &credit, &both, &flagged] {
-        cleanup(&pool, a).await;
-    }
+    db.drop().await;
 }
-
 fn future() -> chrono::NaiveDateTime {
     super::store::now() + chrono::Duration::minutes(10)
 }
@@ -3179,26 +3156,12 @@ async fn signer_mismatch_is_a_403_and_a_signed_wallet_reads_its_credits() {
     assert!(v["credits"].get("paid").is_none());
     assert_eq!(v["user"]["hasStartedProgram"], false);
 
-    let (status, _) = call(&app, &wallet, "post", "/credits/users", &[], None).await;
     assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "enrollment requires a confirmed notification email"
+        call(&app, &wallet, "post", "/credits/users", &[], None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
     );
-    sqlx::query("INSERT INTO social.subscriptions(address,email) VALUES($1,'test@example.org') ON CONFLICT(address) DO UPDATE SET email=excluded.email").bind(&wallet.address).execute(&pool).await.unwrap();
-    let (status, v) = call(&app, &wallet, "post", "/credits/users", &[], None).await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    let (_, v) = call(
-        &app,
-        &wallet,
-        "get",
-        &format!("/credits/users/{}/progress", wallet.address),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(v["user"]["hasStartedProgram"], true);
-
     let (status, v) = call(
         &app,
         &wallet,
@@ -5300,246 +5263,140 @@ async fn pack_display_is_cached_but_purchase_admission_reads_current_terms() {
         .unwrap();
 }
 
-/// `GET /captcha` writes a challenge: off it answers the credits 503 and
-/// writes nothing.
 #[tokio::test]
-async fn captcha_generate_waits_for_the_credits_switch() {
-    let Some(db) = OwnDatabase::create("captcha_write_guards").await else {
+async fn inactive_program_contract_at_both_mounts() {
+    let Some(db) = OwnDatabase::create("inactive_program").await else {
         return;
     };
-    let pool = db.pool.clone();
     let wallet = scratch_wallet();
-    super::goals::tests::seed_http_claim(&pool, &wallet.address).await;
-    let (w, p) = (&wallet, &pool);
-    let challenges = move || async move {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM credits.captcha_challenges WHERE address = $1",
-        )
-        .bind(&w.address)
-        .fetch_one(p)
-        .await
-        .unwrap()
-    };
-    let get = move |app: Router| async move {
-        let headers = signed_headers(w, "get", "/credits/captcha").await;
-        let mut req = Request::builder().method("GET").uri("/credits/captcha");
-        for (k, v) in headers.iter() {
-            req = req.header(k, v);
-        }
-        let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
-        let status = resp.status();
-        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-        (status, body)
-    };
-    let off = app(test_state(
-        pool.clone(),
+    let other = scratch_wallet();
+    let addr = &wallet.address;
+    let state = test_state(db.pool.clone(), StateCfg::default());
+    let api = app(state.clone()).nest("/shop-api", super::shop_router(state));
+    let disabled = test_state(
+        db.pool.clone(),
         StateCfg {
             writes_enabled: false,
             ..StateCfg::default()
         },
-    ));
-    let (status, body) = get(off).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["message"], crate::shared::writes::WRITES_DISABLED_MESSAGE);
-    assert_eq!(challenges().await, 0);
-    let on = app(test_state(pool.clone(), StateCfg::default()));
-    let (status, _) = get(on).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(challenges().await, 1);
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn captcha_generate_reuses_the_prior_challenge_and_claim_reads_the_block_flag() {
-    let Some(db) = OwnDatabase::create("captcha_goals").await else {
-        return;
-    };
-    let pool = db.pool.clone();
-    let wallet = scratch_wallet();
-    let addr = wallet.address.clone();
-    super::goals::tests::seed_http_claim(&pool, &addr).await;
-    let state = test_state(pool.clone(), StateCfg::default());
-    let app = app(state.clone());
-
-    let seed_id: i64 = sqlx::query_scalar("INSERT INTO credits.captcha_challenges (address, answer_x, generated_at, expires_at) VALUES ($1, 10, timezone('UTC',now())-interval '2 seconds', $2) RETURNING id")
-        .bind(&addr)
-        .bind(future())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let headers = signed_headers(&wallet, "get", "/credits/captcha").await;
-    let resp = app
-        .clone()
-        .oneshot({
-            let mut req = Request::builder().method("GET").uri("/credits/captcha");
-            for (k, v) in headers.iter() {
-                req = req.header(k, v);
+    );
+    let off = app(disabled.clone()).nest("/shop-api", super::shop_router(disabled));
+    for base in ["/credits", "/shop-api/v1"] {
+        let program = if base == "/credits" {
+            base
+        } else {
+            "/shop-api/v1/credit-program"
+        };
+        for (resource, expected, body) in [
+            (
+                "seasons",
+                StatusCode::OK,
+                json!({"lastSeason":null,"currentSeason":null,"nextSeason":null}),
+            ),
+            (
+                "season",
+                StatusCode::NOT_FOUND,
+                json!({"error":"No active season found"}),
+            ),
+        ] {
+            let (status, _, v) = send(
+                &api,
+                "GET",
+                &format!("{program}/{resource}"),
+                HeaderMap::new(),
+                None,
+            )
+            .await;
+            assert_eq!((status, v), (expected, body));
+        }
+        let path = format!("{base}/users/{addr}");
+        for (method, route, expected, value) in [
+            // Registration is refused even for a subscribed wallet. No enrollment is created.
+            (
+                "post",
+                format!("{base}/users"),
+                StatusCode::BAD_REQUEST,
+                json!({"error":"No active season found"}),
+            ),
+            (
+                "delete",
+                path.clone(),
+                StatusCode::NOT_FOUND,
+                json!({"ok":false,"error":"User not found"}),
+            ),
+            (
+                "get",
+                format!("{base}/captcha"),
+                StatusCode::FORBIDDEN,
+                json!({"ok":false,"message":"No unclaimed credits found"}),
+            ),
+            (
+                "post",
+                format!("{base}/captcha"),
+                StatusCode::BAD_REQUEST,
+                json!({"ok":false,"message":"No unclaimed credits found"}),
+            ),
+        ] {
+            let payload = (method == "post").then(|| json!({"x":12}));
+            assert_eq!(
+                call(&api, &wallet, method, &route, &[], payload.clone()).await,
+                (expected, value.clone()),
+                "{route}"
+            );
+            let (unsigned, _, _) = send(
+                &api,
+                &method.to_uppercase(),
+                &route,
+                HeaderMap::new(),
+                payload.clone(),
+            )
+            .await;
+            assert_eq!(unsigned, StatusCode::BAD_REQUEST);
+            let (status, body) = call(&off, &wallet, method, &route, &[], payload).await;
+            if method == "get" {
+                assert_eq!((status, body), (expected, value));
+            } else {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
             }
-            req.body(Body::empty()).unwrap()
-        })
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(
-        resp.headers().get(header::CONTENT_TYPE).unwrap(),
-        "image/png"
-    );
-    let png = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-    assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-    let seeded_consumed: bool = sqlx::query_scalar(
-        "SELECT consumed_at IS NOT NULL FROM credits.captcha_challenges WHERE id = $1",
-    )
-    .bind(seed_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        !seeded_consumed,
-        "the source refreshes the prior open challenge"
-    );
-    let open_count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.captcha_challenges WHERE address = $1 AND consumed_at IS NULL").bind(&addr).fetch_one(&pool).await.unwrap();
-    assert_eq!(open_count, 1);
-
-    let seed_challenge = |pool: PgPool, addr: String| async move {
-        sqlx::query("INSERT INTO credits.captcha_challenges (address, answer_x, generated_at, expires_at) VALUES ($1, 10, timezone('UTC',now())-interval '2 seconds', $2)").bind(&addr).bind(future()).execute(&pool).await.unwrap();
-    };
-    sqlx::query("UPDATE credits.captcha_challenges SET consumed_at = $2 WHERE address = $1")
-        .bind(&addr)
-        .bind(super::store::now())
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed_challenge(pool.clone(), addr.clone()).await;
-
-    state
-        .credits
-        .admin_set_blocked(&addr, true, Some("qc"), Some("token:qc"), &json!({}))
-        .await
-        .unwrap();
-    seed_challenge(pool.clone(), addr.clone()).await;
-    let (_, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 10.0 })),
-    )
-    .await;
-    assert_eq!(v["ok"], false);
-    assert_eq!(v["isBlockedForClaiming"], true);
-    state
-        .credits
-        .admin_set_blocked(&addr, false, Some("qc"), Some("token:qc"), &json!({}))
-        .await
-        .unwrap();
-
-    seed_challenge(pool.clone(), addr.clone()).await;
-    let (_, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 99.0 })),
-    )
-    .await;
-    assert_eq!(v["ok"], false, "a wrong slider answer is rejected");
-
-    seed_challenge(pool.clone(), addr.clone()).await;
-    let (status, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 10.0 })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["credits_granted"], 1.0);
-    let (status, _) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({"x":10.0})),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "claimed rewards cannot be claimed again"
-    );
-
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn the_hcaptcha_provider_verifies_through_the_guarded_client() {
-    use axum::extract::Form;
-    use axum::routing::post;
-    const SECRET: &str = "test-secret";
-    const GOOD_TOKEN: &str = "valid-token";
-    async fn siteverify(Form(form): Form<HashMap<String, String>>) -> axum::Json<Value> {
-        if form.get("secret").map(String::as_str) != Some(SECRET) {
-            return axum::Json(
-                json!({ "success": false, "error-codes": ["invalid-input-secret"] }),
+        }
+        for suffix in ["status", "progress", "credits"] {
+            assert_eq!(
+                call(&api, &other, "get", &format!("{path}/{suffix}"), &[], None)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
             );
         }
-        axum::Json(
-            json!({ "success": form.get("response").map(String::as_str) == Some(GOOD_TOKEN) }),
-        )
+        assert_eq!(
+            call(&api, &other, "delete", &path, &[], None).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, progress) =
+            call(&api, &wallet, "get", &format!("{path}/progress"), &[], None).await;
+        assert_eq!(status, StatusCode::OK);
+        let instant = progress["season"]["startDate"].as_str().unwrap();
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(instant)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            instant
+        );
+        assert_eq!(
+            progress,
+            json!({"season":{"timeLeft":0,"startDate":instant,"endDate":instant,"seasonState":"ENDED"},"currentWeek":{"timeLeft":0},"user":{"hasStartedProgram":false},"credits":{"available":0,"expiresIn":0,"isBlockedForClaiming":false},"goals":[]})
+        );
+        assert_eq!(
+            call(&api, &wallet, "get", &format!("{path}/status"), &[], None).await,
+            (
+                StatusCode::OK,
+                json!({"ok":true,"data":{"status":"not_registered","optedOutAt":null}})
+            )
+        );
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().route("/siteverify", post(siteverify)),
-        )
-        .await
-        .unwrap()
-    });
-    let client = Outbound::for_tests().allowing_private_hosts();
-    let provider = super::captcha::CaptchaProvider::new(
-        SECRET.to_string(),
-        format!("http://{addr}/siteverify"),
-        client.clone(),
-    );
-    assert!(provider.verify(GOOD_TOKEN, None).await.unwrap());
-    assert!(
-        !provider
-            .verify("wrong-token", Some("1.2.3.4"))
-            .await
-            .unwrap()
-    );
-    let bad = super::captcha::CaptchaProvider::new(
-        "bad-secret".to_string(),
-        format!("http://{addr}/siteverify"),
-        client.clone(),
-    );
-    assert!(!bad.verify(GOOD_TOKEN, None).await.unwrap());
-    let unreachable = super::captcha::CaptchaProvider::new(
-        SECRET.to_string(),
-        "http://127.0.0.1:1/siteverify".to_string(),
-        client,
-    );
-    assert!(unreachable.verify(GOOD_TOKEN, None).await.is_err());
-    let production = Outbound::new(crate::http::HttpClientCfg::default()).unwrap();
-    let guarded = super::captcha::CaptchaProvider::new(
-        SECRET.to_string(),
-        format!("http://{addr}/siteverify"),
-        production,
-    );
-    assert!(
-        guarded.verify(GOOD_TOKEN, None).await.is_err(),
-        "the production client refuses a loopback verify URL"
-    );
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM credits.wallets),(SELECT count(*) FROM credits.captcha_challenges),(SELECT count(*) FROM credits.goal_grants)").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    db.drop().await;
 }
-
 #[tokio::test]
 async fn admin_routes_fail_closed_without_the_bearer_and_audit_with_it() {
     let Some(pool) = pool().await else { return };
@@ -6077,17 +5934,6 @@ async fn pricing_memoizes_the_spot_but_never_the_marketplace_feed() {
     );
 }
 
-async fn open_challenge(pool: &PgPool, addr: &str) {
-    sqlx::query(
-        "INSERT INTO credits.captcha_challenges (address, answer_x, generated_at, expires_at) VALUES ($1, 10, timezone('UTC',now())-interval '2 seconds', $2)",
-    )
-    .bind(addr)
-    .bind(future())
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 async fn flag_count(pool: &PgPool, addr: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM credits.wallet_flags WHERE address = $1")
         .bind(addr)
@@ -6105,7 +5951,6 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
     let wallet = scratch_wallet();
     let addr = wallet.address.clone();
     seed_wallet(&pool, &addr, "20", "15").await;
-    super::goals::tests::seed_http_claim(&pool, &addr).await;
     sqlx::query(
         "INSERT INTO credits.wallet_flags (address, source, ip) \
          VALUES ($1, 'explorer_anon_multi_accounting', '1.2.3.4')",
@@ -6129,28 +5974,10 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
         .await
         .expect("a flagged wallet still reserves within its balance");
     assert!(
-        credits
-            .user_credits(&addr)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_blocked_for_claiming,
+        Credits::claim_blocked_on(&pool, &addr).await.unwrap(),
         "the balance report shows the flag as the claim block"
     );
 
-    let app = app(test_state(pool.clone(), StateCfg::default()));
-    open_challenge(&pool, &addr).await;
-    let (_, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 10.0 })),
-    )
-    .await;
-    assert_eq!(v["ok"], false, "{v}");
-    assert_eq!(v["isBlockedForClaiming"], true);
     db.drop().await;
 }
 
@@ -6443,7 +6270,6 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     let pool = db.pool.clone();
     let wallet = scratch_wallet();
     let addr = wallet.address.clone();
-    super::goals::tests::seed_http_claim(&pool, &addr).await;
     let state = test_state(
         pool.clone(),
         StateCfg {
@@ -6503,18 +6329,7 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
 
-    open_challenge(&pool, &addr).await;
-    let (_, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 10.0 })),
-    )
-    .await;
-    assert_eq!(v["ok"], false, "{v}");
-    assert_eq!(v["isBlockedForClaiming"], true);
+    assert!(Credits::claim_blocked_on(&pool, &addr).await.unwrap());
 
     state
         .credits
@@ -6532,19 +6347,7 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
         0,
         "the unblock deleted the wallet's flag"
     );
-    open_challenge(&pool, &addr).await;
-    let (status, v) = call(
-        &app,
-        &wallet,
-        "post",
-        "/credits/captcha",
-        &[],
-        Some(json!({ "x": 10.0 })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["ok"], true, "the claim is allowed again: {v}");
-    assert_eq!(v["isBlockedForClaiming"], false);
+    assert!(!Credits::claim_blocked_on(&pool, &addr).await.unwrap());
 
     let (status, _, v) = send(
         &app,
@@ -6873,6 +6676,7 @@ async fn a_blocked_wallet_refuses_a_pledge_but_its_settlement_debit_lands() {
             "5",
             "credit-used:blocked",
             Some("credit-used:blocked"),
+            false,
         )
         .await
         .unwrap();
@@ -9436,8 +9240,8 @@ async fn the_charge_lookup_answers_what_the_signers_credit_debits() {
     let canonical = Router::new().nest("/shop-api", super::shop_router(state.clone()));
     let buyer = scratch_wallet();
     let other = scratch_wallet();
-    let group = format!("0x{}", super::handlers::random_32_hex());
-    let single = format!("0x{}", super::handlers::random_32_hex());
+    let group = format!("0x{}", super::handlers::random_32_hex().unwrap());
+    let single = format!("0x{}", super::handlers::random_32_hex().unwrap());
     authorization_fixture(&pool, &group, &buyer.address, 2500, "authorized", 2, 1250).await;
     authorization_fixture(&pool, &single, &buyer.address, 700, "consumed", 0, 0).await;
 
@@ -9472,7 +9276,7 @@ async fn the_charge_lookup_answers_what_the_signers_credit_debits() {
         json!({ "salt": single, "usdCents": 700, "lines": 1, "status": "settled" })
     );
     // A buyer's cancel keeps a signed credit spendable until it expires: it still debits.
-    let cancelled = format!("0x{}", super::handlers::random_32_hex());
+    let cancelled = format!("0x{}", super::handlers::random_32_hex().unwrap());
     authorization_fixture(&pool, &cancelled, &buyer.address, 500, "retired", 0, 0).await;
     let (status, v) = call(
         &app,
@@ -9503,7 +9307,7 @@ async fn the_charge_lookup_answers_what_the_signers_credit_debits() {
         StatusCode::NOT_FOUND,
         "another wallet's credit: {v}"
     );
-    let unknown = format!("0x{}", super::handlers::random_32_hex());
+    let unknown = format!("0x{}", super::handlers::random_32_hex().unwrap());
     let (status, _) = call(
         &app,
         &buyer,
@@ -9550,7 +9354,7 @@ async fn the_charge_lookup_is_limited_per_wallet() {
     let state = test_state(pool.clone(), StateCfg::default());
     let app = app(state.clone());
     let buyer = scratch_wallet();
-    let salt = format!("0x{}", super::handlers::random_32_hex());
+    let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
     let path = format!("/credits/credits/authorize/{salt}");
     let limit = super::handlers::charge::LOOKUPS_PER_MINUTE;
     let mut answered = 0;
@@ -9807,15 +9611,27 @@ async fn the_balance_stream_follows_the_signers_balance() {
         "another wallet's change sends nothing"
     );
 
-    sqlx::query("INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'test')")
-        .bind(&wallet.address)
+    let linked = scratch_wallet().address;
+    sqlx::query("INSERT INTO credits.wallet_flags (address, source, ip, linked_addresses) VALUES ($1, 'web_ip_multi_accounting','192.0.2.1',ARRAY[$2]::text[])")
+        .bind(&wallet.address).bind(&linked)
+
         .execute(&pool)
         .await
         .unwrap();
     let flagged = next_sse_event(&mut body, &mut buffer, wait)
         .await
         .expect("the flag reaches the open stream");
-    assert_eq!(flagged["isBlockedForClaiming"], true, "{flagged}");
+    assert_eq!(flagged["isBlockedForClaiming"], true);
+    assert_eq!(flagged["message"], "Claiming is unavailable");
+    assert!(flagged.get("reason").is_none());
+    for secret in [
+        linked.as_str(),
+        wallet.address.as_str(),
+        "192.0.2.1",
+        "web_ip_multi_accounting",
+    ] {
+        assert!(!flagged.to_string().contains(secret));
+    }
     let (status, _, v) = send(
         &app,
         "GET",
@@ -9853,7 +9669,7 @@ async fn a_balance_change_is_announced_on_its_channel() {
         .unwrap();
     listener.listen(super::stream::CHANNEL).await.unwrap();
     let wallet = scratch_wallet().address;
-    let salt = format!("0x{}", super::handlers::random_32_hex());
+    let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
     let mut heard = async |what: &str| -> Option<String> {
         loop {
             let n = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
@@ -10033,8 +9849,8 @@ async fn goal_credit_fixture(pool: &PgPool, wallet: &str) -> (String, String, St
     .await
     .unwrap();
     let (salt, hash, contract) = (
-        format!("0x{}", super::handlers::random_32_hex()),
-        format!("0x{}", super::handlers::random_32_hex()),
+        format!("0x{}", super::handlers::random_32_hex().unwrap()),
+        format!("0x{}", super::handlers::random_32_hex().unwrap()),
         scratch_wallet().address,
     );
     // Expires in a few seconds: long enough for the claim and the use below.
@@ -10053,71 +9869,55 @@ async fn goal_credit_fixture(pool: &PgPool, wallet: &str) -> (String, String, St
     (salt, hash, contract)
 }
 
-/// What reaches an open stream with no write to the wallet's row: a goal
-/// credit claimed, its use on chain, and its expiry, which only the clock
-/// changes.
 #[tokio::test]
-async fn the_balance_stream_follows_goal_credits_their_use_and_their_expiry() {
-    let Some(db) = OwnDatabase::create("stream_goals").await else {
+async fn historical_enrollment_and_grant_do_not_reopen_the_program() {
+    let Some(db) = OwnDatabase::create("inactive_grant").await else {
         return;
     };
-    let pool = db.pool.clone();
-    let app = app(fast_refresh_state(pool.clone()));
     let wallet = scratch_wallet();
-    seed_paid_credits(&pool, &wallet.address, "10").await;
-    let (salt, hash, contract) = goal_credit_fixture(&pool, &wallet.address).await;
-
-    let (status, mut body) = open_balance_stream(&app, &wallet).await;
+    seed_paid_credits(&db.pool, &wallet.address, "10").await;
+    let (salt, _, _) = goal_credit_fixture(&db.pool, &wallet.address).await;
+    sqlx::query("UPDATE credits.goal_grants SET signature='historic-signature',claimed_at=timezone('UTC', now()),expires_at=timezone('UTC',now())+interval '1 day' WHERE salt=$1").bind(&salt).execute(&db.pool).await.unwrap();
+    sqlx::query("UPDATE credits.wallets SET has_started_program=true,enrolled_at=timezone('UTC',now()) WHERE address=$1").bind(&wallet.address).execute(&db.pool).await.unwrap();
+    let state = fast_refresh_state(db.pool.clone());
+    let api = app(state.clone()).nest("/shop-api", super::shop_router(state));
+    let path = format!("/credits/users/{}", wallet.address);
+    let status = call(&api, &wallet, "get", &format!("{path}/status"), &[], None).await;
+    assert_eq!(
+        status,
+        (
+            StatusCode::OK,
+            json!({"ok":true,"data":{"status":"not_registered","optedOutAt":null}})
+        )
+    );
+    let (status, mut body) = open_balance_stream(&api, &wallet).await;
     assert_eq!(status, StatusCode::OK);
-    let mut buffer = String::new();
-    let wait = std::time::Duration::from_secs(10);
-    let first = next_sse_event(&mut body, &mut buffer, wait).await.unwrap();
-    assert_eq!(
-        first["totalCredits"].as_f64(),
-        Some(0.0),
-        "an unclaimed goal credit counts nothing: {first}"
-    );
-
-    sqlx::query(
-        "UPDATE credits.goal_grants SET claimed_at = timezone('UTC', now()) WHERE salt = $1",
+    let frame = next_sse_event(
+        &mut body,
+        &mut String::new(),
+        std::time::Duration::from_secs(8),
     )
-    .bind(&salt)
-    .execute(&pool)
     .await
     .unwrap();
-    let claimed = next_sse_event(&mut body, &mut buffer, wait)
-        .await
-        .expect("the claim");
-    assert_eq!(
-        claimed["totalCredits"].as_f64(),
-        Some(1e19),
-        "in wei: {claimed}"
-    );
-
-    sqlx::query(
-        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, credit_value, credit_expires_at, value_wei) \
-         VALUES (137, 1, 0, $1, $2, $3, $4, $5, 1, 0, 4000000000000000000)",
-    )
-    .bind(&contract)
-    .bind(format!("0x{}", "cd".repeat(32)))
-    .bind(&wallet.address)
-    .bind(&hash)
-    .bind(&salt)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let used = next_sse_event(&mut body, &mut buffer, wait)
-        .await
-        .expect("the use on chain");
-    assert_eq!(used["totalCredits"].as_f64(), Some(6e18), "{used}");
-
-    let expired = next_sse_event(&mut body, &mut buffer, std::time::Duration::from_secs(20))
-        .await
-        .expect("the expiry");
-    assert_eq!(expired["totalCredits"].as_f64(), Some(0.0), "{expired}");
+    drop(body);
+    for (base, query) in [
+        ("/credits", ""),
+        ("/credits", "?status=AVAILABLE"),
+        ("/shop-api/v1", ""),
+    ] {
+        let read = format!("{base}/users/{}/credits", wallet.address);
+        let headers = signed_headers(&wallet, "get", &read).await;
+        let (status, _, v) = send(&api, "GET", &format!("{read}{query}"), headers, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frame, v);
+        assert_eq!(v["credits"], json!([]));
+        assert_eq!(v["totalCredits"], 0);
+        assert_eq!(v["totals"]["expiring"], 0);
+        assert_eq!(v["usd"]["credits"], 10);
+        assert!(!v.to_string().contains("historic-signature"));
+    }
     db.drop().await;
 }
-
 /// The stream's listener holds its own connection: on a request pool of one
 /// connection, a balance read still answers while a stream is open and after
 /// it closes.
@@ -11777,8 +11577,8 @@ async fn a_settled_purchase_is_reported_once() {
     seed_paid_credits(&pool, &buyer.address, "100").await;
     let contract = scratch_wallet().address;
     let (live, released) = (
-        format!("0x{}", super::handlers::random_32_hex()),
-        format!("0x{}", super::handlers::random_32_hex()),
+        format!("0x{}", super::handlers::random_32_hex().unwrap()),
+        format!("0x{}", super::handlers::random_32_hex().unwrap()),
     );
     authorization_fixture(&pool, &live, &buyer.address, 700, "authorized", 0, 0).await;
     authorization_fixture(&pool, &released, &buyer.address, 200, "released", 0, 0).await;
@@ -11852,14 +11652,14 @@ async fn a_balance_frame_is_one_snapshot_while_pledges_commit() {
         let wallet = wallet.clone();
         tokio::spawn(async move {
             for _ in 0..60 {
-                let salt = format!("0x{}", super::handlers::random_32_hex());
+                let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
                 authorization_fixture(&pool, &salt, &wallet, 10, "authorized", 0, 0).await;
             }
         })
     };
     let mut frames = 0;
     while frames == 0 || !writer.is_finished() {
-        let body = super::handlers::users::user_credits_body(&state, &wallet, None)
+        let body = super::handlers::users::user_credits_body(&state, &wallet)
             .await
             .unwrap();
         let held = body.usd.held.as_ref().map_or(0, |h| h.cents);
@@ -12130,7 +11930,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
     let buyer = scratch_wallet().address;
     seed_paid_credits(&pool, &buyer, "100").await;
     let manager = scratch_wallet().address;
-    let salt = format!("0x{}", super::handlers::random_32_hex());
+    let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
     let line = |cents: i64, trade: &str, item: &str| super::authorize::GroupLine {
         quoted_cents: cents,
         charged_cents: cents,
@@ -12229,7 +12029,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
 }
 
 /// Waits until `waiting` sessions of the current database wait on a lock.
-async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
+pub(super) async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let now: i64 = sqlx::query_scalar(
@@ -12271,7 +12071,7 @@ async fn overlapping_folds_settle_one_purchase_per_credit() {
         let buyer = scratch_wallet().address;
         seed_paid_credits(&pool, &buyer, "100").await;
         let manager = scratch_wallet().address;
-        let salt = format!("0x{}", super::handlers::random_32_hex());
+        let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
         authorization_fixture(&pool, &salt, &buyer, 700, "authorized", 0, 0).await;
         for block in [1_i64, 2] {
             sqlx::query(
@@ -12366,7 +12166,7 @@ async fn a_later_use_never_settles_as_the_purchase() {
     let buyer = scratch_wallet().address;
     seed_paid_credits(&pool, &buyer, "100").await;
     let manager = scratch_wallet().address;
-    let salt = format!("0x{}", super::handlers::random_32_hex());
+    let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
     authorization_fixture(&pool, &salt, &buyer, 700, "authorized", 0, 0).await;
     // 0.30 USD per MANA.
     sqlx::query("UPDATE credits.authorizations SET oracle_rate = 300000000000000000, oracle_decimals = 18 WHERE id = $1")
@@ -12453,7 +12253,7 @@ async fn a_purchase_the_ledger_already_holds_is_not_reported_again() {
     let buyer = scratch_wallet().address;
     seed_paid_credits(&pool, &buyer, "100").await;
     let manager = scratch_wallet().address;
-    let salt = format!("0x{}", super::handlers::random_32_hex());
+    let salt = format!("0x{}", super::handlers::random_32_hex().unwrap());
     // Debited under the settlement's own key before the credit's settlement row.
     let key = format!("credit-used:{salt}");
     credits.spend(&buyer, "70", &key, Some(&key)).await.unwrap();
@@ -12790,7 +12590,7 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     db.drop().await;
 }
 
-/// Every node attaches the maintenance tick (authorization expiry, captcha
+/// Every node attaches the maintenance tick (authorization expiry, record
 /// cleanup); no job drains the retired fulfilment outbox or releases escrow
 /// leases.
 #[tokio::test]
@@ -12818,6 +12618,7 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
 mod card_admission_tests {
     use super::super::card_admission::{ProfileHistory, Reservation};
     use super::*;
+    use axum::response::IntoResponse;
     use chrono::{Duration, NaiveDateTime};
 
     fn card_app(state: SharedState) -> Router {
@@ -13326,6 +13127,396 @@ mod card_admission_tests {
         db.drop().await;
     }
 
+    /// What the events of a Checkout Session carry, its order in the metadata.
+    #[derive(Clone)]
+    struct Named {
+        session: String,
+        order: String,
+        address: String,
+        cents: i64,
+        currency: &'static str,
+    }
+
+    impl Named {
+        fn event(&self, kind: &str, payment_status: &str) -> String {
+            let intent = (kind != "expired").then(|| format!("pi_{}", self.session));
+            json!({ "id": unique("evt_named"), "type": format!("checkout.session.{kind}"), "data": { "object": {
+                "id": self.session, "payment_status": payment_status, "payment_intent": intent,
+                "amount_total": self.cents, "currency": self.currency,
+                "metadata": { "orderId": self.order, "address": self.address },
+            } } })
+            .to_string()
+        }
+    }
+
+    /// A pending checkout whose session id never came back, and the session
+    /// Stripe holds for it.
+    async fn unattached_checkout(credits: &Credits) -> Named {
+        let named = Named {
+            session: unique("cs_named"),
+            order: unique("ord_named"),
+            address: scratch_wallet().address,
+            cents: 3000,
+            currency: "usd",
+        };
+        reserve(
+            credits,
+            &named.address,
+            3000,
+            &named.order,
+            true,
+            None,
+            &settings(),
+        )
+        .await
+        .unwrap();
+        named
+    }
+
+    async fn order_row(pool: &PgPool, order: &str) -> (String, Option<String>, Option<String>) {
+        sqlx::query_as(
+            "SELECT status, stripe_checkout_session, stripe_payment_intent \
+             FROM credits.purchases WHERE order_id = $1",
+        )
+        .bind(order)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Whether the wallet's next checkout is admitted.
+    async fn admits_another(credits: &Credits, address: &str) -> bool {
+        reserve(
+            credits,
+            address,
+            3000,
+            &unique("another"),
+            true,
+            None,
+            &settings(),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Stripe's events close or settle, once, a checkout whose session id never
+    /// came back, in any order and however often they arrive.
+    #[tokio::test]
+    async fn card_checkout_without_its_session_id_follows_stripes_events() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unattached",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        let expired = ("expired", "unpaid");
+        let unpaid = ("completed", "unpaid");
+        let paid = ("completed", "paid");
+        let cleared = ("async_payment_succeeded", "paid");
+        let bounced = ("async_payment_failed", "unpaid");
+        for (events, status, grants) in [
+            (vec![expired, expired], "abandoned", 0),
+            (vec![paid, paid, cleared, expired], "paid", 1),
+            (vec![cleared, unpaid, paid], "paid", 1),
+            (vec![unpaid, unpaid], "pending", 0),
+            (vec![unpaid, expired, cleared, cleared], "paid", 1),
+            (vec![unpaid, bounced, unpaid], "failed", 0),
+            (vec![bounced, unpaid, expired], "failed", 0),
+            (vec![expired, paid, paid], "paid", 1),
+        ] {
+            let named = unattached_checkout(&state.credits).await;
+            assert!(!admits_another(&state.credits, &named.address).await);
+            for (kind, payment_status) in &events {
+                let event = named.event(kind, payment_status);
+                for _ in 0..2 {
+                    assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+                }
+            }
+            let row = order_row(&db.pool, &named.order).await;
+            assert_eq!(row.0, status, "{events:?}");
+            assert_eq!(row.1.as_ref(), Some(&named.session), "{events:?}");
+            assert_eq!(
+                purchase_grants(&db.pool, &named.address).await,
+                grants,
+                "{events:?}"
+            );
+            assert_eq!(
+                admits_another(&state.credits, &named.address).await,
+                matches!(status, "abandoned" | "failed"),
+                "{events:?}"
+            );
+            if status == "paid" {
+                // The refund finds the payment the event attached.
+                let refund = json!({ "id": unique("evt_refund"), "type": "charge.refunded", "data": { "object": {
+                    "payment_intent": row.2.unwrap(), "amount_refunded": 3000 } } });
+                assert_eq!(deliver(&api, &refund.to_string()).await.0, StatusCode::OK);
+                assert_eq!(available(&db.pool, &named.address).await, "0", "{events:?}");
+            }
+        }
+        db.drop().await;
+    }
+
+    /// Two events of one payment that arrive together credit it once, also
+    /// while the request that opened the checkout attaches the session.
+    #[tokio::test]
+    async fn card_checkout_without_its_session_id_is_credited_once_by_events_that_arrive_together()
+    {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unattached_together",
+            crate::db::scratch::Schema::Full,
+            6,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        for attaches in [false, true].repeat(5) {
+            let named = unattached_checkout(&state.credits).await;
+            let id: i64 =
+                sqlx::query_scalar("SELECT id FROM credits.purchases WHERE order_id = $1")
+                    .bind(&named.order)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            let (one, two) = (
+                named.event("completed", "paid"),
+                named.event("async_payment_succeeded", "paid"),
+            );
+            let (a, b, ()) = tokio::join!(deliver(&api, &one), deliver(&api, &two), async {
+                if attaches {
+                    let credits = &state.credits;
+                    credits
+                        .attach_card_provider(id, &named.session, true)
+                        .await
+                        .unwrap();
+                }
+            });
+            assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+            assert_eq!(order_row(&db.pool, &named.order).await.0, "paid");
+            assert_eq!(purchase_grants(&db.pool, &named.address).await, 1);
+        }
+        db.drop().await;
+    }
+
+    /// A session moves only the order it was opened for: one it names but does
+    /// not match stays as it is, and its own session still settles it.
+    #[tokio::test]
+    async fn card_checkout_session_is_attached_only_to_the_order_it_matches() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_unmatched",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        let events = [
+            ("expired", "unpaid"),
+            ("completed", "unpaid"),
+            ("completed", "paid"),
+            ("async_payment_succeeded", "paid"),
+            ("async_payment_failed", "unpaid"),
+        ];
+        let other = scratch_wallet().address;
+        type Change = Box<dyn Fn(&mut Named)>;
+        let changes: [(&str, Change); 4] = [
+            ("wallet", Box::new(move |n| n.address = other.clone())),
+            ("amount", Box::new(|n| n.cents = 2999)),
+            ("currency", Box::new(|n| n.currency = "eur")),
+            ("order", Box::new(|n| n.order = unique("ord_unknown"))),
+        ];
+        for (what, change) in &changes {
+            let own = unattached_checkout(&state.credits).await;
+            let mut wrong = own.clone();
+            change(&mut wrong);
+            wrong.session = unique("cs_wrong");
+            for (kind, payment_status) in events {
+                let event = wrong.event(kind, payment_status);
+                assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+                assert_eq!(
+                    order_row(&db.pool, &own.order).await,
+                    ("pending".to_string(), None, None),
+                    "{what}: {kind} {payment_status}"
+                );
+            }
+            assert_eq!(
+                deliver(&api, &own.event("completed", "paid")).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(order_row(&db.pool, &own.order).await.0, "paid", "{what}");
+            assert_eq!(purchase_grants(&db.pool, &own.address).await, 1, "{what}");
+            assert_eq!(
+                purchase_grants(&db.pool, &wrong.address).await,
+                i64::from(wrong.address == own.address)
+            );
+        }
+
+        // An order that holds a session keeps it, and a session another order holds stays there.
+        let (held, free) = (
+            unattached_checkout(&state.credits).await,
+            unattached_checkout(&state.credits).await,
+        );
+        assert_eq!(
+            deliver(&api, &held.event("completed", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        let before = order_row(&db.pool, &held.order).await;
+        assert_eq!(before.1.as_ref(), Some(&held.session));
+        let mut second = held.clone();
+        second.session = unique("cs_second");
+        let mut borrowed = free.clone();
+        borrowed.session = held.session.clone();
+        for (kind, payment_status) in [("expired", "unpaid"), ("completed", "paid")] {
+            assert_eq!(
+                deliver(&api, &second.event(kind, payment_status)).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(order_row(&db.pool, &held.order).await, before, "{kind}");
+        }
+        assert_eq!(
+            deliver(&api, &borrowed.event("expired", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(order_row(&db.pool, &held.order).await, before);
+        assert_eq!(
+            order_row(&db.pool, &free.order).await,
+            ("pending".to_string(), None, None)
+        );
+        db.drop().await;
+    }
+
+    /// A client that goes away while Stripe answers leaves a purchase that
+    /// holds its payment's id, on both routes. When the answer itself is lost,
+    /// the session's expiry closes the order by the metadata its form sent.
+    #[tokio::test]
+    async fn card_purchase_keeps_its_payment_when_the_request_is_cut() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("card_cut", crate::db::scratch::Schema::Full, 5)
+                .await
+        else {
+            return;
+        };
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let answer = Arc::new(tokio::sync::Notify::new());
+        let forms = Arc::new(std::sync::Mutex::new(Vec::<HashMap<String, String>>::new()));
+        let slow = |reply: Value| {
+            let (asked, answer, forms) = (asked.clone(), answer.clone(), forms.clone());
+            axum::routing::post(move |body: String| {
+                let (asked, answer, forms) = (asked.clone(), answer.clone(), forms.clone());
+                let reply = reply.clone();
+                async move {
+                    let form: HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    let lost = form
+                        .get("line_items[0][quantity]")
+                        .is_some_and(|q| q == "2");
+                    forms.lock().unwrap().push(form);
+                    asked.notify_one();
+                    if lost {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    answer.notified().await;
+                    axum::Json(reply).into_response()
+                }
+            })
+        };
+        let stripe = Router::new()
+            .route(
+                "/v1/checkout/sessions",
+                slow(json!({ "id": "cs_cut", "url": "https://example.com/checkout" })),
+            )
+            .route(
+                "/v1/payment_intents",
+                slow(json!({ "id": "pi_cut", "client_secret": "secret_stub" })),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+        let mut state = webhook_state(&db.pool);
+        let mutable = Arc::get_mut(&mut state).unwrap();
+        mutable.card_profiles = Arc::new(Profile(None));
+        mutable.settings.checkout_success_url = "https://example.com/success".into();
+        mutable.settings.checkout_cancel_url = "https://example.com/cancel".into();
+        mutable.stripe = Some(super::super::stripe::StripeClient::new(
+            "placeholder".into(),
+            base,
+            Outbound::for_tests(),
+        ));
+        let api = card_app(state.clone());
+
+        let checkout = "/shop-api/v1/pack-orders";
+        let intent = "/credits/packs/credits_usd_5/intent";
+        for (path, body, column, id) in [
+            (
+                checkout,
+                Some(json!({ "packId": "credits_usd_5" })),
+                "stripe_checkout_session",
+                "cs_cut",
+            ),
+            (intent, None, "stripe_payment_intent", "pi_cut"),
+        ] {
+            let wallet = scratch_wallet();
+            {
+                let request = call(&api, &wallet, "post", path, &[], body);
+                tokio::pin!(request);
+                tokio::select! {
+                    out = &mut request => panic!("Stripe has not answered: {out:?}"),
+                    () = asked.notified() => {}
+                }
+            }
+            answer.notify_one();
+            wait_until("the purchase holds its payment's id", || async {
+                sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+                    "SELECT {column} FROM credits.purchases WHERE address = $1"
+                )))
+                .bind(&wallet.address)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+                .as_deref()
+                    == Some(id)
+            })
+            .await;
+        }
+
+        let wallet = scratch_wallet();
+        let body = Some(json!({ "packId": "credits_usd_5", "quantity": 2 }));
+        let (status, out) = call(&api, &wallet, "post", checkout, &[], body).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{out}");
+        let form = forms.lock().unwrap().pop().unwrap();
+        let order = form["metadata[orderId]"].clone();
+        assert_eq!(
+            order_row(&db.pool, &order).await,
+            ("pending".to_string(), None, None)
+        );
+        let lost = Named {
+            session: "cs_lost".into(),
+            order,
+            address: form["metadata[address]"].clone(),
+            cents: 1000,
+            currency: "usd",
+        };
+        assert_eq!(
+            deliver(&api, &lost.event("expired", "unpaid")).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(order_row(&db.pool, &lost.order).await.0, "abandoned");
+        server.abort();
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn card_cancellation_requires_confirmed_expiry_before_releasing_allowance() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
@@ -13643,7 +13834,16 @@ mod card_admission_tests {
             let body = Some(json!({"packId":"credits_usd_5","source":"website"}));
             let (status, _, out) = send(&api, "POST", path, headers, body).await;
             assert_eq!(status, StatusCode::OK, "{out}");
-            orders.push(out["orderId"].as_str().unwrap().to_owned());
+            let id = out["orderId"].as_str().unwrap();
+            let suffix = id.strip_prefix("ord_").unwrap();
+            assert_eq!(suffix.len(), 64);
+            assert!(
+                suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+            assert!(!orders.iter().any(|previous| previous == id));
+            orders.push(id.to_owned());
         }
         assert_eq!(sessions.lock().unwrap().len(), 3);
         let paid = json!({"id":"evt_resume_paid","type":"checkout.session.completed","data":{"object":{"id":"cs_resume_0","payment_intent":"pi_resume_0","payment_status":"paid","amount_total":500,"currency":"usd"}}}).to_string();
@@ -13850,57 +14050,35 @@ mod card_admission_tests {
             return;
         };
         let state = webhook_state(&db.pool);
-        for writer in ["store", "goals"] {
-            let address = scratch_wallet().address;
-            sqlx::query("INSERT INTO credits.wallets(address,has_started_program,created_at) VALUES($1,false,timezone('UTC',now())-interval '8 days')").bind(&address).execute(&db.pool).await.unwrap();
-            sqlx::query(
-                "INSERT INTO social.subscriptions(address,email) VALUES($1,'buyer@example.org')",
+        let address = scratch_wallet().address;
+        sqlx::query("INSERT INTO credits.wallets(address,has_started_program,created_at,enrolled_at) VALUES($1,true,timezone('UTC',now())-interval '8 days',timezone('UTC',now()))").bind(&address).execute(&db.pool).await.unwrap();
+        assert!(matches!(
+            reserve(
+                &state.credits,
+                &address,
+                5000,
+                &unique("new_enrollment"),
+                true,
+                None,
+                &settings()
             )
-            .bind(&address)
-            .execute(&db.pool)
+            .await,
+            Err(ApiError::NewAccountCardLimit { .. })
+        ),);
+        sqlx::query("UPDATE credits.wallets SET enrolled_at=timezone('UTC',now())-interval '8 days' WHERE address=$1").bind(&address).execute(&db.pool).await.unwrap();
+        assert!(
+            reserve(
+                &state.credits,
+                &address,
+                5000,
+                &unique("old_enrollment"),
+                true,
+                None,
+                &settings()
+            )
             .await
-            .unwrap();
-            if writer == "store" {
-                state.credits.mark_started(&address).await.unwrap();
-            } else {
-                super::super::goals::enroll(&state, &address).await.unwrap();
-            }
-            assert!(
-                matches!(
-                    reserve(
-                        &state.credits,
-                        &address,
-                        5000,
-                        &unique("new_enrollment"),
-                        true,
-                        None,
-                        &settings()
-                    )
-                    .await,
-                    Err(ApiError::NewAccountCardLimit { .. })
-                ),
-                "{writer}"
-            );
-            sqlx::query("UPDATE credits.wallets SET enrolled_at=timezone('UTC',now())-interval '8 days' WHERE address=$1").bind(&address).execute(&db.pool).await.unwrap();
-            if writer == "store" {
-                state.credits.mark_started(&address).await.unwrap();
-            } else {
-                super::super::goals::enroll(&state, &address).await.unwrap();
-            }
-            assert!(
-                reserve(
-                    &state.credits,
-                    &address,
-                    5000,
-                    &unique("old_enrollment"),
-                    true,
-                    None,
-                    &settings()
-                )
-                .await
-                .is_ok()
-            );
-        }
+            .is_ok()
+        );
         let unknown = scratch_wallet().address;
         sqlx::query("INSERT INTO credits.wallets(address,created_at) VALUES($1,timezone('UTC',now())-interval '8 days')").bind(&unknown).execute(&db.pool).await.unwrap();
         assert!(

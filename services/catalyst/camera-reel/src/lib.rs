@@ -22,7 +22,8 @@
 //! contain it, is refused (upstream never checks it); a read serves a scene's
 //! request as its signer, as upstream does. World names resolve through
 //! the catalogue and live `explore.world_scene_place` deployment bindings,
-//! independently of listing visibility ([`db::Database::world_place_ids`]).
+//! independently of listing visibility, and include the photos whose place is
+//! the name itself ([`db::Database::world_place_ids`]).
 //!
 //! Every write route goes behind `CREATE_WRITES_ENABLED` ([`writes`];
 //! default false, 503 with `Retry-After`, built the way `social::writes`
@@ -57,8 +58,10 @@
 //! in-memory `content::Denylist`, refilled at boot by
 //! [`State::load_withheld`]). A rejection withholds the row's hashes whatever
 //! else names them. A delete withholds a hash only when no non-rejected row and
-//! no content file or builder upload names it, so an owner's delete cannot hide
-//! a deployed file of the same bytes. A later successful upload can release deletion withholding;
+//! nothing else published names it (a content file, a builder upload, a poster,
+//! a World's files, a Shop picture: `storage::gc::pictures_among_on`), so an
+//! owner's delete cannot hide other content of the same bytes. A later
+//! successful upload can release deletion withholding;
 //! it does not release rejected hashes or operator and remote denials. A private, non-rejected photo is served to whoever holds its
 //! filename URL or hash. Deletion removes the gallery row and applies withholding
 //! without unlinking immutable shared blobs. `GET /api/files/{name}` serves only
@@ -198,8 +201,8 @@ pub struct State {
     /// `/api/images/{hash}` included.
     pub denylist: Arc<Denylist>,
     eip1654: Option<Arc<dyn Eip1654Validator>>,
-    /// Serialize local verdict callbacks. Upload takes this after commit and
-    /// refreshes from current SQL so a delayed release cannot undo a rejection.
+    /// Serialize local verdict callbacks. Upload and delete take this after commit and
+    /// refresh from current SQL so a delayed release cannot undo a rejection.
     blob_verdict: tokio::sync::Mutex<()>,
     withheld_revision: std::sync::atomic::AtomicI64,
 }

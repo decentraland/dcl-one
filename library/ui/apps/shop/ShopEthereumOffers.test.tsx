@@ -77,7 +77,9 @@ describe('ShopEthereumReview over open offers', () => {
 
   it('should say that the purchase uses their authorization, and where to give it again', () => {
     const { rerender } = render(review(180n * MANA))
-    expect(screen.getByText(/open offers \(180 MANA\)/)).toHaveTextContent('in My items, under Bids')
+    const note = screen.getByText(/open offers \(/)
+    expect(note).toHaveTextContent('open offers (180 MANA). To keep')
+    expect(note).toHaveTextContent('in My items, under Bids')
     rerender(review())
     expect(screen.queryByText(/open offers/)).not.toBeInTheDocument()
   })
@@ -159,8 +161,8 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
     ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
     ['take-back', 'take-back', 'Claiming your LAND back', "Your LAND wasn't claimed back", 'so your LAND is still in the Rentals contract.'],
-    ['allow', 'allow', 'Allowing the marketplace', "The marketplace wasn't allowed", "so the marketplace can't move your items."],
-    ['allow-rentals', 'allow-rentals', 'Allowing the Rentals contract', "The Rentals contract wasn't allowed", "so your LAND can't be listed for rent yet."],
+    ['allow', 'allow', 'Authorizing the marketplace', "The marketplace wasn't authorized", "so the marketplace can't move your items."],
+    ['allow-rentals', 'allow-rentals', 'Authorizing the Rentals contract', "The Rentals contract wasn't authorized", "so your LAND can't be listed for rent yet."],
     ['accept', 'accept', 'Accepting the offer', "The offer wasn't accepted", "so the item wasn't sold."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
@@ -170,6 +172,23 @@ describe('ShopEthereumSend, by what is sent', () => {
     const dialog = screen.getByRole('dialog', { name: failed })
     expect(dialog).toHaveTextContent(left)
     expect(dialog).not.toHaveTextContent(/purchase/i)
+  })
+
+  it.each([
+    ['allow', "The network turned the authorization down, so the marketplace can't move your items."],
+    ['allow-rentals', "The network turned the authorization down, so your LAND can't be listed for rent yet."]
+  ] as const)('should call it the authorization, as its step does, all along for %s', (step, turnedDown) => {
+    const page = (state: ShopEthereumSendState) => <ShopEthereumSend purpose={step} state={state} onClose={noop} />
+    const { rerender } = render(page({ kind: 'sending', steps: [{ step, state: 'waiting' }] }))
+    const says = (text: string) => {
+      expect(screen.getByRole('dialog')).toHaveTextContent(text)
+      expect(screen.getByRole('dialog')).not.toHaveTextContent(/permission/i)
+    }
+    says('keep this open until the authorization is sent.')
+    rerender(page({ kind: 'unconfirmed' }))
+    says("Ethereum hasn't confirmed the authorization yet.")
+    rerender(page({ kind: 'failed', reason: 'reverted', steps: [{ step, state: 'failed', fee: 1n }] }))
+    says(turnedDown)
   })
 })
 
@@ -198,7 +217,7 @@ describe('ShopEthereumSend for a transfer', () => {
       />
     )
     expect(screen.getByRole('status')).toHaveTextContent(
-      'You already tried to send this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+      'You already tried to sell or transfer this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through.'
     )
     expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
   })
@@ -277,6 +296,27 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).toHaveTextContent(
         `This try was stopped before it was sent. What you sent before to ${ANA} can still go through. We couldn't check who has the NAME or who controls it now.`
       )
+    })
+
+    it.each([
+      ['changed', false],
+      ["couldn't be read", null]
+    ] as const)('should say once that control of a NAME changed, and keep what a new try takes, when who controls it %s', (_, stillGiven) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[BETO]}
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          state={{ kind: 'failed', reason: 'rejected', cause: 'record-moved', steps: [{ step: 'transfer', state: 'waiting' }] }}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Control of the NAME changed after it was handed over, so this try wasn't sent. What you sent before to ${BETO} can still go through. The NAME is still yours. Trying again hands over control first.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/control of it changed|couldn't check/)
     })
 
     it('should name each of them', () => {
@@ -375,14 +415,14 @@ describe('ShopEthereumSend for a transfer', () => {
     it('should say whose it is, with no new try, when its own step met too many lost tries', () => {
       halfway({ cause: 'too-many-tries', steps: [given, { step: 'transfer', state: 'waiting' }] }, true)
       expect(screen.getByRole('status')).toHaveTextContent(
-        'You already tried to send this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
+        'You already tried to sell or transfer this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then, or to the buyer if it was a sale. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
       )
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
     it('should offer no new try either for a one-step try that met too many lost tries', () => {
       halfway({ cause: 'too-many-tries', steps: [{ step: 'transfer', state: 'waiting' }] }, true)
-      expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to send this several times/)
+      expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to sell or transfer this several times/)
       expect(screen.getByRole('status')).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/)
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
@@ -395,6 +435,79 @@ describe('ShopEthereumSend for a transfer', () => {
       halfway({ cause, steps }, true, stillGiven)
       expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it.each([
+      ['its record still theirs', { steps: [given, { step: 'transfer', state: 'waiting' }] }, true, 'The NAME is still yours, but the other account already decides where it points.'],
+      ['control moved', { cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, false, 'The NAME is still yours.']
+    ] as const)('should offer no new try while the store waits for another send, %s', (_, state, stillGiven, left) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven={stillGiven}
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', ...state } as ShopEthereumSendState}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`${left.replace(/[.]/g, '\\.')}$`))
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it('should say to reload the page when the Estate changed since its review', () => {
+      render(<ShopEthereumSend purpose="transfer" state={{ kind: 'failed', reason: 'rejected', cause: 'estate-changed', steps: [] }} onClose={noop} />)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "This Estate's parcels changed since you reviewed it, so nothing was sent. Nothing was charged. Reload the page to see it as it is now."
+      )
+    })
+
+    it('should offer to check again, not to try again, while the store waits for another send', () => {
+      const checkAgain = vi.fn()
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          state={{ kind: 'failed', reason: 'rejected', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          onCheckAgain={checkAgain}
+          onClose={noop}
+        />
+      )
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(checkAgain).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      ['', []],
+      [` What you sent before to ${ANA} can still go through.`, [ANA]]
+    ] as const)('should say that another transaction goes first when the transfer was refused for it (earlier one: "%s")', (earlier, stillOut) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          stillOut={stillOut}
+          state={{ kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          txUrl="https://etherscan.io/tx/0xe"
+          onCheckAgain={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('heading', { name: "The transfer didn't go through" })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Another transaction from your account is on its way, so the transfer wasn't sent.${earlier} The NAME is still yours, but the other account already decides where it points.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/stopped before|Trying again/)
+      expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+      expect(screen.getByText('ENS record handed over')).toBeInTheDocument()
     })
 
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
@@ -420,6 +533,26 @@ describe('ShopEthereumSend for a transfer', () => {
       halfway({ cause: 'record-moved', steps }, stillHeld, true)
       expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/hands over control/)
+    })
+
+    it('should offer a new try when the page gives one, and only Done otherwise', () => {
+      const onRetry = vi.fn()
+      const { unmount } = render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          state={{ kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }}
+          onRetry={onRetry}
+          onClose={noop}
+        />
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onRetry).toHaveBeenCalledOnce()
+      unmount()
+      halfway({ reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, true)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
     })
 
     it('should say that it is still theirs and what is left when a one-step try fails, its record given before', () => {

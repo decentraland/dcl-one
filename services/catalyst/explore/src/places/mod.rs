@@ -28,6 +28,7 @@ pub mod v1;
 #[cfg(test)]
 mod visits;
 pub mod voting_power;
+pub mod world_names;
 pub mod world_scenes;
 
 use std::collections::HashMap;
@@ -111,6 +112,7 @@ pub struct PlacesComponent {
     worlds_mirror_configured: bool,
     category_cache: TtlCache<CategoryCounts>,
     parcel_alias_cache: TtlCache<ParcelAliases>,
+    refused: Arc<world_names::RefusedWorlds>,
     land_authz: OnceLock<Arc<crate::land_authz::LandAuthzState>>,
 }
 
@@ -125,6 +127,7 @@ impl PlacesComponent {
             worlds_mirror_configured: false,
             category_cache: Default::default(),
             parcel_alias_cache: Default::default(),
+            refused: world_names::RefusedWorlds::new(),
             land_authz: OnceLock::new(),
         }
     }
@@ -324,6 +327,7 @@ impl PlacesComponent {
         f: &PlaceListFilters,
     ) -> Result<Option<(PlaceListFilters, Vec<String>)>, ApiError> {
         let mut normalized = f.clone();
+        normalized.refused_worlds = self.refused_worlds().await?;
         if f.ids.is_empty() {
             return Ok(Some((normalized, Vec::new())));
         }
@@ -492,10 +496,15 @@ impl PlacesComponent {
                 base_position: r.get::<String, _>("base_position"),
             })
             .collect();
+        let refused = self.refused_worlds().await?;
         let visible: HashMap<String, PlaceRow> = self
             .world_scene_places_by_ids_scoped(&scene_ids, None, false)
             .await?
             .into_iter()
+            .filter(|row| {
+                let world = row.world_name.as_deref().unwrap_or_default();
+                !refused.contains(&world.to_lowercase())
+            })
             .map(|row| (row.id.clone(), row))
             .collect();
         // A missing mirror copy is not a disabled scene. Only suppress live
@@ -587,12 +596,18 @@ impl PlacesComponent {
 
     pub async fn categories_for_place(&self, place_id: &str) -> Result<Vec<String>, ApiError> {
         if let Some(scene) = self.find_world_scene_place(place_id, None).await? {
+            let scene = self.unless_refused(scene).await?;
             return Ok(scene.map(|p| p.categories).unwrap_or_default());
         }
-        let row = sqlx::query("SELECT categories FROM explore.place_indexed WHERE id = $1")
-            .bind(place_id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let refused = self.refused_worlds().await?;
+        let row = sqlx::query(
+            "SELECT categories FROM explore.place_indexed \
+              WHERE id = $1 AND (world IS FALSE OR lower(world_name) <> ALL($2))",
+        )
+        .bind(place_id)
+        .bind(refused.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row
             .map(|r| {
                 r.try_get::<Vec<String>, _>("categories")
@@ -734,9 +749,11 @@ impl PlacesComponent {
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await?;
+        let refused = self.refused_worlds().await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| r.try_get::<Option<String>, _>("world_name").ok().flatten())
+            .filter(|name| !refused.contains(&name.to_lowercase()))
             .collect())
     }
 }

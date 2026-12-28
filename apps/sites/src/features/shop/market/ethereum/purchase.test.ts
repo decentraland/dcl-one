@@ -789,6 +789,8 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       expect(chain.sent).toEqual([]);
       expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: another().hash }, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+      // Only a transfer says that another transaction goes first: a purchase keeps its own words.
+      expect(s.snapshot().send).not.toHaveProperty("cause");
     });
 
     it("should tell which one it waits for, beside one the network never got", async () => {
