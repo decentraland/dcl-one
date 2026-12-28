@@ -14247,7 +14247,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
-      "sha256": "d48cb8e4e28822dcc6cebf4e201aa099a033c4b5d1c689fe75655417493f3cf5"
+      "sha256": "ef5000890f31d251f3c27a519393e6907a774be7b964ee3260ad53f939a7bab8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
@@ -14927,7 +14927,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vitest.config.ts",
-      "sha256": "98e98623673552c8937d46ea9b5f7c87157921cd7d0c26967847ed524af81b6c"
+      "sha256": "4911226d7507eb9ceecb2874b2fea071ff88744c692e89d98f578fba64eb186c"
     }
   ],
   "roots": [
@@ -15117,11 +15117,11 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "36245ba96b92af6e31d8c02db1c4b15a67b04d6e5f2c3d433f05bb3d726c6b58"
+      "sha256": "164dec7bb3425e4aa0ba73e1dd919beb5769a6a73701a76f2e4feb8eb98f7094"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
-      "sha256": "d75db48c81b2d6719609765fef2637280c1374000549299c3ceb22e1e1b4e6b0"
+      "sha256": "bb063bdd39b98c506e54fccf83bc14b722723467cd65c8c011847cea1190e243"
     },
     {
       "path": "library/explorer-core/engine/mockMap.ts",
@@ -15161,7 +15161,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "cc30fe2b4ab1ea1e3f459d27561ac8fc7629dca88ac62e047ec3f8339e29cc50"
+      "sha256": "43934d0bdc8a8acb0041e09911396ec49073868da7ad4c81366d7db4fb728cf8"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -19761,7 +19761,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
-      "sha256": "7481fbb490ddd5f9c2770e74864e891871db4496abda57a2221c6c74ca509813"
+      "sha256": "f4526b268d060f89ac0763fa1e38d4b16357721099636d4deec6e76167ff1736"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/friendCount.session.test.tsx",
