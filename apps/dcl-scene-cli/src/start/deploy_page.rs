@@ -38,7 +38,7 @@ pub(super) async fn route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    page(&st, &headers, peer.ip().is_loopback()).await
+    page(&st, &headers, !remote_peer(false, peer, &headers)).await
 }
 
 pub(super) async fn target_route(
@@ -46,7 +46,18 @@ pub(super) async fn target_route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    target_page(&st, &headers, peer.ip().is_loopback()).await
+    target_page(&st, &headers, !remote_peer(false, peer, &headers)).await
+}
+
+/// Whether a `GET /deploy` may start the review run on its own: a page that
+/// carries this run's token ([`super::page_token`]: a browser that opened
+/// the edit link, or the page's own polls), so a reader without it, a relayed
+/// request or another site's subresource only reads the page. With
+/// --allow-remote-deploy the other device holds no token, and its own
+/// navigation or same-origin poll starts the run.
+fn starts_review(st: &AppState, headers: &HeaderMap) -> bool {
+    super::page_token(st, headers).is_some()
+        || (st.allow_remote_deploy && cross_origin_refusal(headers).is_none())
 }
 
 /// The deploy entry's badge in the section nav, so a publish's liveness
@@ -2006,6 +2017,7 @@ async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response 
                 && !p.nameless_world;
             if clean
                 && may_publish
+                && starts_review(st, headers)
                 && !st.deploy_dry_run
                 && std::env::var_os("DCL_PRIVATE_KEY").is_none()
                 && live_identity(st).is_none()

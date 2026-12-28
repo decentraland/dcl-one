@@ -400,6 +400,85 @@ async fn a_peer_off_this_machine_cannot_publish() {
     );
 }
 
+/// Reading `/deploy` starts the review run only for a page that carries this
+/// run's token; any other GET draws the page and leaves the run slot empty.
+#[tokio::test]
+async fn reading_the_page_without_the_token_starts_no_run() {
+    let _guard = crate::deploy::ENV_LOCK.lock().await;
+    let (_tree, project) = gather("read-only-get");
+    let mut st = crate::start::testkit::state(vec![project]);
+    st.deploy_dry_run = false;
+    let st = Arc::new(st);
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let key = format!("{}={}", st.page_key_cookie(), st.page_key);
+    let bearer = format!("Bearer {}", st.token);
+    let navigation = with(&[
+        ("cookie", &key),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-site", "none"),
+    ]);
+    assert!(starts_review(&st, &navigation), "the edit link's browser");
+    assert!(
+        starts_review(&st, &with(&[("authorization", &bearer)])),
+        "the page's own poll"
+    );
+
+    let readers = [
+        ("a browser that did not open the edit link", with(&[])),
+        (
+            "an image of another site",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+                ("sec-fetch-site", "cross-site"),
+            ]),
+        ),
+        (
+            "a tunnel replay",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+                (crate::tunnel::FORWARDED_HEADER, "1"),
+            ]),
+        ),
+    ];
+    for (who, headers) in readers {
+        assert!(!starts_review(&st, &headers), "{who}");
+        forget(&st);
+        let resp = route(State(st.clone()), ConnectInfo(LOCAL), headers).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{who} still reads the page");
+        assert!(runs(&st).is_none(), "{who} must not start a run");
+    }
+
+    let relayed = with(&[(crate::tunnel::FORWARDED_HEADER, "1")]);
+    let body = body_of(route(State(st.clone()), ConnectInfo(LOCAL), relayed).await).await;
+    assert!(
+        body.contains("Publishing runs on the machine") && !body.contains(r#"id="publish""#),
+        "a relayed reader is told where publishing runs: {body:.400}"
+    );
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        starts_review(&open, &with(&[])),
+        "with --allow-remote-deploy the other device's own navigation starts it"
+    );
+    assert!(
+        !starts_review(&open, &with(&[("sec-fetch-site", "cross-site")])),
+        "and a request of another site still does not"
+    );
+}
+
 /// This page is served to anything that can reach the port, so the one
 /// thing it must never answer is where the scene lives on disk.
 #[tokio::test]

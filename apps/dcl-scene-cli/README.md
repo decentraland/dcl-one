@@ -365,7 +365,7 @@ A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start
 (`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
 direct request from this machine with a cookie no script reads and the same address without the
 key; a top-level loopback navigation with that cookie then carries the token. The same address
-without the link opens read-only (`/storage` without its values), and so does every address after a restart until the new link is
+without the link opens read-only (`/storage` without its values, `/deploy` without starting its review run), and so does every address after a restart until the new link is
 opened: the key is made for each run. A request through a proxy, the tunnel or from another machine
 never gets the token, whatever its headers say.
 With `--data-layer`, the editor's host listens on a loopback port of its own and admits only the
