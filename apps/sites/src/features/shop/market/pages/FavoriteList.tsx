@@ -26,6 +26,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 import { shopPath } from "@shop/route-pages";
 import { MarketSignIn } from "../../seller/pages/SellerSignIn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useRefreshFailed } from "@/core/lib/query/useRefreshFailed";
 import { fetchCatalogByIds, type FavoriteItem } from "@shop/market/lib/catalog";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "@shop/market/lib/favorites";
@@ -136,6 +137,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
   const query = listItemsQuery(list, viewer);
   const items = useInfiniteQuery(query);
+  const refreshFailed = useRefreshFailed(items);
   // One card per item: a pick that moved onto the next page between two reads comes twice.
   const shown = useMemo(() => {
     const pages = readPages(items.data);
@@ -237,7 +239,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   );
   const notices = (
     <>
-      {items.isError && !items.isFetchNextPageError ? <RefreshNotice onRetry={() => void items.refetch()} testId="shop-list-refresh-failed" /> : null}
+      {refreshFailed ? <RefreshNotice onRetry={() => void items.refetch()} testId="shop-list-refresh-failed" /> : null}
       {failures}
     </>
   );

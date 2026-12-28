@@ -790,7 +790,7 @@ describe("One list: a private list is never rendered to another account", () => 
 
   describe("a list of more items than one read brings", () => {
     /** The owner's list of `count` items, newest first; `reads` are the offsets asked for. */
-    function longList(count: number, { listed = () => true, answer }: { listed?: (n: number) => boolean; answer?: (offset: number) => FakeReply | undefined } = {}) {
+    function longList(count: number, { listed = () => true, answer }: { listed?: (n: number) => boolean; answer?: (offset: number) => FakeReply | Promise<FakeReply> | undefined } = {}) {
       const wallet = fakeWallet();
       const reads: number[] = [];
       const removed = new Set<string>();
@@ -870,6 +870,49 @@ describe("One list: a private list is never rendered to another account", () => 
       fireEvent.click(more()!);
       await waitFor(() => expect(cards()).toHaveLength(103));
       expect(reads).toEqual([0, 100, 100]);
+    });
+
+    describe("read again", () => {
+      const down: FakeReply = { status: 503, body: { ok: false, error: "The service is unavailable." } };
+      const notice = () => screen.queryByTestId("shop-list-refresh-failed");
+      let reply: (reply: FakeReply) => void;
+      let held: boolean;
+      let page: ReturnType<typeof longList>;
+
+      beforeEach(async () => {
+        held = false;
+        page = longList(103, { answer: (offset) => (offset > 0 ? down : held ? new Promise((resolve) => (reply = resolve)) : undefined) });
+        await waitFor(() => expect(page.cards()).toHaveLength(100));
+        held = true;
+      });
+
+      /** Starts a refresh, which waits for `reply`. */
+      const refresh = async (start: () => void) => {
+        const before = page.reads.length;
+        start();
+        await waitFor(() => expect(page.reads).toHaveLength(before + 1));
+        await act(async () => {});
+      };
+      const invalidate = () => void page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] });
+
+      it("after a next page failed, it says nothing about the refresh until that fails too", async () => {
+        fireEvent.click(page.more()!);
+        await waitFor(() => expect(page.more()).toHaveTextContent("Try again"));
+        await refresh(invalidate);
+        expect(notice()).toBeNull();
+        await act(async () => reply(down));
+        await waitFor(() => expect(notice()).toBeInTheDocument());
+      });
+
+      it("a refresh that failed keeps its notice while it is tried again, until that works", async () => {
+        await refresh(invalidate);
+        await act(async () => reply(down));
+        await waitFor(() => expect(notice()).toBeInTheDocument());
+        await refresh(() => fireEvent.click(within(notice()!).getByRole("button", { name: "Try again" })));
+        expect(notice()).toBeInTheDocument();
+        await act(async () => reply({ body: { ok: true, data: { results: [], total: 0 } } }));
+        await waitFor(() => expect(notice()).toBeNull());
+      });
     });
 
     it("a next page that is refused hides the whole list", async () => {
