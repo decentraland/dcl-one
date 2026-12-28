@@ -1,7 +1,7 @@
 // The Shop's All home: the published outfits, what is trending and what is new, read through the web
 // Shop's client and fetchers (shop/api, shop/discovery/api) behind TanStack key and options factories.
 
-import { queryOptions, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
 import { isShopApiError } from '@shop/api/client'
 import { fetchCatalogItemByUrn, fetchCatalogRowsByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
 import { outfitItemKey, outfitRefKey, parseOutfitItemRef, resolveOutfitItems, type OutfitItemRef } from '@shop/discovery/lib/outfitRef'
@@ -23,6 +23,9 @@ export interface OutfitSummary {
   gradientFrom: string
   gradientTo: string
 }
+
+/** An outfit by its ID and the references it names, networks included: one republished under its ID with others is another. */
+export const outfitKey = (outfit: Pick<OutfitSummary, 'id' | 'items'>): string => [outfit.id, ...outfit.items.map(outfitRefKey)].join(' ')
 
 const HEX = /^#[0-9a-f]{6}$/i
 
@@ -56,20 +59,21 @@ export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[
 export const homeQueries = {
   outfits: () => queryOptions({ queryKey: ['shop', 'home', 'outfits'] as const, queryFn: ({ signal }) => fetchOutfits(signal), staleTime: 60_000 }),
   /**
-   * An outfit's items, to dress the avatar in it and to price and buy it: each reference's own item, once
-   * (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so fewer items than
-   * references means the outfit isn't complete.
+   * Each of these outfits' items by its outfitKey, in one read, to dress the avatar in an outfit and to price and buy it:
+   * each reference's own item, once (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so
+   * fewer items than references means the outfit isn't complete. When the list changes, the outfits still on it keep theirs
+   * while it is read again.
    */
-  outfitItems: (outfit: OutfitSummary) =>
+  outfitItems: (outfits: OutfitSummary[]) =>
     queryOptions({
-      // The references are inputs too, networks included: an outfit republished under the same id names others.
-      queryKey: ['shop', 'home', 'outfit-items', outfit.id, outfit.items.map(outfitRefKey)] as const,
+      queryKey: ['shop', 'home', 'outfit-items', ...outfits.map(outfitKey)],
       queryFn: async ({ signal }) => {
         // Every network's row of each contract and ID: the reference picks its own.
-        const rows = await fetchCatalogRowsByIds([...new Set(outfit.items.map(outfitItemKey))], shopReads(signal))
-        return resolveOutfitItems(outfit.items, rows)
+        const rows = await fetchCatalogRowsByIds([...new Set(outfits.flatMap((o) => o.items.map(outfitItemKey)))], shopReads(signal))
+        return Object.fromEntries(outfits.map((o) => [outfitKey(o), resolveOutfitItems(o.items, rows)]))
       },
-      staleTime: 60_000
+      staleTime: 60_000,
+      placeholderData: keepPreviousData
     }),
   /**
    * `creatorSales` is the rollout the rows' mapping reads (discounted prices), so it is part of the key. Without
