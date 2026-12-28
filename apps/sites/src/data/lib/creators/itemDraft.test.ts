@@ -95,6 +95,44 @@ describe('item draft', () => {
     expect(isItemDraftDirty(itemDraftReducer(draft, { type: 'setTags', tags: [' cool ', 'cool'] }), item)).toBe(false)
   })
 
+  it('keeps the picked files and the edits on a new read, and takes the rest', () => {
+    const thumbnail = new Blob(['png'])
+    let draft = itemDraftReducer(createItemDraft(item), { type: 'setThumbnail', thumbnail })
+    draft = itemDraftReducer(draft, { type: 'setTags', tags: ['mine'] })
+    const read = { ...item, description: 'A new hat', rarity: 'legendary', data: { ...item.data, tags: ['theirs'] } }
+
+    const next = itemDraftReducer(draft, { type: 'rebase', from: item, to: read })
+
+    expect(next).toEqual({ ...createItemDraft(read), thumbnail, tags: ['mine'] })
+    expect(next.thumbnail).toBe(thumbnail)
+  })
+
+  it('never hides its own category when only one of the two comes from a new read', () => {
+    const recategorized = itemDraftReducer(createItemDraft(item), { type: 'setCategory', category: 'mask' })
+    const hidden = { ...item, data: { ...item.data, hides: ['mask', 'tiara'], replaces: [] } }
+    expect(itemDraftReducer(recategorized, { type: 'rebase', from: item, to: hidden })).toMatchObject({
+      category: 'mask',
+      hides: ['tiara']
+    })
+
+    const hiding = itemDraftReducer(createItemDraft(item), { type: 'setHides', hides: ['mask', 'tiara'] })
+    const mask = { ...item, data: { ...item.data, category: 'mask' } }
+    expect(itemDraftReducer(hiding, { type: 'rebase', from: item, to: mask })).toMatchObject({
+      category: 'mask',
+      hides: ['tiara']
+    })
+  })
+
+  it('keeps the hides picked for a skin on a new read of it', () => {
+    const skin = { ...item, data: { ...item.data, category: 'skin', hides: [], replaces: [] } }
+    const hiding = itemDraftReducer(createItemDraft(skin), { type: 'setHides', hides: ['mask'] })
+    const read = { ...skin, description: 'A new skin' }
+    expect(itemDraftReducer(hiding, { type: 'rebase', from: skin, to: read })).toMatchObject({
+      description: 'A new skin',
+      hides: ['mask']
+    })
+  })
+
   it('clears the hides when the wearable becomes a skin', () => {
     const draft = itemDraftReducer(createItemDraft(item), { type: 'setCategory', category: 'skin' })
     expect(draft.hides).toEqual([])

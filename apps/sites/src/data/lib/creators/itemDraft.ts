@@ -47,6 +47,7 @@ export type ItemDraft = {
 
 export type ItemDraftAction =
   | { type: 'reset'; item: Item }
+  | { type: 'rebase'; from: Item; to: Item }
   | { type: 'setText'; field: 'name' | 'description' | 'utility'; value: string }
   | { type: 'setCategory'; category: string }
   | { type: 'setRarity'; rarity: string }
@@ -87,10 +88,26 @@ export function createItemDraft(item: Item): ItemDraft {
   }
 }
 
+/** The draft on a new read of its item: a field takes the read value, unless the creator changed it. */
+function rebaseItemDraft(draft: ItemDraft, from: Item, to: Item): ItemDraft {
+  const pristine = createItemDraft(from)
+  const edited = (Object.keys(draft) as (keyof ItemDraft)[]).filter(
+    field => JSON.stringify(draft[field]) !== JSON.stringify(pristine[field])
+  )
+  const read = createItemDraft(to)
+  const next = { ...read, ...Object.fromEntries(edited.map(field => [field, draft[field]])) }
+  // The hides can come from one side and the category from the other: a wearable can't hide its own category.
+  const hidesFor = edited.includes('hides') ? draft.category : read.category
+  if (next.category !== hidesFor) next.hides = hidesForCategory(next.category, next.hides)
+  return next
+}
+
 export function itemDraftReducer(draft: ItemDraft, action: ItemDraftAction): ItemDraft {
   switch (action.type) {
     case 'reset':
       return createItemDraft(action.item)
+    case 'rebase':
+      return rebaseItemDraft(draft, action.from, action.to)
     case 'setText':
       return { ...draft, [action.field]: action.value }
     case 'setCategory':
