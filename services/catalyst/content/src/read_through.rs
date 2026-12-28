@@ -15,9 +15,10 @@
 //! fixed number of fills at once (a reader beyond that answers the miss), a reader waits at
 //! most the guard (the fill keeps going and a later read finds the copy), and a key the sources
 //! have nothing for is not asked for again for [`NEGATIVE_TTL`], one whose fill failed, or that a
-//! source which did not answer may have, for [`FAILED_TTL`]. [`Downloads`] bounds what every fill fetches at once, a world's too: files in
-//! flight and the bytes their bodies hold. Whatever goes wrong upstream, the reader answers what a
-//! miss answers, except a client that asks for one entity ([`ReadThrough::active_docs_or_unknown`]).
+//! source which did not answer may have, for [`FAILED_TTL`]. [`Downloads`] bounds what every fill
+//! fetches at once, a world's too: files in flight and the bytes their bodies hold. Whatever goes
+//! wrong upstream, the reader answers what a miss answers, except to a client that asks for one
+//! account's document ([`ReadThrough::active_docs_or_unknown`]).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -591,7 +592,6 @@ impl ReadThrough {
             return Ok((docs, false));
         }
         let prefix = if use_ids { ID_KEY } else { POINTER_KEY };
-        let found = |value: &String| self.fills.found(&format!("{prefix}{value}"));
         let keys = missing.iter().map(|v| format!("{prefix}{v}")).collect();
         let upstream = self.upstream.clone();
         let filled = self
@@ -606,13 +606,18 @@ impl ReadThrough {
                 found.into_iter().map(keyed).collect()
             })
             .await;
-        // Another reader's fill can have ended after the read above.
-        if filled || missing.iter().any(|v| found(v) == Some(Found::Held)) {
+        // Another reader's fill can have ended after the read above. One that ends after this
+        // may not be in the read below, so its value stays unknown.
+        let found: HashMap<&String, Found> = missing
+            .iter()
+            .filter_map(|v| Some((v, self.fills.found(&format!("{prefix}{v}"))?)))
+            .collect();
+        if filled || found.values().any(|f| *f == Found::Held) {
             docs = local_docs(pool, use_ids, values).await?;
         }
         let unknown = missing_values(use_ids, values, &docs, denylist)
             .iter()
-            .any(|v| matches!(found(v), None | Some(Found::Unknown)));
+            .any(|v| matches!(found.get(v), None | Some(Found::Unknown)));
         queries::retain_non_denylisted(&mut docs, denylist);
         Ok((docs, unknown))
     }
@@ -756,7 +761,7 @@ impl Upstream {
         let mut unknown = HashSet::new();
         // Each entity queued, with the values it answers.
         let mut copied: Vec<(String, Vec<String>)> = Vec::new();
-        let (mut answered, mut failed) = (false, false);
+        let (mut answered, mut failed, mut overtaken) = (false, false, false);
         for (index, source) in self.sources.iter().enumerate() {
             if wanted.is_empty() {
                 break;
@@ -794,6 +799,7 @@ impl Upstream {
                             error = %e,
                             "read-through: entity refused, nothing stored"
                         );
+                        overtaken |= matches!(e, SyncError::Overtaken { .. });
                         if !refused(&e) {
                             let pointers = entity_pointers(doc);
                             let named = wanted.iter().filter(|v| names(use_ids, id, &pointers, v));
@@ -813,6 +819,13 @@ impl Upstream {
             let lost = self.not_held(true, &ids).await.unwrap_or(ids);
             copied.retain(|(id, _)| lost.contains(id));
             unknown.extend(copied.into_iter().flat_map(|(_, values)| values));
+        }
+        // The entity may be stored since the look above, by the fill of another of its pointers.
+        if overtaken {
+            match self.not_held(use_ids, &wanted).await {
+                Ok(lacking) => wanted = lacking,
+                Err(_) => unknown.extend(wanted.iter().cloned()),
+            }
         }
         let rest = match (answered, failed) {
             (false, _) => Found::Unknown,

@@ -188,6 +188,10 @@ fn pointer() -> String {
     format!("urn:decentraland:off-chain:read-through:{}", unique())
 }
 
+fn address() -> String {
+    format!("0x{}{}", unique(), &unique()[..8])
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -334,11 +338,31 @@ impl Node {
             .unwrap()
     }
 
-    /// A lookup of one entity that can't tell whether it exists.
+    /// A lookup of an account's document that can't tell whether it exists.
     async fn assert_unknown(&self, body: Value) {
         let resp = self.post_active(body).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(resp.headers().contains_key("retry-after"));
+    }
+
+    /// A reader with this node's fills and one connection, which goes in turn to whoever waits
+    /// for it.
+    async fn one_connection_reader(&self, fake: &Fake) -> (PgPool, ReadThrough) {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(self.pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let reader = ReadThrough::new(
+            pool.clone(),
+            self.storage.clone(),
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            vec![fake.source.clone()],
+            None,
+            self.read_through.fills.clone(),
+            SyncValidation::AuthChainOnly,
+        );
+        (pool, reader)
     }
 
     /// Lets what stands for [`FAILED_TTL`] be asked again now.
@@ -491,7 +515,7 @@ async fn a_masked_lookup_reads_through() {
 async fn a_profile_past_the_sync_age_limit_is_reachable_through_the_profile_lookup() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("profile", &fake, HANG_GUARD, false).await);
-    let address = format!("0x{}{}", unique(), &unique()[..8]);
+    let address = address();
     // 2020-01-01: older than any SYNC_PROFILE_MAX_AGE_DAYS a sync would have kept.
     let profile = Fixture::new("profile", &address, 1_577_836_800_000);
     fake.publish(&profile, &signed_chain(&profile.id).await);
@@ -563,8 +587,11 @@ async fn an_entity_file_that_does_not_hash_to_its_id_is_refused_and_nothing_is_s
         .blobs
         .insert(fx.id.clone(), serde_json::to_vec(&forged).unwrap());
 
-    // The source has an entity there, which this node could not copy.
-    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    assert!(
+        node.active(json!({"pointers": [fx.pointer]}))
+            .await
+            .is_empty()
+    );
     assert_eq!(fake.active_calls(), 1);
     assert_eq!(node.deployments(&fx.id).await, 0);
     assert!(!node.holds(&fx.id).await);
@@ -761,7 +788,11 @@ async fn a_content_file_that_does_not_hash_to_its_name_is_refused() {
         .blobs
         .insert(fx.file_hash.clone(), b"not the model".to_vec());
 
-    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    assert!(
+        node.active(json!({"pointers": [fx.pointer]}))
+            .await
+            .is_empty()
+    );
     assert_eq!(node.deployments(&fx.id).await, 0);
     assert!(!node.holds(&fx.file_hash).await);
     let (status, _) = node
@@ -850,7 +881,7 @@ async fn a_file_the_peers_lack_is_read_from_a_file_source_which_is_never_asked_f
 async fn a_profile_render_is_stored_and_a_missing_one_is_filled_on_read() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("render", &fake, HANG_GUARD, true).await);
-    let address = format!("0x{}{}", unique(), &unique()[..8]);
+    let address = address();
     let profile = Fixture::with_file("profile", &address, now_ms(), "face256.png");
     fake.publish(&profile, &signed_chain(&profile.id).await);
     let docs = node
@@ -936,24 +967,22 @@ async fn a_miss_the_sources_cannot_fill_is_not_asked_again_while_cached() {
     assert_eq!(fake.content_calls(), 1);
 }
 
-/// Only a source that answers can say that an entity does not exist.
+/// Only a source that answers can say that an account has no profile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lookup_of_one_entity_fails_while_the_source_cannot_tell() {
+async fn a_lookup_of_one_profile_fails_while_the_source_cannot_tell() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("unknown", &fake, HANG_GUARD, true).await);
-    let held = Fixture::new("wearable", &pointer(), now_ms());
-    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    let held = Fixture::new("profile", &address(), now_ms());
+    let fx = Fixture::new("profile", &address(), now_ms());
     fake.publish(&held, &signed_chain(&held.id).await);
     assert_eq!(node.active(json!({"ids": [held.id]})).await.len(), 1);
     fake.publish(&fx, &signed_chain(&fx.id).await);
     fake.state.upstream.lock().down = true;
 
     node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
-    node.assert_unknown(json!({"ids": [fx.id]})).await;
-    let by_pointer = format!(
-        "/content/entities/wearable?pointer={}",
-        urlencoding::encode(&fx.pointer)
-    );
+    let outfits = format!("{}:outfits", fx.pointer);
+    node.assert_unknown(json!({"pointers": [outfits]})).await;
+    let by_pointer = format!("/content/entities/profile?pointer={}", fx.pointer);
     assert_eq!(
         node.get(&by_pointer).await.0,
         StatusCode::SERVICE_UNAVAILABLE
@@ -968,6 +997,14 @@ async fn a_lookup_of_one_entity_fails_while_the_source_cannot_tell() {
             .await,
         vec![held.id.clone()]
     );
+    // The Explorer asks for these again at once after an error.
+    for one in [
+        json!({"pointers": [pointer()]}),
+        json!({"pointers": ["12,34"]}),
+        json!({"ids": [fx.id]}),
+    ] {
+        assert!(node.active(one.clone()).await.is_empty(), "{one}");
+    }
 
     // The source names the entity, but its file can't be had.
     fake.state.upstream.lock().down = false;
@@ -1018,8 +1055,17 @@ async fn a_replaced_entity_is_absent_and_not_unknown() {
     fake.publish(&new, &signed_chain(&new.id).await);
     assert_eq!(node.active(json!({"ids": [new.id]})).await.len(), 1);
 
+    // What the first fill learned is over, so this lookup starts another one.
+    node.read_through.fills.inner.negative.lock().clear();
     fake.state.upstream.lock().down = true;
-    assert!(node.active(json!({"ids": [old.id]})).await.is_empty());
+    let ids = [old.id.clone()];
+    let (docs, unknown) = node
+        .read_through
+        .active_docs_or_unknown(true, &ids)
+        .await
+        .unwrap();
+    assert_eq!((docs.len(), unknown), (0, false));
+    assert_eq!(node.read_through.fills().counts().started, 3);
 }
 
 /// The source's entity is copied and is already replaced here on another of its pointers.
@@ -1101,21 +1147,7 @@ async fn a_copy_that_lands_after_the_first_look_is_read() {
         .await;
     assert_eq!(hidden.unwrap().rows_affected(), 1);
 
-    // One connection, which goes in turn to whoever waits for it.
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(node.pool.connect_options().as_ref().clone())
-        .await
-        .unwrap();
-    let reader = ReadThrough::new(
-        pool.clone(),
-        node.storage.clone(),
-        crate::sync::test_sync_client(reqwest::Client::new()),
-        vec![fake.source.clone()],
-        None,
-        node.read_through.fills.clone(),
-        SyncValidation::AuthChainOnly,
-    );
+    let (pool, reader) = node.one_connection_reader(&fake).await;
     let values = [fx.pointer.clone()];
     let taken = pool.acquire().await.unwrap();
     let mut read = std::pin::pin!(reader.active_docs_or_unknown(false, &values));
@@ -1136,6 +1168,82 @@ async fn a_copy_that_lands_after_the_first_look_is_read() {
     let (docs, unknown) = read.unwrap();
     assert_eq!((docs.len(), unknown), (1, false));
     assert_eq!(fake.active_calls(), 1);
+}
+
+/// The fill ends once the reader's last look has begun, so that look may miss its row.
+#[tokio::test]
+async fn a_fill_that_ends_during_the_last_look_leaves_the_value_unknown() {
+    let fake = start_fake().await;
+    require_test_db!(
+        Some(node) = Node::new("last-look", &fake, Duration::from_millis(50), true).await
+    );
+    fake.state.gate.send_replace(false);
+    let (pool, reader) = node.one_connection_reader(&fake).await;
+    let values = [address()];
+    let taken = pool.acquire().await.unwrap();
+    let mut read = std::pin::pin!(reader.active_docs_or_unknown(false, &values));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    let mut turn = std::pin::pin!(pool.acquire());
+    assert!(futures::poll!(turn.as_mut()).is_pending());
+    drop(taken);
+
+    // The first look hands the connection over, and past its guard the reader waits for it.
+    let conn = tokio::select! {
+        conn = turn => conn.unwrap(),
+        _ = read.as_mut() => panic!("the reader had no second look"),
+    };
+    let waiting = tokio::time::timeout(Duration::from_millis(500), read.as_mut()).await;
+    assert!(waiting.is_err());
+    let key = negative_key(&format!("{POINTER_KEY}{}", values[0]));
+    let held = Filled {
+        at: Instant::now(),
+        found: Found::Held,
+    };
+    node.read_through
+        .fills
+        .inner
+        .negative
+        .lock()
+        .insert(key, held);
+    drop(conn);
+
+    let (docs, unknown) = read.await.unwrap();
+    assert_eq!((docs.len(), unknown), (0, true));
+}
+
+/// The fill of another of the entity's pointers stores it while this one asks its source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pointer_that_another_fill_stored_meanwhile_is_held() {
+    let (slow, quick) = (start_fake().await, start_fake().await);
+    require_test_db!(Some(node) = Node::new("overtaken", &slow, HANG_GUARD, true).await);
+    let node = Arc::new(node);
+    let (one, two) = (pointer(), pointer());
+    let fx = Fixture::on("wearable", &[&one, &two], now_ms(), "model.glb");
+    let chain = signed_chain(&fx.id).await;
+    slow.publish(&fx, &chain);
+    quick.publish(&fx, &chain);
+    slow.state.gate.send_replace(false);
+
+    let read = {
+        let (node, two) = (node.clone(), two.clone());
+        tokio::spawn(async move { node.active(json!({"pointers": [two]})).await })
+    };
+    slow.until_active_calls(1).await;
+    let other = ReadThrough::new(
+        node.pool.clone(),
+        node.storage.clone(),
+        crate::sync::test_sync_client(reqwest::Client::new()),
+        vec![quick.source.clone()],
+        None,
+        Fills::with_negative_ttl(4, HANG_GUARD, TEST_NEGATIVE_TTL),
+        SyncValidation::AuthChainOnly,
+    );
+    assert_eq!(other.active_docs(false, &[one]).await.unwrap().len(), 1);
+    slow.state.gate.send_replace(true);
+
+    assert_eq!(read.await.unwrap(), vec![fx.id.clone()]);
+    let key = format!("{POINTER_KEY}{two}");
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::Held));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1363,7 +1471,7 @@ async fn two_readers_of_one_miss_make_one_upstream_call_and_store_once() {
 async fn a_reader_does_not_wait_past_the_guard_and_the_fill_still_lands() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("guard", &fake, Duration::from_millis(50), true).await);
-    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    let fx = Fixture::new("profile", &address(), now_ms());
     fake.publish(&fx, &signed_chain(&fx.id).await);
     fake.state.gate.send_replace(false);
 

@@ -20,6 +20,7 @@ use super::validation::{
     ordered_refusal_json, too_many_ids_or_pointers,
 };
 use super::validator::urn::{self, UrnType};
+use crate::auth::is_eth_address;
 
 pub(crate) fn json_docs_response(docs: &[EntityDoc]) -> Response {
     (
@@ -47,6 +48,15 @@ fn with_cache_control(state: &SharedState, mut response: Response) -> Response {
     response
 }
 
+/// Whether `pointer` is of an account: its profile or its saved outfits (`<address>:outfits`).
+/// The account's client writes both back whole, so it must not take a failed lookup for "none".
+fn of_an_account(pointer: &str) -> bool {
+    pointer.split(':').next().is_some_and(is_eth_address)
+}
+
+/// Only a lookup of one account's document is refused while the sources can't tell. The Explorer
+/// asks for a parcel or a wearable again at once after an error, and does without what it is not
+/// given.
 async fn lookup(
     state: &SharedState,
     use_ids: bool,
@@ -57,8 +67,7 @@ async fn lookup(
         return Ok(active_entity_docs(&state.pool, None, use_ids, values, denylist).await?);
     };
     let (mut docs, unknown) = read_through.active_docs_or_unknown(use_ids, values).await?;
-    // A list may be short: the Explorer asks for a hundred parcels at a time and loads what it gets.
-    if unknown && values.len() == 1 {
+    if unknown && !use_ids && matches!(values, [pointer] if of_an_account(pointer)) {
         return Err(AppError::RetryLater {
             message: "The entity could not be looked up; retry shortly".into(),
             after_secs: FAILED_TTL.as_secs(),
@@ -110,8 +119,8 @@ async fn lookup_masked(
 
 /// POST /entities/active[?fields=content,pointers,metadata]: missing entities are silently
 /// filtered, so an unknown id or pointer is `200 []`, never a 404. With read-through, a request
-/// for one id or pointer is a 503 with `Retry-After` while the sources can't tell whether it
-/// exists; one for several leaves it out. The body is read as JSON whatever its `Content-Type`.
+/// for the profile or the outfits of one account is a 503 with `Retry-After` while the sources
+/// can't tell whether they exist. The body is read as JSON whatever its `Content-Type`.
 pub async fn get_active_entities(
     State(state): State<SharedState>,
     RawQuery(query): RawQuery,
