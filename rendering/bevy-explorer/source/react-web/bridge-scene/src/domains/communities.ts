@@ -263,11 +263,11 @@ async function one(id: string): Promise<CommunityChannel | undefined> {
   return raw != null ? await channel(raw) : undefined
 }
 
-// Who is online in a community now: the members list filtered server-side, with identities.
+// Who is online in a community now, up to ONLINE_MAX: the members list filtered server-side, with identities.
+const ONLINE_MAX = 1000
 async function onlineMembers(id: string): Promise<CommunityMember[]> {
-  const b = await base('v2')
-  const res = await signed<{ results?: MemberRaw[] }>(`${b}/${encodeURIComponent(id)}/members?offset=0&limit=1000&onlyOnline=true`)
-  const rows = res?.results ?? []
+  const b = `${await base('v2')}/${encodeURIComponent(id)}/members`
+  const { rows } = await pagedRows<MemberRaw>(async (offset, limit) => `${b}?offset=${offset}&limit=${limit}&onlyOnline=true`, 0, ONLINE_MAX)
   const identity = await fetchIdentities(rows.map((m) => m.memberAddress ?? ''))
   return rows.map((m) => mapMember(m, identity))
 }
