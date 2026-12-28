@@ -74,6 +74,12 @@ function Fixture() {
           {long}
         </Alert>
       </div>
+      {/* The notice a purchase ends on, with buttons. */}
+      <div style={{ width: 'min(640px, 100%)' }} data-case="actions-lg">
+        <Alert tone="warning" size="lg" actions={twoButtons}>
+          {long}
+        </Alert>
+      </div>
     </main>
   )
 }

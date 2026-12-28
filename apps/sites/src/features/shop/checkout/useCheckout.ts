@@ -187,6 +187,8 @@ export type CheckoutView = {
   blocks: Blocker[];
   canConfirm: boolean;
   canResume: boolean;
+  /** The interrupted checkout's payments not sent yet, on their stored method and priced now: what a resume charges. */
+  unpaid: CartGroup[];
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
   setMethod(lineId: string, method: PaymentMethod | null): void;
   setQuantity(lineId: string, quantity: number): void;
@@ -1096,6 +1098,7 @@ export function useCheckout(
     blocks,
     canConfirm,
     canResume,
+    unpaid: resumeGroups,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {
       const available = offers[lineId]?.available ?? null;

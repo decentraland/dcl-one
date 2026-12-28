@@ -240,6 +240,8 @@ function CartScreen() {
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlocks = signedOut ? [] : co.blocks.filter((b) => b.kind !== "creditsShort");
   const progress = shownBlocks.filter((b) => b.kind === "checking" || b.kind === "running");
+  // What this page is sending is the running purchase, which says so itself.
+  const sending = co.running ? shownBlocks.filter((b) => b.kind === "inFlight") : [];
   // What a notice over the cart says already isn't said again under the buttons, which point at its title.
   const titleIds = { account: `${noticeId}-account`, review: `${noticeId}-review`, prices: `${noticeId}-prices`, unfinished: `${noticeId}-unfinished` };
   const quotesOut = co.review.kind !== "outage" && co.quoteOutage.length > 0;
@@ -252,7 +254,7 @@ function CartScreen() {
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };
   const above = [...new Set(shownBlocks.flatMap((b) => saidAbove[b.kind] ?? []))];
-  const held = shownBlocks.filter((b) => !progress.includes(b) && !saidAbove[b.kind]);
+  const held = shownBlocks.filter((b) => !progress.includes(b) && !sending.includes(b) && !saidAbove[b.kind]);
   const reasons = [
     ...(balanceUnknown ? ["Your Credits balance can't be loaded right now. Try again in a moment."] : []),
     // A line the cart doesn't sell has its own reason, once signed in.
@@ -273,6 +275,8 @@ function CartScreen() {
   const manaOnlyHeld =
     co.blocks.some((b) => b.kind === "manaHeld") &&
     (co.lines.every((l) => (co.views[l.id]?.primary ?? "mana") === "mana") || (onDefaults && !co.blocks.some((b) => b.kind === "creditsShort")));
+  // With Credits to pay with, a short MANA balance doesn't hold the purchase: it is said, and asks nothing.
+  const manaAlone = manaReason !== null && reasons.length === 1 && summaryRails.rails.length > 0 && !manaOnlyHeld && !rails.notice;
 
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
   // its own step), the failure once it stops, the packs when the Credits fall short.
@@ -320,7 +324,7 @@ function CartScreen() {
               </Alert>
             ) : null}
             {quotesOut ? (
-              <Alert tone="warning" role="alert" title={<span id={titleIds.prices}>{co.quoteOutage.includes("credits") ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"}</span>} actions={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
+              <Alert tone="warning" role="alert" title={<span id={titleIds.prices}>{co.quoteOutage.length > 1 ? "Credits and MANA prices are unavailable right now" : co.quoteOutage[0] === "credits" ? "The Credits price is unavailable right now" : "The MANA price is unavailable right now"}</span>} actions={<Button size="sm" variant="secondary" onClick={co.revalidate}>Try again</Button>}>
                 Each item keeps its way to pay. Items priced right now can't be bought until the price is back; nothing moves to another way to pay.
               </Alert>
             ) : null}
@@ -328,6 +332,7 @@ function CartScreen() {
               <UnfinishedPurchase
                 titleId={titleIds.unfinished}
                 payments={co.checkout!.groups}
+                unpaid={co.unpaid}
                 results={co.results}
                 lines={co.lines}
                 canSendAgain={!!services.locks}
@@ -411,11 +416,11 @@ function CartScreen() {
                   onPay={rails.pay}
                 />
                 {rails.notice || reasons.length > 0 ? (
-                  <Alert tone="warning">
+                  <Alert tone={manaAlone ? "info" : "warning"}>
                     {rails.notice ? <span className="shop-cart__repriced" data-testid="cart-repriced">{rails.notice}</span> : null}
                     {reasons.length > 0 ? (
                       // The Alert's message is a paragraph, which takes no list element.
-                      <span className="shop-cart__reasons" role="list" aria-label="Why you can't confirm yet">
+                      <span className="shop-cart__reasons" role="list" aria-label={manaAlone ? "Why you can't pay with MANA" : "Why you can't confirm yet"}>
                         {reasons.map((reason) => (
                           <span key={reason} role="listitem" id={reason === manaReason ? manaReasonId : undefined}>
                             {reason}
