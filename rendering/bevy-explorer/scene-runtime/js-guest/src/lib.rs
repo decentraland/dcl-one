@@ -314,9 +314,6 @@ fn evaluate_scene<'js>(ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
     text.resize(OPEN.len() + len, 0);
     unsafe { source_take(text[OPEN.len()..].as_mut_ptr(), len) };
     text.extend_from_slice(CLOSE.as_bytes());
-    if std::str::from_utf8(&text).is_err() {
-        text = String::from_utf8_lossy(&text).into_owned().into_bytes();
-    }
     let mut options = EvalOptions::default();
     options.strict = false;
     options.filename = Some("scene.js".to_owned());
