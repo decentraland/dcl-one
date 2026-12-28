@@ -6,8 +6,10 @@ import copyNpmForAsar from './copy-npm-for-asar.js';
 import downloadNode from './download-node.js';
 import fetchDevtools from './fetch-devtools.js';
 import provisionOxcBindings from './provision-oxc-bindings.js';
+import requireSentryDsn from './require-sentry-dsn.js';
 
 export default async function beforePack(context) {
+  requireSentryDsn(context.packager.projectDir);
   fetchDevtools();
   await copyNpmForAsar(context);
   await downloadNode(context);

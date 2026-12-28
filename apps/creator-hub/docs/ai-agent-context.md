@@ -266,7 +266,7 @@ This project does not use a traditional database. Instead, it uses:
 - `VITE_ASSET_PACKS_JS_PORT`: SDK7 dev server port (default: 8001)
 - `VITE_ASSET_PACKS_JS_PATH`: Absolute path to `bin/index.js` for Smart Items runtime
 - `VITE_SEGMENT_*_API_KEY`: Analytics keys (optional in development)
-- `VITE_SENTRY_DSN`: Error tracking DSN (optional in development)
+- `VITE_SENTRY_DSN`: Error tracking DSN (optional in development; a release build fails without it, `scripts/require-sentry-dsn.js`)
 
 ### Code Quality Commands
 
