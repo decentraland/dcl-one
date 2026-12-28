@@ -6,7 +6,9 @@ import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { JumpInCTA } from '../../components/JumpInCTA/JumpInCTA'
 import { Spinner } from '../../components/Spinner/Spinner'
+import checkCircle from './assets/check-circle.svg'
 import { ShopCreditsAdded } from './credits/ShopCreditsAdded'
+import { ShopConfetti } from './ShopCelebration'
 import styles from './ShopPurchaseReceipt.module.css'
 
 function Receipts({ links }: { links: readonly string[] }) {
@@ -131,8 +133,9 @@ export function ShopPurchaseReceipt({
 
   return (
     <main className={styles.root} aria-labelledby="shop-success-title">
+      <ShopConfetti className={styles.confetti} />
       <section className={styles.done} data-testid="success-done">
-        <Alert tone="success" size="lg">
+        <Alert tone="success" size="lg" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
           <strong id="shop-success-title">Your purchase was successful!</strong>{' '}
           {iap
             ? 'You can find your items in your backpack.'
