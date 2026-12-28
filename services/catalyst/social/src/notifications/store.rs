@@ -511,8 +511,8 @@ impl NotificationsStore {
         })
     }
 
-    /// Writes the flags; `message_type` entries the body omits keep their
-    /// stored value, so an older client's partial list changes only what it sends.
+    /// Writes the settings the body sends; an `ignore_all_*` flag or a
+    /// `message_type` entry it omits keeps its stored value.
     pub async fn put_subscription_details(
         &self,
         address: &Address,
@@ -523,7 +523,10 @@ impl NotificationsStore {
             INSERT INTO social.subscriptions (address, details, updated_at)
             VALUES ($1, $2, $3)
             ON CONFLICT (address) DO UPDATE
-              SET details = EXCLUDED.details || jsonb_build_object('message_type',
+              SET details = jsonb_strip_nulls(jsonb_build_object(
+                    'ignore_all_email', social.subscriptions.details->'ignore_all_email',
+                    'ignore_all_in_app', social.subscriptions.details->'ignore_all_in_app'))
+                  || EXCLUDED.details || jsonb_build_object('message_type',
                     COALESCE(social.subscriptions.details->'message_type', '{}'::jsonb)
                       || (EXCLUDED.details->'message_type')),
                   updated_at = EXCLUDED.updated_at

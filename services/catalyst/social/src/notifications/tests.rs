@@ -1515,6 +1515,61 @@ async fn unsubscribe_links_are_refused_while_social_writes_are_disabled() {
     );
 }
 
+/// A body with one setting changes that one: the flags and types it leaves
+/// out keep what is stored, such as an email link's opt-out.
+#[tokio::test]
+async fn a_body_with_one_setting_keeps_the_others() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let path = "/notifications/subscription";
+    let me = alloy::signers::local::PrivateKeySigner::random();
+    let address = Address::parse(&format!("{:#x}", me.address())).unwrap();
+    let put = async |body: Value| {
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_headers_by(&me, "put", path, signer, true, &now).await;
+        let (status, _) = send(app(state.clone()), "PUT", path, headers, Some(body)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let subscription = state.store.get_subscription(&address).await.unwrap();
+        let details = subscription.details;
+        (
+            details["ignore_all_email"].as_bool().unwrap(),
+            details["ignore_all_in_app"].as_bool().unwrap(),
+            details["message_type"]["bid_received"]["email"]
+                .as_bool()
+                .unwrap(),
+        )
+    };
+    let bids = |email: bool| json!({ "bid_received": { "email": email, "in_app": true } });
+    assert_eq!(
+        put(json!({ "message_type": bids(false) })).await,
+        (false, false, false),
+        "the first write of an account"
+    );
+    state.store.unsubscribe_email(&address, None).await.unwrap();
+    assert_eq!(
+        put(json!({ "message_type": bids(true) })).await,
+        (true, false, true)
+    );
+    assert_eq!(
+        put(json!({ "ignore_all_in_app": true, "message_type": {} })).await,
+        (true, true, true)
+    );
+    let whole = json!({ "ignore_all_email": false, "ignore_all_in_app": false, "message_type": bids(false) });
+    assert_eq!(put(whole).await, (false, false, false));
+    sqlx::query("UPDATE social.subscriptions SET details='null' WHERE address=$1")
+        .bind(&address)
+        .execute(state.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        put(json!({ "ignore_all_email": true, "message_type": bids(false) })).await,
+        (true, false, false),
+        "a stored document that is no object"
+    );
+}
+
 /// The opt-out is one upsert over the stored document, so a preference
 /// written in between (another type, `ignore_all_in_app`) survives it.
 #[tokio::test]
