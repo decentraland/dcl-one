@@ -151,11 +151,21 @@ describe('bridge gallery', () => {
     expect(sent).toEqual([{ kind: 'galleryWrite', requestId: 5, ok: true, current: 229, max: 500 }])
   })
 
-  it('a photo the service no longer has counts as deleted', async () => {
-    http.signed.mockRejectedValueOnce(new http.HttpError(404))
+  it('a photo the service no longer has counts as deleted, with the storage read from the service', async () => {
+    http.signed.mockRejectedValueOnce(new http.HttpError(404)).mockResolvedValueOnce({ currentImages: 228, maxImages: 500 })
     const { sent, ask } = start()
     await ask({ kind: 'deleteGalleryPhoto', requestId: 5, id: 'a' })
-    expect(sent).toEqual([{ kind: 'galleryWrite', requestId: 5, ok: true }])
+    expect(http.signed.mock.calls).toEqual([['https://camera-reel.test/api/images/a', 'DELETE'], ['https://camera-reel.test/api/users/0xme']])
+    expect(sent).toEqual([{ kind: 'galleryWrite', requestId: 5, ok: true, current: 228, max: 500 }])
+  })
+
+  it('reports a delete that failed when the photo is gone and the storage cannot be read', async () => {
+    const failure = new Error('no answer')
+    http.signed.mockRejectedValueOnce(new http.HttpError(404)).mockRejectedValueOnce(failure)
+    const { sent, ask } = start()
+    expectConsoleOutput('error', [['[gallery] delete failed', failure]])
+    await ask({ kind: 'deleteGalleryPhoto', requestId: 5, id: 'a' })
+    expect(sent).toEqual([{ kind: 'galleryWrite', requestId: 5, ok: false }])
   })
 
   it.each([new http.HttpError(403), new http.HttpError(500), new Error('no answer')])('reports a delete that failed: %s', async (failure) => {
