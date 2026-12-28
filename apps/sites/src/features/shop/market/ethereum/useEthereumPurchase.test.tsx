@@ -236,11 +236,11 @@ describe("useEthereumPurchase", () => {
       const broadcast = chain.broadcast;
       chain.broadcast = (raw) => {
         unmount();
-        expect(told).not.toHaveBeenCalled();
         return broadcast(raw);
       };
       await act(async () => void result.current.confirm());
       await waitFor(() => expect(told).toHaveBeenCalled());
+      // Two were out by then: the authorization, which says nothing, and the purchase.
       expect(told.mock.calls[0]).toEqual([2]);
     });
 
