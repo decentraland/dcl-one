@@ -195,7 +195,7 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await pressBuy(await settledDialog());
     fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
     const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
-    expect(demo.cart.getSnapshot().lines).toEqual([]);
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
     fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
     expect(closed()).toBe(1);
   });
