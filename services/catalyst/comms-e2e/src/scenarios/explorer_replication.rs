@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::explorer::{move_over, pulse_alive, wallet_seed_for};
 use anyhow::{Context, Result, anyhow, ensure};
+use catalyst_comms::pulse::interest::DEFAULT_AOI_TIER0_RADIUS;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -34,6 +35,8 @@ const REACH: f64 = (VELOCITY_SPAN + WINDOW) / 2.0;
 const START_TRIM: f64 = 0.6;
 const END_TRIM: f64 = 0.35;
 const MAX_LAG_MS: u32 = 1000;
+/// How much of a leg's movement, and of its time in fresh states, the observer may miss.
+const MAX_LEG_SHORTFALL: f64 = 0.25;
 
 pub static CLEAN: Scenario = Scenario {
     name: "explorer-replication-clean",
@@ -342,16 +345,21 @@ async fn measure(
     ensure!(selected.ok, "could not select sender: {}", selected.output);
     expect_async(
         ctx,
-        "observer sees the sender at the start of its path in the near tier",
+        "the observer stands beside the path and sees the sender at its start",
         READY,
         POLL,
         || async {
+            let world = observer.poll("/world_state").await?;
+            let stands = vector(&world["position"]).ok_or("observer has no world position")?;
+            if horizontal_distance(stands, beside) >= 1.0 {
+                return Err(format!("observer stands at {stands:?}"));
+            }
             let report = observer.poll("/foreign_movement").await?;
-            let sample = observed_sample(0.0, &report, wallet).map_err(|e| e.to_string())?;
-            if horizontal_distance(sample.position, ends[0]) < 1.0 {
+            let seen = observation(0.0, &report, wallet).map_err(|e| e.to_string())?;
+            if horizontal_distance(seen.position, ends[0]) < 1.0 {
                 Ok(())
             } else {
-                Err(format!("observer sees {:?}", sample.position))
+                Err(format!("observer sees {:?}", seen.position))
             }
         },
     )
@@ -434,16 +442,18 @@ async fn measure(
     pulse_alive(observer)
         .await
         .map_err(|reason| anyhow!(reason))?;
-    observed_sample(
+    observation(
         origin.elapsed().as_secs_f64(),
         &observer.query("/foreign_movement").await?,
         wallet,
     )?;
+    let stands = vector(&observer.query("/world_state").await?["position"])
+        .context("observer has no world position")?;
     let source: Vec<Sample> = source_answers
         .into_iter()
         .map(source_sample)
         .collect::<Result<_>>()?;
-    let observed: Vec<Sample> = observed_answers
+    let observations: Vec<Observation> = observed_answers
         .into_iter()
         .map(|timed| {
             ensure!(
@@ -455,18 +465,21 @@ async fn measure(
                 .answer
                 .json()
                 .context("observer query did not return JSON")?;
-            observed_sample(timed.at.as_secs_f64(), &report, wallet)
+            observation(timed.at.as_secs_f64(), &report, wallet)
         })
         .collect::<Result<_>>()?;
+    let observed = on_run_clock(&observations)?;
 
     let trace = ctx.work_dir().join("replication-trace.json");
     std::fs::write(
         &trace,
         serde_json::to_vec_pretty(&json!({
             "profile": profile, "legs": legs, "sender": source, "observer": observed,
-            "common_clock": "seconds since measurement pre-roll; console acceptance times",
+            "observer_stands": stands,
+            "common_clock": "seconds since measurement pre-roll; the sender's samples at console acceptance, the observer's at the frame that drew them",
         }))?,
     )?;
+    validate_proximity(&source, stands)?;
     let movement = movement_metrics(&source, &observed, &legs)?;
     ctx.note(
         "replication",
@@ -512,7 +525,20 @@ fn source_sample(timed: TimedAnswer) -> Result<Sample> {
     })
 }
 
-fn observed_sample(at_s: f64, report: &Value, wallet: &str) -> Result<Sample> {
+/// One `/foreign_movement` reply about the sender.
+#[derive(Clone, Copy, Debug)]
+struct Observation {
+    /// When the console accepted the command, on the run's clock.
+    accepted_s: f64,
+    /// When the frame that drew `position` started, on the engine's clock.
+    drawn_s: f64,
+    /// World coordinates, metres.
+    position: [f64; 3],
+    server_time_s: f64,
+    receipt_age_s: f64,
+}
+
+fn observation(accepted_s: f64, report: &Value, wallet: &str) -> Result<Observation> {
     ensure!(
         report["count"] == 1,
         "observer reports {} foreign players, expected one in the private test realm",
@@ -523,9 +549,13 @@ fn observed_sample(at_s: f64, report: &Value, wallet: &str) -> Result<Sample> {
         "observer is not reporting the selected sender"
     );
     ensure!(
-        report["timeline"]["far_tier"] == false,
-        "sender is outside observer's near tier or has no playback"
+        report["timeline"]["lead_ms"].is_f64(),
+        "observer is not playing the sender's states"
     );
+    // A build without the field never gains it: `fatal` ends the wait for readiness at once.
+    let drawn_s = report["timeline"]["drawn_secs"].as_f64().context(
+        "fatal: the observer's explorer does not report `timeline.drawn_secs`; use a newer build",
+    )?;
     let [x, y, z] = vector(&report["position"]).context("observer has no rendered transform")?;
     let server_time_s = report["timestamp"]
         .as_f64()
@@ -533,16 +563,54 @@ fn observed_sample(at_s: f64, report: &Value, wallet: &str) -> Result<Sample> {
     let receipt_age_s = report["age"]
         .as_f64()
         .context("observer has no sample age")?;
-    ensure!(
-        server_time_s.is_finite() && receipt_age_s.is_finite(),
-        "invalid observer timestamp"
-    );
-    Ok(Sample {
-        at_s,
+    Ok(Observation {
+        accepted_s,
+        drawn_s,
         position: [x, y, -z],
-        server_time_s: Some(server_time_s),
-        receipt_age_s: Some(receipt_age_s),
+        server_time_s,
+        receipt_age_s,
     })
+}
+
+/// Puts each reply at the frame that drew its pose. A command can wait a frame for its answer, so
+/// its acceptance time would show as speed the avatar never had. The engine's clock is moved onto
+/// the run's by one constant, the median distance between the two, which the fitted lag takes up.
+/// Replies from one frame hold the same pose and count once.
+fn on_run_clock(observations: &[Observation]) -> Result<Vec<Sample>> {
+    let mut offsets: Vec<f64> = observations
+        .iter()
+        .map(|seen| seen.accepted_s - seen.drawn_s)
+        .collect();
+    offsets.sort_by(f64::total_cmp);
+    let offset = *offsets
+        .get(offsets.len() / 2)
+        .context("no observer samples")?;
+    let mut frames = observations.to_vec();
+    frames.dedup_by_key(|seen| seen.drawn_s);
+    Ok(frames
+        .into_iter()
+        .map(|seen| Sample {
+            at_s: seen.drawn_s + offset,
+            position: seen.position,
+            server_time_s: Some(seen.server_time_s),
+            receipt_age_s: Some(seen.receipt_age_s),
+        })
+        .collect())
+}
+
+/// Pulse picks how much of the sender it sends, and how often, by the players' horizontal
+/// distance. The whole path has to lie in the nearest tier. Both positions are each client's own.
+fn validate_proximity(source: &[Sample], observer: [f64; 3]) -> Result<()> {
+    let near = f64::from(DEFAULT_AOI_TIER0_RADIUS);
+    let farthest = source
+        .iter()
+        .map(|sample| horizontal_distance(sample.position, observer))
+        .fold(0.0, f64::max);
+    ensure!(
+        farthest <= near,
+        "the sender was up to {farthest:.1} m from the observer, outside Pulse's nearest tier ({near} m)"
+    );
+    Ok(())
 }
 
 fn horizontal_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -638,6 +706,43 @@ fn lag_fit(source: &[Sample], observed: &[Sample], legs: &[Leg]) -> Result<u32> 
     Ok(lag_ms)
 }
 
+/// Checks on each leg that the observer got fresh states and drew the sender's movement. The
+/// velocity changes cannot tell: an avatar that stands still has none.
+fn validate_legs(source: &[Sample], observed: &[Sample], legs: &[Leg], lag: f64) -> Result<()> {
+    for (index, leg) in legs.iter().enumerate() {
+        let number = index + 1;
+        let (from, to) = (leg.start_s + START_TRIM, leg.end_s - END_TRIM);
+        let newest_state = |at: f64| {
+            let index = observed.partition_point(|sample| sample.at_s <= at);
+            observed.get(index.checked_sub(1)?)?.server_time_s
+        };
+        let displacement = |samples: &[Sample], from: f64, to: f64| {
+            let (a, b) = (interpolate(samples, from)?, interpolate(samples, to)?);
+            Some([b[0] - a[0], b[2] - a[2]])
+        };
+        let (Some(first), Some(last), Some(sent), Some(seen)) = (
+            newest_state(from + lag),
+            newest_state(to + lag),
+            displacement(source, from, to),
+            displacement(observed, from + lag, to + lag),
+        ) else {
+            anyhow::bail!("leg {number}: the samples do not cover it");
+        };
+        ensure!(
+            last - first >= (to - from) * (1.0 - MAX_LEG_SHORTFALL),
+            "leg {number}: the observer's newest state advanced {:.2} s in {:.2} s",
+            last - first,
+            to - from
+        );
+        let sent_m = sent[0].hypot(sent[1]);
+        ensure!(
+            (seen[0] - sent[0]).hypot(seen[1] - sent[1]) <= sent_m * MAX_LEG_SHORTFALL,
+            "leg {number}: the observer's avatar moved {seen:.1?} m (x, z) while the sender moved {sent:.1?} m"
+        );
+    }
+    Ok(())
+}
+
 fn movement_metrics(source: &[Sample], observed: &[Sample], legs: &[Leg]) -> Result<Movement> {
     let sender_sample_hz = sample_hz(source)?;
     let observer_sample_hz = sample_hz(observed)?;
@@ -647,6 +752,7 @@ fn movement_metrics(source: &[Sample], observed: &[Sample], legs: &[Leg]) -> Res
     );
     let lag_ms = lag_fit(source, observed, legs)?;
     let lag = f64::from(lag_ms) / 1000.0;
+    validate_legs(source, observed, legs, lag)?;
     let mut changes = Vec::new();
     let mut raw_changes = Vec::new();
     let mut source_changes = Vec::new();
@@ -717,18 +823,109 @@ mod tests {
         [6.0 * t, 0.0, 4.0]
     }
 
-    fn path(lag_s: f64) -> Vec<Sample> {
-        (0..=240)
+    /// A 60 Hz trace of `seconds` whose avatar is where `position` puts it `lag_s` earlier, with
+    /// states that keep arriving.
+    fn trace(seconds: u32, lag_s: f64, position: impl Fn(f64) -> [f64; 3]) -> Vec<Sample> {
+        (0..=seconds * 60)
             .map(|i| {
                 let at_s = f64::from(i) / 60.0;
                 Sample {
                     at_s,
                     position: position(at_s - lag_s),
-                    server_time_s: None,
-                    receipt_age_s: None,
+                    server_time_s: Some(at_s),
+                    receipt_age_s: Some(0.0),
                 }
             })
             .collect()
+    }
+
+    fn path(lag_s: f64) -> Vec<Sample> {
+        trace(4, lag_s, position)
+    }
+
+    /// The benchmark's own movement: eight four-second legs between two points 24 m apart.
+    fn shuttle(t: f64) -> [f64; 3] {
+        let walked = (t - 0.5).clamp(0.0, 32.0);
+        let leg = (walked / LEG_SECONDS).floor();
+        let along = 24.0 * (walked / LEG_SECONDS - leg);
+        let out = leg.rem_euclid(2.0) < 1.0;
+        [if out { along - 12.0 } else { 12.0 - along }, 0.0, 0.0]
+    }
+
+    fn shuttle_legs() -> Vec<Leg> {
+        (0..8)
+            .map(|index| {
+                let start_s = 0.5 + LEG_SECONDS * f64::from(index);
+                Leg {
+                    start_s,
+                    end_s: start_s + LEG_SECONDS,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shuttle_seen_late_is_a_valid_measurement() {
+        let metrics = movement_metrics(
+            &trace(34, 0.0, shuttle),
+            &trace(34, 0.3, shuttle),
+            &shuttle_legs(),
+        )
+        .unwrap();
+        assert_eq!(metrics.lag_ms, 300);
+        assert!(metrics.velocity_change_m_s.p99 < 1e-8);
+        assert!(metrics.position_error_cm.p99 < 1e-8);
+    }
+
+    /// Standing still changes no velocity, so the velocity changes alone would score it as smooth.
+    #[test]
+    fn a_frozen_avatar_invalidates_the_measurement() {
+        let error = movement_metrics(
+            &trace(34, 0.0, shuttle),
+            &trace(34, 0.3, |_| shuttle(0.0)),
+            &shuttle_legs(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("leg 1: the observer's avatar moved"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_avatar_frozen_for_one_leg_invalidates_the_measurement() {
+        let legs = shuttle_legs();
+        let frozen = legs[4];
+        let observed = trace(34, 0.3, |t| {
+            shuttle(if t < frozen.start_s || t > frozen.end_s {
+                t
+            } else {
+                frozen.start_s
+            })
+        });
+        let error = movement_metrics(&trace(34, 0.0, shuttle), &observed, &legs)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("leg 5: the observer's avatar moved"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn states_that_stop_arriving_invalidate_the_measurement() {
+        let mut observed = trace(34, 0.3, shuttle);
+        for sample in &mut observed {
+            sample.server_time_s = sample.server_time_s.map(|at| at.min(10.0));
+        }
+        let error = movement_metrics(&trace(34, 0.0, shuttle), &observed, &shuttle_legs())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("leg 3: the observer's newest state"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -802,28 +999,127 @@ mod tests {
         );
     }
 
+    /// What `/foreign_movement` answers for a remote player that is playing (`movement_report` in
+    /// the explorer's `foreign_dynamics.rs`, whose test pins the fields read here).
+    fn report() -> Value {
+        json!({
+            "count": 1,
+            "selector": "a",
+            "animation": { "room_clip": 0, "fallback": 1, "other": 0 },
+            "entity": "1234v5",
+            "wallet": "a",
+            "name": "sender",
+            "version": 0,
+            "position": [1.0, 2.0, -3.0],
+            "jump": false,
+            "movement": "run",
+            "stance": null,
+            "teleport": false,
+            "timestamp": 2.0,
+            "age": 0.1,
+            "interval": 0.1,
+            "target": [1.5, 2.0, -3.0],
+            "velocity": [6.0, 0.0, 0.0],
+            "yaw": 90.0,
+            "timeline": {
+                "delay_target_ms": 150.0,
+                "lead_ms": 80.0,
+                "drawn_secs": 41.5,
+                "rate": 1.0,
+                "buffered": 8,
+                "offset_m": 0.0,
+                "extrapolating": false,
+            },
+            "unavailable": { "stance": "No long fall, slide or stun at the playhead" },
+        })
+    }
+
     #[test]
     fn foreign_position_is_converted_to_world_coordinates() {
-        let sample = observed_sample(
-            1.0,
-            &json!({
-            "count": 1, "wallet": "a", "position": [1.0, 2.0, -3.0], "timestamp": 2.0, "age": 0.1,
-                "timeline": { "far_tier": false },
-            }),
-            "a",
-        )
-        .unwrap();
-        assert_eq!(sample.position, [1.0, 2.0, 3.0]);
+        let seen = observation(1.0, &report(), "a").unwrap();
+        assert_eq!(seen.position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_sender_the_observer_does_not_play_is_rejected() {
+        let mut report = report();
+        report["timeline"]["lead_ms"] = Value::Null;
+        let error = observation(1.0, &report, "a").unwrap_err().to_string();
+        assert!(error.contains("not playing"), "{error}");
+    }
+
+    #[test]
+    fn a_build_without_the_drawn_time_ends_the_wait_for_readiness() {
+        let mut report = report();
+        report["timeline"]
+            .as_object_mut()
+            .unwrap()
+            .remove("drawn_secs");
+        let error = observation(1.0, &report, "a").unwrap_err().to_string();
+        assert!(error.starts_with("fatal: "), "{error}");
+    }
+
+    /// Commands accepted a few milliseconds off the frames that answer them add no jitter.
+    #[test]
+    fn observer_samples_take_the_time_of_the_frame_that_drew_them() {
+        let source = trace(34, 0.0, shuttle);
+        let drawn = trace(34, 0.3, shuttle);
+        let observations: Vec<Observation> = drawn
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| Observation {
+                accepted_s: sample.at_s + if index % 10 == 0 { 0.004 } else { 0.0 },
+                drawn_s: sample.at_s + 41.5,
+                position: sample.position,
+                server_time_s: sample.at_s,
+                receipt_age_s: 0.0,
+            })
+            .collect();
+
+        let mut accepted = drawn;
+        for (sample, seen) in accepted.iter_mut().zip(&observations) {
+            sample.at_s = seen.accepted_s;
+        }
+        let noisy = movement_metrics(&source, &accepted, &shuttle_legs()).unwrap();
+        assert!(noisy.velocity_change_m_s.p95 > 0.4);
+
+        let observed = on_run_clock(&observations).unwrap();
+        let metrics = movement_metrics(&source, &observed, &shuttle_legs()).unwrap();
+        assert_eq!(metrics.lag_ms, 300);
+        assert!(metrics.velocity_change_m_s.p99 < 1e-6);
+    }
+
+    #[test]
+    fn replies_from_one_frame_count_once() {
+        let seen = |accepted_s, drawn_s| Observation {
+            accepted_s,
+            drawn_s,
+            position: [0.0; 3],
+            server_time_s: 0.0,
+            receipt_age_s: 0.0,
+        };
+        let samples =
+            on_run_clock(&[seen(1.0, 41.0), seen(1.004, 41.0), seen(1.02, 41.02)]).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!((samples[1].at_s - samples[0].at_s - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_sender_outside_the_nearest_tier_invalidates_the_measurement() {
+        let source = trace(34, 0.0, shuttle);
+        assert!(validate_proximity(&source, [0.0, 0.0, 4.0]).is_ok());
+        let error = validate_proximity(&source, [19.0, 0.0, 0.0])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("up to 31.0 m"), "{error}");
     }
 
     #[test]
     fn additional_foreign_players_invalidate_private_measurement() {
-        let report = json!({
-            "count": 2, "wallet": "a", "position": [1.0, 2.0, -3.0], "timestamp": 2.0,
-            "age": 0.1, "timeline": { "far_tier": false },
-        });
+        let mut report = report();
+        report["count"] = json!(2);
         assert!(
-            observed_sample(1.0, &report, "a")
+            observation(1.0, &report, "a")
                 .unwrap_err()
                 .to_string()
                 .contains("2 foreign players")
