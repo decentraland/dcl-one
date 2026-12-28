@@ -22,6 +22,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { isSignatureDeclined } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { isPendingTxError, isRevertedTxError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import {
@@ -230,24 +231,23 @@ export function useCombinedBuy({
   line,
   offer,
   mixed,
-  onDone,
   changed = false,
 }: {
   line: CartAddInput;
   offer: PurchaseOffer | null;
   mixed: MixedPayment | null;
-  onDone?(txHash: string | null): void;
   /** The page has moved to another asset or listing since the buyer reviewed this one. */
   changed?: boolean;
 }): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
   const qc = useQueryClient();
-  // A finished purchase spent MANA and Credits: the balances, the item and the buyer's lists are read again, as the
-  // checkout does after its own purchases.
-  const finished = (txHash: string | null) => {
+  // A finished purchase spent MANA and Credits: the balances and the buyer's lists are read again, as the checkout does
+  // after its own purchases. The item's page reads itself again once the dialog is gone (BuyModal's `onSent`), and once more
+  // here when the purchase is only found done after that.
+  const finished = () => {
     invalidateAfterPurchase(qc);
-    onDone?.(txHash);
+    if (!mounted.current) invalidateShopQueries();
   };
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
   const guard = useRef(createSpendGuard());
@@ -615,7 +615,7 @@ export function useCombinedBuy({
       setSent(null);
       if (settled.kind === "spent") {
         setPhase({ kind: "success", txHash: settled.txHash });
-        finished(settled.txHash);
+        finished();
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -809,7 +809,7 @@ export function useCombinedBuy({
     setSent(null);
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
-      finished(settled.txHash);
+      finished();
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });

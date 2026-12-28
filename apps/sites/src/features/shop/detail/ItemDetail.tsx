@@ -593,7 +593,11 @@ export default function ItemDetail() {
   const collectionCount = useMemo(() => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [] }, railAnchor).items.length, [collectionItemsQ.data, railAnchor]);
   const needsPadding = siblingsSettled && collectionCount < SUGGESTIONS_TARGET;
   const railCreator = current.creator || null;
-  const creatorItemsQ = useShopQuery(needsPadding && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
+  // A collection known to be too small, itself left out, needs the creator's items whatever its own read brings: both at
+  // once. 0 is a size the server didn't give.
+  const collectionSize = collectionQ.data?.itemCount ?? 0;
+  const smallCollection = collectionSize > 0 && collectionSize - 1 < SUGGESTIONS_TARGET;
+  const creatorItemsQ = useShopQuery((needsPadding || (smallCollection && !siblingsSettled)) && railCreator ? ["rail-creator", railCreator.toLowerCase()] : null, (signal) => fetchCatalogItems({ creator: railCreator!, isOnSale: true, first: 30 }, shopReads(signal)), { staleMs: 5 * 60_000 });
   const creatorSettled = !railCreator || !!creatorItemsQ.data || !!creatorItemsQ.error;
   const withCreatorCount = useMemo(
     () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [] }, railAnchor).items.length,
@@ -609,8 +613,9 @@ export default function ItemDetail() {
     { staleMs: 60_000 },
   );
   const rail = useMemo(
-    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: creatorItemsQ.data?.items ?? [], related: relatedQ.data ?? [] }, railAnchor),
-    [collectionItemsQ.data, creatorItemsQ.data, relatedQ.data, railAnchor],
+    // The collection's items come first, so the creator's wait for them rather than move down.
+    () => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [], creator: siblingsSettled ? (creatorItemsQ.data?.items ?? []) : [], related: relatedQ.data ?? [] }, railAnchor),
+    [collectionItemsQ.data, siblingsSettled, creatorItemsQ.data, relatedQ.data, railAnchor],
   );
 
   // Figma pdp-buy-section, type=not-on-sale: three of the related items that are on sale, and the rail's View all.
@@ -739,7 +744,8 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
-  // A token bought here is no longer for sale: the page reads it again once the dialog is gone.
+  // A purchase changes the item's stock and the copies the buyer owns, and a token bought is no longer for sale: the page
+  // reads them again once the dialog is gone.
   const closeBuyNow = () => {
     setBuyNow(null);
     readIfOrdered();
@@ -1408,7 +1414,7 @@ export default function ItemDetail() {
               resume={buyNow.resume}
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={closeBuyNow}
-              onSent={buyNow.line?.asset.token.kind === "token" ? readOrderAgainOnClose : undefined}
+              onSent={readOrderAgainOnClose}
               changed={
                 buyNow.line
                   ? buyNow.reviewed !== reviewKey
