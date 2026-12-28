@@ -275,6 +275,11 @@ pub(super) fn named_contracts(f: &UnifiedCatalogFilters) -> Option<Vec<String>> 
     Some(contracts)
 }
 
+/// The creators a read names, lowercase; `None` when it names none.
+fn named_creators(f: &ShopCatalogFilters) -> Option<Vec<String>> {
+    (!f.creator.is_empty()).then(|| f.creator.iter().map(|c| c.to_lowercase()).collect())
+}
+
 /// The filters every feed shares, over the `mv` alias of [`branch_base`].
 fn append_unified_filters(
     b: &mut Builder,
@@ -294,13 +299,8 @@ fn append_unified_filters(
         let p = b.bind_string(iid.clone());
         wheres.push(format!("mv.item_id = {p}"));
     }
-    if !f.creator.is_empty() {
-        let p = b.bind_strings(
-            &f.creator
-                .iter()
-                .map(|c| c.to_lowercase())
-                .collect::<Vec<_>>(),
-        );
+    if let Some(creators) = named_creators(f) {
+        let p = b.bind_strings(&creators);
         wheres.push(format!("lower(mv.creator) = ANY({p})"));
     }
     match f.category.as_deref() {
@@ -439,12 +439,17 @@ fn coupon_join(now_p: &str) -> String {
     )
 }
 
-/// Which open trades a read of discounted rows alone (`discounted=true`)
-/// takes when it names no contracts.
+/// Which open trades a read that names no contracts takes.
 #[derive(Clone, Copy)]
-enum CouponScope {
-    /// Those of the live coupons' collections ([`coupon_collections_sql`]).
-    Live,
+enum ReadScope {
+    /// For discounted rows alone (`discounted=true`), those of the live
+    /// coupons' collections ([`coupon_collections_sql`]); for named creators,
+    /// those that can sell an item of theirs (`catalog::TradeScope`); else
+    /// every open trade.
+    Narrow,
+    /// [`Self::Narrow`], materialized (`catalog::TradeScope::materialized`)
+    /// unless it reads both kinds of some contracts, which costs less inlined.
+    NarrowOnce,
     /// Every open trade: the parity oracle's.
     #[cfg(test)]
     All,
@@ -671,9 +676,9 @@ fn outer_page_clauses(
 
 /// The `unified_trades` CTE at the clock's instant, counting mirrored
 /// trades from its floor, over the trades of `contracts` when given
-/// ([`named_contracts`]), else of the live coupons' collections when
-/// `reads` keeps discounted rows alone ([`CouponScope::Live`]). Answers the
-/// instant's parameter, which the coupon window binds too.
+/// ([`named_contracts`]), else those [`ReadScope::Narrow`] takes for
+/// `reads`. Answers the instant's parameter, which the coupon window binds
+/// too.
 fn with_trades(
     b: &mut Builder,
     clock: FeedClock,
@@ -681,20 +686,20 @@ fn with_trades(
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
 ) -> String {
-    with_scoped_trades(b, clock, contracts, listing_type, reads, CouponScope::Live)
+    with_scoped_trades(b, clock, contracts, listing_type, reads, ReadScope::Narrow)
 }
 
-/// [`with_trades`], over the open trades `coupons` names when `reads` keeps
-/// discounted rows alone and names no contracts.
+/// [`with_trades`], over the open trades `scope` names when `reads` names no
+/// contracts.
 fn with_scoped_trades(
     b: &mut Builder,
     clock: FeedClock,
     contracts: Option<Vec<String>>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> String {
-    with_keyed_trades(b, clock, contracts, None, listing_type, reads, coupons).0
+    with_keyed_trades(b, clock, contracts, None, listing_type, reads, scope).0
 }
 
 /// [`with_trades`], with its item orders and listing legs restricted to the
@@ -709,27 +714,48 @@ fn with_keyed_trades(
     keys: Option<&[ItemKey]>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> (String, Option<BoundItemKeys>) {
     let now_p = b.bind_time(clock.now);
     let since_p = b.bind_opt_time(clock.since);
     // Every branch of a read of discounted rows alone keeps a trade only
     // when `coupon_join` finds it a live coupon (`unified_branch_scoped`),
     // and such a coupon covers the trade's collection.
-    let contracts_p = match (contracts, coupons) {
+    let contracts_p = match (contracts, scope) {
         (Some(c), _) => Some(b.bind_strings(&c)),
-        (None, CouponScope::Live) if reads.base.discounted == Some(true) => {
+        (None, ReadScope::Narrow | ReadScope::NarrowOnce)
+            if reads.base.discounted == Some(true) =>
+        {
             Some(coupon_collections_sql(&now_p))
         }
         (None, _) => None,
     };
+    let creators_p = match scope {
+        // The resales of one source are read inlined, from the items.
+        ReadScope::Narrow
+            if reads.source.is_some() && listing_type == Some(ShopListingType::Secondary) =>
+        {
+            None
+        }
+        ReadScope::Narrow | ReadScope::NarrowOnce if contracts_p.is_none() => {
+            named_creators(&reads.base).map(|c| b.bind_strings(&c))
+        }
+        _ => None,
+    };
     let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
-    b.push(&unified_trades_cte_for_items(
+    let trades = TradeScope {
+        contracts: contracts_p.as_deref(),
+        items: bound.as_ref().map(BoundItemKeys::sql),
+        creators: creators_p.as_deref(),
+        materialized: matches!(scope, ReadScope::NarrowOnce)
+            && (contracts_p.is_none() || listing_type.is_some()),
+        ..TradeScope::default()
+    };
+    b.push(&unified_trades_cte_scoped(
         &now_p,
         &since_p,
-        contracts_p.as_deref(),
-        bound.as_ref().map(BoundItemKeys::sql),
+        trades,
         listing_type,
         Some(&|kind| trades_read_by(reads, kind)),
     ));
@@ -813,7 +839,7 @@ fn compare_at_credits_expr(alias: &str) -> String {
 }
 
 pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Builder {
-    shop_listings_sql(f, clock, CouponScope::Live)
+    shop_listings_sql(f, clock, ReadScope::NarrowOnce)
 }
 
 /// [`build_shop_listings_sql`] over every open trade: the parity oracle of
@@ -823,10 +849,10 @@ pub(super) fn build_shop_listings_unscoped_sql(
     f: &ShopCatalogFilters,
     clock: FeedClock,
 ) -> Builder {
-    shop_listings_sql(f, clock, CouponScope::All)
+    shop_listings_sql(f, clock, ReadScope::All)
 }
 
-fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, coupons: CouponScope) -> Builder {
+fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, scope: ReadScope) -> Builder {
     let mut b = Builder::new();
     let unified = UnifiedCatalogFilters {
         base: f.clone(),
@@ -835,14 +861,19 @@ fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, coupons: CouponSc
         item_ids: None,
         include_legacy_secondary: false,
     };
-    let now_p = with_scoped_trades(
-        &mut b,
-        clock,
-        named_contracts(&unified),
-        None,
-        &unified,
-        coupons,
-    );
+    let contracts = named_contracts(&unified);
+    let (listing_type, scope) = match scope {
+        // Inlined, the plan can start from the few items, if any, that a
+        // contract holds of a creator.
+        ReadScope::NarrowOnce if contracts.is_some() && !f.creator.is_empty() => {
+            (None, ReadScope::Narrow)
+        }
+        // The oracle reads the trades of both kinds, whichever is asked for.
+        #[cfg(test)]
+        ReadScope::All => (None, scope),
+        scope => (f.listing_type, scope),
+    };
+    let now_p = with_scoped_trades(&mut b, clock, contracts, listing_type, &unified, scope);
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Native,
@@ -935,7 +966,7 @@ pub fn build_unified_listings_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_listings_sql(f, rate, clock, CouponScope::Live)
+    unified_listings_sql(f, rate, clock, ReadScope::Narrow)
 }
 
 /// Every row the branches of `f` keep at `now`, before the item core
@@ -993,14 +1024,14 @@ pub(super) fn build_unified_listings_unscoped_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_listings_sql(f, rate, clock, CouponScope::All)
+    unified_listings_sql(f, rate, clock, ReadScope::All)
 }
 
 fn unified_listings_sql(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_scoped_trades(
@@ -1009,7 +1040,7 @@ fn unified_listings_sql(
         named_contracts(f),
         f.base.listing_type,
         f,
-        coupons,
+        scope,
     );
     let inner = unified_inner(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
@@ -1075,7 +1106,7 @@ pub fn build_unified_items_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_items_sql(f, rate, clock, CouponScope::Live)
+    unified_items_sql(f, rate, clock, ReadScope::Narrow)
 }
 
 /// [`build_unified_items_sql`] over every open trade: the parity oracle of
@@ -1086,14 +1117,14 @@ pub(super) fn build_unified_items_unscoped_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_items_sql(f, rate, clock, CouponScope::All)
+    unified_items_sql(f, rate, clock, ReadScope::All)
 }
 
 fn unified_items_sql(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_scoped_trades(
@@ -1102,7 +1133,7 @@ fn unified_items_sql(
         named_contracts(f),
         f.base.listing_type,
         f,
-        coupons,
+        scope,
     );
     let core = item_unified_core(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     push_items_page(&mut b, f, &core);
@@ -1209,7 +1240,7 @@ pub fn build_items_by_keys_sql(
         Some(keys),
         f.base.listing_type,
         f,
-        CouponScope::Live,
+        ReadScope::Narrow,
     );
     let key_filter = item_keys_predicate(bound.as_ref());
     let core = item_unified_core(
