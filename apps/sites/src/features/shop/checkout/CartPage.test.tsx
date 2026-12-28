@@ -146,6 +146,32 @@ describe("what holds the payment, under its buttons", () => {
     await walletSettled();
   });
 
+  it.each<[string, DemoScenario, string, string]>([
+    ["a missing Credits price", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }, "The Credits price is unavailable right now", "Try again"],
+    ["a changed price", { session: "web3", lines: [HAT_LINE], offers: "repriced" }, "Something changed since you added it", ""],
+    ["an item that is gone", { session: "web3", lines: [HAT_LINE, { ...HAT_LINE, offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" }], offers: "sold" }, "Something changed since you added it", ""],
+  ])("says only that prices can't be checked, when the read after %s fails", async (_found, scenario, title, retry) => {
+    let down = false;
+    const { demo } = renderCart(scenario, ({ services }) => {
+      const read = services.fetchOffers!;
+      services.fetchOffers = async (...asked) => {
+        if (down) throw new Error("quote route unavailable");
+        return read(...asked);
+      };
+    });
+    await screen.findByText(title);
+    await walletSettled();
+    down = true;
+    if (retry) await clickWhenEnabled(() => screen.getByRole("button", { name: retry }));
+    else act(() => demo.cart.setQuantity(demo.cart.getSnapshot().lines.at(-1)!.id, 2));
+    const outage = "Prices can't be checked right now";
+    await screen.findByText(outage);
+    expect(screen.queryByText(title)).toBeNull();
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(outage));
+    expect(summary().queryByRole("status")).toBeNull();
+    await walletSettled();
+  });
+
   it("points at every notice over the cart that holds it, and gives only what none of them says", async () => {
     renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT }, (d) => {
       d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 15n);

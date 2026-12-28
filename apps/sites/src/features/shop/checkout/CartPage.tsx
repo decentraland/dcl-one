@@ -246,7 +246,8 @@ function CartScreen() {
   const saidAbove: Partial<Record<(typeof shownBlocks)[number]["kind"], string>> = {
     ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
     ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
-    ...(co.review.kind === "outage" ? { outage: titleIds.prices } : {}),
+    // What an earlier read found stays until the next one answers, and the outage holds it all.
+    ...(co.review.kind === "outage" ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices } : {}),
     ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };
