@@ -102,6 +102,7 @@ describe('when saving a session whose first prompt was trimmed from the transcri
     dispatched = [];
     const ai = {
       ...reducer(undefined, { type: 'init' }),
+      scenePath: '/scene',
       currentSessionId: 's1',
       sessions: [{ id: 's1', title: 'Build a castle', updatedAt: 1 }],
       messages: [
@@ -118,7 +119,7 @@ describe('when saving a session whose first prompt was trimmed from the transcri
       dispatched.push(action);
       return action;
     });
-    const getState = () => ({ editor: { project: { path: '/scene' } }, ai });
+    const getState = () => ({ ai });
     await persistConversation()(dispatch as never, getState as never, undefined);
   });
 

@@ -29,8 +29,9 @@ interface Props {
 }
 
 // The inline chat panel: a thin container that wires the redux store + thunks to the shared
-// presentational ChatView. The turn event stream, persistence and provider detection live
-// in useAiSession (mounted in the editor), so this is purely a view over the store.
+// presentational ChatView. The turn event stream and persistence live in useAiTurnEvents
+// (app-wide), provider detection in useAiSession (mounted in the editor), so this is purely a
+// view over the store.
 export function AiChatPanel({
   onClose,
   onPopOut,

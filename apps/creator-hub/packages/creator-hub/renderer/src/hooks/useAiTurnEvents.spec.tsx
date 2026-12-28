@@ -1,0 +1,313 @@
+import { Provider } from 'react-redux';
+import { act, render, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { AiEvent, AiMirrorState, AiPart } from '/shared/types/ai';
+import type { AiAskExpired, AiAskRequest } from '/shared/types/ipc';
+
+import { ai } from '#preload';
+import { AuthContext } from '../contexts/AuthContext';
+import { actions } from '../modules/store/ai';
+import { readSessionIndex, readSessionMessages } from '../modules/store/ai/persistence';
+import { createTestStore } from '../../tests/utils/testStore';
+import { useAiSession } from './useAiSession';
+import { AiTurnEvents } from './useAiTurnEvents';
+
+const A = '/scenes/a';
+const B = '/scenes/b';
+
+const TURN = 't-1';
+
+const text = (parts: AiPart[]) => parts.flatMap(p => (p.kind === 'text' ? [p.text] : []));
+
+function Editor({ scene }: { scene: string }) {
+  useAiSession(true, scene);
+  return null;
+}
+
+// The app as far as the assistant sees it: main's channels, and an editor that opens scenes.
+function setup({ detached = false } = {}) {
+  const channels = {
+    stream: new Set<(e: AiEvent) => void>(),
+    ask: new Set<(r: AiAskRequest) => void>(),
+    expired: new Set<(e: AiAskExpired) => void>(),
+  };
+  const on = <T,>(listeners: Set<(value: T) => void>) => {
+    return (cb: (value: T) => void) => {
+      listeners.add(cb);
+      return { cleanup: () => listeners.delete(cb) };
+    };
+  };
+  let sent = '';
+  let refuse: (error: Error) => void = () => {};
+  let running = false;
+  vi.mocked(ai.subscribeAiStream).mockImplementation(on(channels.stream) as never);
+  vi.mocked(ai.onAskRequest).mockImplementation(on(channels.ask) as never);
+  vi.mocked(ai.onAskExpired).mockImplementation(on(channels.expired) as never);
+  vi.mocked(ai.onAiWindowState).mockReturnValue({ cleanup: () => {} });
+  vi.mocked(ai.onAiRemoteCommand).mockReturnValue({ cleanup: () => {} });
+  vi.mocked(ai.isAiWindowOpen).mockResolvedValue(detached);
+  vi.mocked(ai.detectProviders).mockResolvedValue([]);
+  vi.mocked(ai.isBusy).mockImplementation(async () => running);
+  vi.mocked(ai.send).mockImplementation((_path, { sessionId }) => {
+    sent = sessionId ?? '';
+    return new Promise((_resolve, reject) => (refuse = reject));
+  });
+
+  const store = createTestStore();
+  const view = (scene: string | null) => (
+    <Provider store={store}>
+      <AuthContext.Provider value={{ isSignedIn: false } as never}>
+        <AiTurnEvents />
+        {scene !== null && <Editor scene={scene} />}
+      </AuthContext.Provider>
+    </Provider>
+  );
+  const { rerender } = render(view(null));
+  const emit = <T,>(listeners: Set<(value: T) => void>, value: T) =>
+    act(() => listeners.forEach(cb => cb(value)));
+
+  return {
+    store,
+    chat: () => store.getState().ai,
+    open: (scene: string) => {
+      act(() => {
+        store.dispatch({
+          type: 'workspace/runProject/fulfilled',
+          payload: { path: scene, title: scene },
+        });
+      });
+      rerender(view(scene));
+    },
+    leave: () => rerender(view(null)),
+    send: async (message: string) => {
+      const before = vi.mocked(ai.send).mock.calls.length;
+      act(() => void store.dispatch(actions.send({ text: message })));
+      await waitFor(() => expect(ai.send).toHaveBeenCalledTimes(before + 1));
+    },
+    start: (turnId = TURN) => {
+      running = true;
+      emit(channels.stream, { kind: 'started', turnId, sessionId: sent });
+    },
+    say: (reply: string, turnId = TURN) =>
+      emit(channels.stream, { kind: 'text', turnId, block: 1, text: reply }),
+    finish: (mutations = 0, turnId = TURN) => {
+      running = false;
+      emit(channels.stream, { kind: 'done', turnId, ok: true, mutations });
+    },
+    refuse: (message: string) => act(async () => refuse(new Error(message))),
+    ask: (id: string) =>
+      emit(channels.ask, {
+        id,
+        question: 'Red or blue?',
+        options: [],
+        multiSelect: false,
+        allowOther: true,
+      }),
+    expire: (id: string) => emit(channels.expired, { id }),
+  };
+}
+
+type App = ReturnType<typeof setup>;
+
+const saved = (scene: string) => {
+  const { current, sessions } = readSessionIndex(scene);
+  return {
+    titles: sessions.map(s => s.title),
+    messages: readSessionMessages(scene, current).map(m => text(m.parts).join('')),
+  };
+};
+const shown = (app: App) => app.chat().messages.map(m => text(m.parts).join(''));
+
+// One finished turn in `scene`, so it has a chat of its own.
+async function chatIn(app: App, scene: string, message: string) {
+  app.open(scene);
+  await app.send(message);
+  app.start(`t-${message}`);
+  app.say(`${message}, done`, `t-${message}`);
+  app.finish(0, `t-${message}`);
+  app.leave();
+}
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+describe('when another scene is opened while a turn runs', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
+    await chatIn(app, B, 'a fence');
+    await chatIn(app, A, 'a door');
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.say('Looking');
+    app.leave();
+    app.open(B);
+  });
+
+  it('should show the chat of the scene that is open', () => {
+    expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+    expect(app.chat().sessions.map(s => s.title)).toEqual(['a fence']);
+    expect(app.chat().busy).toBe(false);
+  });
+
+  it('should keep the turn out of that chat while it goes on', () => {
+    app.say('Looking around');
+
+    expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+    expect(app.chat().busy).toBe(false);
+  });
+
+  it('should save the turn in the chat of its own scene when it ends', () => {
+    app.say('Added a window');
+    app.finish(2);
+
+    expect(saved(A)).toEqual({
+      titles: ['a door'],
+      messages: ['a door', 'a door, done', 'a window', 'Added a window'],
+    });
+    expect(saved(B)).toEqual({ titles: ['a fence'], messages: ['a fence', 'a fence, done'] });
+    expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+  });
+
+  it('should show the turn, still running, when its scene is opened again', () => {
+    app.leave();
+    app.open(A);
+
+    expect(shown(app)).toEqual(['a door', 'a door, done', 'a window', 'Looking']);
+    expect(app.chat().busy).toBe(true);
+
+    app.say('Added a window');
+    app.finish();
+
+    expect(shown(app).at(-1)).toBe('Added a window');
+    expect(app.chat().busy).toBe(false);
+  });
+
+  it('should free a message that waits in the open scene once the turn ends', async () => {
+    await act(async () => void (await app.store.dispatch(actions.send({ text: 'a gate' }))));
+    expect(app.chat().busy).toBe(true);
+    expect(app.chat().draftPrompt).toMatchObject({ text: 'a gate' });
+
+    app.finish();
+
+    expect(app.chat().busy).toBe(false);
+    expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+  });
+});
+
+describe('when another scene is opened before the turn has started', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
+    app.open(A);
+    await app.send('a window');
+    app.leave();
+    app.open(B);
+  });
+
+  it('should start it in the chat it was sent from', () => {
+    app.start();
+    app.say('Added a window');
+    app.finish();
+
+    expect(shown(app)).toEqual([]);
+    expect(app.chat().busy).toBe(false);
+    expect(saved(A).messages).toEqual(['a window', 'Added a window']);
+  });
+
+  it('should report there, and not in the open scene, that it could not start', async () => {
+    await app.refuse('CLI not found');
+
+    expect(shown(app)).toEqual([]);
+    expect(app.chat().draftPrompt).toBeNull();
+    const [message, failure] = readSessionMessages(A, readSessionIndex(A).current);
+    expect(text(message.parts)).toEqual(['a window']);
+    expect(failure.error).toBe('CLI not found');
+  });
+});
+
+describe('when a turn ends with no scene open', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.leave();
+    app.say('Added a window');
+    app.finish(3);
+    app.open(A);
+  });
+
+  it('should have the message and the reply in the chat when the scene is opened again', () => {
+    expect(shown(app)).toEqual(['a window', 'Added a window']);
+    expect(app.chat().sessions.map(s => s.title)).toEqual(['a window']);
+    expect(app.chat().busy).toBe(false);
+  });
+
+  it('should still offer to undo what it changed', () => {
+    expect(app.chat().messages.at(-1)).toMatchObject({ done: true, mutations: 3 });
+  });
+});
+
+describe('when the scene is left with a question of the assistant open', () => {
+  let app: App;
+  const question = () =>
+    app
+      .chat()
+      .messages.flatMap(m => m.parts)
+      .find(p => p.kind === 'prompt')?.prompt;
+
+  beforeEach(async () => {
+    app = setup();
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.ask('q-1');
+    app.leave();
+    app.open(B);
+  });
+
+  it('should show it again, to be answered, when the scene is opened again', () => {
+    expect(question()).toBeUndefined();
+
+    app.leave();
+    app.open(A);
+
+    expect(question()).toMatchObject({ id: 'q-1' });
+    expect(question()?.dismissed).toBeUndefined();
+  });
+
+  it('should close it if its time ran out meanwhile', () => {
+    app.expire('q-1');
+    app.leave();
+    app.open(A);
+
+    expect(question()).toMatchObject({ id: 'q-1', dismissed: true });
+  });
+});
+
+describe('when the detached window mirrors a scene while the turn of another one runs', () => {
+  it('should get the chat of the open scene only', async () => {
+    const app = setup({ detached: true });
+    await chatIn(app, B, 'a fence');
+    app.open(A);
+    await app.send('a window');
+    app.start();
+    app.leave();
+    vi.mocked(ai.pushAiMirrorState).mockClear();
+
+    app.open(B);
+
+    await waitFor(() => expect(ai.pushAiMirrorState).toHaveBeenCalled());
+    const mirror = vi.mocked(ai.pushAiMirrorState).mock.lastCall?.[0] as AiMirrorState;
+    expect(mirror.messages.map(m => text(m.parts).join(''))).toEqual(['a fence', 'a fence, done']);
+    expect(mirror).not.toHaveProperty('aside');
+  });
+});
