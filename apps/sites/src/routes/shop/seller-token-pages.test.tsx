@@ -1267,6 +1267,32 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(posted).toHaveLength(1);
     });
 
+    it("says why, and that the current listing wasn't taken down, when the relay limits a new price's authorization", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      relayOk = false;
+      refusal = () => new Response(JSON.stringify({ ok: false, code: "rate_limited", not_sent: true }), { status: 429 });
+      await sell("3");
+      await authorize();
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. Too many fee-free requests. Try again later. Its current listing wasn't taken down.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("says so too when the wallet can't pay the fee to take the current listing down", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      relayOk = false;
+      await signIt();
+      const fee = await screen.findByTestId("shop-sell-pays");
+      wallet.failNext("eth_sendTransaction", new Error("insufficient funds for gas * price + value"));
+      fireEvent.click(within(fee).getByRole("button", { name: /^Pay the fee/ }));
+      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down. ${STAYS}`);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("says that the current listing stays when the network rejects the authorization of a new price", async () => {
       const wallet = fakeWallet();
       mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
@@ -1804,7 +1830,7 @@ describe("Remove from sale", () => {
     wallet.signed.length = 0;
     answersAsAnother(wallet);
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} Neon Jacket is still for sale.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(ANOTHER_ACCOUNT);
     expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
   });
@@ -2333,7 +2359,7 @@ describe("Remove from sale", () => {
     });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Neon Jacket is still for sale.");
+    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment.");
     expect(screen.queryByTestId("shop-gasless-failed")).toBeNull();
     expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
     expect([relayed.length, wallet.signed.length]).toEqual([0, 1]);
@@ -2345,7 +2371,7 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing wasn't removed. You cancelled the request in your wallet.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await remove();
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
