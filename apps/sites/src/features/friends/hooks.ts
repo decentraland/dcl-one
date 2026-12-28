@@ -9,7 +9,7 @@ import {
   friendshipQuery,
   friendsKeys,
   invalidateFriendship,
-  mutualFriendsCountQuery,
+  mutualFriendsPreviewQuery,
 } from "@/data/lib/friends/queries";
 
 /** How the signed-in member and `address` stand; nothing is requested without an identity. */
@@ -30,11 +30,11 @@ export function useFriendsCount(identity: AuthIdentity | null) {
   });
 }
 
-/** How many friends the signed-in member shares with `address`. */
-export function useMutualFriendsCount(identity: AuthIdentity | null, address: string) {
+/** The first three mutual friends and the total shared with `address`. */
+export function useMutualFriendsPreview(identity: AuthIdentity | null, address: string) {
   return useQuery({
-    queryKey: friendsKeys.mutualCount(identity?.signer ?? "", address),
-    queryFn: identity ? mutualFriendsCountQuery(identity, address).queryFn : skipToken,
+    queryKey: friendsKeys.mutualPreview(identity?.signer ?? "", address),
+    queryFn: identity ? mutualFriendsPreviewQuery(identity, address).queryFn : skipToken,
     staleTime: FRIENDS_STALE_MS,
   });
 }

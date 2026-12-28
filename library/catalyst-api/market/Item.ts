@@ -2,5 +2,10 @@
 import type { Network } from "./Network";
 import type { NftCategory } from "./NftCategory";
 import type { PicksCount } from "./PicksCount";
+import type { PriceCurrency } from "./PriceCurrency";
 
-export type Item = { id: string, name: string, thumbnail: string, url: string, category: NftCategory, contractAddress: string, itemId: string, rarity: string, price: string, available: number, isOnSale: boolean, creator: string, beneficiary: string | null, createdAt: number, updatedAt: number, reviewedAt: number, soldAt: number, data: Record<string, unknown>, network: Network, chainId: number, urn: string, firstListedAt?: number, picks: PicksCount, utility: string | null, tradeId: string | null, tradeExpiresAt?: number, tradeContractAddress: string | null, };
+export type Item = { id: string, name: string, thumbnail: string, url: string, category: NftCategory, contractAddress: string, itemId: string, rarity: string, price: string, 
+/**
+ * The unit of `price`; absent while nothing sells the item.
+ */
+priceCurrency?: PriceCurrency, available: number, isOnSale: boolean, creator: string, beneficiary: string | null, createdAt: number, updatedAt: number, reviewedAt: number, soldAt: number, data: Record<string, unknown>, network: Network, chainId: number, urn: string, firstListedAt?: number, picks: PicksCount, utility: string | null, tradeId: string | null, tradeExpiresAt?: number, tradeContractAddress: string | null, };

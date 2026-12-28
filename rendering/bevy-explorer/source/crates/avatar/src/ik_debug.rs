@@ -151,6 +151,7 @@ fn ik_command(
     mut limit: ResMut<crate::remote_ik::IkLimit>,
     config: Res<common::structs::AppConfig>,
     camera: Res<crate::remote_ik::AvatarCamera>,
+    poses: Option<Res<crate::pose_lod::PoseLod>>,
     players: Query<&crate::remote_ik::RemoteIk>,
     mut feet: ResMut<FootIkConfig>,
     mut head: ResMut<HeadIkConfig>,
@@ -175,9 +176,11 @@ fn ik_command(
                 };
                 limit.0 = n;
             }
-            Ok(
-                json!({"limit":limit.0, "active":limit.active(&config,&camera), "selected":players.iter().filter(|p|p.selected).count()}),
-            )
+            Ok(json!({
+                "limit": limit.0,
+                "active": limit.active(&config, &camera, poses.is_some_and(|poses| poses.active)),
+                "selected": players.iter().filter(|p|p.selected).count(),
+            }))
         }
         "feet" => tune(&request, feet.reborrow(), FEET),
         _ => tune(&request, head.reborrow(), HEAD),

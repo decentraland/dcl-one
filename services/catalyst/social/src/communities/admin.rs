@@ -87,7 +87,7 @@ async fn set_suspension(
     match queries::set_suspended(&state.pool, id, suspended, actor, reason.as_deref()).await {
         Ok(true) => {
             if suspended {
-                state.community_closed_to_worlds(id);
+                state.community_closed(id);
             }
             (
                 StatusCode::OK,

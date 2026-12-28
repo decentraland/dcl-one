@@ -13,7 +13,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = Path("services/catalyst/shop/src/market/index_tests")
 FIXTURE = SHOP / "version_checks.rs"
+SELLER_FIXTURE = SHOP / "seller_rollback.rs"
 DRIVER = "market::index_tests::replay::versions::compare_index_versions"
+SELLER_DRIVER = "market::index_tests::replay::versions::seller_rollback::compare_seller_rollback"
 
 
 def git(*args):
@@ -58,7 +60,8 @@ def build_pair(ref, output, debug):
             original = replay.read_bytes()
             if b'mod versions;' not in original:
                 replay.write_bytes(original + b'\n#[path = "version_checks.rs"]\nmod versions;\n')
-            (tree / FIXTURE).write_bytes((ROOT / FIXTURE).read_bytes())
+            for fixture in (FIXTURE, SELLER_FIXTURE):
+                (tree / fixture).write_bytes((ROOT / fixture).read_bytes())
             build(tree, output / "baseline", debug)
         finally:
             building_failed = sys.exc_info()[0] is not None
@@ -71,18 +74,19 @@ def build_pair(ref, output, debug):
     build(ROOT, output / "candidate", debug)
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, *, seller_rollback=False):
     if not os.environ.get("CATALYST_TEST_DATABASE_URL", "").strip():
         raise ValueError("set CATALYST_TEST_DATABASE_URL to a disposable cluster")
     if baseline.samefile(candidate):
         raise ValueError("supply two different Shop executables")
     env = dict(os.environ, INDEX_BASELINE_TEST_BINARY=str(baseline.resolve()))
-    command = [candidate.resolve(), "--ignored", "--exact", DRIVER, "--nocapture"]
+    driver = SELLER_DRIVER if seller_rollback else DRIVER
+    command = [candidate.resolve(), "--ignored", "--exact", driver, "--nocapture"]
     with subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as child:
         try:
-            # Two chains, three exercises, three 60-second phases each,
-            # plus two minutes for scratch setup and cleanup.
+            # Committee uses 18 phases and the seller scenario uses 13.
+            # Allow 60 seconds per phase and time for scratch setup and cleanup.
             output, _ = child.communicate(timeout=1200)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # Each phase inherits the driver's process group and output pipe.
@@ -104,11 +108,13 @@ def main():
     parser.add_argument("--bin-dir", type=Path, required=True,
                         help="directory for the baseline and candidate executables")
     parser.add_argument("--debug", action="store_true", help="use the test profile for a local smoke run")
+    parser.add_argument("--seller-rollback", action="store_true",
+                        help="run the Polygon NFT and Sales handoff instead of Committee")
     args = parser.parse_args()
     output = args.bin_dir.resolve()
     if args.baseline_ref:
         build_pair(args.baseline_ref, output, args.debug)
-    compare(output / "baseline", output / "candidate")
+    compare(output / "baseline", output / "candidate", seller_rollback=args.seller_rollback)
 
 
 if __name__ == "__main__":

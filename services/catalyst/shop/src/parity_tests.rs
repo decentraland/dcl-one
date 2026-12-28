@@ -961,18 +961,20 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
 }
 
 fn item_order_json(signer: &str, contract: &str, item_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "5000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
 }
 
 fn token_order_json(signer: &str, contract: &str, token_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_nft_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 3, "contractAddress": "{contract}", "tokenId": "{token_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 2, "contractAddress": "0x2222222222222222222222222222222222222222", "amount": "2500000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -1202,9 +1204,15 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
         "0x{}",
         hex::encode(sf::wallet().sign_hash_sync(&hash).unwrap().as_bytes())
     );
-    let old_id = listings::create_trade(&pool, None, &trade, &creator, 1_000)
-        .await
-        .unwrap();
+    let old_id = listings::create_trade(
+        &pool,
+        None,
+        &trade,
+        &creator,
+        *listings::test_support::NOW_MS,
+    )
+    .await
+    .unwrap();
     let (status, body) = call(
         app(),
         "POST",

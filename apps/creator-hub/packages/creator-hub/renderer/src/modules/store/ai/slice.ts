@@ -591,13 +591,24 @@ const slice = createSlice({
         }
         case 'text': {
           const msg = find();
-          if (msg !== undefined) {
-            // Extend the trailing text run in place so streamed tokens coalesce, but a tool
-            // chip / image / prompt that arrived since starts a new text part after it —
-            // keeping the parts in true chronological order (#1573).
+          if (msg === undefined) break;
+          if (msg.openBlock?.id !== payload.block) {
+            if (payload.text === '') break;
+            // A new block extends the trailing text run in place, but a tool chip / image / prompt
+            // that arrived since starts a new text part after it — keeping the parts in true
+            // chronological order (#1573).
             const last = msg.parts[msg.parts.length - 1];
-            if (last?.kind === 'text') last.text += payload.text;
-            else msg.parts.push({ kind: 'text', text: payload.text });
+            const start = last?.kind === 'text' ? last.text.length : 0;
+            if (last?.kind !== 'text') msg.parts.push({ kind: 'text', text: '' });
+            msg.openBlock = { id: payload.block, part: msg.parts.length - 1, start };
+          }
+          const { part, start } = msg.openBlock;
+          const open = msg.parts[part];
+          if (open?.kind !== 'text') break;
+          open.text = open.text.slice(0, start) + payload.text;
+          if (payload.text === '') {
+            if (open.text === '') msg.parts.splice(part, 1);
+            delete msg.openBlock;
           }
           break;
         }
@@ -624,6 +635,7 @@ const slice = createSlice({
           const finalizedAlready = msg?.done === true;
           if (msg !== undefined) {
             msg.done = true;
+            delete msg.openBlock;
             msg.mutations = payload.mutations;
             if (payload.cancelled === true) msg.cancelled = true;
             if (payload.recordId !== undefined) msg.recordId = payload.recordId;

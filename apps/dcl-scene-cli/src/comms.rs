@@ -376,10 +376,10 @@ async fn host_upgrade(
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .is_some_and(|ci| ci.0.ip().is_loopback());
-    let tunnelled = request
-        .headers()
-        .contains_key(crate::tunnel::FORWARDED_HEADER);
-    if !loopback || tunnelled {
+    // The tunnel agent and a reverse proxy both deliver from a loopback
+    // socket what someone elsewhere sent.
+    let relayed = crate::start::forwarded(request.headers());
+    if !loopback || relayed {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::FORBIDDEN,
             "the scene host joins from the machine hosting this preview\n",

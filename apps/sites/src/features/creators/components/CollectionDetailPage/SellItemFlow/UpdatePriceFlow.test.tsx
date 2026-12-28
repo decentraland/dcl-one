@@ -3,10 +3,11 @@ import '@/data/lib/creators/test/setup'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import { setFeatureFlags } from '@/data/lib/creators/test/featureFlags'
-import { act, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ItemListing } from '@/data/lib/creators/listings'
-import { NO_EXPIRATION } from '@/data/lib/creators/sales'
+import { NO_EXPIRATION, type ReviewedOrder } from '@/data/lib/creators/sales'
+import type { PreparedOrder } from '../../../hooks/useSales'
 import { UpdatePriceFlow } from './UpdatePriceFlow'
 import { ADDRESS, Providers, collection, item, makeSession } from './testUtils'
 
@@ -21,16 +22,24 @@ beforeEach(() => setFeatureFlags(FeatureFlag.OFFCHAIN_PUBLIC_ITEM_ORDERS, Featur
 type Callbacks = { onSuccess?: (result: unknown) => void; onError?: (error: unknown) => void }
 type UpdateVariables = {
   price: unknown
+  prepared?: unknown
   onSigned?: (step: 'cancel' | 'sign') => void
   onCancelled?: (terms: unknown) => void
 }
-type SellVariables = { onSigned?: () => void }
+type SellVariables = { onSigned?: () => void; review?: unknown }
 const update = { mutate: vi.fn<(variables: UpdateVariables, callbacks: Callbacks) => void>(), isPending: false }
 const sell = { mutate: vi.fn<(variables: SellVariables, callbacks: Callbacks) => void>(), isPending: false }
 type EnableVariables = { onSigned?: () => void }
 const enable = { mutate: vi.fn<(variables: EnableVariables, callbacks: Callbacks) => void>(), isPending: false }
 let salesEnabled = true
+// What `usePreparedOrder` answers, and the `again` it was last asked with.
+let prepared: PreparedOrder = { kind: 'off' }
+let asked = 0
 vi.mock('../../../hooks/useSales', () => ({
+  usePreparedOrder: (_session: unknown, _collection: unknown, _listing: unknown, again: number) => {
+    asked = again
+    return prepared
+  },
   useSalesEnabled: () => salesEnabled,
   useEnableSales: () => enable,
   useUpdatePrice: () => update,
@@ -40,6 +49,7 @@ vi.mock('../../../hooks/useSales', () => ({
 vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })))
 
 const listing: ItemListing & { tradeId: string } = { itemId: '3', tradeId: 'trade-1', currency: 'credits', credits: 50 }
+const ORDER = { trade: { id: 'trade-1' }, address: ADDRESS, chainId: 80002 } as unknown as ReviewedOrder
 const last = <T,>(mock: { mock: { calls: T[] } }) => mock.mock.calls[mock.mock.calls.length - 1]
 
 function renderFlow(sessionKind: 'web3' | 'managed' = 'web3', current = listing) {
@@ -68,6 +78,8 @@ beforeEach(() => {
   sell.mutate.mockReset()
   enable.mutate.mockReset()
   salesEnabled = true
+  prepared = { kind: 'off' }
+  asked = 0
 })
 
 describe('UpdatePriceFlow', () => {
@@ -153,11 +165,144 @@ describe('UpdatePriceFlow', () => {
   })
 
   it('shows only "Updating price" to a social-login creator', async () => {
+    prepared = { kind: 'ready', order: ORDER, review: { live: () => true } }
     renderFlow('managed')
     await submitPrice('80')
     expect(screen.getByTestId('update-price-pending-label')).toHaveTextContent(/updating price/i)
     expect(screen.queryByTestId('update-price-pending-cancel')).not.toBeInTheDocument()
     expect(screen.queryByTestId('update-price-signing')).not.toBeInTheDocument()
+  })
+
+  describe("when an email account's listing is read before it is re-priced", () => {
+    const review = { live: () => true }
+    it('should wait for it, saying so, then send the order it read, once', async () => {
+      prepared = { kind: 'reading' }
+      renderFlow('managed')
+      expect(screen.getByTestId('update-price-status')).toHaveTextContent('Checking your listing…')
+      await userEvent.type(screen.getByTestId('update-price-input'), '80')
+      expect(screen.getByTestId('update-price-submit')).toBeDisabled()
+      await userEvent.click(screen.getByTestId('update-price-submit'))
+      expect(update.mutate).not.toHaveBeenCalled()
+
+      prepared = { kind: 'ready', order: ORDER, review }
+      cleanup()
+      renderFlow('managed')
+      expect(screen.queryByTestId('update-price-status')).not.toBeInTheDocument()
+      await submitPrice('80')
+      expect(last(update.mutate)[0]).toMatchObject({ prepared: { order: ORDER, review } })
+      // A second submit while the first is on its way sends nothing more.
+      fireEvent.submit(screen.queryByTestId('update-price-form') ?? document.body)
+      expect(update.mutate).toHaveBeenCalledTimes(1)
+    })
+
+    it('should list the new order on retry under the same review, reading nothing again', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
+      await act(async () => last(update.mutate)[1].onError?.(new Error('relay down')))
+      expect(asked).toBe(0)
+      prepared = { kind: 'changed' }
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      await userEvent.click(screen.getByTestId('update-price-submit'))
+      expect(last(sell.mutate)[0]).toMatchObject({ review, beneficiary: ADDRESS })
+    })
+
+    it('should still say how a price change ends when it was submitted twice', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await userEvent.type(screen.getByTestId('update-price-input'), '80')
+      const submit = screen.getByTestId('update-price-submit')
+      act(() => {
+        submit.click()
+        submit.click()
+      })
+      expect(update.mutate).toHaveBeenCalledTimes(1)
+      await act(async () => last(update.mutate)[1].onSuccess?.(undefined))
+      expect(screen.queryByTestId('update-price-pending')).not.toBeInTheDocument()
+      expect(screen.getByText('Price updated!')).toBeInTheDocument()
+    })
+
+    it('should list the new order once however often its retry is submitted, and again only after that fails', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
+      await act(async () => last(update.mutate)[1].onError?.(new Error('relay down')))
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      const submit = screen.getByTestId('update-price-submit')
+      act(() => {
+        submit.click()
+        submit.click()
+      })
+      expect(sell.mutate).toHaveBeenCalledTimes(1)
+      // Nothing left to submit while it is signed and stored.
+      expect(screen.getByTestId('update-price-pending')).toBeInTheDocument()
+      expect(screen.queryByTestId('update-price-submit')).not.toBeInTheDocument()
+      await act(async () => last(sell.mutate)[1].onError?.(new Error('relay down')))
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      await userEvent.click(screen.getByTestId('update-price-submit'))
+      expect(sell.mutate).toHaveBeenCalledTimes(2)
+    })
+
+    it('should read it again after a failure before the old order is down, and when the sign-in changed', async () => {
+      prepared = { kind: 'ready', order: ORDER, review }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[1].onError?.(new Error('relay down')))
+      expect(asked).toBe(1)
+      // Read again under a sign-in that has since changed.
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => false } }
+      await userEvent.click(screen.getByTestId('sale-error-retry'))
+      await userEvent.click(screen.getByTestId('update-price-submit'))
+      expect(update.mutate).toHaveBeenCalledTimes(1)
+      expect(asked).toBe(2)
+    })
+
+    it('should offer no retry once the old order is down and its review is over, saying how to go on', async () => {
+      let live = true
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      renderFlow('managed')
+      await submitPrice('80')
+      await act(async () => last(update.mutate)[0].onCancelled?.({ beneficiary: ADDRESS, expiresAt: NO_EXPIRATION }))
+      live = false
+      await act(async () => last(update.mutate)[1].onError?.(new Error('ended')))
+      expect(screen.getByTestId('sale-error-modal-description')).toHaveTextContent(/no longer on sale.*put the item on sale again/i)
+      expect(screen.getByTestId('sale-error-cancel')).toHaveTextContent('Close')
+      expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
+    })
+
+    it("should not say the old price was removed when the review ended before that", async () => {
+      let live = true
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => live } }
+      renderFlow('managed')
+      await submitPrice('80')
+      live = false
+      await act(async () => last(update.mutate)[1].onError?.(new Error('ended')))
+      expect(screen.getByTestId('sale-error-modal-description')).not.toHaveTextContent(/no longer on sale|removed/i)
+      expect(screen.getByTestId('sale-error-retry')).toBeInTheDocument()
+    })
+
+    it.each<['unread' | 'changed', string, string]>([
+      ['unread', 'prepared-order-retry', 'couldn’t check this listing'],
+      ['changed', 'prepared-order-refresh', 'This listing changed']
+    ])('should send nothing for an order that is %s, offering what to do', async (kind, action, title) => {
+      prepared = { kind }
+      const { onClose } = renderFlow('managed')
+      expect(screen.getByTestId('prepared-order-notice-title')).toHaveTextContent(title)
+      await userEvent.click(screen.getByTestId(action))
+      if (kind === 'unread') expect([asked, onClose.mock.calls.length]).toEqual([1, 0])
+      else expect([asked, onClose.mock.calls.length]).toEqual([0, 1])
+      expect(update.mutate).not.toHaveBeenCalled()
+    })
+
+    it('should say an order that is gone is no longer on sale', () => {
+      prepared = { kind: 'gone' }
+      renderFlow('managed')
+      expect(screen.getByTestId('sale-error-modal-description')).toHaveTextContent(/no longer on sale/i)
+      expect(screen.getByTestId('sale-error-cancel')).toHaveTextContent('Cancel')
+      expect(screen.queryByTestId('sale-error-retry')).not.toBeInTheDocument()
+    })
   })
 
   describe('when re-pricing a collection the newest marketplace cannot mint yet', () => {

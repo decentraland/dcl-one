@@ -202,7 +202,15 @@ const signInit = () => {
       status('info', 'Requesting wallet…');
       const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
       const address = accounts[0];
-      if (typeof pageRememberWallet === 'function') await pageRememberWallet(address);
+      if (!/^0x[0-9a-f]{40}$/i.test(address || '')) throw new Error('The wallet returned no account');
+      // Showing the account in the page's bar is a convenience that needs the
+      // edit link; a browser without it (another device, a plain address)
+      // signs all the same, with the token of the signing link.
+      if (typeof pageRememberWallet === 'function') {
+        try {
+          await pageRememberWallet(address);
+        } catch {}
+      }
       try {
         const pf = await (
           await fetch(panel.dataset.api.replace(/\/sign$/, '/preflight'), {

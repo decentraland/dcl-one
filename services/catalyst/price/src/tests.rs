@@ -677,6 +677,15 @@ fn a_poll_interval_the_budget_cannot_cover_is_refused() {
     );
 }
 
+/// A failing poll is retried before the last snapshot's freshness budget runs out again.
+#[test]
+fn a_failing_poll_is_retried_inside_the_freshness_budget() {
+    let cfg = super::job_cfg(Settings::for_tests().poll_interval);
+    for failures in 1..=20 {
+        assert!(cfg.wait_after_failure(failures) * 2 <= super::store::SNAPSHOT_MAX_AGE);
+    }
+}
+
 #[tokio::test]
 async fn without_any_snapshot_the_mana_quote_is_the_envelope_not_an_empty_object() {
     let Some(pool) = crate::db::scratch::pool(2).await else {

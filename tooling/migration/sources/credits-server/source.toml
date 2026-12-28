@@ -8,7 +8,7 @@ Imports the USD Credits balance as a ledger (credits.ledger, all in the
 'paid' bucket) and its wallet projections, the wallets' program flags, the
 live multi-account flags (credits.wallet_flags, claim-only) and the Stripe
 orders and admission-only dispute facts. See MAPPING.md. Run at cutover, with upstream writes stopped:
-cutover_guard refuses PENDING/EXPIRED USD intents, in-flight Stripe orders,
+cutover_guard refuses PENDING and unverified EXPIRED USD intents, in-flight Stripe orders,
 unresolved disputes, unreconciled dispute/refund facts and legacy reversals
 without a complete verified Stripe dispute listing.
 
@@ -22,8 +22,9 @@ Not migrated, by reason:
   run imports each once its available_at passes.
 - usd_purchase_intents as credits.authorizations: their salts were signed by
   upstream; the node's usage index would settle a matching CreditUsed log a
-  second time. SETTLED intents become 'spend' ledger rows; EXPIRED liabilities
-  cannot be proven released from this snapshot and block the import.
+  second time. SETTLED intents become 'spend' ledger rows. EXPIRED intents
+  block import unless --verify-credit-expiries proves their release using
+  the live index and a finalized block. The snapshot alone is insufficient.
 - stripe_events, stripe_payment_refunds: webhook
   de-duplication and reconciliation state of upstream's endpoint; their
   outcome is folded into purchases.refunded_cents/revoked_credits and the
@@ -61,6 +62,7 @@ lifted by an operator) is kept.
 
 [[step]]
 name = "cutover_guard"
+whole = true
 targets = []
 extract = "cutover_guard.extract.sql"
 load = "cutover_guard.load.sql"

@@ -130,7 +130,7 @@ pub(super) fn page(st: &AppState, headers: &HeaderMap, query: Option<&str>) -> R
         &mobile_realm,
         lan_realm.as_deref(),
         &knobs(query, &names, &st.link_defaults),
-        super::page_token(st, headers),
+        Viewer::of(st, headers),
     ))
 }
 
@@ -453,6 +453,23 @@ struct Tab<'a> {
     host: &'a str,
 }
 
+/// What a page is drawn for: the run's token when the request may see it,
+/// and whether the bar says the page is read-only.
+#[derive(Clone, Copy, Default)]
+struct Viewer<'a> {
+    token: Option<&'a str>,
+    read_only: bool,
+}
+
+impl<'a> Viewer<'a> {
+    fn of(st: &'a AppState, headers: &HeaderMap) -> Self {
+        Viewer {
+            token: super::page_token(st, headers),
+            read_only: super::read_only_here(st, headers),
+        }
+    }
+}
+
 /// `token` is the run's, when this request may see it: the bar's connect
 /// form then carries the deploy form token on the same terms.
 fn shell(
@@ -462,6 +479,7 @@ fn shell(
     tab: Tab<'_>,
     body: &str,
     token: Option<&str>,
+    read_only: bool,
 ) -> String {
     let Tab { active, skip, host } = tab;
     let nav = Nav {
@@ -472,6 +490,7 @@ fn shell(
         token: token
             .map(|_| super::deploy_page::token(st))
             .unwrap_or_default(),
+        read_only,
     };
     document(&scene.title, prefix, "", skip.0, skip.1, Some(&nav), body)
 }
@@ -486,7 +505,15 @@ fn render(
     lan_realm: Option<&str>,
     knobs: &Knobs,
 ) -> String {
-    render_for(st, realm, prefix, mobile_realm, lan_realm, knobs, None)
+    render_for(
+        st,
+        realm,
+        prefix,
+        mobile_realm,
+        lan_realm,
+        knobs,
+        Viewer::default(),
+    )
 }
 
 fn render_for(
@@ -496,7 +523,7 @@ fn render_for(
     mobile_realm: &str,
     lan_realm: Option<&str>,
     knobs: &Knobs,
-    token: Option<&str>,
+    Viewer { token, read_only }: Viewer<'_>,
 ) -> String {
     let projects = st.projects();
     let scene = scene_data(&projects);
@@ -548,6 +575,7 @@ fn render_for(
         },
         &dash(&sections, &edit_data_blob(prefix, &scene), token),
         token,
+        read_only,
     )
 }
 
@@ -599,7 +627,7 @@ pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, local: bool) -> Res
         ),
         more_scenes = more_scenes_chips(projects.get(1..).unwrap_or_default()),
     );
-    let token = super::page_token(st, headers);
+    let Viewer { token, read_only } = Viewer::of(st, headers);
     html(shell(
         st,
         &scene,
@@ -611,6 +639,7 @@ pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, local: bool) -> Res
         },
         &dash(&sections, &edit_data_blob(&prefix, &scene), token),
         token,
+        read_only,
     ))
 }
 

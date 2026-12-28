@@ -6,7 +6,7 @@
 //! routes and the probes ([`meta`]), and `/satellite/{z}/{x}/{y}` painted
 //! over this grid (`super::satellite`). The grid is ~92k tiles, 38 MB of
 //! JSON: the leased `explorer-map-grid` job rebuilds it when the marks of its
-//! inputs move ([`Watcher`], read every 5 s; [`run_pass`]), reading every
+//! inputs move ([`Watcher`], checked on hints and deadlines; [`run_pass`]), reading every
 //! input in one snapshot of the database, and
 //! stores it, gzipped, as the one row of `explore_api.map_grid`, the grid's
 //! revision, only when its body differs from the stored one, with a new
@@ -77,7 +77,7 @@ pub const MIRROR: &str = "map-grid";
 pub const JOB: &str = "explorer-map-grid";
 /// The shared cache topic for grid rows and the builder's pass marker.
 const RELOAD_TOPIC: &str = "explorer-map-grid-reload";
-/// How often the build job reads the marks of its inputs ([`Watcher`]).
+/// Minimum spacing between checks and the fallback for uncertain inputs.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A build even when the marks did not move, for any change they miss.
 pub const SAFETY_INTERVAL: Duration = Duration::from_secs(600);
@@ -456,10 +456,17 @@ impl Grid {
     }
 }
 
+struct CachedBody {
+    /// When it was stored, or last read for a body of `land`.
+    at: Instant,
+    /// The land version ([`Grid::land_tag`]) an image without prices shows:
+    /// it stays right while that version does, so it has no time limit.
+    land: Option<u64>,
+    body: Arc<Vec<u8>>,
+}
+
 /// A TTL response cache bounded by entry count and total body bytes; the
 /// oldest entries go first when either bound is reached.
-type CachedBody = (Instant, Arc<Vec<u8>>);
-
 struct ResponseCache {
     entries: parking_lot::Mutex<CachedBodies>,
     ttl: Duration,
@@ -475,9 +482,20 @@ struct CachedBodies {
 
 impl CachedBodies {
     fn remove(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
-        let (_, body) = self.map.remove(key)?;
+        let CachedBody { body, .. } = self.map.remove(key)?;
         self.bytes -= body.len();
         Some(body)
+    }
+
+    /// Removes the entries `gone` selects and answers their bodies.
+    fn remove_all(&mut self, gone: impl Fn(&CachedBody) -> bool) -> Vec<Arc<Vec<u8>>> {
+        let keys: Vec<String> = self
+            .map
+            .iter()
+            .filter(|(_, entry)| gone(entry))
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.iter().filter_map(|key| self.remove(key)).collect()
     }
 }
 
@@ -492,12 +510,21 @@ impl ResponseCache {
     }
 
     fn get_fresh(&self, key: &str) -> Option<Arc<Vec<u8>>> {
-        let entries = self.entries.lock();
-        let (at, body) = entries.map.get(key)?;
-        (at.elapsed() < self.ttl).then(|| body.clone())
+        let mut entries = self.entries.lock();
+        let entry = entries.map.get_mut(key)?;
+        if entry.land.is_some() {
+            entry.at = Instant::now();
+        } else if self.expired(entry) {
+            return None;
+        }
+        Some(entry.body.clone())
     }
 
-    fn insert(&self, key: String, body: Arc<Vec<u8>>) {
+    fn expired(&self, entry: &CachedBody) -> bool {
+        entry.land.is_none() && entry.at.elapsed() >= self.ttl
+    }
+
+    fn insert(&self, key: String, land: Option<u64>, body: Arc<Vec<u8>>) {
         if body.len() > self.max_bytes {
             return;
         }
@@ -510,29 +537,31 @@ impl ResponseCache {
                 e.map.len() >= self.max_entries || e.bytes + body.len() > self.max_bytes
             };
             if full(&entries) {
-                let expired: Vec<String> = entries
-                    .map
-                    .iter()
-                    .filter(|(_, (at, _))| at.elapsed() >= self.ttl)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in expired {
-                    evicted.extend(entries.remove(&k));
-                }
+                evicted.extend(entries.remove_all(|entry| self.expired(entry)));
             }
             while !entries.map.is_empty() && full(&entries) {
                 let oldest = entries
                     .map
                     .iter()
-                    .min_by_key(|(_, (at, _))| *at)
+                    .min_by_key(|(_, entry)| entry.at)
                     .map(|(k, _)| k.clone())
                     .expect("a non-empty map has an oldest entry");
                 evicted.extend(entries.remove(&oldest));
             }
             entries.bytes += body.len();
-            entries.map.insert(key, (Instant::now(), body));
+            let at = Instant::now();
+            entries.map.insert(key, CachedBody { at, land, body });
         }
         drop(evicted);
+    }
+
+    /// Drops every body but those drawn from the land version `land` alone.
+    fn keep_land(&self, land: u64) {
+        let old = self
+            .entries
+            .lock()
+            .remove_all(|entry| entry.land != Some(land));
+        drop(old);
     }
 
     fn clear(&self) {
@@ -545,7 +574,7 @@ impl ResponseCache {
         let entries = self.entries.lock();
         assert_eq!(
             entries.bytes,
-            entries.map.values().map(|(_, b)| b.len()).sum::<usize>(),
+            entries.map.values().map(|e| e.body.len()).sum::<usize>(),
             "the byte count follows the entries"
         );
         entries.bytes
@@ -759,9 +788,10 @@ impl MapState {
         {
             return false;
         }
+        let land = grid.land_tag;
         *held = Some(Arc::new(grid));
         drop(held);
-        self.png_cache.clear();
+        self.png_cache.keep_land(land);
         self.tiles_cache.clear();
         true
     }
@@ -770,8 +800,10 @@ impl MapState {
         self.png_cache.get_fresh(key)
     }
 
-    pub fn store_png(&self, key: String, body: Arc<Vec<u8>>) {
-        self.png_cache.insert(key, body);
+    /// `land`: the land version of an image that shows no price, which is
+    /// kept until the land changes.
+    pub fn store_png(&self, key: String, land: Option<u64>, body: Arc<Vec<u8>>) {
+        self.png_cache.insert(key, land, body);
     }
 
     pub fn cached_tiles(&self, key: &str) -> Option<Arc<Vec<u8>>> {
@@ -779,7 +811,7 @@ impl MapState {
     }
 
     pub fn store_tiles(&self, key: String, body: Arc<Vec<u8>>) {
-        self.tiles_cache.insert(key, body);
+        self.tiles_cache.insert(key, None, body);
     }
 
     /// The persisted grid, if a pass ever stored one, unless a newer one is held.
@@ -1509,6 +1541,7 @@ fn waiting(state: &Shared, source: Source, why: String) -> anyhow::Result<mirror
 /// What [`watch_marks`] read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watched {
+    pub can_idle: bool,
     /// Every source a build needs is ready.
     pub ready: bool,
     /// Moves whenever an input of a build changes; compared for equality.
@@ -1609,6 +1642,7 @@ async fn read_marks(
         })?;
     Ok(Watched {
         ready: land_ready && shop.ready,
+        can_idle: shop.can_idle,
         marks: format!(
             "{land_ready}|{}|{}",
             land_marks.as_deref().unwrap_or("-"),
@@ -1632,7 +1666,8 @@ pub enum Tick {
     Idle,
 }
 
-/// The build job's decisions, one [`Self::tick`] every [`WATCH_INTERVAL`]:
+/// The build job checks on input wakes or the next freshness deadline,
+/// with [`WATCH_INTERVAL`] as the minimum gap. Each [`Self::tick`] decides on
 /// a pass ([`run_pass`]) when it is due (a held-back publication, a retry,
 /// a pass that another publisher overtook, or [`SAFETY_INTERVAL`] without
 /// one), or when the marks moved since the ones the last pass read in its
@@ -1675,6 +1710,7 @@ pub struct Watcher {
     /// marks are `seen`; `None` after a failed, held-back or overtaken pass.
     current: Option<Current>,
     last_checked: Option<Instant>,
+    can_idle: bool,
 }
 
 impl Default for Watcher {
@@ -1689,11 +1725,60 @@ impl Default for Watcher {
             held_until: None,
             current: None,
             last_checked: None,
+            can_idle: false,
         }
     }
 }
 
 impl Watcher {
+    // Nothing can be published while the floor holds. The pass at its
+    // deadline re-reads every input, including changes during the hold.
+    fn hold_wait(&self, now: Instant) -> Option<Duration> {
+        if self.failing || self.unmarked {
+            return None;
+        }
+        let remaining = self
+            .held_until?
+            .min(self.due?)
+            .saturating_duration_since(now);
+        Some(remaining.clamp(WATCH_INTERVAL, CHECK_RECORD_INTERVAL))
+    }
+
+    pub(super) async fn wait(
+        &self,
+        ctx: &JobContext,
+        signal: Option<&tokio::sync::Notify>,
+        tick: Tick,
+        now: Instant,
+    ) -> bool {
+        let (delay, wake) = match self.hold_wait(now) {
+            Some(delay) => (delay, None),
+            None => (self.next_check(tick, now), signal),
+        };
+        crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await
+    }
+
+    // A build reads a separate snapshot. Recheck at the original cadence
+    // before trusting a clock bound. Never postpone a retry or a held revision.
+    pub(super) fn next_check(&self, tick: Tick, now: Instant) -> Duration {
+        if !self.can_idle
+            || self.current.is_none()
+            || self.failing
+            || self.unmarked
+            || self.held_until.is_some()
+            || matches!(tick, Tick::Built | Tick::Failed)
+        {
+            return WATCH_INTERVAL;
+        }
+        match (self.last_checked, self.due) {
+            (Some(checked), Some(due)) => (checked + CHECK_RECORD_INTERVAL)
+                .min(due)
+                .saturating_duration_since(now)
+                .max(WATCH_INTERVAL),
+            _ => WATCH_INTERVAL,
+        }
+    }
+
     /// One decision at `now`.
     pub async fn tick(&mut self, state: &Shared, ctx: &JobContext, now: Instant) -> Tick {
         let watched = match watch_marks(state).await {
@@ -1705,6 +1790,7 @@ impl Watcher {
         };
         let marks = watched.as_ref().map(|w| w.marks.clone());
         let ready = watched.as_ref().is_some_and(|w| w.ready);
+        self.can_idle = watched.as_ref().is_some_and(|w| w.ready && w.can_idle);
         // Unreadable marks move nothing: `due` decides.
         let moved = marks.is_some() && marks != self.seen;
         let due = self.due.is_none_or(|d| now >= d);
@@ -1807,15 +1893,18 @@ impl Watcher {
     }
 }
 
-/// The leased build job's body: a [`Watcher`] ticking every
-/// [`WATCH_INTERVAL`] until cancelled.
-pub async fn watch(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
+/// Check immediately on takeover and on coalesced input changes. The
+/// independent confirmation and full-build deadlines survive lost hints.
+pub async fn watch(
+    state: &Shared,
+    ctx: &JobContext,
+    signal: Option<&tokio::sync::Notify>,
+) -> anyhow::Result<()> {
     let mut watcher = Watcher::default();
     loop {
-        watcher.tick(state, ctx, Instant::now()).await;
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(WATCH_INTERVAL) => {}
+        let tick = watcher.tick(state, ctx, Instant::now()).await;
+        if !watcher.wait(ctx, signal, tick, Instant::now()).await {
+            return Ok(());
         }
     }
 }
@@ -1852,6 +1941,30 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_deadlines_respect_the_build_floor_and_retry_state() {
+        let now = Instant::now();
+        let due = Duration::from_secs(25);
+        let mut watcher = Watcher {
+            current: Some(Current {
+                stamp: 1,
+                etag: None,
+            }),
+            last_checked: Some(now),
+            due: Some(now + due),
+            can_idle: true,
+            ..Watcher::default()
+        };
+        assert_eq!(watcher.next_check(Tick::Idle, now), due);
+        assert_eq!(watcher.next_check(Tick::Built, now), WATCH_INTERVAL);
+        watcher.held_until = Some(now + CHECK_RECORD_INTERVAL);
+        assert_eq!(watcher.hold_wait(now), Some(due));
+        assert_eq!(watcher.hold_wait(now + due), Some(WATCH_INTERVAL));
+        watcher.failing = true;
+        assert_eq!(watcher.hold_wait(now), None);
+        assert_eq!(watcher.next_check(Tick::Idle, now), WATCH_INTERVAL);
+    }
 
     #[test]
     fn only_the_installed_grid_can_receive_a_new_check_time() {
@@ -1964,7 +2077,7 @@ mod tests {
     fn response_cache_stays_within_its_byte_budget() {
         let cache = ResponseCache::new(Duration::from_secs(60), 100, 100);
         for i in 0..10 {
-            cache.insert(format!("k{i}"), Arc::new(vec![0; 40]));
+            cache.insert(format!("k{i}"), None, Arc::new(vec![0; 40]));
         }
         assert!(cache.bytes() <= 100, "{}", cache.bytes());
         assert!(cache.get_fresh("k9").is_some(), "the newest entry is kept");
@@ -1972,7 +2085,7 @@ mod tests {
             cache.get_fresh("k0").is_none(),
             "the oldest entry is evicted"
         );
-        cache.insert("huge".into(), Arc::new(vec![0; 101]));
+        cache.insert("huge".into(), None, Arc::new(vec![0; 101]));
         assert!(
             cache.get_fresh("huge").is_none(),
             "an over-budget body is not cached"
@@ -1984,15 +2097,15 @@ mod tests {
     fn response_cache_drops_every_expired_entry_once_full() {
         let cache = ResponseCache::new(Duration::from_secs(60), 3, 1 << 20);
         for k in ["a", "b", "c"] {
-            cache.insert(k.into(), Arc::new(vec![1]));
+            cache.insert(k.into(), None, Arc::new(vec![1]));
         }
         let long_ago = Instant::now()
             .checked_sub(Duration::from_secs(120))
             .expect("a clock past two minutes");
         for k in ["a", "b"] {
-            cache.entries.lock().map.get_mut(k).unwrap().0 = long_ago;
+            cache.entries.lock().map.get_mut(k).unwrap().at = long_ago;
         }
-        cache.insert("d".into(), Arc::new(vec![1]));
+        cache.insert("d".into(), None, Arc::new(vec![1]));
         let entries = cache.entries.lock();
         let mut keys: Vec<&str> = entries.map.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -2010,16 +2123,51 @@ mod tests {
     fn response_cache_stays_within_its_entry_cap() {
         let cache = ResponseCache::new(Duration::from_secs(60), 3, 1 << 20);
         for i in 0..10 {
-            cache.insert(format!("k{i}"), Arc::new(vec![1]));
+            cache.insert(format!("k{i}"), None, Arc::new(vec![1]));
         }
         assert_eq!(cache.entries.lock().map.len(), 3);
-        cache.insert("k9".into(), Arc::new(vec![2]));
+        cache.insert("k9".into(), None, Arc::new(vec![2]));
         assert_eq!(
             cache.entries.lock().map.len(),
             3,
             "replacing a key needs no room"
         );
         assert_eq!(cache.get_fresh("k9").as_deref(), Some(&vec![2]));
+    }
+
+    #[test]
+    fn a_body_of_the_land_has_no_time_limit_and_goes_by_its_last_read() {
+        let cache = ResponseCache::new(Duration::ZERO, 3, 1 << 20);
+        let body = || Arc::new(vec![1]);
+        cache.insert("land-a".into(), Some(7), body());
+        cache.insert("land-b".into(), Some(7), body());
+        cache.insert("priced".into(), None, body());
+        assert!(cache.get_fresh("priced").is_none());
+        cache.insert("land-c".into(), Some(7), body());
+        assert!(
+            cache.get_fresh("land-a").is_some(),
+            "the expired body made the room"
+        );
+        cache.insert("land-d".into(), Some(7), body());
+        assert!(
+            cache.get_fresh("land-b").is_none(),
+            "the one read least lately goes first"
+        );
+        assert!(cache.get_fresh("land-a").is_some());
+        assert_eq!(cache.bytes(), 3);
+    }
+
+    #[test]
+    fn a_new_grid_keeps_the_bodies_of_its_own_land_alone() {
+        let cache = ResponseCache::new(Duration::from_secs(60), 10, 1 << 20);
+        for (key, land) in [("same", Some(7)), ("other", Some(8)), ("priced", None)] {
+            cache.insert(key.into(), land, Arc::new(vec![1]));
+        }
+        cache.keep_land(7);
+        assert!(cache.get_fresh("same").is_some());
+        assert!(cache.get_fresh("other").is_none());
+        assert!(cache.get_fresh("priced").is_none());
+        assert_eq!(cache.bytes(), 1);
     }
 
     #[test]

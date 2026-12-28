@@ -9,7 +9,6 @@ import {
   fetchFriendsCount,
   fetchFriendsPage,
   fetchFriendship,
-  fetchMutualFriendsCount,
   fetchMutualFriendsPage,
 } from "./friends";
 
@@ -27,8 +26,8 @@ export const friendsKeys = {
   profiles: (account: string) => ["private", normalizeAddress(account), "friends", "profiles"] as const,
   count: (account: string) => ["private", normalizeAddress(account), "friends", "count"] as const,
   mutual: mutualFriendsKey,
-  mutualCount: (account: string, address: string) =>
-    [...mutualFriendsKey(account), normalizeAddress(address), "count"] as const,
+  mutualPreview: (account: string, address: string) =>
+    [...mutualFriendsKey(account), normalizeAddress(address), "preview"] as const,
   mutualList: (account: string, address: string) =>
     [...mutualFriendsKey(account), normalizeAddress(address), "list"] as const,
   blocking: (account: string) => ["private", normalizeAddress(account), "friends", "blocking"] as const,
@@ -77,11 +76,11 @@ export const friendProfilesQuery = (identity: AuthIdentity, addresses: readonly 
   });
 };
 
-export const mutualFriendsCountQuery = (identity: AuthIdentity, address: string) =>
+export const mutualFriendsPreviewQuery = (identity: AuthIdentity, address: string) =>
   queryOptions({
-    queryKey: friendsKeys.mutualCount(identity.signer, address),
+    queryKey: friendsKeys.mutualPreview(identity.signer, address),
     staleTime: FRIENDS_STALE_MS,
-    queryFn: ({ signal }) => fetchMutualFriendsCount(identity, address, { signal }),
+    queryFn: ({ signal }) => fetchMutualFriendsPage(identity, address, { limit: 3, offset: 0 }, { signal }),
   });
 
 export const blockingQuery = (identity: AuthIdentity) =>

@@ -1,8 +1,9 @@
 // The Shop's FILTERS popover: a credits price range (typed, or dragged on the web Shop's price scale),
-// rarities, the sale status and the "show only" switches. Each change applies at once; an outside click
+// rarities, the sale status, the network (under Advanced filters, as the web Shop has it) and the "show only" switches. Each change applies at once; an outside click
 // closes it. Escape is the host's (the HUD's cancel stack, as its other popovers take it).
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown } from '@hud/design'
 import { PRICE_SLIDER_MAX, PRICE_SLIDER_STEPS, priceToSliderPos, sliderPosToPrice } from '@shop/discovery/lib/price-slider'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import styles from './ShopFilters.module.css'
@@ -10,12 +11,14 @@ import styles from './ShopFilters.module.css'
 /** In the order the design lists them. */
 const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'] as const
 export type ShopFilterStatus = 'all' | 'on_sale' | 'not_for_sale'
-/** What the popover sets: a price range in credits (null is no bound), rarities, status and switches. */
+export type ShopFilterNetwork = 'all' | 'ethereum' | 'polygon'
+/** What the popover sets: a price range in credits (null is no bound), rarities, status, network and switches. */
 export interface ShopFilterValues {
   rarities: readonly string[]
   minCredits: number | null
   maxCredits: number | null
   status: ShopFilterStatus
+  network: ShopFilterNetwork
   deals: boolean
   smart: boolean
 }
@@ -24,6 +27,13 @@ const STATUSES: readonly { id: ShopFilterStatus; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'on_sale', label: 'On sale' },
   { id: 'not_for_sale', label: 'Not for sale' }
+]
+
+/** The web Shop's network filter (its Advanced filters), with the same labels. */
+const NETWORKS: readonly { id: ShopFilterNetwork; label: string }[] = [
+  { id: 'all', label: 'All Networks' },
+  { id: 'ethereum', label: 'Ethereum' },
+  { id: 'polygon', label: 'Polygon' }
 ]
 
 export type ShopFilterPatch = Partial<Omit<ShopFilterValues, 'rarities'> & { rarities: string[] }>
@@ -35,6 +45,7 @@ export function ShopFilters({
   showDeals,
   showSmart,
   showStatus = true,
+  showNetwork = true,
   className
 }: {
   filters: ShopFilterValues
@@ -46,6 +57,8 @@ export function ShopFilters({
   showSmart: boolean
   /** Off where the status is fixed: a campaign's scope lists what is on sale. */
   showStatus?: boolean
+  /** Off where the collections are fixed: a campaign's scope offers no network. */
+  showNetwork?: boolean
   className?: string
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
@@ -63,6 +76,9 @@ export function ShopFilters({
     onChange({ rarities: [...next].sort() })
   }
   const priced = filters.status !== 'not_for_sale'
+  // Closed until opened, as on the web Shop, unless a network is already picked.
+  const [advanced, setAdvanced] = useState(() => filters.network !== 'all')
+  const advancedId = useId()
   return (
     <div ref={ref} className={`${styles.menu} ${className ?? ''}`.trim()} role="dialog" aria-label="Filters">
       {priced && (
@@ -90,6 +106,31 @@ export function ShopFilters({
               {s.label}
             </button>
           ))}
+        </section>
+      )}
+      {showNetwork && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.disclosure}
+            aria-expanded={advanced}
+            aria-controls={advancedId}
+            data-selected={filters.network !== 'all' || undefined}
+            onClick={() => setAdvanced((open) => !open)}
+          >
+            <span className={styles.label}>Advanced filters</span>
+            <ChevronDown size={16} className={styles.chevron} />
+          </button>
+          {advanced && (
+            <div id={advancedId} role="radiogroup" aria-label="Network" className={styles.group}>
+              {NETWORKS.map((n) => (
+                <button key={n.id} type="button" role="radio" aria-checked={filters.network === n.id} className={styles.choice} onClick={() => onChange({ network: n.id })}>
+                  <span className={styles.radio} aria-hidden="true" />
+                  {n.label}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       )}
       {(showDeals || showSmart) && (
