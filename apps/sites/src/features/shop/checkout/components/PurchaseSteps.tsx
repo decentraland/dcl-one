@@ -84,23 +84,29 @@ const SAID = [
   NetworkFeeError,
 ];
 
-function failureText(e: unknown): string {
+/** Why a press didn't go through. A `warning` is one that may still confirm. */
+type Unanswered = { tone: "error" | "warning"; text: string };
+
+/** Still confirming, here or in another window: not known to have failed. */
+const stillConfirming = (e: unknown): boolean => isAuthorizationPending(e) || e instanceof TxPendingError;
+
+function whyNot(e: unknown, chainId: number): string {
   // The page itself stopped it, or its own check did: not the buyer in the wallet.
   if (wasRefusedBeforeWallet(e) || SAID.some((kind) => e instanceof kind)) return (e as Error).message;
   if (isRejection(e)) return "You declined the authorization in your wallet.";
-  if (isAuthorizationPending(e) || e instanceof TxPendingError) return "Your authorization was sent and is still confirming. Try again in a moment: no second one goes out until it lands.";
+  if (stillConfirming(e)) return `Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`;
   return friendlyError(e, "The authorization didn't go through. Try again.");
 }
 
 /** The step on screen. `busy`: nothing closes the dialog. */
-export type PurchaseSteps = { asked: AuthorizationAsked; busy: boolean } & ({ at: "authorize"; error: string | null; authorize(): void } | { at: "buy" });
+export type PurchaseSteps = { asked: AuthorizationAsked; busy: boolean } & ({ at: "authorize"; error: Unanswered | null; authorize(): void } | { at: "buy" });
 
 /**
  * The steps of the payment under way, or null while it needs none. `asked`: what waits to be authorized. `paying`: whether
  * the payment of an authorization already given is still under way.
  */
 export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (given: AuthorizationAsked) => boolean): PurchaseSteps | null {
-  const [press, setPress] = useState<{ id: object | null; busy: boolean; error: string | null }>({ id: null, busy: false, error: null });
+  const [press, setPress] = useState<{ id: object | null; busy: boolean; error: Unanswered | null }>({ id: null, busy: false, error: null });
   const [given, setGiven] = useState<AuthorizationAsked | null>(null);
   const over = given !== null && !paying(given);
   useEffect(() => {
@@ -119,11 +125,11 @@ export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (give
     const pressed = press.id === asked.id;
     const authorize = async () => {
       setPress({ id: asked.id, busy: true, error: null });
-      let error: string | null = null;
+      let error: Unanswered | null = null;
       try {
         await asked.grant();
       } catch (e) {
-        error = failureText(e);
+        error = { tone: stillConfirming(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId) };
       }
       const now = latest.current;
       if (now?.id !== asked.id) return;
@@ -149,14 +155,14 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
   const contract = contractAt(auth.chainId, auth.spenderAddress);
   const shared = { label: "Your purchase's steps", action: "Buy", settingsHref: shopPath("settings") };
   if (steps.at === "buy") {
-    const next = sent ? "Your purchase was sent" : managed ? "Next, your purchase" : "Now confirm the purchase in your wallet";
+    const next = sent ? "Your purchase was sent:" : managed ? "Buying" : "Now confirm the purchase in your wallet:";
     return (
       <>
         <ShopAuthorizeSteps
           {...shared}
           at="action"
           title={`Buy ${name}`}
-          lead={<>MANA authorized. {next}: {name} for {price}.</>}
+          lead={<>MANA authorized. {next} {name} for {price}.</>}
           unless="buy"
           // Its message is all that is read out as it comes, so it says there what the lead says to do in the wallet.
           busy={
@@ -190,7 +196,7 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
           networkFee: !isPolygon(auth.chainId),
         }}
         busy={steps.busy ? (managed ? "Authorizing your MANA. The purchase comes next." : `Authorize it in your wallet, then wait for ${chain} to confirm it. The purchase comes next.`) : undefined}
-        status={steps.error ? <Alert tone="error" data-testid="authorize-step-error">{steps.error}</Alert> : undefined}
+        status={steps.error ? <Alert tone={steps.error.tone} role="alert" data-testid="authorize-step-error">{steps.error.text}</Alert> : undefined}
       />
       <Button type="button" size="xl" viewport="responsive" loading={steps.busy} onClick={steps.authorize} data-testid="authorize-step-action">
         Authorize

@@ -107,7 +107,7 @@ describe("a purchase that has to authorize its MANA", () => {
 
   it.each([
     ["the wallet's own no", Object.assign(new Error("User rejected the request."), { code: 4001 }), "You declined the authorization in your wallet."],
-    ["one still confirming", new TxPendingError("0x1"), "Your authorization was sent and is still confirming. Try again in a moment: no second one goes out until it lands."],
+    ["one still confirming", new TxPendingError("0x1"), "Your MANA authorization is still confirming on Polygon. Press Authorize again in a moment to check it."],
     ["one under way in another window", new GrantInProgressElsewhereError(), "A MANA approval is already in progress in another window. Try again in a moment."],
     ["one the page ended", new GrantCancelledError("Another purchase holds it."), "Another purchase holds it."],
     ["one the page's own guard stopped", refusedBeforeWallet(new Error("Not from here.")), "Not from here."],
@@ -120,6 +120,8 @@ describe("a purchase that has to authorize its MANA", () => {
     await press();
     await refuse(failure);
     expect(screen.getByRole("alert")).toHaveTextContent(said);
+    // One still confirming may go through yet: it is no failure.
+    expect(screen.getByRole("alert")).toHaveAttribute("data-tone", failure instanceof TxPendingError || failure instanceof GrantInProgressElsewhereError ? "warning" : "error");
     expect(authorized).not.toHaveBeenCalled();
     await press();
     expect(grant).toHaveBeenCalledTimes(2);
@@ -133,7 +135,7 @@ describe("a purchase that has to authorize its MANA", () => {
     expect(screen.getByText("Authorizing your MANA. The purchase comes next.")).toBeTruthy();
     await answer();
     view.rerender(<Dialog asked={null} managed />);
-    expect(screen.getByRole("group", { name: "Buy Rainbow Hat" })).toHaveTextContent("MANA authorized. Next, your purchase: Rainbow Hat for 12 MANA.");
+    expect(screen.getByRole("group", { name: "Buy Rainbow Hat" })).toHaveTextContent("MANA authorized. Buying Rainbow Hat for 12 MANA.");
     expect(screen.getByText("Preparing your purchase…")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/wallet/);
   });

@@ -1566,7 +1566,7 @@ describe("a split whose outcome is not known", () => {
     (demo.services.locks as ReturnType<typeof createFakeLocks>).held.add(exactGrantLock(auth, BOOK.buyer));
     await act(async () => fireEvent.click(approve));
     expect(await screen.findByText(whole("A MANA approval is already in progress in another window. Try again in a moment."))).toBeTruthy();
-    expect(screen.queryByText(/Your authorization was sent/)).toBeNull();
+    expect(screen.queryByText(/Your MANA authorization is still confirming/)).toBeNull();
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -2053,7 +2053,7 @@ describe("a split whose outcome is not known", () => {
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     // Not ready: the approval step, whose retry within the hold sends nothing.
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    expect(await screen.findByText(/Your authorization was sent and is still confirming/, {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText(/Your MANA authorization is still confirming on Polygon/, {}, { timeout: 5000 })).toBeTruthy();
     expect(authorizations(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -2063,7 +2063,7 @@ describe("a split whose outcome is not known", () => {
     demo.relay.state.mode = "fail-after-send";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    const pending = /Your authorization was sent and is still confirming/;
+    const pending = /Your MANA authorization is still confirming on Polygon/;
     expect(await screen.findByText(pending, {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.relay.posts).toHaveLength(1);
     // It has not landed yet (the fake relay applied it; take back its allowance and its nonce): a retry grants nothing.
