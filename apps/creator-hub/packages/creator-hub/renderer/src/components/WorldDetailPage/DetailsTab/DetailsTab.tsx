@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import IconButton from '/@/atoms/IconButton';
 
 import { SceneCategory, type WorldSettings } from '/@/lib/worlds';
@@ -7,7 +7,7 @@ import { t } from '/@/modules/store/translation/utils';
 import { EditIcon } from '../../Icons';
 import type { FieldError } from '../../LandDetailPage/DetailsTab/details';
 import { DetailsField } from '../../LandDetailPage/DetailsTab/DetailsField';
-import { Field, FieldTitle } from '../../LandDetailPage/DetailsTab/DetailsTab.styled';
+import { ErrorText, Field, FieldTitle } from '../../LandDetailPage/DetailsTab/DetailsTab.styled';
 import { Loader } from '../../Loader';
 import { FieldSelect, OptionCheck, SelectOption } from '../FieldSelect';
 import { useWorldSettings } from '../useWorldSettings';
@@ -15,9 +15,10 @@ import { useWorldSettingsDraft } from '../useWorldSettingsDraft';
 
 import styles from './DetailsTab.module.css';
 
-// What the worlds content server accepts for each text.
+// What the worlds content server accepts for each text and for the thumbnail.
 const TITLE_LIMITS = { min: 3, max: 100 };
 const DESCRIPTION_LIMITS = { min: 3, max: 1000 };
+const MAX_THUMBNAIL_BYTES = 1024 * 1024;
 const MAX_CATEGORIES = 3;
 const CATEGORIES = Object.values(SceneCategory);
 
@@ -80,14 +81,18 @@ function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSett
     valid: current => Object.values(errorsOf(current, saved)).every(error => !error),
   });
   const errors = errorsOf(draft, saved);
+  const [thumbnailTooLarge, setThumbnailTooLarge] = useState(false);
 
   const pickThumbnail = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    event.target.value = '';
+    const tooLarge = file.size > MAX_THUMBNAIL_BYTES;
+    setThumbnailTooLarge(tooLarge);
+    if (tooLarge) return;
     const reader = new FileReader();
     reader.onload = () => setDraft(current => ({ ...current, thumbnail: reader.result as string }));
     reader.readAsDataURL(file);
-    event.target.value = '';
   };
 
   const thumbnail = draft.thumbnail ?? saved.thumbnail;
@@ -143,6 +148,9 @@ function DetailsForm({ worldName, saved }: { worldName: string; saved: WorldSett
       <div className={styles.thumbnailColumn}>
         <h3 className={styles.thumbnailTitle}>{t('world_detail.details.thumbnail')}</h3>
         <p className={styles.thumbnailHint}>{t('world_detail.details.thumbnail_hint')}</p>
+        {thumbnailTooLarge && (
+          <ErrorText role="alert">{t('world_detail.details.thumbnail_too_large')}</ErrorText>
+        )}
         <div className={styles.thumbnailBox}>
           {thumbnail ? (
             <img

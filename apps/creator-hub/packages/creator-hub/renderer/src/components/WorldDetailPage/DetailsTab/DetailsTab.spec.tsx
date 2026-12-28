@@ -127,7 +127,7 @@ describe('World DetailsTab', () => {
       expect(screen.getByRole('img', { name: 'Thumbnail' }).getAttribute('src')).toBe(
         'https://content.example/thumb.png',
       );
-      expect(screen.getByText('PNG or JPG | 1920x1080 (16:9)')).toBeTruthy();
+      expect(screen.getByText('PNG or JPG | 1920x1080 (16:9) | up to 1 MB')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Change thumbnail' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
@@ -141,6 +141,43 @@ describe('World DetailsTab', () => {
       expect(screen.getByText('No image set')).toBeTruthy();
       expect(screen.queryByRole('img', { name: 'Thumbnail' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Change thumbnail' })).toBeTruthy();
+    });
+  });
+
+  describe('when a thumbnail is picked', () => {
+    const LIMIT = 1024 * 1024;
+    const pick = (size: number) =>
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File([new Uint8Array(size)], 'thumb.png', { type: 'image/png' })] },
+      });
+    const tooLarge = () => screen.queryByRole('alert')?.textContent;
+
+    it('should refuse one over the limit of the service and keep the picture', async () => {
+      await renderTab();
+
+      pick(LIMIT + 1);
+
+      expect(tooLarge()).toBe('This image is over 1 MB. Choose a smaller one.');
+      expect(screen.getByRole('img', { name: 'Thumbnail' }).getAttribute('src')).toBe(
+        'https://content.example/thumb.png',
+      );
+      edit(nameField(), 'Fixture Plaza');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      });
+      expect(putWorldSettings).toHaveBeenCalledWith('0xme', 'plaza.dcl.eth', {
+        title: 'Fixture Plaza',
+      });
+    });
+
+    it('should take one at the limit, also after a refused one', async () => {
+      await renderTab();
+      pick(LIMIT + 1);
+
+      pick(LIMIT);
+
+      expect(await screen.findByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+      expect(tooLarge()).toBeUndefined();
     });
   });
 
