@@ -247,10 +247,11 @@ export function installLoad(shared: Shared): void {
   const loadField = async (layout: { base: Coords; parcels: Coords[] }) => {
     const next = new TerrainField(layout, shared.settings.edges, shared.settings.cellSize);
     const problems: string[] = [];
+    const unread: Coords[] = [];
     await Promise.all(
       layout.parcels.map(async parcel => {
         const bytes = await ctx.files.read(sourcePath(parcel));
-        if (!bytes) return;
+        if (!bytes) return void unread.push(parcel);
         try {
           decodeParcelInto(next, parcel, bytes);
         } catch (e) {
@@ -258,7 +259,7 @@ export function installLoad(shared: Shared): void {
         }
       }),
     );
-    return { field: next, problems };
+    return { field: next, problems, unread };
   };
 
   /** Load, and on failure leave the panel in its error state instead of loading forever. */

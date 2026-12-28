@@ -29,8 +29,7 @@ export function groundActions(shared: Shared) {
     if (shared.state.layoutChanged && shared.field) await shared.actions.sync();
   };
   /** Shapes `field` (and paints it, when the recipe does) as `recipe` makes it. */
-  const applyRecipe = (recipe: GenerateRecipe, field = shared.field) => {
-    if (!field) return;
+  const applyRecipe = (recipe: GenerateRecipe, field: TerrainField) => {
     const made = generate(field, recipe);
     setHeights(field, made.heights);
     if (made.paint) {
@@ -133,6 +132,11 @@ export function groundActions(shared: Shared) {
       const layout = await ctx.scene.layout();
       // Read from the files: the load after the save makes the edits still queued again.
       const loaded = await shared.loadField(layout);
+      // A parcel that has a model has a file: saving it without would flatten it.
+      const unread = loaded.unread.map(parcelKey).filter(key => shared.chunks.has(key));
+      if (unread.length > 0) {
+        throw new Error(`Some parcels could not be read: ${unread.join('; ')}. Try again.`);
+      }
       const next = loaded.field;
       shape?.(next);
       quantizeParcels(next, layout.parcels);
@@ -187,7 +191,7 @@ export function groundActions(shared: Shared) {
     },
     async setEdges(edges: EdgeSettings) {
       shared.settings = { ...shared.settings, edges };
-      shared.field?.setEdges(edges);
+      if (shared.field) shared.changeGround(({ field }) => field.setEdges(edges));
       shared.touchAll();
       shared.setState({ edges });
       await shared.commit({ files: { [SETTINGS_PATH]: encodeSettings(shared.settings) } });
@@ -210,7 +214,9 @@ export function groundActions(shared: Shared) {
     async fill(height: number) {
       await fitFirst();
       if (!shared.field) return;
-      const parcels = fillHeight(shared.field, height).filter(p => shared.chunks.has(parcelKey(p)));
+      const parcels = shared
+        .changeGround(({ field }) => fillHeight(field, height))
+        .filter(p => shared.chunks.has(parcelKey(p)));
       shared.touch(parcels);
       if (!shared.modelPreview()) shared.drawPreview(parcels);
       await shared.commit(await shared.saveParcels(parcels));
@@ -233,10 +239,13 @@ export function groundActions(shared: Shared) {
         recipe,
       };
       shared.generateBackup.recipe = recipe;
-      shared.field.heights.set(shared.generateBackup.heights);
-      shared.field.paint.set(shared.generateBackup.paint);
+      const { heights, paint } = shared.generateBackup;
+      shared.changeGround(({ field }) => {
+        field.heights.set(heights);
+        field.paint.set(paint);
+        applyRecipe(recipe, field);
+      });
       shared.touchAll();
-      applyRecipe(recipe);
       shared.hideForGenerate(true);
       shared.setState({
         generating: true,
@@ -255,8 +264,10 @@ export function groundActions(shared: Shared) {
       if (synced) {
         // One undo step: the terrain spread over the scene's parcels and generated there, saved
         // and loaded once, so the old terrain never shows in between.
-        shared.field.heights.set(heights);
-        shared.field.paint.set(paint);
+        shared.changeGround(({ field }) => {
+          field.heights.set(heights);
+          field.paint.set(paint);
+        });
         shared.touchAll();
         await shared.actions.sync(field => applyRecipe(recipe, field));
         if (!shared.field) return;
@@ -272,8 +283,11 @@ export function groundActions(shared: Shared) {
     },
     async cancelGenerate() {
       if (!shared.field || !shared.generateBackup) return;
-      shared.field.heights.set(shared.generateBackup.heights);
-      shared.field.paint.set(shared.generateBackup.paint);
+      const { heights, paint } = shared.generateBackup;
+      shared.changeGround(({ field }) => {
+        field.heights.set(heights);
+        field.paint.set(paint);
+      });
       shared.touchAll();
       shared.generateBackup = null;
       shared.hideForGenerate(false);
@@ -283,7 +297,7 @@ export function groundActions(shared: Shared) {
     },
     async raiseBase(amount: number, moveItems: boolean) {
       if (!shared.field || shared.root === null || amount === 0) return;
-      const parcels = raiseAll(shared.field, amount);
+      const parcels = shared.changeGround(({ field }) => raiseAll(field, amount));
       shared.touch(parcels);
       shared.settings = {
         ...shared.settings,
@@ -322,9 +336,11 @@ export function groundActions(shared: Shared) {
         await shared.commit({ files: { [SETTINGS_PATH]: encodeSettings(shared.settings) } });
         return;
       }
-      const next = new TerrainField(shared.field.layout, shared.settings.edges, cellSize);
-      next.resampleFrom(shared.field);
-      shared.field = next;
+      shared.changeGround(ground => {
+        const next = new TerrainField(ground.field.layout, shared.settings.edges, cellSize);
+        next.resampleFrom(ground.field);
+        ground.field = next;
+      });
       shared.chunkTriangles.clear();
       const saved = await shared.saveParcels(shared.field.layout.parcels);
       await shared.commit({

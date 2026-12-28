@@ -7,7 +7,7 @@ import { scatterKey } from './state';
 import type { SaveSnapshot, SaveWhat, Shared } from './shared';
 
 /** The ground and the copies on it at one moment. */
-type Ground = { field: TerrainField; copies: ScatterCopies };
+export type Ground = { field: TerrainField; copies: ScatterCopies };
 
 /** Copies of one model a stroke changed on one parcel. */
 export type ScatterPair = { parcel: Coords; index: number };
@@ -27,6 +27,8 @@ export type GroundEdit = {
   models: string[];
   /** Parcels whose file holds this edit already: a later save wrote the ground as it was then. */
   written: Set<string>;
+  /** Parcels whose file holds only the stroke's first part, with the ground saved there. */
+  begun: Map<string, { parcel: Coords; field: TerrainField }>;
   what: SaveWhat;
   snapshot: SaveSnapshot | undefined;
 };
@@ -48,6 +50,14 @@ function onGridOf(field: TerrainField, like: TerrainField): TerrainField {
   return next;
 }
 
+/** The ground an edit is told from: the one before it, with what of it the files hold already. */
+function startOf(edit: GroundEdit): TerrainField {
+  if (edit.begun.size === 0) return edit.before.field;
+  const start = edit.before.field.clone();
+  for (const { parcel, field } of edit.begun.values()) copyParcel(field, start, parcel);
+  return start;
+}
+
 const clampByte = (value: number) => Math.min(255, Math.max(0, value));
 
 /**
@@ -55,7 +65,7 @@ const clampByte = (value: number) => Math.min(255, Math.max(0, value));
  * it leaves no step where it lay over an edit the scene no longer has; the rest is set.
  */
 function redoGround(edit: GroundEdit, after: TerrainField, field: TerrainField, layers: string[]) {
-  const from = onGridOf(edit.before.field, field);
+  const from = onGridOf(startOf(edit), field);
   const to = onGridOf(after, field);
   const covers = (parcels: Coords[]) => {
     const keys = parcels.map(parcelKey).filter(key => edit.parcels.has(key));
@@ -154,6 +164,7 @@ export function installEdits(shared: Shared): void {
     layers: layerIds(),
     models: modelIds(),
     written: new Set(),
+    begun: new Map(),
     what: {},
     snapshot: undefined,
   });
@@ -171,6 +182,43 @@ export function installEdits(shared: Shared): void {
     }
     edit.snapshot = shared.snapshotSave([...edit.parcels.values()], edit.what);
     edit.after = { field: edit.snapshot.field, copies: copyCopies(shared.scatterCopies) };
+    edit.layers = layerIds();
+    edit.models = modelIds();
+  };
+
+  /** Point an edit's pairs at the models' numbers now; the pairs of models gone are dropped. */
+  const renumberPairs = (edit: GroundEdit, models: string[]) => {
+    edit.pairs = edit.pairs
+      .map(({ parcel, index }) => ({ parcel, index: models.indexOf(edit.models[index]) }))
+      .filter(({ index }) => index >= 0);
+    edit.models = models;
+  };
+
+  const keepStrokePairs = (held: GroundEdit) => {
+    shared.strokeScatter = new Map(
+      held.pairs.map(pair => [`${parcelKey(pair.parcel)}|${pair.index}`, pair]),
+    );
+  };
+
+  /**
+   * Change the live ground from a queued action. The ground a held stroke started from changes
+   * the same way, so what tells the two apart stays the stroke alone.
+   */
+  const changeGround = <T>(change: (ground: Ground) => T): T => {
+    const live: Ground = { field: shared.field!, copies: shared.scatterCopies };
+    const result = change(live);
+    shared.field = live.field;
+    const held = shared.heldEdit;
+    if (held) {
+      held.before.field = startOf(held);
+      held.begun.clear();
+      change(held.before);
+      held.layers = layerIds();
+      held.pairs = [...shared.strokeScatter.values()];
+      renumberPairs(held, modelIds());
+      keepStrokePairs(held);
+    }
+    return result;
   };
 
   /** Queue the save of an edit just made; `done` follows once it is saved. */
@@ -202,10 +250,10 @@ export function installEdits(shared: Shared): void {
         if (snapshot.edits.has(edit)) edit.written.add(key);
         else edit.written.delete(key);
       }
-      // A stroke still held goes on from the part of it the file has.
-      const held = shared.heldEdit;
-      if (held && snapshot.edits.has(held)) {
-        copyParcel(snapshot.field, held.before.field, parcel);
+      // A stroke held when the ground was saved goes on from the part of it the file has.
+      for (const edit of [...shared.waitingEdits, shared.heldEdit]) {
+        if (edit && edit === snapshot.held) edit.begun.set(key, { parcel, field: snapshot.field });
+        else edit?.begun.delete(key);
       }
     }
   };
@@ -230,14 +278,12 @@ export function installEdits(shared: Shared): void {
     const models = modelIds();
     redoGround(edit, after.field, shared.field!, layerIds());
     redoCopies(edit, after.copies, shared.scatterCopies, models);
-    edit.pairs = edit.pairs
-      .map(({ parcel, index }) => ({ parcel, index: models.indexOf(edit.models[index]) }))
-      .filter(({ index }) => index >= 0);
+    renumberPairs(edit, models);
     for (const { parcel } of edit.pairs) shared.scatterDirty.set(parcelKey(parcel), parcel);
     edit.before = before;
     edit.layers = layerIds();
-    edit.models = models;
     edit.written.clear();
+    edit.begun.clear();
     shared.touchAll();
   };
 
@@ -263,13 +309,12 @@ export function installEdits(shared: Shared): void {
     }
     shared.heldEdit = held;
     if (held && live) {
+      // Before the stroke is back: its own slopes and paint must not mask it.
+      shared.readStrokeMasks();
       held.parcels = new Map(shared.strokeDirty);
       held.pairs = [...shared.strokeScatter.values()];
       redo(held, live);
-      shared.strokeScatter = new Map(
-        held.pairs.map(pair => [`${parcelKey(pair.parcel)}|${pair.index}`, pair]),
-      );
-      shared.readStrokeMasks();
+      keepStrokePairs(held);
     }
     shared.strokeWet = null;
     drawAgain(held && live ? [...shared.waitingEdits, held] : shared.waitingEdits);
@@ -302,6 +347,7 @@ export function installEdits(shared: Shared): void {
   Object.assign(shared, {
     beginEdit,
     saveEdit,
+    changeGround,
     noteGroundFile,
     noteWritten,
     noteLanded,

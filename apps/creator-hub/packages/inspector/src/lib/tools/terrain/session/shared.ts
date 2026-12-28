@@ -20,7 +20,7 @@ import type { WaterProbe } from '../water';
 import type { ScatterCopies, ScatterSource } from '../scatter';
 import type { BiomeId } from '../biomes';
 import type { TerrainEngineClient } from '../engine-client';
-import type { GroundEdit } from './edits';
+import type { Ground, GroundEdit } from './edits';
 import type {
   TerrainMode,
   SculptKind,
@@ -48,6 +48,8 @@ export type SaveSnapshot = {
   bake: Promise<EngineBake>;
   /** The edits not saved yet that the ground already had. */
   edits: ReadonlySet<GroundEdit>;
+  /** The stroke still held then: the ground had only its first part. */
+  held: GroundEdit | null;
 };
 
 /**
@@ -175,6 +177,8 @@ export interface Shared {
   beginEdit: () => GroundEdit;
   /** Queue the save of an edit just made; `done` follows once it is saved. */
   saveEdit: (edit: GroundEdit, done: (edit: GroundEdit) => Promise<void> | void) => Promise<void>;
+  /** Change the live ground from a queued action, and what a held stroke started from with it. */
+  changeGround: <T>(change: (ground: Ground) => T) => T;
   /** Remember which saved ground a parcel file is made from. */
   noteGroundFile: (bytes: Uint8Array, snapshot: SaveSnapshot, parcel: Coords) => void;
   /** Note which edits the parcel files just written hold. */
@@ -229,7 +233,7 @@ export interface Shared {
   loadField: (layout: {
     base: Coords;
     parcels: Coords[];
-  }) => Promise<{ field: TerrainField; problems: string[] }>;
+  }) => Promise<{ field: TerrainField; problems: string[]; unread: Coords[] }>;
   clearPreviews: () => void;
   /** Show a pair's baked model again and take its live copies away. */
   dropLiveScatter: (key: string) => void;

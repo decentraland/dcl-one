@@ -103,7 +103,9 @@ export function layerActions(shared: Shared) {
         layers: shared.settings.layers.filter((_, i) => i !== index),
       };
       shared.touchAll();
-      const saved = await shared.saveParcels(removePaintLayer(shared.field, index));
+      const saved = await shared.saveParcels(
+        shared.changeGround(({ field }) => removePaintLayer(field, index)),
+      );
       await shared.commit({
         files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(shared.settings) },
         ecs: saved.ecs,

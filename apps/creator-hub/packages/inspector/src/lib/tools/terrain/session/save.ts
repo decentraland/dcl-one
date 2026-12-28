@@ -287,7 +287,8 @@ export function installSave(shared: Shared): void {
       field: live.clone(),
       baked: scattered ? shared.bakedNow().clone() : null,
       bake,
-      edits: new Set([...shared.waitingEdits, ...(shared.heldEdit ? [shared.heldEdit] : [])]),
+      edits: new Set(shared.waitingEdits),
+      held: shared.heldEdit,
     };
   };
 
