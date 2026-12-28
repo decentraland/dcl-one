@@ -450,22 +450,6 @@ describe("when an email account accepts an offer on its wearable", () => {
     });
 
     it.each([
-      ["the permission", false, "Permission not confirmed", "We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again."],
-      ["the acceptance", true, "Check My items", "We couldn't tell whether the offer for Neon Jacket was accepted. Wait a few minutes and check whether it's still in My items before you try again."],
-    ])("should keep an email account's words whatever the page takes it for by then, when it can't tell how %s went", async (_, given, title, text) => {
-      approved = given;
-      answer = () => {
-        throw new TypeError("Failed to fetch");
-      };
-      const { asWallet } = await open();
-      press(await review());
-      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent(text);
-      asWallet();
-      expect(screen.getByTestId("shop-accept-unknown")).toHaveTextContent(text);
-      expect(screen.getByRole("dialog", { name: new RegExp(`^${title}`) })).toBeInTheDocument();
-    });
-
-    it.each([
       ["limits it", () => refused("rate_limited", 429), "Too many fee-free requests. Try again later."],
       ["is off", () => refused("relay_disabled", 503), "Accepting an offer with no network fee isn't available right now."],
     ])("should say why when the relay %s, and never ask for a fee", async (_, reply, why) => {

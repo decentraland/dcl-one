@@ -518,6 +518,8 @@ describe("AcceptOfferDialog", () => {
       const bid = { ...(await signedOffer(bidderWallet(), { contract: older })), tradeContractAddress: older };
       const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
       mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onClose={vi.fn()} wait={noWait} />);
+      // The review names the same one.
+      expect(await screen.findByRole("link", { name: /^Decentraland Marketplace V2/ })).toHaveAttribute("href", expect.stringContaining(older));
       await accept();
       expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("First, authorize the Decentraland Marketplace V2 on Polygon to transfer");
     });

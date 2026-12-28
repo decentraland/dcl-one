@@ -254,6 +254,67 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect([wallet.sent.length, posted.length]).toEqual([0, 1]);
     });
 
+    it.each<[string, boolean, string[], string]>([
+      ["the permission it just gave stays on", false, ["setApprovalForAll"], "Neon Jacket isn't in this account anymore. The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings."],
+      ["nothing of the permission it gave before", true, [], "Neon Jacket isn't in this account anymore."],
+    ])("should say, when the item leaves the account before it is listed, %s", async (_, held, calls, says) => {
+      approved = held;
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      let left = false;
+      const row = nftReads(() => (left ? { ...jacket(wallet, false), nft: { ...jacket(wallet, false).nft, owner: BOOK.reseller } } : jacket(wallet, false)));
+      onRelay = () => void (left = true);
+      mountShop({ path: page, who: "web2", wallet, host, routes: [row, book(), publish(posted)] });
+      const confirm = await review("3");
+      if (held) {
+        await waitFor(() => expect(within(confirm).queryByTestId("shop-sell-approval")).toBeNull());
+        left = true;
+      }
+      press(confirm);
+      expect((await dialog().findByRole("alert")).textContent).toBe(`Nothing was listed. ${says}`);
+      expect([relayedCalls(), posted.length]).toEqual([calls, 0]);
+    });
+
+    it("should still say that the permission stays on when another try fails", async () => {
+      const { wallet, host } = emailAccount();
+      const row = jacket(wallet, false);
+      let fails = true;
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 400, body: { ok: false, message: "no" } }) };
+      const token = nftReads(() => (fails && relayed.length > 0 ? null : row));
+      onRelay = () => void (approved = true);
+      mountShop({ path: page, who: "web2", wallet, host, routes: [token, book(), refused] });
+      press(await review("3"));
+      const stays = "The Marketplace's permission for this collection stays on.";
+      expect(await dialog().findByRole("alert")).toHaveTextContent(stays);
+      fails = false;
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      press(await review("3"));
+      expect(await dialog().findByRole("alert")).toHaveTextContent(`The Shop didn't accept the listing. Nothing was listed. ${stays}`);
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should say that the permission stays on when the item leaves the account before another try", async () => {
+      const { wallet, host } = emailAccount();
+      const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 400, body: { ok: false, message: "no" } }) };
+      const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
+      press(await review("3"));
+      await dialog().findByRole("alert");
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      await screen.findByRole("textbox", { name: "Price" });
+      act(() => void client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller }));
+      expect((await screen.findByTestId("shop-sell-blocked")).textContent).toContain("You don't own Neon Jacket, so you can't sell it. The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.");
+    });
+
+    it("should say that the permission stays on when the switch goes off before a first listing", async () => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
+      press(await review("3"));
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. Selling from this account isn't available right now. The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.");
+      expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
+    });
+
     it("should ask for nothing it didn't show, and grant it once another press follows what it now shows", async () => {
       // Read as held when the dialog opened, gone by the press.
       approved = true;
@@ -465,7 +526,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Taking the current listing down with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Taking the current listing down with no network fee isn't available right now. Its current listing wasn't taken down.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-pays")).toBeNull();
     expect([wallet.sent.length, posted.length, signatures(wallet)]).toEqual([0, 0, ["MetaTransaction"]]);
@@ -480,7 +541,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const confirm = await review("3");
     expect(await within(confirm).findByTestId("shop-sell-approval")).toHaveTextContent("Any other listings you still have in this collection can be bought again at their prices.");
     press(confirm);
-    expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Its current listing wasn't taken down.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
   });
@@ -496,7 +557,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     refusal = throttled(true);
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Its current listing wasn't taken down.");
     expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([[call], 0, 0]);
   });
 
@@ -517,7 +578,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Its current listing wasn't taken down. The Marketplace's permission for this collection stays on.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     expect([signatures(wallet), posted.length]).toEqual([["MetaTransaction"], 0]);
@@ -565,7 +626,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       return answer;
     }) as typeof fetch;
     press(confirm);
-    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore.");
+    expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore. The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.");
     expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
     expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["setApprovalForAll"], ["MetaTransaction"], 0]);
   });
@@ -617,8 +678,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     });
 
     it.each<[string, () => void, string]>([
-      ["the network rejects it", () => void (network = "reverts"), "The network rejected the Marketplace's permission. Neon Jacket is still for sale at its current price."],
-      ["the in-app wallet refuses to sign", () => void (refuses = true), "Try again in a moment. Neon Jacket is still for sale at its current price."],
+      ["the network rejects it", () => void (network = "reverts"), "The network rejected the Marketplace's permission. Its current listing wasn't taken down."],
+      ["the in-app wallet refuses to sign", () => void (refuses = true), "Try again in a moment. Its current listing wasn't taken down."],
     ])("should say the listing is still on, and nothing of a wallet to unlock, when %s", async (_, fails, why) => {
       fails();
       await changePrice();
@@ -657,7 +718,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     await waitFor(() => expect(token.reads).toBe(before + 4));
   });
 
-  it("should not say its listing is still on when it couldn't read it on this attempt", async () => {
+  it("should only say that its listing wasn't taken down when it couldn't read it on this attempt", async () => {
     const { wallet, host } = emailAccount();
     let down = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nftReads(() => (down ? null : jacket(wallet))), book(jacket(wallet)), await oldTrade(wallet), publish()] });
@@ -665,7 +726,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     down = true;
     press(confirm);
     const alert = await dialog().findByRole("alert");
-    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).toHaveTextContent("Try again in a moment. Its current listing wasn't taken down.");
     expect(alert).not.toHaveTextContent(/still for sale|nothing was listed/i);
     expect(relayed).toHaveLength(0);
   });
@@ -692,7 +753,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
 
   it.each([
     ["a first sale", false, "Nothing was listed."],
-    ["a new price", true, "Neon Jacket is still for sale at its current price."],
+    ["a new price", true, "Its current listing wasn't taken down."],
   ])("should say that the token was reported as stolen, and offer no other try, on %s", async (_, onSale, left) => {
     approved = false;
     let pressed = false;
@@ -716,7 +777,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     wallet.request = (args) => args.method === "eth_signTypedData_v4" ? Promise.reject(Object.assign(new Error("locked"), { code: 4100 })) : request(args);
     mountShop({ path: page, who: "web3", wallet, routes: [nfts(jacket(wallet)), book(jacket(wallet)), old, publish()] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Neon Jacket is still for sale at its current price.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Your wallet did not allow this request. Unlock it, reconnect this site and try again. Its current listing wasn't taken down.");
   });
 
   describe("and it can't tell whether the Marketplace's permission went through", () => {

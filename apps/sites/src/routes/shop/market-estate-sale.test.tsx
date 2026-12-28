@@ -201,7 +201,7 @@ describe("putting an Estate up again at another price", () => {
     await sell();
     await authorize();
     await signIt();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} The Marketplace stays authorized for your Estates.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} Its current listing wasn't taken down. The Marketplace stays authorized for your Estates.`);
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     // Its signed listing was for the parcels it had: it may be no offer any more.
     expect(dialog().queryByText(/still for sale/)).toBeNull();

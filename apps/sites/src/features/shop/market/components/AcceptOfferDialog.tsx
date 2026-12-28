@@ -40,7 +40,7 @@ import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
+import { PERMISSION_STAYS, salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -66,8 +66,6 @@ type Phase =
   | { kind: "done"; txHash: string };
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
-/** An email account's words for it; a wallet's are `StillMoves`. */
-const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
@@ -160,11 +158,16 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   return failed(friendlyError(error, uncheckedText(permissionGiven)));
 }
 
-/** The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. */
+/**
+ * The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. Each version of
+ * the marketplace is authorized on its own, so an earlier one is told from the one its owner may have authorized already.
+ */
 function offerContract(bid: Bid): { name: string; address: string } | null {
   if (isBidTrade(bid)) {
     const marketplace = bid.tradeContractAddress ? marketplaceForTrade({ contract: bid.tradeContractAddress, chainId: bid.chainId }) : null;
-    return marketplace ? { name: "Decentraland Marketplace", address: marketplace.address } : null;
+    if (!marketplace) return null;
+    const earlier = !sameAddress(marketplace.address, latestOffChainMarketplace(bid.chainId as ChainId).address);
+    return { name: earlier ? marketplaceName({ contract: marketplace.address, chainId: bid.chainId }) : "Decentraland Marketplace", address: marketplace.address };
   }
   const legacy = LEGACY_BID[bid.chainId as ChainId];
   return legacy ? { name: legacy.name, address: legacy.address } : null;
@@ -242,7 +245,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
-    (listed && stays ? { ...listed, text: <>{listed.text} {managed ? PERMISSION_STAYS : <StillMoves token={token} />}</> } : listed) ??
+    (listed && stays ? { ...listed, text: <>{listed.text} <StillMoves token={token} byEmail={managed} /></> } : listed) ??
     (managed && prepared.kind === "unread"
       ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
       : null);
@@ -400,9 +403,6 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
 
   const amount = formatMana(price, { group: true });
   const contract = offerContract(bid);
-  // Each version is authorized on its own, so an earlier one is told from the one its owner may have authorized already.
-  const earlier = marketplace !== null && !sameAddress(marketplace, latestOffChainMarketplace(bid.chainId as ChainId).address);
-  const authorizes = earlier ? marketplaceName({ contract: marketplace, chainId: bid.chainId }) : "Decentraland Marketplace";
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
@@ -510,7 +510,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             settingsHref={shopPath("settings")}
             busy={busy ? working : undefined}
             {...(at === "authorize"
-              ? { at, permission: salePermission(token, { name: authorizes, address: marketplace! }) }
+              ? { at, permission: salePermission(token, contract!) }
               : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />.</>, unless: "accept this offer" })}
           />
           <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>

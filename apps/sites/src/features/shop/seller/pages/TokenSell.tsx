@@ -139,12 +139,11 @@ class EmailTradingOffError extends Error {
 /**
  * How listing it ended when `step` threw. `removed`: its earlier listing is already down. `relaysOnly`: an email account's,
  * which never sends a step itself, so a relay that sent nothing is a failure, not a fee to pay. `stillUp`: its price was
- * being changed and the listing on sale wasn't taken down. `stillOn`: this attempt read that listing on sale and its own
- * date is ahead, so it is still for sale at its price; otherwise nothing is said of it. `authorized`: its wallet gave the
- * Marketplace's permission in this dialog, and it stays.
+ * being changed and the listing on sale wasn't taken down, which is all that is said of it: it may be sold, or reach its own
+ * date, while the message is on screen. `authorized`: the account gave the Marketplace's permission in this dialog, and it stays.
  */
-function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, stillOn = stillUp, authorized = false): Phase {
-  const stays = authorized ? ` ${staysAuthorized(token)}` : "";
+function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false, authorized = false): Phase {
+  const stays = authorized ? ` ${staysAuthorized(token, relaysOnly)}` : "";
   const held = cancellationFailure(error, true);
   if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: `${held}${stays}` };
   if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: `We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed.${stays}` };
@@ -170,30 +169,24 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
       </>
     ),
   });
-  /** A price change that stopped before the listing came down. `on`: that one is still on, which is said once, at its price. */
-  const unchanged = (why: ReactNode, retry: boolean, on = stillOn): Phase => ({
+  /** A price change that stopped before the listing came down. */
+  const unchanged = (why: ReactNode, retry = true): Phase => ({
     retry,
     kind: "error",
     headline: "We couldn't change its price.",
-    message: on ? (
-      <>
-        {why} <TokenNameText token={token} /> is still for sale at its current price.{stays}
-      </>
-    ) : (
+    message: (
       <>
         {why}{stays}
       </>
     ),
   });
   /** It stopped at `why`, before the listing on sale came down when its price was being changed. */
-  const stopped = (why: string, retry = true): Phase => (stillUp ? unchanged(why, retry) : failed(why, retry));
+  const stopped = (why: string, retry = true): Phase => (stillUp ? unchanged(`${why} Its current listing wasn't taken down.`, retry) : failed(why, retry));
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
-  // An Estate whose parcels changed may not be for sale any more: its signed listing was for the ones it had.
-  if (error instanceof EstateCheckError) return stillUp ? unchanged(error.why, true, false) : failed(error.why);
+  if (error instanceof EstateCheckError) return stopped(error.why);
   if (error instanceof EmailTradingOffError) {
-    if (stillUp) return unchanged(EMAIL_TRADING_OFF, false);
     // The headline already says nothing was listed.
-    return removed ? failed(EMAIL_TRADING_OFF, false) : { kind: "error", retry: false, message: EMAIL_TRADING_OFF };
+    return stillUp || removed ? stopped(EMAIL_TRADING_OFF, false) : { kind: "error", retry: false, message: `${EMAIL_TRADING_OFF}${stays}` };
   }
   // Signed and sent to the Shop: its words are read as its own, never as the wallet's.
   if (orderRefusal) {
@@ -208,8 +201,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, stillUp, relayed: error.relayed };
   const throttle = relayThrottleText(error);
   if (throttle) return stopped(throttle);
-  // That listing may be sold or gone already: it isn't said to be on.
-  if (stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />, true, false);
+  // That listing may be sold or gone already: nothing is said of it.
+  if (stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />);
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
     const limit = relayLimitText(error);
@@ -228,10 +221,10 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
 /**
  * Why this account can't list the token now; null when it can. `sendsItself`: its wallet sends a step, so it needs the
  * network. `managed`: an email account's in-app wallet signs, where the web Shop lets it sell this token. `stopped`: an
- * email account that the web Shop doesn't let sell it now (`emailTradingStopped`). `authorized`: its wallet gave the
- * Marketplace's permission in this dialog, and it stays.
+ * email account that the web Shop doesn't let sell it now (`emailTradingStopped`). `stays`: what it says of the Marketplace's
+ * permission given in this dialog.
  */
-function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean, stopped: boolean, authorized: boolean): Block | null {
+function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean, stopped: boolean, stays: ReactNode): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const signer = useSignerBlock({ what: "Listing an item", managed, sendsOn: sendsItself ? (token.chainId as ChainId) : null });
@@ -240,7 +233,7 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean
     return {
       text: (
         <>
-          You don&apos;t own <TokenNameText token={token} />, so you can&apos;t sell it.{authorized ? <> <StillMoves token={token} /></> : null}
+          You don&apos;t own <TokenNameText token={token} />, so you can&apos;t sell it.{stays}
         </>
       ),
     };
@@ -281,8 +274,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const replaces = current !== null && !removed;
   /** Whether `live` has another listing than the one on screen. A list that still shows the one taken down here isn't another. */
   const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
-  /** Its wallet gave the Marketplace's permission in this dialog. */
+  /** The account gave the Marketplace's permission in this dialog, and it stays however the sale ends. */
   const [authorized, setAuthorized] = useState(false);
+  const stays = authorized ? <> <StillMoves token={token} byEmail={byEmail} /></> : null;
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays";
   const book = useSellerListings(token);
   const active = liveOrders(book.data ?? [], dead, removed ? current : null);
@@ -323,7 +317,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const pays = !relaysOnly && (!isPolygon(chainId) || classic || phase.kind === "pays");
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
-  const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token), authorized);
+  const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token), stays);
   const priceBlock: Block | null = unreadable || (relaysOnly && replaces && current.price === null) ? PRICE_UNREAD : null;
   // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
   // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
@@ -403,8 +397,6 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     setByEmail(relaysOnly);
     let step = "approve" as Step;
     let down = removed;
-    /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
-    let seen = false;
     /** The permission given in this dialog still stands, as far as this attempt read. */
     let stands = authorized;
     let orderMarket: string | undefined;
@@ -462,7 +454,6 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         review = liveWhile(confirmedAs, () => resaleHolds(held));
       }
       await checkToken();
-      seen = true;
       // Another permission for this collection can hold the queue. The catalogue can still
       // show the same token when another order has appeared in the meantime.
       const recheck = async () => {
@@ -495,12 +486,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       };
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
-      await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
+      const given = await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
         ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, onMissing: turnedOff, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized }),
       );
       if (at === "authorize") {
         setAuthorized(true);
         return setPhase({ kind: "steps", at: "action" });
+      }
+      // An email account gives it on the way to its listing: it was asked for just now, and is confirmed.
+      if (given !== null) {
+        stands = true;
+        setAuthorized(true);
       }
       // A permission granted while queued skips beforeAsk. Recheck even in that case
       // before cancelling any listing or signing a new one.
@@ -615,11 +611,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // The web Shop stopped letting this account sell while it went on: that is what it says.
       const ended = end === "off" ? new EmailTradingOffError() : end === "review" && lost.current ? new TokenMovedError() : error;
       const stillUp = current !== null && !down;
-      // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
-      const until = (row ?? only)?.expiresAt;
-      const open = !until || dateAhead(until, now());
       if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
-      const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open, stands);
+      const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stands);
       if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
       // One the Shop refused may need another price: that is the form's.
       setPhase(failure.kind === "error" && step !== "publish" ? { ...failure, at: at === "action" && !stands ? "authorize" : at } : failure);
@@ -699,7 +692,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       {changed ? (
         <BlockedBody
           asset={<TokenAsset token={token} />}
-          block={{ text: <>The listing of {named} isn&apos;t the one you were editing. Open it again to see how it is now.{authorized ? <> <StillMoves token={token} /></> : null}</> }}
+          block={{ text: <>The listing of {named} isn&apos;t the one you were editing. Open it again to see how it is now.{stays}</> }}
           onClose={onClose}
           testId="shop-sell-changed"
         />
