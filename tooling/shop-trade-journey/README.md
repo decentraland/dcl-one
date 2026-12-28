@@ -175,14 +175,17 @@ it wasn't reached.
 - The balances of A, B, the treasury and the relay are read before the run and after its windows close. A run fails if any of
   them moved, if a wallet signed anything for the site but a sign-in, or if a page tried to send something. What other
   people pay the relay's account, or it pays for them, doesn't count.
-- A request that the step doesn't expect is declined too, and fails the step.
+- The wallet writes down every signature and transaction it is asked for, the moment it is asked, and each step answers for
+  all of them, up to its last picture. One that the step doesn't expect is declined and fails it, and so is one for another
+  chain, account or contract, or that comes between two steps. One that comes once the last step is over fails the run.
 - What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
   hour, and shown only in the run's own windows (`lib/staged.mts`).
 - The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
-  the calls for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+  the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
-- One that waits for something the site or the tests don't have says what, and goes as far as it can.
+- One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
+  a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
 They leave nothing behind, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
 
@@ -205,9 +208,9 @@ A use case that sends goes on where it stops without `--spend-gas`:
 
 - What is staged there is done for real first: the listing or the offer it starts from is made in the Shop by its owner. A
   permission it needs on or off is set from the wallet, with no page. A wallet with no free token gets one from the other.
-- Its wallet agrees to exactly what each step lists (`asks`, or its `stops` alone), each request once. It declines any other,
-  and the step fails. A payment right after a permission may take two: the relay can refuse the signature, and then the
-  wallet pays with a transaction of its own.
+- Its wallet agrees to exactly what each step lists (`asks`, or its `stops` alone), each request once, and to nothing between
+  steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
+  signature, and then the wallet pays with a transaction of its own.
 - After it, each listing and offer that it made and that nobody took is cancelled, also when a step failed. Once the batch
   ends, the permissions of A and B go back to what they were.
 - The ones that stay without sending are those that end before a signature, an offer that has to expire, and an offer on

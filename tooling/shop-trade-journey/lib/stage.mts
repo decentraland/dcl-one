@@ -1,6 +1,7 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. Nothing staged
 // ever reaches the site.
 import type { Page, Route } from "playwright-core";
+import { guarded } from "./browser.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 import type { Item } from "./shop.mts";
@@ -11,17 +12,17 @@ export const OFFERS = /\/v1\/purchase-offers$/;
 
 /**
  * Replaces the answers to the page's requests to `path` with what `change` makes of the real ones, until the function it
- * returns is called. `change` can also give a status, for a server that fails.
+ * returns is called. `change` can also give a status, for a server that fails. Where the site itself fails, the page gets
+ * that: what is made up is one thing about an answer, never the answer.
  */
-export async function stage(page: Page, path: RegExp, change: (real: Json) => Json | { status: number }): Promise<() => Promise<void>> {
-  const matches = (url: URL) => path.test(url.pathname);
-  const handler = async (route: Route) => {
-    const real = await route.fetch().catch(() => null);
-    const body = await real?.json().catch(() => null);
-    const next = change((body ?? {}) as Json);
-    const failing = typeof next.status === "number" && Object.keys(next).length === 1;
-    await (failing ? route.fulfill({ status: next.status as number, json: { ok: false, message: "staged by the test" } }) : route.fulfill({ status: 200, json: next })).catch(() => {});
-  };
+export async function stage(page: Page, path: RegExp | ((url: URL) => boolean), change: ((real: Json) => Json) | { status: number }): Promise<() => Promise<void>> {
+  const matches = (url: URL) => (typeof path === "function" ? path(url) : path.test(url.pathname));
+  const handler = guarded(async (route: Route) => {
+    if (typeof change !== "function") return route.fulfill({ status: change.status, json: { ok: false, message: "staged by the test" } });
+    const real = await route.fetch();
+    const body = (await real.json().catch(() => null)) as Json | null;
+    return real.ok() && body ? route.fulfill({ status: 200, json: change(body) }) : route.fulfill({ response: real });
+  });
   await page.route(matches, handler);
   return () => page.unroute(matches, handler);
 }
@@ -72,13 +73,13 @@ export async function fakeRelay(x: Person, answers: RelayAnswers): Promise<Relay
   const got: Relayed[] = [];
   const standIn = (x.wallet.standIn = { signed: [], got: [] as string[] });
   untraced.add(x.page);
-  await x.page.route(TO_RELAY, async (route) => {
+  await x.page.route(TO_RELAY, guarded((route) => {
     if (route.request().method() !== "POST") return route.fallback();
     const { from, params } = (route.request().postDataJSON() as { transactionData: { from: string; params: [string, string] } }).transactionData;
     got.push({ from, to: params[0], data: params[1] });
     standIn.got.push(params[1]);
     if (answers === "silent") return route.abort("connectionreset");
     return route.fulfill({ status: 503, json: { ok: false, error: "staged_refusal", message: "The relay can't send this now", code: "expectation_failed", not_sent: true } });
-  });
+  }));
   return got;
 }

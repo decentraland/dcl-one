@@ -4,7 +4,7 @@ import { verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeRelay, realRelay, restage } from "./stage.mts";
+import { fakeRelay, realRelay, restage, stage } from "./stage.mts";
 import { AMOY_MANA } from "./contracts.mts";
 import { showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
@@ -109,6 +109,34 @@ describe("an offer that only the run's windows see", () => {
     assert.deepEqual([await total("seller=0x0A"), await total(`bidder=${x.address}`), await total("seller=0x0b"), await total("status=sold")], [1, 1, 0, 0]);
     assert.equal((await ask("/shop-api/v1/bids?seller=0x0a")).data.results[0].itemId, "7");
     assert.equal((await ask("/shop-api/v1/nfts")).data[0].order, null, "an offer is no listing");
+  });
+});
+
+describe("an answer that is changed on its way to the page", () => {
+  /** What the page gets from a site that answers `status` and `body`, or that can't be reached. */
+  const through = async (site: { status: number; body?: unknown } | null, change: Parameters<typeof stage>[2]) => {
+    let handler!: Handler;
+    await stage({ route: async (_m: unknown, h: Handler) => void (handler = h) } as never, /\/any$/, change);
+    const got: unknown[] = [];
+    const real = site && { ok: () => site.status < 400, status: () => site.status, json: async () => (site.body === undefined ? Promise.reject(new Error("not JSON")) : site.body) };
+    await handler({
+      fetch: async () => real ?? Promise.reject(new Error("no connection")),
+      abort: async () => void got.push("aborted"),
+      fulfill: async (r: { response?: typeof real; status?: number; json?: unknown }) => void got.push(r.response ? `its own ${r.response!.status()}` : [r.status, r.json]),
+    });
+    return got;
+  };
+  const change = (real: Record<string, unknown>) => ({ ...real, changed: true });
+  it("is the site's own with the change in it", async () => {
+    assert.deepEqual(await through({ status: 200, body: { n: 1 } }, change), [[200, { n: 1, changed: true }]]);
+  });
+  it("is never made up where the site fails", async () => {
+    assert.deepEqual(await through({ status: 500, body: { n: 1 } }, change), ["its own 500"]);
+    assert.deepEqual(await through({ status: 200 }, change), ["its own 200"]);
+    assert.deepEqual(await through(null, change), ["aborted"]);
+  });
+  it("can be a failure, whatever the site says", async () => {
+    assert.deepEqual(await through(null, { status: 503 }), [[503, { ok: false, message: "staged by the test" }]]);
   });
 });
 

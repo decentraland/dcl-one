@@ -48,6 +48,8 @@ export type RunRecord = UseCase & {
   spend?: Spend[];
   /** A run that may send nothing: every account's balance around it, and what moved or left it, if anything did. */
   unsent?: { balances: Balance[]; moved: string | null };
+  /** What the wallets were asked once the last step was over, if anything was. */
+  late?: string;
 };
 
 /** What one payer spent on gas, from the receipts; for the relay, also its whole balance around the run, in POL. */
@@ -88,7 +90,7 @@ export type Outcome = "passed" | "held" | "blocked" | "failed" | "unfinished";
 /** Passed only when every planned step ran, and passed unless it is a side check. Held when it went as far as it could
  * without sending anything. */
 export function outcome(run: RunRecord): Outcome {
-  if (run.unsent?.moved) return "failed";
+  if (run.unsent?.moved || run.late) return "failed";
   if ((run.stopped ? run.steps.slice(0, -1) : run.steps).some((s) => !s.ok && !s.aside && !s.stopped)) return "failed";
   if (run.endedAt && run.steps.at(-1)?.stopped) return "held";
   // With no step, it broke before it could tell what it waits for.
@@ -193,6 +195,7 @@ export function evidenceHtml(run: RunRecord, at: Place): string {
   return `${videosHtml(run, at)}
 ${run.steps.map((s, n) => stepHtml(s, n, filmed, at)).join("\n")}
 ${left.length ? `<section class="card"><h2>${notRun(run.steps)}</h2><ul>${left.map((p) => `<li>${shown(p.name)}</li>`).join("")}</ul></section>` : ""}
+${run.late ? `<section class="card no"><h2>After the last step</h2><p>The Shop asked for something that no step expects. ${shown(run.late)}</p></section>` : ""}
 ${run.unsent ? `<section class="card${run.unsent.moved ? " no" : ""}"><h2>Gas</h2>${unsentHtml(run.unsent)}</section>` : run.spend ? `<section class="card"><h2>Gas</h2>${spendHtml(run.spend)}</section>` : ""}`;
 }
 

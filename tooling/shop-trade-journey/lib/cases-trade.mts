@@ -2,7 +2,7 @@
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { byEmail, CREATOR, errorSaid, GAS, INBOX, later, mustSay, pick, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
+import { byEmail, CREATOR, errorSaid, GAS, INBOX, later, mustSay, needsGas, pick, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
 import { moveToken, permitOnly, sendMana } from "./direct.mts";
 import type { Stops, StepTools } from "./evidence.mts";
@@ -91,13 +91,15 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
               await page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
               await buyButton(page).waitFor({ timeout: PAGE_MS });
               await s.shot("the token on sale, on its page");
-              if (!(await buyButton(page).isEnabled())) return "The page's own button is off";
-              await buyButton(page).click();
-              await appears(page, s, page.getByTestId("buy-modal"));
-              await page.waitForTimeout(3000);
-              await s.shot("the purchase");
-              if (await page.locator('[data-testid="buy-modal-buy"]:not([disabled])').count()) throw new Error("Buy can be pressed");
-              return mustSay((await page.getByTestId("buy-modal").innerText()).replace(/\s+/g, " "), /MANA/);
+              // Buy can be off for other reasons, so the Shop has to give this one: on the page, or once the purchase is open.
+              if (await buyButton(page).isEnabled()) {
+                await buyButton(page).click();
+                await appears(page, s, page.getByTestId("buy-modal"));
+                await page.getByTestId("buy-modal").getByTestId("mana-short").waitFor({ timeout: PAGE_MS });
+                await s.shot("the purchase");
+                if (await page.locator('[data-testid="buy-modal-buy"]:not([disabled])').count()) throw new Error("Buy can be pressed");
+              }
+              return mustSay(await text(page, "mana-short"), /doesn['’]t cover this price/);
             },
           },
         ];
@@ -142,7 +144,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
         ];
       },
     },
-    { v: "e", title: "right after giving the permission, only the relay pays the gas", roles: { a: buys }, staged: STAGED_LISTING, sends: "both", steps: (c: Context) => first(c, true) },
+    needsGas({ v: "e", title: "right after giving the permission, only the relay pays the gas", roles: { a: buys }, sends: "both", steps: (c: Context) => first(c, true) }, WHO_PAID),
     {
       v: "f", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { b: buys }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
       steps(c: Context) {
@@ -253,14 +255,14 @@ const DEAD = variants("UC-12", "A token that can't be bought", [
           name: "B presses Buy, and isn't asked to pay for it", part: "then",
           actor: "B",
           async run(s) {
-            const asked = c.b.wallet.asked.length;
+            const asked = c.b.wallet.wanted.length;
             if (await buy().count()) await buy().click();
             else s.note("The purchase had already found out by itself");
             const words = await Promise.race([
               errorSaid(c.b, s),
               c.b.page.getByTestId("price-changed").first().waitFor({ timeout: PAGE_MS }).then(() => text(c.b.page, "price-changed")),
             ]);
-            if (c.b.wallet.asked.length !== asked) throw new Error("the wallet was asked to pay for the old listing");
+            if (c.b.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay for the old listing");
             return mustSay(words, /no longer available|isn't (on|for) sale|changed|gone/i);
           },
         },

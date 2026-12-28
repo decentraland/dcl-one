@@ -6,7 +6,8 @@ import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, type Screen } from "./evidence.mts";
-import { outcome, type RunRecord } from "./report.mts";
+import { outcome, renderReport, type RunRecord } from "./report.mts";
+import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
 const root = mkdtempSync(join(tmpdir(), "shop-evidence-"));
 after(() => rmSync(root, { recursive: true }));
@@ -81,7 +82,7 @@ describe("Evidence", () => {
         relay: [],
         cut: [],
         filmedFrom: 0,
-        wallet: { sent: [] },
+        wallet: { sent: [], wanted: [] },
         context: { tracing: { start: async () => {} } },
         page: {
           waitForLoadState: async () => {},
@@ -130,7 +131,7 @@ describe("Evidence", () => {
   const holding = async (folder: string) => {
     const f = await filmed(folder, {});
     f.actors[0]!.wallet.holds = true;
-    return { ...f, decline: (what: string) => void (f.actors[0]!.wallet.held = { what }) };
+    return { ...f, decline: (what: string) => void f.actors[0]!.wallet.wanted.push({ asked: { what }, declined: true, answered: Promise.resolve() }) };
   };
   const wantsBuy = (asked: Asked) => {
     if (asked.what !== "to buy") throw new Error(`it was asked ${asked.what}`);
@@ -173,13 +174,102 @@ describe("Evidence", () => {
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
   });
+  describe("with something the wallet is asked and no step expects", () => {
+    const typed = (chainId: number) => ({ domain: { name: "Any", version: "1", chainId, verifyingContract: "0x0000000000000000000000000000000000000001" }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "any" } });
+    /** A window with the real test wallet, which holds, and a page that asks it to sign for a chain, and waits for nothing. */
+    const asking = async (folder: string, holds = true) => {
+      const { evidence, actors } = await filmed(folder, {});
+      const wallet = testnetWallet({ key: `0x${"11".repeat(32)}`, holds });
+      actors[0]!.wallet = wallet;
+      await evidence.film(actors);
+      for (const a of actors) Object.assign(a.context, { tracing: { stop: async () => {} }, close: async () => {} });
+      for (const a of actors) Object.assign(a.page, { video: () => null });
+      return { evidence, actors, asks: (chainId = 80002) => void answer(wallet, { method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed(chainId))] }) };
+    };
+    const ended = async (evidence: Evidence) => {
+      await evidence.close(() => {});
+      return [outcome(evidence.run), evidence.run.late];
+    };
+    it("fails the step that ends while the request is on its way", async () => {
+      const { evidence, asks } = await asking("on-its-way");
+      await assert.rejects(evidence.step("one", "A", async () => asks()), /the wallet was asked to sign a Note for .*, which this step does not expect/);
+      assert.deepEqual(await ended(evidence), ["failed", undefined]);
+    });
+    it("fails the step whose last picture is being taken when it comes", async () => {
+      const { evidence, actors, asks } = await asking("last-picture");
+      let asked = false;
+      actors[0]!.page.screenshot = async () => (asked ||= (asks(), true), Buffer.of());
+      await assert.rejects(evidence.step("one", "A", async () => {}), /does not expect/);
+      assert.deepEqual(await ended(evidence), ["failed", undefined]);
+    });
+    it("fails the run when it comes after the last step, and says so in the report", async () => {
+      const { evidence, asks } = await asking("after-the-last");
+      await evidence.step("one", "A", async () => {});
+      asks();
+      const [result, late] = await ended(evidence);
+      assert.equal(result, "failed");
+      assert.match(late!, /^A's wallet: it was asked to sign a Note for /);
+      assert.match(renderReport(evidence.run), /After the last step<\/h2><p>The Shop asked for something that no step expects\. A/);
+    });
+    it("fails the step for one that the wallet refuses as it is", async () => {
+      const { evidence, asks } = await asking("another-chain");
+      await assert.rejects(evidence.step("one", "A", async () => asks(137), "ends", (asked) => asked.what), /asked for what it never does: chain 137 is not a testnet/);
+      assert.deepEqual(await ended(evidence), ["failed", undefined]);
+    });
+    it("fails the next step when it comes between two, whatever that one expects, and agrees to nothing there", async () => {
+      for (const holds of [true, false]) {
+        const { evidence, actors, asks } = await asking(`between-${holds}`, holds);
+        evidence.run.planned.push({ name: "two", part: "then" });
+        await evidence.step("one", "A", async () => {}, "ends", undefined, "any");
+        asks();
+        await assert.rejects(evidence.step("two", "A", async () => {}, "ends", (asked) => asked.what), /the wallet was asked to sign a Note for .* between two steps/);
+        assert.deepEqual([evidence.run.steps.map((s) => s.ok), actors[0]!.wallet.bound], [[true, false], []]);
+      }
+    });
+    it("fails the first step when it comes before it, and agrees to nothing there", async () => {
+      const { evidence, actors, asks } = await asking("before-the-first", false);
+      asks();
+      await assert.rejects(evidence.step("one", "A", async () => {}), /between two steps/);
+      assert.deepEqual(actors[0]!.wallet.bound, []);
+    });
+    it("fails the step for one in a window that doesn't act in it", async () => {
+      const { evidence, asks } = await asking("another-window");
+      await assert.rejects(evidence.step("one", "B", async () => asks(), "ends", (asked) => asked.what), /does not expect/);
+    });
+    it("fails the step, and ends it, when the page asks again each time", async () => {
+      const { evidence, actors } = await asking("again-and-again");
+      const { wallet } = actors[0]!;
+      let on = true;
+      const again = async (): Promise<void> => {
+        while (on) await answer(wallet, { method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed(80002))] });
+      };
+      await assert.rejects(evidence.step("one", "A", async () => void again(), "ends", (asked) => asked.what), /the page asked the wallet \d+ times and didn't stop/);
+      on = false;
+    });
+    it("fails what cleans up, and lets it go on to its end", async () => {
+      const { evidence, actors, asks } = await asking("cleaning");
+      const { wallet } = actors[0]!;
+      evidence.run.planned[0]!.part = "after";
+      let done = false;
+      await assert.rejects(evidence.step("one", "A", async (s) => {
+        asks();
+        await wallet.wanted[0]!.answered;
+        await s.wait("the cancellation", async () => true, 1000);
+        await s.screen();
+        done = true;
+      }), /does not expect/);
+      assert.equal(done, true);
+    });
+  });
   describe("with wallets that send", () => {
     /** Asks a window's wallet as a page would, and says whether it agreed. */
     const asks = ({ wallet }: Actor, what: string) => {
+      const one: Wanted = { asked: { what }, answered: Promise.resolve() };
+      wallet.wanted.push(one);
       try {
         return (wallet.allows?.({ what }), "agreed");
       } catch (e) {
-        Object.assign(wallet, { held: { what }, why: (e as Error).message });
+        Object.assign(one, { declined: true, why: (e as Error).message });
         return "declined";
       }
     };

@@ -3,6 +3,7 @@
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
+import { guarded } from "./browser.mts";
 import type { StepTools } from "./evidence.mts";
 import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
@@ -40,8 +41,9 @@ export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string
   return found.length ? found.join("; ") : null;
 }
 
-/** Where a signed call goes to the relay, what a wallet signs goes to the Shop, and a purchase takes its Credits. */
-const SENDS = /\/(transactions|trades|rentals-listings|coupons|(credit-authorizations|credits\/authorize)(\/batch)?)$/;
+/** Where a signed call goes to the relay, what a wallet signs goes to the Shop, a purchase or a publication takes its Credits,
+ * and a pack of them is ordered. */
+const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credit-authorizations(\/(batch|publication))?|credits\/(authorize(\/batch)?|authorize-publication))$/;
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -57,20 +59,19 @@ export async function openActor(
   context.setDefaultNavigationTimeout(90_000);
   // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
   await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
-    if (source.frame !== source.page.mainFrame() || new URL(source.frame.url()).origin !== new URL(sites).origin) {
-      return { error: { code: 4100, message: `refused: ${source.frame.url()} is not the Shop's page` } };
-    }
-    return answer(wallet, req);
+    const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
+    if (origin !== new URL(sites).origin) return answer(wallet, req, origin);
+    return answer(wallet, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
   });
   await context.addInitScript(PAGE_PROVIDER);
   const cut: string[] = [];
   // With nothing signed there is nothing to send: this is the second lock, for a page that would try.
   if (opts.holds) {
-    await context.route((url) => SENDS.test(url.pathname), (route) => {
+    await context.route((url) => SENDS.test(url.pathname), guarded((route) => {
       if (route.request().method() !== "POST") return route.fallback();
       cut.push(new URL(route.request().url()).pathname);
       return route.abort();
-    });
+    }));
   }
   if (opts.initScript) await context.addInitScript(opts.initScript);
   const page = await context.newPage();

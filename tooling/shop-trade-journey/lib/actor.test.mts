@@ -34,7 +34,7 @@ describe("a window of a run that may send nothing", () => {
   });
   it("cuts off a rental, a discount and the Credits a purchase would take too", async () => {
     const { ask } = await opened(true);
-    for (const path of ["/shop-api/v1/rentals-listings", "/shop-api/v1/coupons", "/shop-api/v1/credit-authorizations", "/shop-api/v1/credit-authorizations/batch", "/credits/credits/authorize"]) assert.equal(ask("POST", path), "cut off", path);
+    for (const path of ["/shop-api/v1/rentals-listings", "/shop-api/v1/coupons", "/shop-api/v1/credit-authorizations", "/shop-api/v1/credit-authorizations/batch", "/shop-api/v1/credit-authorizations/publication", "/credits/credits/authorize", "/credits/credits/authorize-publication", "/shop-api/v1/pack-orders"]) assert.equal(ask("POST", path), "cut off", path);
   });
   it("tells of a call signed for the relay's stand-in that went somewhere else", async () => {
     const { actor } = await opened(true);

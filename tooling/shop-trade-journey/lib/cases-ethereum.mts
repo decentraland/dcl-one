@@ -5,6 +5,7 @@ import { passLogin } from "./actor.mts";
 import { byEmail, INBOX, later, MOCK_CARD, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, shopApi, text, tokenUrl, type ResaleRow } from "./shop.mts";
+import { stage } from "./stage.mts";
 
 const LAND = "test ETH on Sepolia, and a LAND of our own there";
 const LAND_AND_MANA = "test ETH and test MANA on Sepolia, and a LAND of our own there";
@@ -103,17 +104,17 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
     steps(c) {
       let land!: Land;
       let sale!: ResaleRow["order"];
+      let asItIs = async () => {};
       const shows = async (size: number) => {
-        await c.b.page.unrouteAll({ behavior: "ignoreErrors" });
-        await c.b.page.route((url) => url.pathname.endsWith("/v1/nfts") && url.searchParams.get("tokenId") === land.row.nft.tokenId, async (route) => {
-          const answer = (await (await route.fetch()).json()) as { data: { nft: { data: { estate: { size: number; parcels: unknown[] } }; activeOrderId?: string }; order: unknown }[] };
-          const row = answer.data[0];
-          if (!row) return route.fulfill({ json: answer });
+        await asItIs();
+        asItIs = await stage(c.b.page, (url) => url.pathname.endsWith("/v1/nfts") && url.searchParams.get("tokenId") === land.row.nft.tokenId, (answer) => {
+          const [row] = answer.data as { nft: { data: { estate: { size: number; parcels: unknown[] } }; activeOrderId?: string }; order: unknown }[];
+          if (!row) return answer;
           const parcels = Array.from({ length: size }, (_, n) => ({ x: 55 + (n % 5), y: 35 + Math.floor(n / 5) }));
           Object.assign(row.nft.data.estate, { size, parcels });
           // Put up for sale before the registry's change of May 2026.
           row.order = { ...sale, contractAddress: land.row.nft.contractAddress, tokenId: land.row.nft.tokenId, issuedId: null, createdAt: Date.UTC(2026, 0, 1), updatedAt: Date.UTC(2026, 0, 1) };
-          return route.fulfill({ json: answer });
+          return answer;
         });
       };
       const noBuying = async () => {

@@ -2,7 +2,7 @@
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
-import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
+import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { noGas } from "./given.mts";
 import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -61,13 +61,13 @@ const price = (x: Person) => text(x.page, "item-price");
 const one = "buys the item";
 const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   { v: "a", title: "first time, so the Shop asks for a permission", roles: { b: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => FIRST(c) },
-  {
+  needsGas({
     v: "b", title: "right after giving the permission, only the relay pays the gas", roles: { b: one }, missing: CREATOR_NOTICE, sends: "alone",
     steps: (c) => {
       const gas = noGas(c.b);
       return [...FIRST(c, true, gas.from), gas.step];
     },
-  },
+  }, WHO_PAID),
   { v: "c", title: "already authorized", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", steps: (c) => AGAIN(c, () => c.item) },
   {
     v: "d", title: "the relay refuses, so the wallet sends it and pays the gas", roles: { a: one }, sends: "alone",
@@ -114,7 +114,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             await appears(page, s, again);
             await s.shot("the purchase, not confirmed yet");
             if (got.length !== 1) throw new Error(`the page sent it ${got.length} times`);
-            buysNew(c.a.address, [{ item: c.item, price: c.price }])(c.a.wallet.asked.at(-1)!);
+            buysNew(c.a.address, [{ item: c.item, price: c.price }])(c.a.wallet.wanted.at(-1)!.asked);
             return mustSay(await text(page, "buy-modal-pending"), /confirm|answer/i);
           },
         },
@@ -122,12 +122,12 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
           name: "A presses “Check again”, and it sends the same signed payment", part: "then",
           actor: "A",
           async run(s) {
-            const signed = c.a.wallet.asked.length;
+            const signed = c.a.wallet.wanted.length;
             await again.click();
             await s.wait("the page to send it again", async () => (got.length > 1 ? true : undefined), PAGE_MS);
             await s.screen();
             if (new Set(got.map((r) => r.data)).size !== 1) throw new Error("it sent another payment, not the same one");
-            if (c.a.wallet.asked.length !== signed) throw new Error("it asked the wallet to sign again");
+            if (c.a.wallet.wanted.length !== signed) throw new Error("it asked the wallet to sign again");
             return "The same signature, so it can be charged once at most";
           },
         },
@@ -406,7 +406,7 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
         async run(s) {
           await c.a.page.goto(itemUrl(c.sites, c.item));
           await buyButton(c.a.page).waitFor({ timeout: PAGE_MS });
-          restore = await stage(c.a.page, OFFERS, () => ({ status: 503 }));
+          restore = await stage(c.a.page, OFFERS, { status: 503 });
           await buyButton(c.a.page).click();
           const words = await errorSaid(c.a, s);
           if (await payButton(c.a.page).count()) throw new Error("Buy can be pressed");
@@ -470,11 +470,11 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
         name: "A presses Buy, and the Shop shows the new price without asking the wallet", part: "when",
         actor: "A",
         async run(s) {
-          const asked = c.a.wallet.asked.length;
+          const asked = c.a.wallet.wanted.length;
           await payButton(c.a.page).click({ timeout: PAGE_MS });
           await appears(c.a.page, s, c.a.page.getByTestId("price-changed"));
           await s.shot("the purchase, with the new price");
-          if (c.a.wallet.asked.length !== asked) throw new Error("the wallet was asked to pay before A saw the new price");
+          if (c.a.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay before A saw the new price");
           return `${mustSay(await text(c.a.page, "price-changed"), /price .*changed/i)}. It now costs ${await text(c.a.page, "pay-with-mana-amount")}`;
         },
       },
@@ -496,10 +496,10 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
         name: "A presses Buy, and the Shop says that it is gone", part: "then",
         actor: "A",
         async run(s) {
-          const asked = c.a.wallet.asked.length;
+          const asked = c.a.wallet.wanted.length;
           await payButton(c.a.page).click({ timeout: PAGE_MS });
           const words = await errorSaid(c.a, s);
-          if (c.a.wallet.asked.length !== asked) throw new Error("the wallet was asked to pay for it");
+          if (c.a.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay for it");
           return mustSay(words, /no longer available/);
         },
       },

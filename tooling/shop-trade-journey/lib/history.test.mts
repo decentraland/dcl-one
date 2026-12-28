@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { batchesIn, batchRecord, inOrder, kept, overlap, packOf, renderHistory, type Batch } from "./history.mts";
+import { batchesIn, batchRecord, inOrder, kept, overlap, packMissing, packOf, realPlace, renderHistory, type Batch } from "./history.mts";
 import { RESULT, type RunRecord } from "./report.mts";
 
 const run = (day: number, ok = true): RunRecord => ({
@@ -91,6 +91,40 @@ describe("the page of every batch", () => {
 describe("overlap", () => {
   it("tells folders inside one another from ones side by side", () => {
     assert.deepEqual([["/a/runs", "/a/runs"], ["/a", "/a/runs"], ["/a/runs/x", "/a/runs"], ["/a/runs", "/a/runs-page/runs"], ["/a/runs", "/b"]].map(([x, y]) => overlap(x!, y!)), [true, true, true, false, false]);
+  });
+  it("sees through a link, also for a folder that isn't made yet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "history-links-"));
+    try {
+      const [runs, to] = [join(dir, "all"), join(dir, "page")];
+      mkdirSync(runs);
+      mkdirSync(to);
+      symlinkSync(runs, join(to, "runs"));
+      symlinkSync(to, join(dir, "same-page"));
+      assert.equal(overlap(runs, join(to, "runs")), false);
+      assert.equal(overlap(realPlace(runs), realPlace(join(to, "runs"))), true);
+      assert.equal(realPlace(join(dir, "same-page", "not", "yet")), join(realpathSync(to), "not", "yet"));
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
+
+describe("packMissing", () => {
+  it("is so for one that isn't there, or that was made before its run was last saved", () => {
+    const dir = mkdtempSync(join(tmpdir(), "history-packs-"));
+    try {
+      const [pack, saved] = [join(dir, "captures.js"), join(dir, "run.json")];
+      writeFileSync(saved, "{}");
+      assert.equal(packMissing(pack, saved), true);
+      writeFileSync(pack, "");
+      utimesSync(saved, 1000, 1000);
+      utimesSync(pack, 1001, 1001);
+      assert.equal(packMissing(pack, saved), false);
+      utimesSync(saved, 1002, 1002);
+      assert.equal(packMissing(pack, saved), true);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
   });
 });
 

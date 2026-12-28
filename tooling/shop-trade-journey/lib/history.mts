@@ -1,5 +1,5 @@
 // Every batch of runs on one page, to host as one folder: the latest in full, and the earlier ones folded under it.
-import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { page } from "./page.mts";
 import { asides, caseHtml, evidenceHtml, file, named, outcome, RESULT, shown, TONE, took, type BatchRow, type RunRecord, type UseCase } from "./report.mts";
@@ -60,6 +60,12 @@ export const packOf = (folder: string, pictures: Record<string, string>) => `cap
 
 /** Whether two folders are the same, or one is inside the other. */
 export const overlap = (a: string, b: string) => [relative(a, b), relative(b, a)].some((way) => !way.startsWith("..") && !isAbsolute(way));
+
+/** Where a path really leads, through every link on the way. What isn't there yet is where it would be made. */
+export const realPlace = (path: string): string => (existsSync(path) || dirname(path) === path ? realpathSync(path) : join(realPlace(dirname(path)), basename(path)));
+
+/** Whether a run's file of pictures is missing, or was made while the run went on: its run.json is last saved when it ends. */
+export const packMissing = (pack: string, run: string) => !existsSync(pack) || statSync(pack).mtimeMs < statSync(run).mtimeMs;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const of = (r: Row): UseCase => ("run" in r ? r.run : r.of);

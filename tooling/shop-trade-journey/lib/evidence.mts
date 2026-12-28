@@ -8,9 +8,12 @@ import { waitUntil } from "../../../library/async/index.ts";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { acts, duration, maskAddresses, plainError, renderReport, spendOf, totalPol, type RunRecord, type StepRecord, type Tx } from "./report.mts";
+import type { Wanted } from "./wallet.mts";
 
 const SHOT_TIMEOUT_MS = 30_000;
 const SETTLE_MS = 3_000;
+/** How many times a page may ask once more while its last request is being answered, before it counts as one that won't stop. */
+const MOST_ROUNDS = 10;
 /** What a page takes to say that it waits for the wallet. */
 const ASKED_MS = 500;
 /** What the Shop takes to say that the wallet declined. */
@@ -51,7 +54,7 @@ export class Held extends Error {}
 export type Stops = (asked: Asked) => string;
 /** A request that may come at its place or not. */
 export type Maybe = { maybe: Stops };
-/** What a wallet that sends may be asked in a step: each of these, once and in this order, or whatever the step sends itself. */
+/** What a wallet may be asked in a step, and agree to: each of these, once and in this order, or whatever the step sends itself. */
 export type Asks = (Stops | Maybe)[] | "any";
 /** Judges a step's requests by `asks`, one by one: `left` is how many of the ones that must come haven't yet. */
 export function expecting(asks: (Stops | Maybe)[]): { allows(asked: Asked): void; left(): number } {
@@ -146,6 +149,8 @@ export class Evidence {
   #shots = 0;
   /** One picture at a time: the wallet asks while a dialog is being followed. */
   #turn: Promise<unknown> = Promise.resolve();
+  /** How many of its wallet's requests the steps have answered for, by window. */
+  #judged = new Map<Actor, number>();
 
   readonly #readFees: ReadFees;
   readonly #maxPol: number;
@@ -164,6 +169,7 @@ export class Evidence {
 
   async film(actors: Actor[]): Promise<void> {
     this.#actors = actors;
+    this.#agreeToNothing();
     for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
     // No film strip: the video has it, and it is nearly all of a trace's size.
     await Promise.all(actors.map((a) => a.context.tracing.start({ snapshots: true })));
@@ -178,6 +184,29 @@ export class Evidence {
     const done = this.#turn.then(work);
     this.#turn = done.catch(() => {});
     return done;
+  }
+
+  /** Outside a step, no wallet agrees to anything. */
+  #agreeToNothing(): void {
+    for (const a of this.#actors) a.wallet.allows = expecting([]).allows;
+  }
+
+  /** What the wallets were asked, and no step has answered for yet. */
+  #news(): { a: Actor; w: Wanted }[] {
+    return this.#actors.flatMap((a) => a.wallet.wanted.slice(this.#judged.get(a) ?? 0).map((w) => ({ a, w })));
+  }
+
+  /** The same, once each has its answer, and every picture on the way is taken. `quiet`: whether the pages stopped asking. */
+  async #settled(): Promise<{ news: { a: Actor; w: Wanted }[]; quiet: boolean }> {
+    let news = this.#news();
+    for (let round = 0; round < MOST_ROUNDS; round++) {
+      await Promise.all(news.map(({ w }) => w.answered));
+      await this.#turn;
+      const now = this.#news();
+      if (now.length === news.length) return { news, quiet: true };
+      news = now;
+    }
+    return { news, quiet: false };
   }
 
   /** `settle`: a page that has just moved on gets a moment to draw what it loads, and no more than that. */
@@ -204,19 +233,18 @@ export class Evidence {
     const record: StepRecord = { name, actor, at: Date.now(), permissions: 0, ok: false, ms: 0, waits: [], notes: [], tx: [], shots: [], ...(onFailure === "aside" ? { aside: true } : {}) };
     this.run.steps.push(record);
     const before = this.#actors.map((a) => ({ a, sent: a.wallet.sent.length, relay: a.relay.length, cut: a.cut.length }));
-    const held = () => this.#actors.find((a) => a.wallet.held);
+    // The page asked for these by itself, before anything that this step does.
+    const early = new Set(this.#news().map(({ w }) => w));
+    const cleans = this.run.planned[this.run.steps.length - 1]!.part === "after";
+    // What a run cleans up is the harness's own work: a page that asks for something meanwhile fails the step, and doesn't stop it.
+    const held = () => (cleans ? undefined : this.#news().find(({ w }) => w.declined)?.a);
     const goOn = () => {
       if (held()) throw new Held("the wallet declined");
     };
     const named = this.#actors.filter((a) => acts(record, a.name));
     const acting = named.length ? named : this.#actors;
     const expected = expecting(asks === "any" ? [] : asks);
-    for (const a of this.#actors.filter((x) => !x.wallet.holds)) {
-      // One that a step before it declined was that step's failure.
-      delete a.wallet.held;
-      delete a.wallet.why;
-      a.wallet.allows = asks === "any" ? undefined : acting.includes(a) ? expected.allows : expecting([]).allows;
-    }
+    for (const a of this.#actors) a.wallet.allows = asks === "any" ? undefined : acting.includes(a) ? expected.allows : expecting([]).allows;
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -287,19 +315,24 @@ export class Evidence {
     try {
       const spent = totalPol(spendOf(this.run, []));
       // What was left open costs more later than its cancelling does now.
-      if (spent > this.#maxPol && this.run.planned[this.run.steps.length - 1]!.part !== "after") throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
+      if (spent > this.#maxPol && !cleans) throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
       record.detail = (await run(tools)) ?? undefined;
       record.ok = true;
     } catch (e) {
       failure = e;
       record.error = plainError(e);
     }
+    // What a page asks for until the last picture is taken is still this step's.
+    await this.#settled();
+    await timed(() => this.#capture(record, this.#actors));
+    const { news, quiet } = await this.#settled();
+    this.#agreeToNothing();
     for (const a of this.#actors) {
+      this.#judged.set(a, (this.#judged.get(a) ?? 0) + news.filter((n) => n.a === a).length);
       delete a.wallet.onAsked;
       delete a.wallet.refuses;
     }
-    await this.#turn;
-    const { held: asked, why } = held()?.wallet ?? {};
+    const declined = news.filter(({ w }) => w.declined);
     const cut = before.flatMap(({ a, cut }) => a.cut.slice(cut));
     const fails = (why: string) => {
       record.ok = false;
@@ -307,14 +340,20 @@ export class Evidence {
       failure = new Error(why);
     };
     if (cut.length) fails(`the page tried to send to ${cut.join(" and ")}, which this run cut off`);
-    else if (asked) {
+    else if (!quiet) fails(`the page asked the wallet ${news.length} times and didn't stop, the last one ${news.at(-1)!.w.asked.what}`);
+    else if (declined.length) {
       if (record.error && !(failure instanceof Held)) record.notes.push(`Once the wallet declined: ${record.error}`);
       delete record.error;
       record.ok = false;
       try {
-        if (why) throw new Error(why);
-        if (!stops) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
-        record.detail = stops(asked);
+        const said = declined.map(({ a, w }) => {
+          const { asked, why } = w;
+          if (early.has(w)) throw new Error(`the wallet was asked ${w.asked.what} between two steps, where none expects it`);
+          if (why) throw new Error(why);
+          if (!stops || !acting.includes(a)) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
+          return stops(asked);
+        });
+        record.detail = said[0]!;
         record.stopped = true;
         failure = new Held(record.detail);
       } catch (e) {
@@ -330,7 +369,7 @@ export class Evidence {
         else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${r.message ? `: ${r.message}` : ""}`);
       }
     }
-    await Promise.all([this.#capture(record, this.#actors), this.#price()]);
+    await this.#price();
     this.save();
     console.log(`${this.run.uc} • ${name} … ${record.ok ? "ok" : record.stopped ? "stopped before sending" : record.aside ? "side check failed" : "FAILED"} (${duration(record.ms)})${record.detail ? ` ${maskAddresses(record.detail)}` : ""}${record.error ? `\n  ${maskAddresses(record.error.split("\n")[0]!)}` : ""}`);
     if (failure && (onFailure === "ends" || record.stopped)) throw failure;
@@ -358,6 +397,9 @@ export class Evidence {
       await video.saveAs(join(this.dir, name)).then(() => (window.video = name), (e: Error) => console.log(`  no video of ${a.name}: ${e.message.split("\n")[0]}`));
       await video.delete().catch(() => {});
     }
+    // Nothing can ask any more, and what no step was there for is no part of what the scenario says.
+    const { news: late } = await this.#settled();
+    if (late.length) this.run.late = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`).join("; ");
     await this.#price();
     await finish(this.run);
     this.run.endedAt = new Date().toISOString();

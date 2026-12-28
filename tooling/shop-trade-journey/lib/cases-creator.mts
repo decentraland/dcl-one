@@ -63,6 +63,8 @@ const BELL = variants("UC-34", "The bell", [
             const row = panelOf(c.a).getByRole("listitem").nth(at);
             await row.scrollIntoViewIfNeeded();
             const answered = c.a.page.waitForResponse((r) => r.request().method() !== "GET" && new URL(r.url()).pathname.endsWith("/notifications/read"), { timeout: PAGE_MS });
+            // The press below can fail first, and then nobody waits for this one.
+            answered.catch(() => {});
             await row.getByRole("button", { name: /^Mark as read/ }).click();
             if (!(await answered).ok()) throw new Error("the site refused it");
             return `“${listed[at]!.metadata.title}”, with ${listed.filter((n) => !n.read).length} unread before`;

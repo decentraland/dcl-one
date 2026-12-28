@@ -5,6 +5,7 @@ import { parseAbi, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy } from "viem/chains";
 import { AMOY_MANA } from "./contracts.mts";
+import { guarded } from "./browser.mts";
 import { untraced } from "./evidence.mts";
 import { lower, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
@@ -95,7 +96,7 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
   const about = (q: URLSearchParams) => wants(q, "contractAddress", lower(s.token.contract)) && wants(q, "tokenId", s.token.tokenId);
   const matches = (url: URL) => /\/v1\/(nfts|orders|bids|purchase-offers)$/.test(url.pathname) || url.pathname.endsWith(`/v1/trades/${s.id}`);
   type Rows = { nft: { contractAddress: string; tokenId: string; activeOrderId?: string }; order: unknown }[];
-  const handler = async (route: import("playwright-core").Route) => {
+  const handler = guarded(async (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === "POST" && url.pathname.endsWith("/purchase-offers")) {
       const lines = (route.request().postDataJSON() as { lines: { listing?: { tradeId?: string } }[] }).lines;
@@ -136,7 +137,7 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
       found.total += 1;
     }
     await route.fulfill({ status: 200, json: body }).catch(() => {});
-  };
+  });
   await page.route(matches, handler);
   return () => page.unroute(matches, handler);
 }

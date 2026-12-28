@@ -10,6 +10,7 @@ export const MOCK_CARD = "the site's mock card, so test accounts can have Credit
 export const STRIPE = "Stripe in test mode, with the card flag on";
 export const CREATOR = "a third wallet with an approved collection on Amoy, to act as the creator";
 export const GAS = "a pass that spends gas: it needs a transfer or a cancellation to really happen on chain";
+export const WHO_PAID = "a pass that spends gas: only a payment that is made shows who paid for it";
 export const TWO_DAYS = "two runs, a day apart: it has to expire by itself";
 export const DOLLARS = "dollar prices can't be checked on this site";
 
@@ -25,6 +26,8 @@ export const manaPermission = (c: Context, x: Person, spender: string, where: st
   actor: "Chain",
   run: () => startsWith(c, x, { what: "MANA", for: spender }, on),
 });
+/** What only a run that sends can show: without gas, all of it waits for one. */
+export const needsGas = (v: Variant, blocked: string): Variant => ({ ...v, blocked, steps: (c) => v.steps(c).map((s) => (c.gas ? s : { ...s, blocked: true as const })) });
 /** A step that waits for something the site or the tests don't have yet. */
 export const later = (name: string, part: Step["part"], actor: string): Step => ({ name, part, actor, blocked: true, run: () => Promise.reject(new Error("blocked")) });
 

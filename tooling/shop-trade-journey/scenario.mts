@@ -180,7 +180,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
         if (balances) r.unsent = await nothingSent(balances, leaked(people));
         if (o.gas) r.spend = spendOf(r, ["the relay", "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
       });
-      console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}: ${join(dir, "report.html")}`);
+      console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}${run.late ? `, asked once it was over: ${maskAddresses(run.late)}` : ""}: ${join(dir, "report.html")}`);
     }
     return { run, dir, full: relayFull(people) };
   } finally {
@@ -283,6 +283,11 @@ async function main(): Promise<boolean> {
   return !permissionsLeft && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
 }
 
+// One run must not end the others, nor leave what it signed open: what nobody waited for is said, and fails the batch.
+process.on("unhandledRejection", (e) => {
+  console.error(`\nA promise that nobody waited for failed: ${maskAddresses(plainError(e))}`);
+  process.exitCode = 1;
+});
 main().then(
   (ok) => {
     if (!ok) process.exitCode = 1;

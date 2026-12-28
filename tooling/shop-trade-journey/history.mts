@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { launch } from "./lib/browser.mts";
-import { batchesIn, inOrder, kept, overlap, packOf, packPath, renderHistory } from "./lib/history.mts";
+import { batchesIn, inOrder, kept, overlap, packMissing, packOf, packPath, realPlace, renderHistory } from "./lib/history.mts";
 
 /** What a host may take in one file. */
 const MAX_MIB = 32;
@@ -17,7 +17,7 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: { t
 const [from, to] = positionals.map((a) => resolve(a));
 if (!from || !to) throw new Error("usage: node history.mts <folder of runs> <folder to make> [--top <batch>] [--note <text>]");
 // It deletes what the page doesn't show from the folder it makes, which must never be where the runs are.
-if (overlap(from, join(to, "runs"))) throw new Error("the folder to make can't hold the folder of runs, nor be in it");
+if (overlap(realPlace(from), realPlace(join(to, "runs")))) throw new Error("the folder to make can't hold the folder of runs, nor be in it");
 const batches = inOrder(batchesIn(from), values.top);
 const runs = batches.flatMap((b, age) => b.rows.flatMap((r) => ("run" in r ? [kept(r, age)] : [])));
 const videos = runs.flatMap((r) => r.videos.map((v) => `${r.folder}/${v}`));
@@ -32,8 +32,8 @@ for (const e of readdirSync(join(to, "runs"), { recursive: true, withFileTypes: 
 for (const folder of new Set(files.map((f) => dirname(f)))) mkdirSync(join(to, folder), { recursive: true });
 for (const v of videos) copyFileSync(join(from, v), join(to, "runs", v), constants.COPYFILE_FICLONE);
 
-// A run's pictures never change, so a pack already made stays.
-const missing = packs.filter((r) => !existsSync(join(to, packPath(r.folder))));
+// The pictures of a run that ended never change, so a pack already made stays.
+const missing = packs.filter((r) => packMissing(join(to, packPath(r.folder)), join(from, r.folder, "run.json")));
 const browser = missing.length ? await launch() : null;
 /** The browser that takes the pictures also makes the small ones, so the tool needs no image library. */
 async function small(page: Page, picture: string): Promise<string> {
