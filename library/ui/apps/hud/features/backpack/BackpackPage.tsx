@@ -554,11 +554,12 @@ export function BackpackPage({
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
-  const emotesRead = !emotes.loading && !emotes.failed
   const emoteItems = useMemo(
-    () => orderEmotes((emotesRead ? emotes.list : []).filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
-    [emotes.list, emotesRead, query, collectiblesOnly, sortBy, sortDir]
+    () => orderEmotes((emotes.loading ? [] : emotes.list).filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    [emotes.list, emotes.loading, query, collectiblesOnly, sortBy, sortDir]
   )
+  // A failed read still brings the base emotes, which everyone has: the page then says that the others are missing.
+  const noEmotesRead = emotes.failed && emoteItems.length === 0
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 
@@ -937,7 +938,7 @@ export function BackpackPage({
                   })}
                 </div>
                 <div className={`${styles.gridArea} ${styles.gridAreaEmotes}`}>
-                  {!emotes.failed && <div className={styles.breadcrumb}>
+                  {!noEmotesRead && <div className={styles.breadcrumb}>
                     <Chip
                       label={`Emote ${emoteSlot}`}
                       icon={<span className={styles.chipDeck} style={{ backgroundImage: `url(${emotesDeck})` }}>{emoteSlot}</span>}
@@ -953,7 +954,7 @@ export function BackpackPage({
                   </div>}
                   {emotes.loading ? (
                     <SkeletonGrid />
-                  ) : emotes.failed ? (
+                  ) : noEmotesRead ? (
                     <FailedList kind="emotes" onRetry={emotes.retry} />
                   ) : emoteItems.length === 0 ? (
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
@@ -984,7 +985,16 @@ export function BackpackPage({
                       ))}
                     </div>
                   )}
-                  {emotesRead && <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />}
+                  {emotes.failed && !noEmotesRead ? (
+                    <div className={`${styles.pager} ${styles.restFailed}`} role="alert">
+                      <span>Couldn't load your other emotes</span>
+                      <Button variant="secondaryDark" size="md" onClick={() => emotes.retry?.()}>
+                        Retry
+                      </Button>
+                    </div>
+                  ) : (
+                    !emotes.loading && <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />
+                  )}
                 </div>
               </div>
             )}

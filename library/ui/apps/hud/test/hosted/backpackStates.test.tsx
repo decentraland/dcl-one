@@ -89,12 +89,23 @@ describe('backpack wearables that fail to load', () => {
 describe('backpack emotes that fail to load', () => {
   const wave = { urn: 'urn:e', name: 'Wave', rarity: 'base' }
 
-  it('says the emotes could not be loaded and offers Retry, without the base ones', () => {
+  it('keeps the base ones, says that the others are missing and offers Retry', () => {
+    const [retry, equip] = [vi.fn(), vi.fn()]
+    renderBackpack({}, { failed: true, list: [wave], retry, equip })
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your other emotes")
+    expect(screen.queryByText("Couldn't load your emotes")).toBeNull()
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Wave' }))
+    expect(equip).toHaveBeenCalledWith(expect.any(Number), wave.urn)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('with nothing to show, says the emotes could not be loaded and offers Retry', () => {
     const retry = vi.fn()
-    renderBackpack({}, { failed: true, list: [wave], retry })
+    renderBackpack({}, { failed: true, list: [], retry })
     fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText("Couldn't load your emotes")).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Wave' })).toBeNull()
     expect(screen.queryByText('No item selected')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledTimes(1)

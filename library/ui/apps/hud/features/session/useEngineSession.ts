@@ -245,6 +245,8 @@ const SKYBOX_SETTLE_MS = 300
 // Unity's wording (BackpackEquipStatusController's in-world warning) when a profile deploy fails.
 export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar profile. Please try again.'
 
+const NO_OUTFITS: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
+
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
@@ -2096,7 +2098,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Mirror of catalogItems for equipWearables' optimistic equipped-set rebuild (avoids stale closure).
   const catalogItemsRef = useRef<Wearable[]>([])
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
-  const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
+  const [outfits, setOutfits] = useState<OutfitsMetadata>(NO_OUTFITS)
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
   const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
@@ -4049,6 +4051,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         })
       }
       if (kind === 'getEmotes' || kind === 'getOutfits') setListRead(kind, 'loading')
+      // an answer to the account before this one may have come after its sign-out
+      if (kind === 'getOutfits') setOutfitsLoaded(false)
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
@@ -5825,7 +5829,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCatalogTotal(0)
     setLookRequest(null)
     setListRead('getEmotes', null)
+    setEmotes([])
     setListRead('getOutfits', null)
+    setOutfits(NO_OUTFITS)
     setOutfitsLoaded(false)
     setEquippedWearables([])
     setBodyShape(undefined)

@@ -386,6 +386,14 @@
 .gridAreaEmotes .pager {
   top: 753px;
 }
+/* In the pager's place, as the base emotes fill less than a page. */
+.restFailed {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: var(--type-16);
+  color: var(--error-text);
+}
 /* The emotes grid starts 51px higher; its empty state sits where the wearables' does. */
 .gridAreaEmotes .emptyState {
   top: 398px;

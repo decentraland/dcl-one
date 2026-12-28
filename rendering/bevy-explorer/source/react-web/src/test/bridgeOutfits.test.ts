@@ -486,6 +486,21 @@ describe('the bridge outfits domain', () => {
         expect(settled()).toEqual([{ kind: 'outfits', metadata: { outfits: [], namesForExtraSlots: [] }, failed: true }])
       })
 
+      it('should send the ones that another read brought meanwhile', async () => {
+        const { request, settled } = await bridge()
+        let fail = (_error: Error): void => {}
+        getJson.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+        const slow = request({ kind: 'getOutfits' })
+        await vi.waitFor(() => expect(getJson).toHaveBeenCalledTimes(1))
+        getJson.mockResolvedValue({ metadata: stored })
+        await request({ kind: 'getOutfits' })
+
+        fail(new Error('down'))
+        await slow
+        const answer = { kind: 'outfits', metadata: shown(stored) }
+        expect(settled()).toEqual([answer, answer])
+      })
+
       it('should read them again when asked again', async () => {
         const { request, settled } = await bridge()
         await request({ kind: 'getOutfits' })

@@ -80,11 +80,23 @@ describe.each([
   })
 })
 
-it('a sign-out forgets that the saved outfits were read', async () => {
+it('a sign-out forgets the emotes and the saved outfits, also those that arrive after it', async () => {
   const h = renderSession()
   await enterAsGuest(h)
-  h.driver.emit(outfits())
-  expect(h.session().backpack.outfitsLoaded).toBe(true)
+  const color = { color: { r: 0, g: 0, b: 0, a: 1 } }
+  const outfit = { bodyShape: 'urn:body', eyes: color, hair: color, skin: color, wearables: [], forceRender: [] }
+  const saved: SceneToPage = { kind: 'outfits', metadata: { outfits: [{ slot: 0, outfit }], namesForExtraSlots: [] } }
+  h.driver.emit(saved)
+  h.driver.emit({ kind: 'emotes', emotes: [{ urn: 'urn:e', name: 'Wave', rarity: 'base', slot: 0 }] })
+  expect(h.session().backpack).toMatchObject({ outfitsLoaded: true, outfits: [{ slot: 0 }] })
+  expect(h.session().emotes.list).toHaveLength(1)
+
   act(() => h.session().logout())
+  expect(h.session().backpack).toMatchObject({ outfitsLoaded: false, outfits: [] })
+  expect(h.session().emotes.list).toEqual([])
+
+  h.driver.emit(saved)
+  await enterAsGuest(h)
+  act(() => h.session().backpack.toggle())
   expect(h.session().backpack.outfitsLoaded).toBe(false)
 })

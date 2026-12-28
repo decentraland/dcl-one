@@ -9,7 +9,8 @@ const http = vi.hoisted(() => ({
 }))
 const player = vi.hoisted(() => ({ current: { userId: '0xme' } as { userId: string } | null }))
 vi.mock('../../bridge-scene/src/http', () => http)
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
+const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player.current }))
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   http.catalystBase.mockImplementation(async () => 'https://peer.test')
   player.current = { userId: '0xme' }
+  look.current = null
 })
 
 describe('bridge catalog page', () => {
@@ -83,6 +85,23 @@ describe('bridge emotes list', () => {
     const base = answers[0]!.urns
     expect(base).toHaveLength(10)
     expect(answers).toEqual([{ urns: base, failed: true }, { urns: [...base, OWNED], failed: undefined }])
+  })
+
+  it('a slot cleared while the owned emotes are read is empty in the answer', async () => {
+    player.current = { userId: '0xslots' }
+    const wheel = (first: string): { emotes: string[] } => ({ emotes: [first, 'dance', ...Array<string>(8).fill('')] })
+    look.current = wheel('wave')
+    let answer = (_page: unknown): void => {}
+    http.getJson.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const { sent, ask } = start()
+    const asked = ask({ kind: 'getEmotes' })
+    await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+
+    look.current = wheel('')
+    answer({ elements: [], totalAmount: 0 })
+    await asked
+    const slots = sent.flatMap((m) => (m.kind === 'emotes' ? m.emotes.map((e) => e.slot) : []))
+    expect(slots.filter((slot) => slot != null && slot >= 0)).toEqual([1])
   })
 
   it('with no player yet the base emotes are marked as failed: the owned ones were never read', async () => {

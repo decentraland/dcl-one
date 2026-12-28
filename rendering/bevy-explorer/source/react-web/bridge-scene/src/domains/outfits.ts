@@ -378,7 +378,8 @@ export function registerOutfits(ctx: Ctx): void {
     // A save or delete checks the active entity again before editing these slots.
     const metadata = await loadMetadata(me.userId, me.isGuest).catch((e: unknown) => {
       console.error('[outfits] read failed', e)
-      return null
+      // another read may have brought them meanwhile
+      return known.get(me.userId.toLowerCase()) ?? null
     })
     const open = storageOpen()
     await emit(me.userId, metadata ?? EMPTY, metadata == null ? { failed: true } : {})
