@@ -756,7 +756,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
       press(await review("3"));
       const alert = await dialog().findByRole("alert");
-      expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of the current one, and nothing was listed. Check My items to see if it's still for sale.");
+      expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of this one, and nothing was listed. Check My items to see if it's still for sale.");
       expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
       expect(dialog().getByText("Close")).toBeInTheDocument();
       expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelOrder"], ["MetaTransaction"], 0]);
