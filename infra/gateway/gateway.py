@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import subprocess
 import sys
@@ -60,6 +61,8 @@ STORAGE_UPLOADS_PER_ADDRESS = 10
 # Connections one worker of the public gateway can hold. A proxied one takes two, and the
 # players' WebSockets stay open for the whole session. README.md, "Connections and memory".
 CONNECTIONS_PER_WORKER = 16384
+# Files that worker may open: a socket for each connection, and as many again beside them.
+FILES_PER_WORKER = 2 * CONNECTIONS_PER_WORKER
 # File downloads in flight, on average per nginx worker: the workers share one count. Each
 # takes two of a worker's connection slots and a 32 KiB buffer, so downloads waiting on a
 # hung mount leave nearly all of the slots to other requests.
@@ -837,7 +840,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     drain = f'worker_shutdown_timeout {cfg["worker_drain"]}s;' if active else ""
     config = f"""
 worker_processes auto;
-worker_rlimit_nofile {2 * CONNECTIONS_PER_WORKER};
+worker_rlimit_nofile {FILES_PER_WORKER};
 {drain}
 pid {folder}/nginx.pid;
 error_log /dev/stderr warn;
@@ -1233,6 +1236,18 @@ def primary_warning(cfg):
     return None
 
 
+def file_limit_error(cfg):
+    """What to tell the operator when the process may not open the files that a worker needs.
+
+    nginx itself logs an alert and keeps the lower limit, which shows only under load.
+    """
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if cfg.get("mode") == SCENE_STORAGE_MODE or limit == resource.RLIM_INFINITY or limit >= FILES_PER_WORKER:
+        return None
+    return (f"error: the hard limit of open files is {limit} and each nginx worker needs {FILES_PER_WORKER}: "
+            "the gateway runs, but its workers can run out of files under load; raise the container's limit")
+
+
 def main(folder=RUNTIME):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--table", required=True, type=Path)
@@ -1247,9 +1262,9 @@ def main(folder=RUNTIME):
         text = render(table, cfg, args.mime, folder=folder)
     except ValueError as error:
         parser.error(str(error))
-    warning = primary_warning(cfg)
-    if warning:
-        print(warning, file=sys.stderr, flush=True)
+    for message in (primary_warning(cfg), file_limit_error(cfg)):
+        if message:
+            print(message, file=sys.stderr, flush=True)
     folder.mkdir(mode=0o700, exist_ok=True)
     if cfg["active"]:
         # Only the gateway user may access the trusted dispatch listener.

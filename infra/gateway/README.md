@@ -506,10 +506,12 @@ or `/cast-presenter-service/` unprefixed; no service of these hosts has such a p
 
 Each nginx worker holds up to 16,384 connections and may open 32,768 files. The
 container's hard limit of open files must be at least that; Docker's default
-usually is, and `--ulimit nofile=<soft>:<hard>` sets it. nginx starts one worker for
-each processor of the machine, whatever the container's share of it. A proxied
-request or WebSocket takes two connections, and nginx does not spread long
-sockets evenly over the workers, so plan with about half of the sum.
+usually is, and `--ulimit nofile=<soft>:<hard>` sets it. With a lower one the
+gateway still starts, and logs `error: the hard limit of open files is` once.
+nginx starts one worker for each processor of the machine, whatever the
+container's share of it. A proxied request or WebSocket takes two connections,
+and nginx does not spread long sockets evenly over the workers, so plan with
+about half of the sum.
 
 Size the container's memory limit from these figures, measured with eight
 workers and small messages:

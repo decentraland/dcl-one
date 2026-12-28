@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -34,6 +35,27 @@ class ConfigurationTest(unittest.TestCase):
                 text = gateway.render(table, cfg, "/mime.types")
                 self.assertEqual(re.findall(r"worker_connections (\d+);", text), ["16384"])
                 self.assertEqual(re.findall(r"(?m)^worker_rlimit_nofile (\d+);", text), ["32768"])
+
+    def test_a_hard_limit_below_the_files_of_a_worker_is_logged_once_and_the_gateway_starts(self):
+        cases = [(4096, "", 1), (32767, "", 1), (32768, "", 0), (-1, "", 0), (4096, gateway.SCENE_STORAGE_MODE, 0)]
+        with tempfile.TemporaryDirectory() as temp:
+            table = Path(temp) / "routes.json"
+            table.write_text(json.dumps(self.production_table()))
+            argv = ["gateway.py", "--table", str(table), "--nginx", "nginx", "--mime", "/mime.types"]
+            for hard, mode, lines in cases:
+                env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_MODE": mode}
+                with (self.subTest(hard=hard, mode=mode), mock.patch("sys.argv", argv),
+                      mock.patch.dict("os.environ", env, clear=True),
+                      # Unlimited is -1 on some systems, so it compares below every number.
+                      mock.patch.object(gateway.resource, "RLIM_INFINITY", -1),
+                      mock.patch.object(gateway.resource, "getrlimit", return_value=(1024, hard)),
+                      mock.patch.object(gateway.subprocess, "run"), mock.patch.object(gateway.os, "execv") as start,
+                      mock.patch("sys.stderr", new_callable=io.StringIO) as log):
+                    gateway.main(Path(temp))
+                    start.assert_called_once()
+                    message = f"error: the hard limit of open files is {hard} and each nginx worker needs 32768"
+                    self.assertEqual(log.getvalue().count(message), lines)
+                    self.assertEqual(len(log.getvalue().splitlines()), lines)
 
     def test_every_level_that_hides_a_header_also_hides_the_upstream_referrer_policy(self):
         # nginx inherits proxy_hide_header only where a level declares none of its own.
