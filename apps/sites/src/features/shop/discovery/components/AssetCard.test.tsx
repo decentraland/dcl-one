@@ -255,6 +255,18 @@ describe("the card's price row", () => {
     expectViewLinks();
   });
 
+  it("an item on Ethereum shows VIEW: nothing sells it new there, so the cart never takes it", async () => {
+    card(item({ available: 5, chainId: 1, network: "ETHEREUM", priceCredits: 0, manaWei: "12000000000000000000" }), "web3");
+    await settle();
+    // Nor a price, which its page doesn't offer either.
+    const article = screen.getByTestId("card-link").closest("article") ?? document.body;
+    expect(article).toHaveTextContent(/not for sale/i);
+    expect(article).not.toHaveTextContent("12");
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.queryByTestId("card-add-round")).toBeNull();
+    expectViewLinks();
+  });
+
   it("Add to cart puts the item in the cart and opens the drawer over the page, as upstream's card", async () => {
     shopCart.clear();
     shopCartDrawer.close();

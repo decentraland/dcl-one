@@ -10,7 +10,7 @@
 import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, OtherOrderRemovedError, RemovalCheckFailed, removeOnce, removeOrderOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified, ShopManaLine } from "@dcl/one-ui";
+import { Alert, GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -415,7 +415,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
             <>
               {choices}
               {inDollars}
-              <DialogNote>Only the selected listing will be removed. Other listings will stay active.</DialogNote>
+              <Alert tone="info" role="note">Only the selected listing will be removed. Other listings will stay active.</Alert>
             </>
           ) : (
             <>

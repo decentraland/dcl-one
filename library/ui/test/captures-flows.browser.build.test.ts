@@ -262,6 +262,15 @@ describe('when a flow keeps the rules', () => {
   )
 
   it(
+    'should take each image with the mouse off what a press drew under it',
+    async () => {
+      const manifest = await run('test/flow/uncovers')
+      expect(manifest.captures.at(-1)?.effects).toEqual({ hovered: 0 })
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should turn touch input off for a desktop after a phone, so its pages hover',
     async () => {
       const manifest = await run('test/flow/pressed,test/flow/hovers', {

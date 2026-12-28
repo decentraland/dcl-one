@@ -209,6 +209,7 @@ describe("AcceptOfferDialog", () => {
     expect(wallet.sent).toHaveLength(0);
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("You sold Neon Jacket for 8 MANA. Any fees and royalties came out of that amount before it reached your wallet.");
+    expect(screen.getByTestId("shop-accept-done").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
     expect([wallet.sent.length, locked()]).toEqual([1, true]);
   });
@@ -366,6 +367,7 @@ describe("AcceptOfferDialog", () => {
       expect([step(), posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual(["Step 1 of 2 · Authorize", 0, 0, 0, false]);
       await authorize();
       expect(await screen.findByRole("group", { name: "Accept the offer" })).toHaveTextContent("Authorized. Confirm to sell Neon Jacket for 8 MANA.");
+      expect(screen.getByRole("group").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
       expect(screen.getByRole("group")).toHaveTextContent("It stays authorized even if you don't accept this offer.");
       // The permission alone went out, and the token's offers are free until the next press.
       expect([step(), posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual(["Step 2 of 2 · Accept", 1, 1, 0, false]);
@@ -577,9 +579,9 @@ describe("AcceptOfferDialog", () => {
       const { wallet, locked } = await review();
       await accept();
       await authorize();
-      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again.");
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the authorization went out, so the offer wasn't accepted. Wait a few minutes before you try again.");
       // The relay had it: the wallet's activity shows nothing of it.
-      expect(screen.getByRole("dialog", { name: /^Permission not confirmed/ })).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: /^Authorization not confirmed/ })).toBeInTheDocument();
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
       // No acceptance went out: the page may still accept an offer on the token.
@@ -598,9 +600,30 @@ describe("AcceptOfferDialog", () => {
       // There the permission has a fee of its own.
       expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("on Ethereum to transfer your items of this collection when you sell them. Nothing is sold yet: you only pay the network fee.");
       await authorize();
-      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Check your wallet's activity before you try again.");
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the authorization went out, so the offer wasn't accepted. Check your wallet's activity before you try again.");
       expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
       expect(posts).toBe(0);
+    });
+
+    it("should say that the authorization isn't confirmed yet, with nothing accepted", async () => {
+      setChain({ pending: all });
+      const { wallet, locked } = await review();
+      await accept();
+      await authorize();
+      expect(await screen.findByTestId("shop-accept-pending")).toHaveTextContent("Polygon hasn't confirmed the authorization yet, so the offer wasn't accepted. Accept it once it does.");
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+    });
+
+    it.each<[string, () => void, string]>([
+      ["the network rejects it", () => { relay = took; setChain({ reverted: all }); }, "The network rejected the authorization."],
+      ["the relay takes none", () => void (relay = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 })), "Authorizing the Marketplace with no network fee isn't available right now."],
+    ])("should say why it wasn't authorized when %s", async (_what, fails, why) => {
+      fails();
+      const { wallet } = await review();
+      await accept();
+      await authorize();
+      expect(await screen.findByRole("alert")).toHaveTextContent(why);
+      expect(wallet.sent).toHaveLength(0);
     });
 
     it.each(LOST)("should ask again for a permission after %s from the relay, and accept, with no reload", async (_what, answer) => {
