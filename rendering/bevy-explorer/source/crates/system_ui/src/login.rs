@@ -292,7 +292,8 @@ fn update_profile_for_realm(
 }
 
 /// A stored sign-in must last longer than this to be used again: the web page's
-/// `RELOGIN_MARGIN_MS` (explorer-core's `features/auth/sso.ts`).
+/// `RELOGIN_MARGIN_MS` (explorer-core's `features/auth/sso.ts`). The sign-in page hands over none
+/// that this refuses: `MIN_HANDOFF_LIFETIME_MS` (`apps/sites/src/routes/lib/auth-deeplink.ts`).
 const RELOGIN_MARGIN: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 
 fn get_previous_login(config: &AppConfig) -> Option<PreviousLogin> {
