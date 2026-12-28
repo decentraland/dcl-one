@@ -23,6 +23,7 @@ three of them for Builder alone. Each cause has a rule here.
 | Reward writers and the payment guard needed source changes, a queue drain and a 24-hour wait. | Deploy the source's off switches early. Stop checkout more than 24 hours ahead. |
 | Reopening waited for review. One reopening merged early and cancelled a window. | Approve the opening change beforehand, keep it in draft, and check live state instead of the change's status. |
 | Map, bids, curation, item registry, bundle conversion, profile pictures and scene services were found off after opening. | Pass the [readiness gate](#2-pass-the-readiness-gate) on every service before the freeze. |
+| Bevy variants and distant views were still read from the old account's bucket, and the converter still wrote there, after the target was in use. | Before the freeze, give the target its own [bucket for converted files](data-migration.md#converted-client-files), its address and its converter. |
 | Copying files through the serving API made its storage checks time out. | Copy in bulk while the target serves nobody. |
 
 ## The sequence
@@ -69,6 +70,7 @@ and every feed of a service that the import covers off. Stage 4 stops these jobs
 | Genesis content and profiles | [Content sync](data-migration.md#3-copy-genesis-content-before-dependent-database-imports), left running from its saved cursor | Required scenes present, rejections decided |
 | Chain and catalogue indexes | Index worker with every index the services read, including bids, curation committee, third-party registry, LAND and rentals | Each cursor has full history, is folded to its last block and has no quarantine |
 | Asset bundles | Fill the target's bundle store ([local registry reads](adr/2026-12-25-registry-local-reads.md)) and enable its converter | Every active entity that is complete at the source is stored |
+| Bevy variants, distant views and satellite tiles | [Copy the converter's bucket](data-migration.md#converted-client-files) to one in the target's account, then make the target's converter write there | Every source key is in the target with the same size and checksum, and clients load from the new address |
 | Profile pictures | Copy the active profiles' pictures | Every picture the source has is stored |
 | Lists, flags and remote denylists | Configured mirrors | Stored values match the source |
 | The old content server's own denylist file | [`catalyst content import-denylist`](../tooling/migration/README.md#before-a-cutover-run), before the target serves any content. No mirror brings it: without it, content that an operator hid becomes public. | The command's counts match the file |
@@ -120,7 +122,8 @@ Also record a decision for:
   including the defaults of `NODE_POSTURE=mirror`, which name hosts the target may
   take over. After the switch such a setting makes the target read itself. Each one
   needs an empty value, a replacement or an owner who keeps the host running.
-- **Asset-bundle conversion.** The converter must accept the target and stop
+- **Asset-bundle conversion.** The converter and the bucket it writes must run in an
+  account that stays open. The converter must accept the target and stop
   treating its entities as owned by the old content server, or it refuses them
   once the hostname moves.
 - **Exceptions.** Keep one private register with each record or file that will not move,
@@ -206,7 +209,8 @@ pinned release. Create a private directory for the outputs, `$FREEZE_DIR` below.
    indexes. Then record the target's recovery point, take the final snapshots,
    including the referral days in Redis, and confirm on every target replica that
    `GET /writes` reports all six planes closed.
-5. **Copy the last files** with the same `blobs` commands, plus `--retry-missing`
+5. **Copy the last files.** Repeat the [converted-file copy](data-migration.md#converted-client-files),
+   then run the same `blobs` commands, plus `--retry-missing`
    for `builder-server` and `worlds-content-server`. Without it, a file that an
    earlier pass recorded as missing is skipped even if it exists now, its item is
    left out of the load, and step 7 cannot see it. Then compare
@@ -300,8 +304,9 @@ reconcile.
 - Keep the source read-only, never accepting writes, for the recovery window.
 - Convert, publish and view one real scene and one real item end to end.
 - Watch duplicate notices, payments, index delay and failed deployments.
-- Move or archive what other services still read from the old account. Close
-  the account last.
+- Move or archive what other services still read from the old account. List its
+  buckets and give each one an owner, a copy or a written decision to drop it:
+  files that no active record uses are lost with the account. Close the account last.
 - Remove staging databases, temporary roles and private exports.
 
 ## Tool changes that would shorten the freeze
