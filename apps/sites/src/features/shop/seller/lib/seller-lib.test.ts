@@ -16,7 +16,7 @@ import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMar
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { myLandKey } from "@shop/land/my-land";
-import type { MyAsset } from "@shop/market/lib/api";
+import type { MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { WalletAccountChangedError } from "../../market/lib/tx";
 import { MetaTransactionError } from "../../market/lib/metaTx";
@@ -44,7 +44,7 @@ import {
 import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, prepareImportRow, RelistFailedError, type ImportItem } from "./import";
-import { patchManageCaches, type ManagePatch } from "./manage-cache";
+import { myAssetsKey, patchManageCaches, type ManagePatch } from "./manage-cache";
 import { parcelResult, saleOrder } from "../../land/fixtures";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
@@ -941,25 +941,117 @@ describe("capabilities and caches", () => {
     expect([[...own, 1], [...mine, 1]].map((key) => [qc.getQueryData(key), qc.getQueryState(key)!.dataUpdatedAt])).toEqual([[second, 1], [last, 1]]);
   });
 
-  it.each<[string, ManagePatch]>([
-    ["is put on sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }],
-    ["is taken off sale", { kind: "removed" }],
-    ["is gone", { kind: "gone" }],
-  ])("has On Sale and Not for Sale read again the next time they open, and not before, after a token %s", async (_, patch) => {
+  describe("the account's lists by status", () => {
+    const asset = (tokenId: string, over: Partial<MyAsset> = {}): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null, ...over });
+    const price = (wei: bigint) => ({ kind: "mana", wei: wei as never }) as const;
+    const sold = (tokenId: string, wei = 5n) => asset(tokenId, { isOnSale: true, listing: { tradeId: "t1", orderId: "", price: price(wei) } });
+    const page = (status: "all" | "on_sale" | "not_for_sale", index = 0, { address = BOOK.buyer as string, category = "wearable" as MyAssetsCategory } = {}) => [...myAssetsKey(address, category, status, "newest"), index];
+    const target = { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" };
+    const listed: ManagePatch = { kind: "listed", price: price(5n), tradeId: "t1" };
+
+    it.each([
+      { change: "is put on sale", patch: listed, leaves: "not_for_sale", joins: "on_sale", before: asset("42"), after: sold("42") },
+      { change: "is taken off sale", patch: { kind: "removed" } as ManagePatch, leaves: "on_sale", joins: "not_for_sale", before: sold("42"), after: asset("42", { listing: undefined }) },
+    ] as const)("take a token that $change off the one it leaves, and forget the one it joins", ({ patch, leaves, joins, before, after }) => {
+      const qc = new QueryClient();
+      const other = page(joins, 0, { category: "emote" });
+      const theirs = page(joins, 0, { address: BOOK.creator });
+      qc.setQueryData(page("all"), { items: [before, asset("1")], total: 2 });
+      qc.setQueryData(page(leaves), { items: [before, asset("1")], total: 50 });
+      qc.setQueryData(page(leaves, 1), { items: [asset("2")], total: 50 });
+      for (const key of [page(joins), page(joins, 1), other, theirs]) qc.setQueryData(key, { items: [asset("3")], total: 49 });
+      patchManageCaches(qc, target, patch);
+      expect(qc.getQueryData(page("all"))).toEqual({ items: [after, asset("1")], total: 2 });
+      expect(qc.getQueryData(page(leaves))).toEqual({ items: [asset("1")], total: 49 });
+      expect(qc.getQueryData(page(leaves, 1))).toEqual({ items: [asset("2")], total: 50 });
+      expect([page(joins), page(joins, 1)].map((key) => qc.getQueryState(key)!)).toMatchObject([{ status: "pending", data: undefined }, { status: "pending", data: undefined }]);
+      // Neither another category's list nor another account's can hold it.
+      expect([other, theirs].map((key) => qc.getQueryData(key))).toEqual([{ items: [asset("3")], total: 49 }, { items: [asset("3")], total: 49 }]);
+      expect([page("all"), page(leaves), page(leaves, 1), other, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true, false]);
+    });
+
+    it("keep every page of On Sale after a new price for a token one of them holds", () => {
+      const qc = new QueryClient();
+      const second = { items: [sold("9")], total: 49 };
+      qc.setQueryData(page("on_sale"), { items: [sold("42", 3n)], total: 49 });
+      qc.setQueryData(page("on_sale", 1), second);
+      patchManageCaches(qc, target, listed);
+      expect([page("on_sale"), page("on_sale", 1)].map((key) => qc.getQueryData(key))).toEqual([{ items: [sold("42", 5n)], total: 49 }, second]);
+    });
+
+    it.each([
+      ["what its page read of it", { category: "emote" }, [true, false]],
+      ["nothing", null, [false, false]],
+    ])("tell the category of a token that no list holds from %s", (_, token, kept) => {
+      const qc = new QueryClient();
+      const lists = [page("on_sale"), page("on_sale", 0, { category: "emote" })];
+      for (const key of lists) qc.setQueryData(key, { items: [], total: 0 });
+      if (token) qc.setQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer], asset("42", token));
+      patchManageCaches(qc, target, listed);
+      expect(lists.map((key) => qc.getQueryData(key) !== undefined)).toEqual(kept);
+    });
+
+    it.each<[string, ManagePatch, number]>([
+      ["is put on sale", listed, 0],
+      ["is taken off sale", { kind: "removed" }, 1],
+      ["is gone", { kind: "gone" }, 0],
+    ])("read again at once only the list on screen that a token joins, after it %s", async (_, patch, reads) => {
+      const qc = new QueryClient();
+      const lists = [page("all"), page("on_sale"), page("not_for_sale")];
+      const asked: unknown[] = [];
+      for (const queryKey of lists) {
+        const answer = { items: queryKey[3] === "not_for_sale" ? [] : [sold("42")], total: queryKey[3] === "not_for_sale" ? 0 : 1 };
+        onTestFinished(new QueryObserver(qc, { queryKey, queryFn: async () => (asked.push(queryKey[3]), answer), staleTime: 60_000 }).subscribe(() => {}));
+      }
+      await vi.waitFor(() => expect(lists.every((key) => qc.getQueryState(key)!.status === "success")).toBe(true));
+      asked.length = 0;
+      patchManageCaches(qc, target, patch);
+      expect(asked).toEqual(reads ? ["not_for_sale"] : []);
+      expect(lists.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, !reads]);
+    });
+  });
+
+  it.each([
+    ["a page of its items", ["my-assets", BOOK.buyer, "wearable", "all", 1]],
+    ["the token", ["owned-token", BOOK.collection, "42", BOOK.buyer]],
+    ["what is on sale of its items", ["secondary-sale-state", "42"]],
+  ])("starts %s again when the change stops its first read", async (_, queryKey) => {
     const qc = new QueryClient();
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    const closed = [...queryKey, "closed"];
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
+    answers[0]!("before the change");
+    answers[2]!({ items: [], total: 0 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 0 }));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(closed)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 3]);
+  });
+
+  it("leaves a list that couldn't be read as it is, for who opens it to try again", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 0];
+    const queryFn = vi.fn(() => Promise.reject(new Error("down")));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("error"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    expect([qc.getQueryState(queryKey)!.status, queryFn.mock.calls.length]).toEqual(["error", 1]);
+  });
+
+  it("leaves what it patched of a list as it is when the change stops a later read of it", async () => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 0];
     const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
-    const list = (address: string, status: string) => ["my-assets", address, "wearables", status, 0];
-    const mine = [list(BOOK.buyer, "on_sale"), list(BOOK.buyer, "not_for_sale")];
-    const theirs = list(BOOK.creator, "on_sale");
-    const read = vi.fn(async () => ({ items: [asset], total: 1 }));
-    const open = mine.map((queryKey) => new QueryObserver(qc, { queryKey, queryFn: read, staleTime: 60_000 }).subscribe(() => {}));
-    qc.setQueryData(theirs, { items: [], total: 0 });
-    await vi.waitFor(() => expect(mine.every((key) => qc.getQueryState(key)!.status === "success")).toBe(true));
-    read.mockClear();
-    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
-    expect([...mine, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, false]);
-    expect(read).not.toHaveBeenCalled();
-    for (const close of open) close();
+    qc.setQueryData(queryKey, { items: [asset], total: 1 }, { updatedAt: 1 });
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>(() => signal.addEventListener("abort", () => {})));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledOnce());
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    expect([qc.getQueryData(queryKey), qc.getQueryState(queryKey)!.fetchStatus, qc.getQueryState(queryKey)!.isInvalidated, queryFn.mock.calls.length]).toEqual([{ items: [], total: 0 }, "idle", true, 1]);
   });
 
   it.each<[string, ManagePatch]>([

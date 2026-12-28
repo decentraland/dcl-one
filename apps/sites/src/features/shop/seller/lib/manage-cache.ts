@@ -4,11 +4,11 @@
 // Invalidation still runs beside it for the authoritative answer. One change from upstream: a token's
 // listing is a resale, so the patch carries the signed MANA price, never a credit price.
 
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { isMyLand, myLandKey } from "@shop/land/my-land";
-import type { ListingPrice, MyAsset } from "@shop/market/lib/api";
+import type { ListingPrice, MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 
 export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string };
 
@@ -18,6 +18,9 @@ export type ManagePatch = { kind: "listed"; price: ListingPrice; tradeId?: strin
 type MyAssetsPage = { items: MyAsset[]; total: number };
 type MyLandPage = { results: NftResult[]; total: number };
 type SecondarySaleMap = Record<string, { price: ListingPrice; tradeId: string }>;
+
+/** One of the account's lists of items: those of a category, with a status, filtered by the rest. Each page adds its number. */
+export const myAssetsKey = (address: string, category: MyAssetsCategory, status: "all" | "on_sale" | "not_for_sale", ...filters: unknown[]): QueryKey => ["my-assets", address, category, status, ...filters];
 
 function applyToAsset(asset: MyAsset, patch: ManagePatch): MyAsset {
   if (patch.kind === "listed") {
@@ -59,6 +62,44 @@ function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: Man
 }
 
 /**
+ * Stops what is being read under `keys`, whose answer may be from before the change. A read on screen that had nothing to show
+ * yet would stay so: what this returns starts it again.
+ */
+function stopReads(qc: QueryClient, keys: QueryKey[]): () => void {
+  const waited = keys.flatMap((queryKey) => qc.getQueryCache().findAll({ queryKey, type: "active", predicate: ({ state }) => state.fetchStatus !== "idle" && state.data === undefined }));
+  for (const queryKey of keys) void qc.cancelQueries({ queryKey });
+  return () => void qc.refetchQueries({ predicate: (query) => waited.includes(query) });
+}
+
+/**
+ * The same over the account's lists of items. On Sale and Not for Sale hold a token by its state: the list it leaves loses its row,
+ * and the one it joins, which can't tell where it goes, is read as if for the first time. The others keep their pages, and are
+ * read again the next time they open: the items after one that left moved one place up.
+ */
+function patchMyAssets(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
+  const lists = address ? ["my-assets", address] : ["my-assets"];
+  const is = (asset: MyAsset) => same(asset, contractAddress, tokenId);
+  const [leaves, joins] = { listed: ["not_for_sale", "on_sale"], removed: ["on_sale", "not_for_sale"], gone: [] }[patch.kind];
+  let category = qc.getQueriesData<MyAsset | null>({ queryKey: ["owned-token", contractAddress, tokenId] }).find(([, token]) => token)?.[1]?.category;
+  const holding = new Set<string>();
+  const listOf = (queryKey: QueryKey) => hashKey(queryKey.slice(0, -1));
+  for (const { queryKey, state } of qc.getQueryCache().findAll({ queryKey: lists })) {
+    const page = state.data as MyAssetsPage | undefined;
+    const rows = page?.items?.filter(is) ?? [];
+    if (!page || !rows[0]) continue;
+    category = rows[0].category;
+    holding.add(listOf(queryKey));
+    const out = patch.kind === "gone" || queryKey[3] === leaves;
+    qc.setQueryData<MyAssetsPage>(
+      queryKey,
+      out ? { items: page.items.filter((a) => !is(a)), total: Math.max(0, page.total - rows.length) } : { ...page, items: page.items.map((a) => (is(a) ? applyToAsset(a, patch) : a)) },
+    );
+  }
+  void qc.invalidateQueries({ queryKey: lists, refetchType: "none" });
+  if (joins) void qc.resetQueries({ queryKey: lists, predicate: ({ queryKey }) => queryKey[3] === joins && (!category || queryKey[2] === category) && !holding.has(listOf(queryKey)) });
+}
+
+/**
  * Reads again what `patchManageCaches` writes, without writing to it: for a change that isn't known for sure, which a
  * patch would show as done.
  */
@@ -70,35 +111,19 @@ export function invalidateManageCaches(qc: QueryClient, { address, contractAddre
   void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
 }
 
-/**
- * Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. The account's
- * lists are read again the next time they open: the change may have moved the token between On Sale and Not for Sale, whose pages
- * and totals count it, or the items after it one place up.
- */
+/** Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId } = target;
   if (!contractAddress || !tokenId) return;
   const key = `${contractAddress.toLowerCase()}-${tokenId}`;
   const gone = patch.kind === "gone";
-  const assets = address ? ["my-assets", address] : ["my-assets"];
-
-  void qc.cancelQueries({ queryKey: ["owned-token", contractAddress, tokenId] });
-  void qc.cancelQueries({ queryKey: ["secondary-sale-state"] });
-  if (address) void qc.cancelQueries({ queryKey: ["my-assets", address] });
+  const readOn = stopReads(qc, [["owned-token", contractAddress, tokenId], ["secondary-sale-state"], ...(address ? [["my-assets", address]] : [])]);
+  patchMyAssets(qc, { address, contractAddress, tokenId }, patch);
 
   qc.setQueriesData<MyAsset | null>({ queryKey: ["owned-token", contractAddress, tokenId] }, (prev) => {
     if (!prev) return prev;
     return gone ? null : applyToAsset(prev, patch);
   });
-
-  qc.setQueriesData<MyAssetsPage>({ queryKey: assets }, (page) => {
-    const rows = page?.items?.filter((a) => same(a, contractAddress, tokenId)).length;
-    if (!page || !rows) return undefined;
-    if (gone) return { items: page.items.filter((a) => !same(a, contractAddress, tokenId)), total: Math.max(0, page.total - rows) };
-    return { ...page, items: page.items.map((a) => (same(a, contractAddress, tokenId) ? applyToAsset(a, patch) : a)) };
-  });
-
-  void qc.invalidateQueries({ queryKey: assets, refetchType: "none" });
 
   patchMyLand(qc, { address, contractAddress, tokenId }, patch);
 
@@ -109,4 +134,6 @@ export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: 
     else delete next[key];
     return next;
   });
+
+  readOn();
 }

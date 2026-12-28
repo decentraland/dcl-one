@@ -16,6 +16,7 @@ import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useMyStoreAccess, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { fetchImportable } from "../../seller/lib/import";
+import { myAssetsKey } from "../../seller/lib/manage-cache";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bidAssetKey, fetchBidAssets, fetchBidsByAddress, fetchMyAssets, type Bid, type MyAssetsCategory } from "@shop/market/lib/api";
 import { useUrlFilters } from "../../discovery/navigation";
@@ -121,7 +122,7 @@ function filtersOf(asked: typeof FILTERS, section: OwnedSection): OwnedFilters {
 }
 
 function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
-  return usePagedList(["my-assets", address, section, f.status, f.rarities, f.subCategory, f.search, f.sort], `${SECTION_LABEL[section]} pages`, async (page) => {
+  return usePagedList(myAssetsKey(address, CATEGORY[section], f.status, f.rarities, f.subCategory, f.search, f.sort), `${SECTION_LABEL[section]} pages`, async (page) => {
     const sub = f.subCategory ? SUBCAT_MAP[f.subCategory] : undefined;
     const res = await fetchMyAssets(shopClient(), address, {
       ...page,

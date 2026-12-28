@@ -22,6 +22,7 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MA
 import type { Bid } from "@shop/market/lib/api";
 import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, type FakeRoute } from "@/features/shop/market/testing";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
+import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
@@ -323,7 +324,8 @@ describe("My items", () => {
     const open = (path: string, state: State) => {
       const m = mountShop({ path, who: "web3", routes: [many(state), importable(0)] });
       const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams);
-      return { ...m, asked, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
+      const account = () => m.client.getQueryCache().find({ queryKey: ["my-assets"], exact: false })!.queryKey[1] as string;
+      return { ...m, asked, account, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
     };
 
     it("opens the page picked, on its own and in the address; Back opens the one before at once", async () => {
@@ -492,6 +494,43 @@ describe("My items", () => {
       fireEvent.click(pager().getByRole("button", { name: "2" }));
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("reads a page again when a transfer from another one stops its first read", async () => {
+      const state: State = { count: 110 };
+      const m = open("/shop/my-items", state);
+      await screen.findByText("wearable 0");
+      state.held = new Promise(() => {});
+      fireEvent.click(pager().getByRole("button", { name: "2" }));
+      await waitFor(() => expect(m.skips()).toEqual(["0", "48"]));
+      state.held = undefined;
+      state.count = 109;
+      act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "gone" }));
+      expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+      expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(48);
+      expect([m.address(), m.skips()]).toEqual(["?page=2", ["0", "48", "48"]]);
+    });
+
+    it("says that On Sale couldn't be read, and not that nothing is, when it fails after the only item is listed", async () => {
+      const state: State = { count: 0 };
+      const m = open("/shop/my-items?status=on_sale", state);
+      expect(await screen.findByText("Nothing matches these filters")).toBeInTheDocument();
+      state.count = 1;
+      fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+      await screen.findByText("wearable 0");
+      await act(async () => void (await m.router.navigate("/shop/my-items?section=bids")));
+      act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" }));
+      state.down = true;
+      await act(async () => void (await m.router.navigate("/shop/my-items?status=on_sale")));
+      expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+      expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+      // It left Not for Sale, whose page is as it was but for it.
+      fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+      expect(await screen.findByText("Nothing matches these filters")).toBeInTheDocument();
+      expect(screen.queryByText("wearable 0")).toBeNull();
+      state.down = false;
+      fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
+      expect(await screen.findByText("wearable 0")).toBeInTheDocument();
     });
 
     it("keeps the page it shows when reading it again fails", async () => {
