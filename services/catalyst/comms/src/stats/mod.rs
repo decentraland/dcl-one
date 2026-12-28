@@ -5,7 +5,10 @@ use crate::protocol::bus::statistics::{
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use tokio::sync::watch;
 
 pub mod content;
 pub mod http;
@@ -17,6 +20,8 @@ pub mod runtime;
 pub struct Reader {
     transfer: Mutex<Replica>,
     visible: RwLock<Arc<Snapshot>>,
+    islands: AtomicUsize,
+    deadline: OnceLock<watch::Sender<Option<Instant>>>,
     /// Fed from the same updates by the one subscription below.
     population: Arc<crate::population::View>,
 }
@@ -27,6 +32,7 @@ struct Replica {
     revision: u64,
     gap: bool,
     member_indexes: HashMap<Arc<str>, usize>,
+    known_until: Option<Instant>,
 }
 impl Replica {
     fn index_members(&mut self, state: &Snapshot) {
@@ -80,21 +86,32 @@ impl Reader {
     /// Subscribe on serve's existing bus. The caller retains the guard for the reader lifetime.
     pub fn subscribe(self: &Arc<Self>, bus: &dyn NatsBus) -> NatsSubscription {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let reader = Arc::downgrade(self);
-            crate::shared::task::spawn_on(&runtime, async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-                loop {
-                    interval.tick().await;
-                    let Some(reader) = reader.upgrade() else {
-                        break;
-                    };
-                    reader
-                        .transfer
-                        .lock()
-                        .assembler
-                        .expire(std::time::Instant::now());
-                    reader.population.publish_metrics();
-                }
+            self.deadline.get_or_init(|| {
+                let reader = Arc::downgrade(self);
+                let (tx, mut rx) = watch::channel(None::<Instant>);
+                crate::shared::task::spawn_on(&runtime, async move {
+                    loop {
+                        let at = *rx.borrow_and_update();
+                        tokio::select! {
+                            changed = rx.changed() => {
+                                if changed.is_err() { return; }
+                            }
+                            _ = async {
+                                match at {
+                                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                let Some(reader) = reader.upgrade() else { return };
+                                let mut replica = reader.transfer.lock();
+                                replica.assembler.expire(Instant::now());
+                                replica.known_until = reader.population.observe_known();
+                                reader.schedule(&replica, true);
+                            }
+                        }
+                    }
+                });
+                tx
             });
         }
         let reader = self.clone();
@@ -107,11 +124,50 @@ impl Reader {
     /// Applies one frame received at `now`, which stamps the population view's receipt time as
     /// well as feeding the assembler. `subscribe` is the only production caller.
     pub(crate) fn receive(&self, bytes: &[u8], now: std::time::Instant) {
-        let reader = self;
-        let mut replica = reader.transfer.lock();
-        let Some((producer, update)) = replica.assembler.receive_update(bytes, now) else {
+        let mut replica = self.transfer.lock();
+        if let Some((producer, update, islands)) =
+            replica.assembler.receive_with_topology(bytes, now)
+        {
+            self.apply(&mut replica, producer, update, islands, now);
+            replica.known_until = self.population.observe_known();
+        }
+        self.schedule(&replica, false);
+    }
+
+    /// Serialize the next wake with incoming frames. Only earlier deadlines
+    /// interrupt a sleep. On wake we recheck the current transfer and population.
+    fn schedule(&self, replica: &Replica, woke: bool) {
+        let Some(tx) = self.deadline.get() else {
             return;
         };
+        let next = replica
+            .assembler
+            .next_expiry()
+            .into_iter()
+            .chain(replica.known_until)
+            .min();
+        let current = *tx.borrow();
+        if current == next
+            || (!woke && matches!((current, next), (Some(old), Some(new)) if old < new))
+        {
+            return;
+        }
+        tx.send_replace(next);
+    }
+
+    pub(crate) fn public_island_count(&self) -> usize {
+        self.islands.load(Ordering::Relaxed)
+    }
+
+    fn apply(
+        &self,
+        replica: &mut Replica,
+        producer: uuid::Uuid,
+        update: Update,
+        islands: Option<usize>,
+        now: Instant,
+    ) {
+        let reader = self;
         let revision = update.revision();
         match update {
             Update::Snapshot { state, .. } => {
@@ -171,6 +227,10 @@ impl Reader {
                 }
                 replica.revision = revision;
             }
+        }
+        // Rejected, partial and out-of-order updates never replace the count.
+        if let Some(count) = islands {
+            self.islands.store(count, Ordering::Relaxed);
         }
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {

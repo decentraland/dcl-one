@@ -2,6 +2,7 @@ import type * as Transactions from './transactions'
 
 export {
   currentSession,
+  heldSignIn,
   identityOf,
   isSocialLogin,
   signedFetch,

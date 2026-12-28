@@ -18,8 +18,9 @@
 //! settles its request and is logged; only with the review flow on does it
 //! act on the collection's curation ([`crate::review`]).
 //! The validator stores the pictures it renders of a claim's items
-//! ([`pictures`]) and its verdict names them.
-//! The `builder-validation-requests` job ([`sweep`]) abandons a request
+//! ([`pictures`]) and its verdict names them; a verdict from the current
+//! claim is reported in the collection's Slack review thread ([`report`]).
+//! The `builder-validation-requests` handler ([`sweep`]) abandons a request
 //! after its third lapsed lease, expires one left unsettled for
 //! [`UNSETTLED_FOR`], each with a notice to the curators, deletes settled
 //! requests after [`KEPT_FOR`], with their pictures, and the seen signatures
@@ -27,6 +28,7 @@
 
 pub mod claims;
 pub mod pictures;
+pub mod report;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -119,7 +121,16 @@ pub(crate) async fn features_on(
     state: &State,
     features: &[&str],
 ) -> Result<bool, ApiError> {
-    if state.settings.validator_secret.is_none() {
+    flags_on(conn, state.settings.validator_secret.is_some(), features).await
+}
+
+/// [`features_on`] for a caller that holds only whether the secret is set.
+pub(crate) async fn flags_on(
+    conn: &mut PgConnection,
+    secret: bool,
+    features: &[&str],
+) -> Result<bool, ApiError> {
+    if !secret {
         return Ok(false);
     }
     let snapshot = feature_flags::stored(conn, APP).await?;
@@ -634,7 +645,7 @@ where
     Ok(settled)
 }
 
-/// One pass of the `builder-validation-requests` job: abandons the requests
+/// One pass of the `builder-validation-requests` handler: abandons the requests
 /// whose third lease lapsed, expires those unsettled for [`UNSETTLED_FOR`]
 /// (each with a notice to the curators, after commit), deletes settled ones
 /// after [`KEPT_FOR`] and the seen signatures whose window has passed.
@@ -652,6 +663,21 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         let mut conn = pool.acquire().await?;
         crate::review::enabled(&mut conn, state).await?
     };
+    // Notify immediately after each commit so a later timeout cannot skip its notices.
+    let notify = |settled: &[(Uuid, String)], reason: &str| {
+        for (collection, name) in settled {
+            tracing::info!(%collection, reason, "builder validation settled without a verdict");
+            state.notices.send(
+                &state.guarded,
+                *collection,
+                name,
+                "",
+                Notice::ValidationNotRequested {
+                    reason: reason.into(),
+                },
+            );
+        }
+    };
     let abandoned = settle_without_verdict(
         pool,
         "abandoned",
@@ -661,6 +687,10 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         MAX_CLAIMS,
     )
     .await?;
+    notify(
+        &abandoned,
+        "the automated review got no verdict after 3 attempts",
+    );
     let expired = settle_without_verdict(
         pool,
         "expired",
@@ -670,6 +700,7 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         now - UNSETTLED_FOR,
     )
     .await?;
+    notify(&expired, "the automated review did not run");
     // Retention runs after the verdict transitions. Bound the rows locked per pass
     // when a worker resumes after a long outage.
     let deleted = sqlx::query(
@@ -686,26 +717,6 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         .bind(now)
         .execute(pool)
         .await?;
-    for (reason, settled) in [
-        (
-            "the automated review got no verdict after 3 attempts",
-            &abandoned,
-        ),
-        ("the automated review did not run", &expired),
-    ] {
-        for (collection, name) in settled {
-            tracing::info!(%collection, reason, "builder validation settled without a verdict");
-            state.notices.send(
-                &state.guarded,
-                *collection,
-                name,
-                "",
-                Notice::ValidationNotRequested {
-                    reason: reason.into(),
-                },
-            );
-        }
-    }
     if deleted > 0 {
         tracing::info!(deleted, "builder validation: settled requests deleted");
     }

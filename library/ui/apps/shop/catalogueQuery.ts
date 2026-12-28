@@ -6,6 +6,7 @@
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { fetchCatalogItems, fetchShopItems, type ShopSort } from '@shop/discovery/api'
+import type { CatalogNetwork } from '@shop/discovery/lib/catalogItem'
 import { SUBCAT_MAP } from '@shop/discovery/lib/categories'
 // The design's ALL pill: the icon library's 3×3 `apps` grid (16px of 4px squares in the 26px slot).
 import allIcon from './assets/all.svg'
@@ -23,6 +24,10 @@ export const SHOP_PAGE_SIZE = 48
 
 export type CatalogueKind = 'wearable' | 'emote'
 export type CatalogueStatus = 'all' | 'on_sale' | 'not_for_sale'
+export type CatalogueNetwork = 'all' | 'ethereum' | 'polygon'
+
+/** The network picked, with the name the catalogue routes take (the web Shop's items grid's map). */
+const NETWORKS: Record<Exclude<CatalogueNetwork, 'all'>, CatalogNetwork> = { ethereum: 'ETHEREUM', polygon: 'MATIC' }
 
 /** A category pill: `all`, or a key of the web Shop's SUBCAT_MAP. */
 export interface CategoryPill {
@@ -75,6 +80,8 @@ export interface CatalogueFilters {
   smart: boolean
   /** A campaign's collections, sorted, that scope the catalogue; empty for the whole of it. */
   contracts: string[]
+  /** The network the items are on; a campaign's scope offers none (`networkOf`). */
+  network: CatalogueNetwork
 }
 
 export const defaultFilters = (kind: CatalogueKind): CatalogueFilters => ({
@@ -88,7 +95,8 @@ export const defaultFilters = (kind: CatalogueKind): CatalogueFilters => ({
   status: null,
   deals: false,
   smart: false,
-  contracts: []
+  contracts: [],
+  network: 'all'
 })
 
 /** A search keeps the server's relevance order unless another sort was picked. */
@@ -96,15 +104,23 @@ export function serverSort(filters: Pick<CatalogueFilters, 'search' | 'sort'>): 
   return filters.search !== '' && filters.sort === 'newest' ? 'relevance' : filters.sort
 }
 
-/** The web Shop's default status (its items grid's `defaultStatusFor`): what is on sale, or everything while searching. */
-export const defaultStatus = (search: string): CatalogueStatus => (search !== '' ? 'all' : 'on_sale')
+/**
+ * The web Shop's default status (its items grid's `defaultStatusFor`): what is on sale, or everything while searching. Items
+ * on Ethereum are sold as MANA resales, which the on-sale feed leaves out, so they start on every status too.
+ */
+export const defaultStatus = (search: string, network: CatalogueNetwork = 'all'): CatalogueStatus =>
+  search !== '' || network === 'ethereum' ? 'all' : 'on_sale'
+
+/** The network the catalogue reads: none inside a campaign's scope (the web's event page offers none), else the one picked. */
+export const networkOf = (filters: Pick<CatalogueFilters, 'network' | 'contracts'>): CatalogueNetwork =>
+  filters.contracts.length > 0 ? 'all' : filters.network
 
 /**
  * The status the catalogue reads: what is on sale inside a campaign's scope (the web's event page locks it so, a search
  * included), else the one picked in the filters, else the default for the search.
  */
-export const statusOf = (filters: Pick<CatalogueFilters, 'status' | 'search' | 'contracts'>): CatalogueStatus =>
-  filters.contracts.length > 0 ? 'on_sale' : (filters.status ?? defaultStatus(filters.search))
+export const statusOf = (filters: Pick<CatalogueFilters, 'status' | 'search' | 'contracts' | 'network'>): CatalogueStatus =>
+  filters.contracts.length > 0 ? 'on_sale' : (filters.status ?? defaultStatus(filters.search, filters.network))
 
 /** Deals are on-sale listings, so they read the listings feed whatever the status says. */
 export const readsListings = (filters: CatalogueFilters, creatorSales: boolean): boolean => statusOf(filters) === 'on_sale' || (creatorSales && filters.deals)
@@ -118,8 +134,8 @@ export const shopQueries = {
    */
   catalogue: (filters: CatalogueFilters, page: number, { creatorSales, marketplace = false }: { creatorSales: boolean; marketplace?: boolean }) =>
     queryOptions({
-      // Keyed by the status it reads, so the default and the same status picked share their pages.
-      queryKey: ['shop', 'catalogue', { ...filters, status: statusOf(filters) }, page, { creatorSales, marketplace }] as const,
+      // Keyed by the status and network it reads, so the default and the same status picked share their pages.
+      queryKey: ['shop', 'catalogue', { ...filters, status: statusOf(filters), network: networkOf(filters) }, page, { creatorSales, marketplace }] as const,
       queryFn: ({ signal }) => {
         const categories = filters.category === 'all' ? undefined : SUBCAT_MAP[filters.category]
         const rarities = filters.rarities.length > 0 ? filters.rarities : undefined
@@ -128,6 +144,8 @@ export const shopQueries = {
         const smart = filters.kind === 'wearable' && filters.smart ? true : undefined
         const paging = { first: SHOP_PAGE_SIZE, skip: page * SHOP_PAGE_SIZE }
         const contractAddresses = filters.contracts.length > 0 ? filters.contracts : undefined
+        const picked = networkOf(filters)
+        const network = picked === 'all' ? undefined : NETWORKS[picked]
         if (readsListings(filters, creatorSales))
           return fetchShopItems(
             {
@@ -143,6 +161,7 @@ export const shopQueries = {
               minPriceCredits: filters.minCredits ?? undefined,
               maxPriceCredits: filters.maxCredits ?? undefined,
               contractAddresses,
+              network,
               ...paging
             },
             shopReads(signal)
@@ -162,6 +181,7 @@ export const shopQueries = {
             minPriceCredits: priced ? (filters.minCredits ?? undefined) : undefined,
             maxPriceCredits: priced ? (filters.maxCredits ?? undefined) : undefined,
             contractAddresses,
+            network,
             ...paging
           },
           shopReads(signal)

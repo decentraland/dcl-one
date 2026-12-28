@@ -42,6 +42,7 @@
             cast-bot = import ./infra/packages/cast-bot.nix darwin;
           in import ./infra/packages/tools.nix { pkgs = import nixpkgs { system = "aarch64-darwin"; }; } // {
             inherit cast-bot;
+            cast-relay = darwin.pkgs.callPackage ./infra/packages/cast-relay.nix { };
             message-router = import ./infra/packages/message-router.nix (darwin // { inherit catalyst cast-bot; });
           } // import ./infra/packages/uuav.nix darwin;
         };

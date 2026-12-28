@@ -35,7 +35,7 @@ use crate::gatekeeper::livekit::{AccessToken, build_adapter_url, join_grants};
 use crate::rooms::{ResolveError, RoomRequest, WORLD_ROOM_PREFIX};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
-use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified};
+use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified_handshake};
 use crate::world_identity::{SceneId, WorldName};
 use crate::worlds_envelope::ApiError;
 
@@ -418,6 +418,10 @@ impl super::world_capacity::CapacityError {
             Self::PendingLimit => {
                 ApiError::too_many("Too many pending World admissions. Try again later.", 1)
             }
+            Self::Changed => {
+                tracing::warn!("World occupancy changed during admission");
+                ApiError::service_unavailable(unavailable_message)
+            }
             Self::Unavailable(error) => {
                 tracing::error!(%error, "world capacity unavailable");
                 ApiError::service_unavailable(unavailable_message)
@@ -529,7 +533,7 @@ async fn mint(
     headers: &HeaderMap,
     explorer_handshake: bool,
 ) -> Result<Json<CommsAdapterResponse>, ApiError> {
-    let auth = require_verified(
+    let auth = require_verified_handshake(
         headers,
         "post",
         path,
@@ -1173,6 +1177,12 @@ mod throttle_tests {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many pending World admissions. Try again later.",
                 None,
+            ),
+            (
+                || CapacityError::Changed,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "World access could not be decided; retry shortly.",
+                Some("World capacity unavailable"),
             ),
             (
                 unavailable,

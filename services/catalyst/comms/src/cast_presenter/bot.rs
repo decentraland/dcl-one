@@ -72,6 +72,21 @@ pub struct RoomState {
     /// The room's audience: no presentation bot, no RTMP ingress.
     pub participants: usize,
     pub media_ended: Option<(u64, bool)>,
+    /// Record transitions at the producer. A watch receiver may miss a brief
+    /// visit between two empty-room notifications.
+    pub empty_since: Option<tokio::time::Instant>,
+}
+
+impl RoomState {
+    pub(super) fn set_participants(&mut self, count: usize) {
+        self.participants = count;
+        if count == 0 {
+            self.empty_since
+                .get_or_insert_with(tokio::time::Instant::now);
+        } else {
+            self.empty_since = None;
+        }
+    }
 }
 
 /// A failed connect: the bot refused the token, or it did not start or answer.
@@ -114,8 +129,9 @@ pub struct Connected {
 }
 
 /// The gatekeeper's side of the presenter: the room service calls for a bot
-/// that ended without leaving (it holds the LiveKit key), and whether a bot's
-/// Cast credential is still the room's active one.
+/// that ended without leaving (it holds the LiveKit key), whether a bot's
+/// Cast credential is still the room's active one, and whether anybody
+/// watches it through the Cast link.
 #[async_trait::async_trait]
 pub trait Rooms: Send + Sync {
     fn room_service(&self) -> crate::shared::livekit::RoomServiceClient<'_>;
@@ -123,6 +139,9 @@ pub trait Rooms: Send + Sync {
     /// credential: a bot of a revoked or rotated one does not.
     async fn holds_credential(&self, room: &str, identity: &str) -> anyhow::Result<bool>;
     async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool>;
+    /// Whether somebody watches the bot `identity` through its Cast link: those viewers
+    /// are in a room of their own, so the bot does not count them.
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool>;
 }
 
 #[async_trait::async_trait]
@@ -138,6 +157,9 @@ impl Rooms for crate::gatekeeper::CommsState {
             crate::gatekeeper::streaming::publisher_credential_current(&self.pool, room, identity)
                 .await?,
         )
+    }
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool> {
+        Ok(crate::gatekeeper::streaming::has_link_viewers(self, identity).await?)
     }
 }
 
@@ -362,12 +384,13 @@ fn spawn_reader(
                         }
                         break;
                     };
-                    room_tx.send_replace(RoomState {
+                    let mut room = RoomState {
                         sid,
                         metadata: line.room_metadata.unwrap_or_default(),
-                        participants: line.participant_count.unwrap_or(0),
-                        media_ended: None,
-                    });
+                        ..Default::default()
+                    };
+                    room.set_participants(line.participant_count.unwrap_or(0));
+                    room_tx.send_replace(room);
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(Ok(()));
                     }
@@ -420,7 +443,7 @@ fn spawn_reader(
                 }
                 ("participantCount", _) => {
                     let count = line.count.unwrap_or(0);
-                    room_tx.send_modify(|room| room.participants = count);
+                    room_tx.send_modify(|room| room.set_participants(count));
                 }
                 ("disconnected", _) => {
                     let reason = line.reason.unwrap_or_default();

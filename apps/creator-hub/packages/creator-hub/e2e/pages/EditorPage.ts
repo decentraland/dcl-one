@@ -9,15 +9,26 @@ const IMPORT_TIMEOUT = 120_000;
 export class EditorPage {
   constructor(private readonly page: Page) {}
 
-  /** Waits until the editor and inspector iframe are interactive and the install backdrop is gone. */
+  /**
+   * Waits until the editor and inspector iframe are interactive: the dependencies are installed
+   * and the editor says it is ready under Bevy, which a new scene opens in.
+   */
   async waitReady() {
     await expect(this.page.locator('[data-testid="editor-page"]')).toBeVisible({
       timeout: SCENE_READY_TIMEOUT,
     });
-    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible();
+    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible({
+      timeout: SCENE_READY_TIMEOUT,
+    });
     await expect(this.page.locator('[data-testid="install-backdrop"]:visible')).toHaveCount(0, {
       timeout: SCENE_READY_TIMEOUT,
     });
+    // Not the absence of `.reload-overlay`, which is also absent before the switch to Bevy begins.
+    await expect(this.page.locator('[data-testid="editor-page"]')).toHaveAttribute(
+      'data-ready-renderer',
+      'bevy',
+      { timeout: SCENE_READY_TIMEOUT },
+    );
   }
 
   /** Imports a `.glb` from the filesystem through the inspector's file input. */
@@ -30,7 +41,7 @@ export class EditorPage {
     await fileInput.setInputFiles(filePath);
     await inspector
       .locator('.ImportAssetModal')
-      .getByRole('button', { name: /^IMPORT/ })
+      .getByRole('button', { name: /^Import/ })
       .click({ timeout: IMPORT_TIMEOUT });
   }
 

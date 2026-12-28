@@ -1,8 +1,49 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it } from 'vitest'
 import { productionBrowser } from './production-browser.helpers'
+import { waitForFixture } from './fixture-state.helpers'
 
 const browser = productionBrowser('test/consumer/profile-avatar.tsx')
+
+it("should show the snapshot and keep the mounted Profile preview transparent and out of the pointer's way while loading", async () => {
+  const { session, evaluate } = browser
+  await session.navigate(`${browser.origin}?loading`)
+  await session.send('Page.bringToFront')
+  await waitForFixture(
+    'Profile portrait canvas',
+    () => evaluate<boolean>('document.querySelector("main canvas") !== null'),
+    Boolean,
+    () => evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(null)))'),
+    () => session.runtimeErrors
+  )
+
+  const portrait = await evaluate<{
+    snapshotVisible: boolean
+    previewOpacity: string
+    previewPointerEvents: string
+    canvasShown: boolean
+  }>(`(async () => {
+    const canvas = document.querySelector('main canvas')
+    const preview = canvas.closest('[role="img"]')
+    const snapshot = document.querySelector('main img')
+    if (!preview || !snapshot) throw new Error('Expected both the preview and snapshot during loading')
+    await snapshot.decode()
+    const box = snapshot.getBoundingClientRect()
+    return {
+      snapshotVisible: box.width > 0 && box.height > 0 &&
+        snapshot.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+      // Transparent, not hidden: a hidden frame from another origin would be throttled and never draw.
+      previewOpacity: getComputedStyle(preview).opacity,
+      previewPointerEvents: getComputedStyle(preview).pointerEvents,
+      canvasShown: canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    }
+  })()`)
+  expect(portrait.snapshotVisible).toBe(true)
+  expect(portrait.previewOpacity).toBe('0')
+  expect(portrait.previewPointerEvents).toBe('none')
+  expect(portrait.canvasShown).toBe(false)
+  expect(session.runtimeErrors).toEqual([])
+})
 
 describe('when swiping over the ready Profile portrait on mobile', () => {
   beforeAll(async () => {

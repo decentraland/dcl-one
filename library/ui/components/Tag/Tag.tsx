@@ -82,15 +82,19 @@ export type TagProps = TagCommon &
         variant: 'label'
         /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
         container?: 'none' | 'light' | 'dark'
-        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
-        emphasis?: 'primary' | 'secondary'
+        /**
+         * `primary` (the default): semibold primary text. `secondary`: regular secondary text. `secondaryOnBrand`:
+         * Figma's secondary tone on a brand surface, regular text in text/secondary-on-brand.
+         */
+        emphasis?: 'primary' | 'secondary' | 'secondaryOnBrand'
         /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px; 14px at `xs`), in the text's colour. */
         icon?: ReactNode
         /**
-         * `md` (default) is the 26px tag (24px below 1024px) with body/sm text. `xs` is Figma's size xs, read with
+         * `md` (default) is the 26px tag (24px below 1024px) with body/sm text. `sm` is Figma's size sm: 24px at every
+         * width, radius/xs and a 20px line (a community's role in a list). `xs` is Figma's size xs, read with
          * `container="none"`: 22px high, body/xs text, a 14px icon and no space at its ends.
          */
-        size?: 'md' | 'xs'
+        size?: 'md' | 'sm' | 'xs'
         tone?: never
         viewport?: never
       }
@@ -250,7 +254,7 @@ export function Tag({
       {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
       {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
       {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
-      {...(variant === 'label' && size === 'xs' ? { 'data-size': 'xs' } : null)}
+      {...(variant === 'label' && (size === 'sm' || size === 'xs') ? { 'data-size': size } : null)}
     >
       {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}

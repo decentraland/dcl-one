@@ -34,7 +34,7 @@ use tokio::time::Instant;
 
 use super::deploy_remote_entity::{
     BufferSink, ByteBudget, ByteReservation, ContentSource, DownloadPeers, EVICTION_LOCK_WAIT,
-    RemoteDeployment, Requester, deploy_entity_streaming, fetch_verified, stream_body,
+    RemoteDeployment, Requester, deploy_with_entity_file, fetch_verified, stream_body,
 };
 use super::failed_deployments_store::LiveFailedDeploymentsStore;
 use super::queries::{self, EntityDoc};
@@ -841,7 +841,7 @@ impl Upstream {
         self.storage.store(id, bytes.into()).await?;
         drop((hold, slot));
 
-        let deployed = deploy_entity_streaming(
+        let deployed = deploy_with_entity_file(
             ContentSource {
                 client: &self.client,
                 storage: self.storage.clone(),
@@ -858,6 +858,7 @@ impl Upstream {
                 retry_state: None,
                 discard_overtaken: false,
             },
+            true,
         )
         .await;
         if let Err(e) = deployed {
@@ -977,6 +978,7 @@ impl Upstream {
 async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<(), gc::GcError> {
     let keys = [id.to_string()];
     let scan = gc::scan_scenes(pool, &keys).await?;
+    let batch = gc::Pins::new(storage, &[]).admit_unlink().await?;
     let mut lock = gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT)
         .await
         .inspect_err(|e| {
@@ -991,8 +993,7 @@ async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<()
         .execute(&mut *lock)
         .await?;
     // A failed unlink is logged there; the collector removes the file later.
-    let unlinked =
-        gc::unlink_orphans_on(&mut lock, gc::Pins::new(storage, &[]), &keys, &scan).await;
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await;
     lock.rollback().await?;
     unlinked.map(drop)
 }

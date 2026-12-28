@@ -13,7 +13,7 @@ import { CharRing } from './CharRing'
 import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
-import { ConversationMenu, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
+import { ConversationMenu, HoldChat, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
 import { HeartIcon } from './ChatIcons'
 import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
@@ -691,6 +691,14 @@ export function Chat({
   // when the pointer opened it: how many are open, since the keyboard can open both at once.
   const [menusOpen, setMenusOpen] = useState(0)
   const setMenuOpen = useCallback((opened: boolean) => setMenusOpen((n) => Math.max(0, n + (opened ? 1 : -1))), [])
+  // Cancel closed a menu the pointer opened while the pointer was away from the chat: the chat stays active until the
+  // next Cancel, another action, a press outside it or the pointer leaving it. Over the chat, the hover keeps it.
+  const [held, setHeld] = useState(false)
+  const hoveredRef = useRef(hovered)
+  hoveredRef.current = hovered
+  const holdChat = useCallback(() => {
+    if (!hoveredRef.current) setHeld(true)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -718,7 +726,7 @@ export function Chat({
   // A profile card opened from the chat keeps it active, so the view under the card stays put.
   const [cardOpen, setCardOpen] = useState(false)
   const cardSeq = useRef(0)
-  const active = open && (hovered || focused || within || menusOpen > 0 || picker || cardOpen || reacting != null)
+  const active = open && (hovered || focused || within || menusOpen > 0 || held || picker || cardOpen || reacting != null)
   const bare = !active // collapsed or idle-open → borderless translucent input only
   // `within` is where the focus is, read from the document, not kept from focus and blur events: a
   // focused control that unmounts (the members list's Back, a menu entry that closes its menu, a
@@ -749,6 +757,23 @@ export function Chat({
   }, [syncWithin])
   useEffect(syncWithin, [syncWithin, open, hidden, chat.channel, showMembers, picker, cardOpen, reacting])
   useEffect(() => chat.setActive(active), [active, chat.setActive])
+  // Another action (a hotkey or gamepad button opening a panel) or a press outside the chat ends the hold, so the next
+  // Cancel goes to what opened since; the next Cancel itself ends it otherwise.
+  useEffect(() => {
+    if (!held) return
+    const onDown = (e: PointerEvent): void => {
+      const t = e.target
+      if (t instanceof Element && (rootRef.current?.contains(t) || t.closest(`[${MENU_LAYER}]`) != null)) return
+      setHeld(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    const off = registerCancelLayer(() => setHeld(false), () => setHeld(false))
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      off()
+    }
+  }, [held])
+  useEffect(() => setHeld(false), [open, hidden, chat.channel])
   // The DM or community shown, if the channel is one; the rail appears once any tab exists.
   const conversation = chat.channel === 'Nearby' ? null : (chat.conversations.find((c) => c.address === chat.channel) ?? null)
   const community = chat.channel === 'Nearby' ? null : (chat.communities.find((c) => c.key === chat.channel) ?? null)
@@ -1186,12 +1211,16 @@ export function Chat({
 
   return (
     <SetChatMenuOpen.Provider value={setMenuOpen}>
+    <HoldChat.Provider value={holdChat}>
     <div
       ref={setRoot}
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setHeld(false)
+      }}
       onFocus={syncWithin}
       onBlur={(e) => {
         const to = e.relatedTarget as Element | null
@@ -1472,6 +1501,7 @@ export function Chat({
     {/* beside the panel, not in it: the panel clips what it paints, and reactions rise out of it.
         Next after it, so a panel opened over the chat is over its reactions too. */}
     <ReactionLane subscribe={chat.onReaction} anchor={heartRef} />
+    </HoldChat.Provider>
     </SetChatMenuOpen.Provider>
   )
 }

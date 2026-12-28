@@ -25,6 +25,9 @@ import {
   Dropdown,
   ExplorerDialog,
   GetNameButton,
+  GalleryFullCard,
+  GalleryFullMessage,
+  ShootButton,
   HeaderButton,
   HintsButton,
   Icon,
@@ -248,6 +251,22 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
     <div style={row}>
       <GetNameButton onClick={() => {}} />
       <GetNameButton size="lg" onClick={() => {}} />
+    </div>
+  ),
+
+  GalleryFull: () => (
+    <div style={{ display: 'grid', gap: 24, justifyItems: 'start' }}>
+      <GalleryFullCard offer={{ extra: 500, onGetName: () => {} }} />
+      <GalleryFullCard />
+      <GalleryFullMessage offer={{ extra: 500, onGetName: () => {} }} />
+      <GalleryFullMessage />
+    </div>
+  ),
+
+  ShootButton: () => (
+    <div style={row}>
+      <ShootButton shortcut="SPACE BAR" onClick={() => {}} />
+      <ShootButton shortcut="SPACE BAR" disabled />
     </div>
   ),
 
@@ -805,15 +824,15 @@ function AnchoredMenuDemo(): React.JSX.Element {
           ignore={anchor.opener}
           openedWith={menu.openedWith ?? 'pointer'}
           onClose={menu.close}
-          width={186}
+          width={240}
           aria-label="Photo options"
           items={[
-            { kind: 'toggle', label: 'Make public', checked: pub, onChange: setPub },
+            { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
             { kind: 'separator' },
             { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
-            { label: 'Copy link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
             { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
-            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
+            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, danger: true, onClick: () => {} }
           ]}
         />
       )}

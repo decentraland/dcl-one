@@ -274,7 +274,7 @@ function EventDetailPreview({ live = false }: { live?: boolean }) {
   )
 }
 
-function PlaceDetailPreview() {
+function PlaceDetailPreview({ showMobileBackLabel = false }: { showMobileBackLabel?: boolean }) {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -284,7 +284,8 @@ function PlaceDetailPreview() {
         layout="detail"
         title="Genesis Plaza"
         className={layout.placeDetails}
-        mobileBackLabel="Back to gallery"
+        mobileBackLabel={showMobileBackLabel ? 'Back to Places' : 'Back to gallery'}
+        showMobileBackLabel={showMobileBackLabel}
         onClose={() => setOpen(false)}
         image={
           <PlaceDetailPanel
@@ -481,6 +482,38 @@ const videoLabels = {
   unmute: 'Unmute',
   seek: 'Seek video',
   loading: 'Loading video'
+}
+
+function PickedPhotos() {
+  const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set([1]))
+  const toggle = (n: number, on: boolean): void =>
+    setPicked((cur) => {
+      const next = new Set(cur)
+      if (on) next.add(n)
+      else next.delete(n)
+      return next
+    })
+  return (
+    <div className={layout.row}>
+      {[0, 1].map((n) => (
+        <Photo
+          key={n}
+          appearance="hud"
+          style={{ width: 306, height: 230 }}
+          src={covers.gallery}
+          label="Open gallery photo"
+          onOpen={() => undefined}
+          menu={{ label: 'Photo options', onClick: () => undefined }}
+          pick={{
+            label: `Select photo ${n + 1}`,
+            checked: picked.has(n),
+            shown: picked.size > 0,
+            onChange: (on) => toggle(n, on)
+          }}
+        />
+      ))}
+    </div>
+  )
 }
 
 const outfitLabels = (slot: number) => ({
@@ -779,6 +812,23 @@ export const cardEntries: GalleryEntry[] = [
     components: ['CommunityCard'],
     examples: [
       {
+        id: 'profile',
+        title: 'Profile communities with a 16:9 cover',
+        render: () => (
+          <div className={layout.cards}>
+            <CommunityCard
+              wideCover
+              name="Builders Guild"
+              href="#community"
+              image={covers.plaza}
+              ownerName="By A community founder with a very long display name"
+              privacy="public"
+            />
+            <CommunityCard wideCover loading />
+          </div>
+        )
+      },
+      {
         id: 'privacy',
         title: 'Public and private',
         render: () => (
@@ -880,6 +930,12 @@ export const cardEntries: GalleryEntry[] = [
             <Photo appearance="hud" style={{ width: 306, height: 230 }} label="Loading photo" />
           </div>
         )
+      },
+      {
+        id: 'pick',
+        title: 'Picking photos',
+        note: 'With `pick`, hover or keyboard focus shows a checkbox in the top left corner that picks the photo without opening it; a picked photo keeps a solid Ruby outline over a darker plate, and while picking every checkbox stays shown.',
+        render: () => <PickedPhotos />
       }
     ]
   },
@@ -908,7 +964,14 @@ export const cardEntries: GalleryEntry[] = [
     group: 'Cards',
     summary: 'A place’s live activity, actions and destination.',
     components: ['PlaceDetailPanel'],
-    examples: [{ id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> }]
+    examples: [
+      { id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> },
+      {
+        id: 'mobile-back-label',
+        title: 'Place details with a visible back label on phones',
+        render: () => <PlaceDetailPreview showMobileBackLabel />
+      }
+    ]
   },
   {
     name: 'PlaceCard',

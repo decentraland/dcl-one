@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::json;
+use std::sync::Arc;
 use thiserror::Error;
 
 const ADR44_ERROR: &str = "Invalid Auth Chain";
@@ -28,7 +29,7 @@ impl AuthChainErrorBody {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ApiError {
     #[error("The card provider refused this purchase; start a new checkout")]
     CardProviderRejected,
@@ -43,13 +44,6 @@ pub enum ApiError {
     /// `dapps-shop-credits-card` is off: no card purchase starts (`market::features::CREDITS_CARD`).
     #[error("card purchases are paused")]
     CardPurchasesPaused,
-    #[error("Claim would exceed a mana cap (weekly: {weekly})")]
-    ClaimCap { weekly: bool },
-    #[error("{message}")]
-    ClaimBlocked {
-        message: String,
-        reason: Option<super::dto::CreditFlagReason>,
-    },
     #[error("{0}")]
     BadRequest(String),
     #[error("{0}")]
@@ -92,9 +86,15 @@ pub enum ApiError {
     #[error("{0}")]
     PaymentRule(#[from] crate::guards::Refused),
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] Arc<sqlx::Error>),
     #[error("{0}")]
     Internal(String),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(Arc::new(error))
+    }
 }
 
 impl ApiError {
@@ -145,10 +145,8 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest(_) | Self::InvalidAuthChain(_) | Self::ClaimCap { .. } => {
-                StatusCode::BAD_REQUEST
-            }
-            Self::Unauthorized(_) | Self::ClaimBlocked { .. } => StatusCode::UNAUTHORIZED,
+            Self::BadRequest(_) | Self::InvalidAuthChain(_) => StatusCode::BAD_REQUEST,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::PaymentRequired(_) => StatusCode::PAYMENT_REQUIRED,
             Self::Forbidden(_) | Self::NewAccountCardLimit { .. } | Self::CardPurchasesPaused => {
                 StatusCode::FORBIDDEN
@@ -220,25 +218,6 @@ impl IntoResponse for ApiError {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "ok": false, "error": message, "message": message, "code": "CARD_PURCHASES_PAUSED" })),
-            )
-                .into_response();
-        }
-        if let Self::ClaimBlocked { message, reason } = self {
-            let mut body = json!({"ok":false,"message":message,"isBlockedForClaiming":true});
-            if let Some(reason) = reason {
-                body["reason"] = json!(reason);
-            }
-            return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-        }
-        if let Self::ClaimCap { weekly } = self {
-            let (message, key) = if weekly {
-                ("Claim would exceed the weekly mana cap", "weeklyExceeds")
-            } else {
-                ("Claim would exceed the season mana cap", "seasonExceeds")
-            };
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok":false,"message":message,key:true})),
             )
                 .into_response();
         }
@@ -344,7 +323,7 @@ mod tests {
             (ApiError::bad_gateway("m"), 502),
             (ApiError::service_unavailable("m"), 503),
             (ApiError::Internal("m".into()), 500),
-            (ApiError::Database(sqlx::Error::RowNotFound), 500),
+            (ApiError::from(sqlx::Error::RowNotFound), 500),
         ] {
             let label = err.to_string();
             assert_eq!(

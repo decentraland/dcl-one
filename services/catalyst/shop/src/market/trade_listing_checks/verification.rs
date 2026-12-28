@@ -1,5 +1,7 @@
 use super::{Drained, drain, drain_all};
-use crate::market::{catalog, chain_walk::ChainNet, market_tests, owned_items, trade_events};
+use crate::market::{
+    catalog, chain_walk::ChainNet, listings, market_tests, owned_items, trade_events,
+};
 use chrono::{NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
@@ -69,6 +71,73 @@ async fn owner(conn: &mut PgConnection, wallet: &str) {
     .execute(conn)
     .await
     .unwrap();
+}
+
+/// An open resale of `token` of `contract` on `net` by [`OWNER`]: its trade id.
+async fn resale(conn: &mut PgConnection, net: ChainNet, contract: &str, token: &str) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "WITH t AS (INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                                             contract, expires_at, effective_since, created_at) \
+                    SELECT upper($1), $2, s, s || '-h', '{\"uses\": 1}', $3, 'public_nft_order', $4, \
+                           timezone('UTC', now()) + interval '30 days', timezone('UTC', now()) - interval '1 day', \
+                           timezone('UTC', now()) \
+                    FROM CAST(gen_random_uuid() AS text) s RETURNING id, hashed_signature), \
+              verdict AS (INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block, digest) \
+                          SELECT id, $1, 'open', 0, hashed_signature FROM t), \
+              sent AS (INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address) \
+                       SELECT id, 'sent', 3, $5 FROM t RETURNING id), \
+              token AS (INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) SELECT id, $6 FROM sent), \
+              recv AS (INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address) \
+                       SELECT id, 'received', 2, $7 FROM t RETURNING id), \
+              price AS (INSERT INTO shop.trade_assets_erc20 (asset_id, amount) SELECT id, 5 FROM recv) \
+         SELECT id FROM t",
+    )
+    .bind(net.db_name())
+    .bind(net.chain_id())
+    .bind(OWNER)
+    .bind(listings::offchain_marketplace_v3(net.chain_id()).unwrap().address)
+    .bind(contract)
+    .bind(token)
+    .bind(listings::mana_token(net.chain_id()).unwrap())
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
+/// [`OWNER`] holds `token` of `contract` on `net`.
+async fn hold(conn: &mut PgConnection, net: ChainNet, contract: &str, token: &str) {
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, \
+             transferred_block, transferred_log, transferred_at) \
+         VALUES ($1, $2, $3::text::numeric, $4, 1, 1, 1, 0, 1)",
+    )
+    .bind(net.db_name())
+    .bind(contract)
+    .bind(token)
+    .bind(OWNER)
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+/// Both networks' legs, drained of what they owe, are those of a rebuild.
+async fn as_rebuilt(pool: &PgPool, label: &str) {
+    let legs = "SELECT l::text FROM shop.trade_listing_legs l ORDER BY 1";
+    drain_all(pool).await.unwrap();
+    let kept: Vec<String> = sqlx::query_scalar(legs).fetch_all(pool).await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE shop.trade_listing_state SET built_at = built_at - interval '10 minutes';
+         INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for net in ChainNet::ALL {
+        let outcome = drain(pool, net).await.unwrap();
+        assert!(matches!(outcome, Drained::Rebuilt { .. }), "{outcome:?}");
+    }
+    let rebuilt: Vec<String> = sqlx::query_scalar(legs).fetch_all(pool).await.unwrap();
+    assert_eq!(kept, rebuilt, "{label}");
 }
 
 /// Wait for a PostgreSQL lock edge on the indicated production statement.
@@ -483,6 +552,253 @@ async fn randomized_commits_and_rollbacks_match_the_frozen_query() {
         assert!(
             seen.iter().all(|v| *v) && visible && excluded,
             "seed {seed_value}"
+        );
+    }
+}
+
+/// `shop.nft` never decides which legs are projected, whatever it holds: a
+/// leg only copies its token's row. `owed_trades_sql` relies on this, so it
+/// looks up an owed token among the legs alone.
+#[tokio::test]
+async fn token_rows_never_decide_which_legs_are_projected() {
+    let Some(pool) = seed().await else { return };
+    let mut conn = pool.acquire().await.unwrap();
+    let land = crate::land_authz::LAND_MAINNET.land_registry;
+    for (net, contract) in [
+        (ChainNet::Matic, CONTRACT),
+        (ChainNet::Ethereum, CONTRACT),
+        (ChainNet::Ethereum, land),
+    ] {
+        for token in ["2", "3"] {
+            resale(&mut conn, net, contract, token).await;
+            hold(&mut conn, net, contract, token).await;
+        }
+    }
+    let keys = format!(
+        "SELECT l.trade_id::text, l.sent_id::text, l.received_id::text FROM ({}) l(trade_id, sent_id, received_id) ORDER BY 1, 2, 3",
+        catalog::listing_legs_select_sql("TRUE")
+    );
+    let mut projected = Vec::new();
+    for write in [
+        "SELECT 1",
+        "UPDATE shop.nft SET transferred_block = 9000000000",
+        "UPDATE shop.nft SET owner = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'",
+        "UPDATE shop.nft SET owner = NULL",
+        "DELETE FROM shop.nft",
+    ] {
+        sqlx::query(write).execute(&mut *conn).await.unwrap();
+        let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(keys.clone()))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 7, "{write}");
+        projected.push(rows);
+    }
+    assert!(projected.iter().all(|rows| *rows == projected[0]));
+}
+
+/// Owed tokens are looked up among the legs, not among every trade's
+/// assets: collections share token ids, so an id alone names many of them.
+#[tokio::test]
+async fn owed_tokens_read_no_token_details() {
+    let Some(pool) = seed().await else { return };
+    drain_all(&pool).await.unwrap();
+    // Token 1 of 200 contracts, one of which has it on sale.
+    sqlx::query(
+        "INSERT INTO shop.trade_listing_dirty (network, kind, contract_address, token_id) \
+         SELECT 'matic', 'nft', '0x' || lpad(to_hex(g), 40, '0'), 1 FROM generate_series(1, 200) g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let scans = "SELECT (seq_scan + coalesce(idx_scan, 0))::int8 FROM pg_stat_xact_user_tables \
+                 WHERE relid = 'shop.trade_assets_erc721'::regclass";
+    let before: i64 = sqlx::query_scalar(scans).fetch_one(&mut *tx).await.unwrap();
+    let named: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH {} SELECT d.network FROM trade_listing_dirty_ids d",
+        super::gate_ctes_sql()
+    )))
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(named, ["matic"]);
+    let after: i64 = sqlx::query_scalar(scans).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(after - before, 0);
+}
+
+/// A trade inserted for a consumed token, a trade moved to one, and a token
+/// written again, each committed between two statements of a drain: the reads
+/// match the frozen query, and the next drain leaves the legs of a rebuild.
+#[tokio::test]
+async fn commits_between_a_drains_statements_reach_the_next_drain() {
+    let Some(pool) = seed().await else { return };
+    let mut conn = pool.acquire().await.unwrap();
+    hold(&mut conn, ChainNet::Matic, CONTRACT, "2").await;
+    drain_all(&pool).await.unwrap();
+    for (lock, statement) in [
+        (
+            "LOCK shop.trade_listing_legs IN ACCESS EXCLUSIVE MODE",
+            "WITH owed AS",
+        ),
+        (
+            "LOCK shop.trade_listing_legs IN SHARE MODE",
+            "DELETE FROM shop.trade_listing_legs",
+        ),
+        (
+            "LOCK shop.trades IN ACCESS EXCLUSIVE MODE",
+            "INSERT INTO shop.trade_listing_legs",
+        ),
+    ] {
+        for write in ["insert", "move", "token"] {
+            // Both tokens are owed, so the drain consumes them.
+            sqlx::query("UPDATE shop.nft SET transferred_block = transferred_block + 1")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let mut gate = pool.begin().await.unwrap();
+            let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *gate)
+                .await
+                .unwrap();
+            sqlx::query(lock).execute(&mut *gate).await.unwrap();
+            let worker = pool.clone();
+            let task = tokio::spawn(async move { drain(&worker, ChainNet::Matic).await });
+            blocked(&pool, pid, statement).await;
+            match write {
+                "insert" => {
+                    resale(&mut gate, ChainNet::Matic, CONTRACT, "2").await;
+                }
+                "move" => {
+                    sqlx::query("UPDATE shop.trade_assets_erc721 SET token_id = CASE token_id WHEN '1' THEN '2' ELSE '1' END")
+                        .execute(&mut *gate)
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    sqlx::query("UPDATE shop.nft SET owner = CASE owner WHEN $1 THEN $2 ELSE $1 END WHERE token_id = 2")
+                        .bind(OWNER)
+                        .bind(BUYER)
+                        .execute(&mut *gate)
+                        .await
+                        .unwrap();
+                }
+            }
+            gate.commit().await.unwrap();
+            let outcome = task.await.unwrap().unwrap();
+            let label = format!("{statement}, {write}");
+            assert!(
+                matches!(outcome, Drained::Trades { .. }),
+                "{label}: {outcome:?}"
+            );
+            compare(&pool, Utc::now().naive_utc()).await;
+            as_rebuilt(&pool, &label).await;
+            compare(&pool, Utc::now().naive_utc()).await;
+        }
+    }
+}
+
+/// Random writes to tokens and trades on both networks, over ids that two
+/// collections share, one of 78 digits, and trades that have no leg (an id
+/// with leading zeros or no number, a second sent asset): the reads match the
+/// frozen query before and after each drain, and the legs those of a rebuild.
+#[tokio::test]
+async fn random_token_and_trade_writes_match_the_frozen_query() {
+    const OTHER: &str = "0x00000000000000000000000000000000000000c1";
+    let long = "9".repeat(78);
+    let tokens = ["1", "2", "007", "7", long.as_str(), "x"];
+    for seed_value in [11u64, 4_099, 90_001] {
+        let Some(pool) = seed().await else { return };
+        let mut conn = pool.acquire().await.unwrap();
+        for net in ChainNet::ALL {
+            for contract in [CONTRACT, OTHER] {
+                for token in tokens {
+                    resale(&mut conn, net, contract, token).await;
+                }
+                for token in ["2", "7", long.as_str()] {
+                    hold(&mut conn, net, contract, token).await;
+                }
+            }
+        }
+        drain_all(&pool).await.unwrap();
+        let mut state = seed_value;
+        let mut pick = |n: usize| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            usize::try_from((state >> 33) % u64::try_from(n).unwrap()).unwrap()
+        };
+        let (mut listed, mut legless) = (0, 0);
+        for step in 0..60 {
+            let net = ChainNet::ALL[pick(2)];
+            let contract = [CONTRACT, OTHER][pick(2)];
+            let token = tokens[pick(tokens.len())];
+            let some_trades = format!("abs(hashtextextended(id::text, {})) % 7 = 0", pick(1 << 20));
+            let write = match pick(9) {
+                0 | 1 => format!(
+                    "UPDATE shop.nft SET owner = CASE owner WHEN '{OWNER}' THEN '{BUYER}' ELSE '{OWNER}' END \
+                     WHERE network = '{}' AND token_id IN (1, 7)",
+                    net.db_name()
+                ),
+                2 => format!(
+                    "DELETE FROM shop.nft WHERE contract_address = '{contract}' AND token_id IN (2, 7)"
+                ),
+                3 => format!(
+                    "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, \
+                         transferred_block, transferred_log, transferred_at) \
+                     SELECT '{}', '{contract}', t, '{OWNER}', 1, 1, 1, 0, 1 FROM unnest(ARRAY[1, 2, 7]) t ON CONFLICT DO NOTHING",
+                    net.db_name()
+                ),
+                4 => format!(
+                    "UPDATE shop.trade_assets_erc721 SET token_id = '{token}' WHERE asset_id IN (SELECT id FROM shop.trade_assets WHERE {some_trades})"
+                ),
+                5 => format!(
+                    "UPDATE shop.trade_assets SET contract_address = '{contract}' WHERE direction = 'sent' AND {some_trades}"
+                ),
+                6 => format!(
+                    "UPDATE shop.trades SET network = upper('{}'), chain_id = {} WHERE {some_trades}",
+                    net.db_name(),
+                    net.chain_id()
+                ),
+                // A second sent asset: the trade has no leg while it lasts.
+                7 => format!(
+                    "WITH gone AS (DELETE FROM shop.trade_assets WHERE extra = 'second' RETURNING id) \
+                     INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, extra) \
+                     SELECT id, 'sent', 3, '{contract}', 'second' FROM shop.trades WHERE {some_trades} AND (SELECT count(*) FROM gone) >= 0"
+                ),
+                _ => format!("DELETE FROM shop.trades WHERE {some_trades}"),
+            };
+            let label = format!("seed {seed_value} step {step}: {write}");
+            sqlx::query(sqlx::AssertSqlSafe(write))
+                .execute(&mut *conn)
+                .await
+                .expect(&label);
+            if pick(4) == 0 {
+                resale(&mut conn, net, contract, token).await;
+            }
+            let now = Utc::now().naive_utc();
+            listed += compare(&pool, now).await;
+            for net in ChainNet::ALL {
+                if pick(3) == 0 {
+                    drain(&pool, net).await.unwrap();
+                    compare(&pool, now).await;
+                }
+            }
+            legless += sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM shop.trade_listing_dirty d WHERE d.kind = 'nft' AND EXISTS ( \
+                     SELECT FROM shop.trade_assets a JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id \
+                     WHERE a.direction = 'sent' AND a.contract_address = d.contract_address AND e.token_id = d.token_id::text \
+                       AND NOT EXISTS (SELECT FROM shop.trade_listing_legs l WHERE l.trade_id = a.trade_id))",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            if pick(6) == 0 {
+                as_rebuilt(&pool, &label).await;
+            }
+        }
+        as_rebuilt(&pool, "the end").await;
+        assert!(
+            listed > 0 && legless > 0,
+            "seed {seed_value}: {listed}, {legless}"
         );
     }
 }

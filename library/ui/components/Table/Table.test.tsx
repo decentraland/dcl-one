@@ -139,6 +139,69 @@ describe('Table', () => {
     })
   })
 
+  describe('when no appearance is given', () => {
+    it('should keep the striped frame and add no explicit roles, widths or areas', () => {
+      const { container } = render(
+        <Table
+          label="Sellers"
+          columns={columns.map((column) => ({ ...column, width: '120px', area: column.id }))}
+          rows={people}
+          rowKey={(row) => row.id}
+          empty="None"
+        />
+      )
+      expect(container.firstElementChild).toHaveAttribute('data-appearance', 'striped')
+      expect(container.firstElementChild).not.toHaveAttribute('data-stacks')
+      const table = screen.getByRole('table', { name: 'Sellers' })
+      expect(table).not.toHaveAttribute('role')
+      expect(screen.getByRole('columnheader', { name: 'Name' }).style.width).toBe('')
+      expect(screen.getByRole('cell', { name: '3' }).style.gridArea).toBe('')
+    })
+  })
+
+  describe("when its appearance is 'cards' and it stacks", () => {
+    const cardColumns: TableColumn<Person>[] = [
+      { id: 'name', header: 'Name', cell: (row) => row.name, width: '160px', area: 'name' },
+      { id: 'sales', header: 'Sales', cell: (row) => row.sales, align: 'end', area: 'sales' }
+    ]
+    const show = () =>
+      render(
+        <Table
+          label="Sellers"
+          appearance="cards"
+          stacked={{ areas: "'name sales'", columns: '1fr auto' }}
+          columns={cardColumns}
+          rows={people}
+          rowKey={(row) => row.id}
+          empty="None"
+        />
+      )
+
+    it('should keep every column header and cell reachable by its table role', () => {
+      show()
+      const table = screen.getByRole('table', { name: 'Sellers' })
+      expect(table).toHaveAttribute('role', 'table')
+      expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Name', 'Sales'])
+      expect(within(table).getAllByRole('row')).toHaveLength(3)
+      expect(within(table).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Ada', '3', 'Bo', '7'])
+    })
+
+    it('should mark the frame and give the table its stacked grid', () => {
+      const { container } = show()
+      expect(container.firstElementChild).toHaveAttribute('data-appearance', 'cards')
+      expect(container.firstElementChild).toHaveAttribute('data-stacks', 'true')
+      const table = screen.getByRole('table', { name: 'Sellers' })
+      expect(table.style.getPropertyValue('--dcl-table-stack-areas')).toBe("'name sales'")
+      expect(table.style.getPropertyValue('--dcl-table-stack-columns')).toBe('1fr auto')
+    })
+
+    it("should size a column's header by its width and place each cell in its area", () => {
+      show()
+      expect(screen.getByRole('columnheader', { name: 'Name' }).style.width).toBe('160px')
+      expect(screen.getByRole('cell', { name: 'Ada' }).style.gridArea).toBe('name')
+    })
+  })
+
   describe('when two columns claim the row header', () => {
     it('should throw', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -159,6 +222,12 @@ describe('Table', () => {
 
     it('should turn the fade off under reduced motion', () => {
       expect(reduced).toMatch(/\.row \{\s*transition: none;/)
+    })
+
+    it('should keep the cards variant inside the component layer and hide its header only when stacked', () => {
+      const layer = css.slice(css.indexOf('@layer dcl.components {'))
+      expect(layer).toContain(".frame[data-appearance='cards']")
+      expect(css).toMatch(/@container \(max-width: 639\.98px\) \{[\s\S]*\.frame\[data-appearance='cards'\]\[data-stacks\] thead \{[\s\S]*clip-path: inset\(50%\)/)
     })
   })
 })

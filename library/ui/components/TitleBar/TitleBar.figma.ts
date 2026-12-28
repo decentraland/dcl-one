@@ -9,7 +9,8 @@ const variant = instance.getEnum('section', {
   settings: ' variant="settings"',
   events: ' variant="events" controls={controls}',
   places: ' variant="places" controls={controls}',
-  shop: ' variant="shop" controls={controls}'
+  shop: ' variant="shop" controls={controls}',
+  communities: ' variant="communities" controls={controls}'
 })
 export default {
   example: figma.tsx`<TitleBar${variant} sections={sections} activeId={activeId} onSelect={onSelect} />`,

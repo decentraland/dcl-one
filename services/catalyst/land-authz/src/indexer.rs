@@ -1403,13 +1403,7 @@ pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
 }
 
 fn index_ready_within(cursor: &Cursor, now: DateTime<Utc>, max_age: ChronoDuration) -> bool {
-    let Some(folded_at) = cursor.folded_at else {
-        return false;
-    };
-    let age = now.naive_utc().signed_duration_since(folded_at);
-    cursor.folded_block == Some(cursor.last_block)
-        && age >= ChronoDuration::zero()
-        && age <= max_age
+    cursor.folded_block == Some(cursor.last_block) && fold_published_within(cursor, now, max_age)
 }
 
 /// Whether a reader of `land_registry` and `estate_registry` may answer from
@@ -1435,11 +1429,13 @@ pub(crate) fn observation_ready_within(
     max_age: ChronoDuration,
 ) -> bool {
     let now = observation.observed_at.and_utc();
-    observation.cursor.land_registry == land_registry
-        && observation.cursor.estate_registry == estate_registry
-        && (index_ready_within(&observation.cursor, now, max_age)
-            || (!observation.events_past_fold
-                && fold_published_within(&observation.cursor, now, max_age)))
+    let cursor = &observation.cursor;
+    crate::publication::may_read(
+        cursor.land_registry == land_registry && cursor.estate_registry == estate_registry,
+        fold_published_within(cursor, now, max_age),
+        cursor.folded_block == Some(cursor.last_block),
+        observation.events_past_fold,
+    )
 }
 
 /// A published fold no older than `max_age`. With no authorization event
@@ -2351,6 +2347,8 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
     }
 }
 
+type HeadSender = tokio::sync::oneshot::Sender<(u64, DateTime<Utc>)>;
+
 /// One periodic pass: replay if requested, check the cursor block's hash
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
@@ -2359,6 +2357,7 @@ async fn run_pass_to_publication(
     state: &LandAuthzState,
     ctx: &JobContext,
     deadline: Option<tokio::time::Instant>,
+    observation: Option<HeadSender>,
 ) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
@@ -2425,10 +2424,14 @@ async fn run_pass_to_publication(
             false,
         ));
     }
+    let observed_at = Utc::now();
     let head = rpc.head_block().await.context("eth_blockNumber")?;
     // Every height the pass handles is at most the head ([`row_block`]).
     if i64::try_from(head).is_err() {
         bail!("eth_blockNumber {head} is past the bigint range");
+    }
+    if let Some(sender) = observation {
+        let _ = sender.send((head, observed_at));
     }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
@@ -2533,16 +2536,72 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
 }
 
+/// Only the scheduled job identifies the provider for metrics. Use the
+/// walk's own head even on an empty range or if a later step fails. The
+/// observation shares no request budget or result with publication.
+pub(crate) async fn run_job_pass(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+) -> anyhow::Result<PassOutcome> {
+    use crate::chain_index::logs::{LogSource, RpcSource};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let budget = crate::LIVE_PASS_TIME_LIMIT;
+    let deadline = tokio::time::Instant::now() + budget + LEGACY_REPAIR_TIME_LIMIT;
+    let pass = run_pass_inner(state, ctx, budget, Some(tx));
+    let observe = async {
+        let Ok((head, at)) = rx.await else { return };
+        let Some(url) = state.settings.rpc_url.as_deref() else {
+            return;
+        };
+        // LAND reads block hashes and height, neither of which verifies the
+        // chain. A previous pass (even at this URL) may predate a failover.
+        let cost = land_rpc_cost(&state.settings.network, "observation");
+        let source = RpcSource::new(Rpc::at(&state.http, url).with_cost(&cost));
+        let verify = async {
+            let Ok(chain) = source.chain_id().await else {
+                return;
+            };
+            if crate::chain_index::portal::dataset_chain(&state.settings.network)
+                == Some(chain.value)
+            {
+                crate::chain_index::observation::record(&state.pool, url, chain.value, head, at)
+                    .await;
+            }
+        };
+        // Never extend the live publication + repair allowance or hold up
+        // shutdown for an endpoint that ignores the identity request.
+        let until = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+        tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => {}
+            _ = tokio::time::sleep_until(until) => {}
+            _ = verify => {}
+        }
+    };
+    let (result, ()) = tokio::join!(pass, observe);
+    result
+}
+
 pub(crate) async fn run_pass_with_budget(
     state: &LandAuthzState,
     ctx: &JobContext,
     budget: std::time::Duration,
 ) -> anyhow::Result<PassOutcome> {
+    run_pass_inner(state, ctx, budget, None).await
+}
+
+async fn run_pass_inner(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+    observation: Option<HeadSender>,
+) -> anyhow::Result<PassOutcome> {
     let deadline = tokio::time::Instant::now() + budget;
     let refreshing = cursor(&state.pool, &state.settings.network)
         .await?
         .is_some_and(|cursor| cursor.folded_block.is_some());
-    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline), observation);
     // A first full replay can need the existing long fold budget. It cannot
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
@@ -2711,6 +2770,29 @@ mod tests {
             full_replay_started: true,
             updated_at: now.naive_utc(),
         };
+        for last in [100, 101] {
+            for events_past_fold in [false, true] {
+                for age in [
+                    -ChronoDuration::microseconds(1),
+                    ChronoDuration::zero(),
+                    READY_WINDOW,
+                    READY_WINDOW + ChronoDuration::microseconds(1),
+                ] {
+                    let obs = CursorObservation {
+                        cursor: row(last, Some(100), Some(now - age)),
+                        observed_at: now.naive_utc(),
+                        events_past_fold,
+                    };
+                    let fresh = (ChronoDuration::zero()..=READY_WINDOW).contains(&age);
+                    assert_eq!(
+                        observation_ready(&obs, "", ""),
+                        fresh && (last == 100 || !events_past_fold)
+                    );
+                    assert!(!observation_ready(&obs, "other", ""));
+                    assert!(!observation_ready(&obs, "", "other"));
+                }
+            }
+        }
         assert!(!index_ready(&row(100, None, None), now));
         assert!(!index_ready(&row(101, Some(100), Some(now)), now));
         assert!(!index_ready(

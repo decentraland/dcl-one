@@ -49,7 +49,6 @@ const RAIL_PANELS: [string, string][] = [
   ['System', 'System'],
   ['Volume', 'Volume'],
   ['Camera', 'Camera'],
-  ['Scene permissions', 'Scene permissions'],
   ['Nearby Voice', 'Nearby voice'],
   ['Sidebar settings', 'Sidebar settings']
 ]

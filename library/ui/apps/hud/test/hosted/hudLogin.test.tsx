@@ -4,6 +4,7 @@
 // the way to its destination, or with what ended it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, getConfig, waitFor } from '@testing-library/react'
+import { ENGINE_FIRST_FRAME_MS } from '@explorer-core/engine/startupWatch'
 import type { NewAccountPick } from '@explorer-core/engine/driver'
 import type { PageToScene } from '@explorer-core/engine/protocol'
 import type { AuthIdentity, StoredLogin } from '@explorer-core/features/auth/sso'
@@ -73,6 +74,12 @@ class LaunchingDriver extends IdentityDriver {
  *  poll then finds it. */
 class PanickingDriver extends LaunchingDriver {
   panic: string | null = null
+  engineReady(): boolean {
+    return true
+  }
+  engineFirstFrame(): boolean {
+    return false
+  }
   enginePanic(): { message: string } | null {
     return this.panic == null ? null : { message: this.panic }
   }
@@ -652,6 +659,27 @@ describe('/hud_login through the session', () => {
       await act(async () => driver.release())
     } finally {
       leave()
+    }
+  })
+
+  it('is answered by a stalled start-up, and keeps its stored account: the engine may still land it', async () => {
+    // before the session mounts: its boot poll starts there
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const driver = new PanickingDriver()
+      driver.hold = true
+      const h = await ready(driver)
+      // a visitor's engine is launched before any sign-in: this one comes just before the limit
+      await act(async () => vi.advanceTimersByTime(ENGINE_FIRST_FRAME_MS - 5000))
+      const ended = expect(startLogin(ENCODED)).rejects.toThrow(/did not start drawing/)
+      await waitFor(() => expect(driver.identityLogins).toHaveLength(1))
+      await act(async () => vi.advanceTimersByTime(7000))
+      await ended
+      expect(h.session().fatalError).toMatchObject({ source: 'launch' })
+      expect(h.session().login.account).toBe(ADDRESS)
+      await act(async () => driver.release())
+    } finally {
+      vi.useRealTimers()
     }
   })
 

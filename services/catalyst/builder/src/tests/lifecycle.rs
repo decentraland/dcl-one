@@ -2506,9 +2506,9 @@ async fn only_a_write_capable_builder_with_a_warehouse_registers_the_terms_forwa
         let jobs = catalyst_jobs::Jobs::new().with_fleet_jobs(false);
         node.state.spawn_jobs(&jobs);
         assert_eq!(
-            jobs.report()
+            jobs.expiry_names()
                 .iter()
-                .any(|j| j.name == "builder-validation-requests"),
+                .any(|name| name == "builder-validation-requests"),
             writes
         );
         assert!(

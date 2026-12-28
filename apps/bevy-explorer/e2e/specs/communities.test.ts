@@ -3,7 +3,7 @@
 // leaves a community. Its titles ("My Communities", "Browse Communities (N)", "Results for '…'")
 // and its empty messages are text without a role, so the HUD commands cannot read them. Invites &
 // Requests is a button named "Invites & Requests", followed by ", <n> pending" when something waits
-// on the user; it opens the user's invites and requests in place of the grid, with Back. The card's cover or name opens its detail using the card's own button.
+// on the user, shown once My Communities is read; it opens the user's invites and requests in place of the grid, with Back. The card's cover or name opens its detail using the card's own button.
 // A private community the account is not in shows a notice in place of its `Community sections`
 // tabs; its card's action, the next button in the document, is `Request to join community: <name>`
 // or `Cancel request to join community: <name>`.
@@ -86,7 +86,8 @@ scenario('the Communities page shows its create button, search and community car
   await openWithKey(explorer, 'communities')
   assert.ok(await explorer.hud.isVisible(CREATE), 'Left column should offer the CREATE A COMMUNITY button')
   assert.ok(await explorer.hud.isVisible(SEARCH), 'The page should offer the community search')
-  assert.ok(await explorer.hud.isVisible(INVITES), 'Left column should offer Invites & Requests')
+  // the row comes once My Communities is read
+  await explorer.hud.wait(INVITES, { timeoutMs: CONTROL_TIMEOUT_MS })
   const cards = await waitForCards(explorer)
   assert.ok(cards[0]!.trim().length > 0, 'The browse grid should contain community cards with a name')
   await closePage(explorer, 'communities')
@@ -95,6 +96,7 @@ scenario('the Communities page shows its create button, search and community car
 scenario('the Invites & Requests view opens and Back returns to the grid', async ({ explorer }) => {
   await openWithKey(explorer, 'communities')
   const first = (await waitForCards(explorer))[0]!
+  await explorer.hud.wait(INVITES, { timeoutMs: CONTROL_TIMEOUT_MS })
   await explorer.hud.click(INVITES)
   await explorer.hud.wait(BACK, { timeoutMs: CONTROL_TIMEOUT_MS })
   // its titles show only when something is pending; with nothing, it shows one line of text

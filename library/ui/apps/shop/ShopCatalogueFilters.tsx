@@ -100,8 +100,9 @@ export type ShopCatalogueFiltersProps = {
   onToggleRarity: (r: string) => void
   bodyShape?: string
   onBodyShape?: (v: string) => void
-  listingType?: string
-  onListingType?: (v: string) => void
+  /** `all`, `ethereum` or `polygon`: the design's Advanced filters, shown with `onNetwork`. */
+  network?: string
+  onNetwork?: (v: string) => void
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
@@ -135,22 +136,21 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openBodyShape, setOpenBodyShape] = useState(
     () => !!props.bodyShape && props.bodyShape !== 'all'
   )
-  const [openSaleType, setOpenSaleType] = useState(
-    () => !!props.listingType && props.listingType !== 'all'
-  )
   const [openPlayMode, setOpenPlayMode] = useState(
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
+  const network = props.network ?? 'all'
+  const [openAdvanced, setOpenAdvanced] = useState(() => network !== 'all')
   const bodyShapeOptions: Option[] = [
     ['all', t('filter.statusAll'), BackpackBody],
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
     ['female', t('itemDetail.genderFemale'), BackpackGenderFemale],
     ['unisex', t('itemDetail.genderUnisex'), BackpackGenderUnisex]
   ]
-  const saleTypeOptions: Option[] = [
-    ['all', t('filter.statusAll')],
-    ['primary', t('filter.primary')],
-    ['secondary', t('filter.secondary')]
+  const networkOptions: Option[] = [
+    ['all', t('filter.networkAll')],
+    ['ethereum', t('filter.ethereum')],
+    ['polygon', t('filter.polygon')]
   ]
   const playModeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -359,24 +359,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             </ShopFilterSection>
           )
         : null}
-      {props.onListingType
-        ? (
-            <ShopFilterSection
-              variant="filterSection"
-              divider
-              title={t('filter.saleType')}
-              open={openSaleType}
-              onToggle={() => setOpenSaleType((o) => !o)}
-            >
-              <RadioGroup
-                label={t('filter.saleType')}
-                value={props.listingType ?? 'all'}
-                options={saleTypeOptions}
-                onChange={props.onListingType}
-              />
-            </ShopFilterSection>
-          )
-        : null}
       {props.onEmotePlayMode
         ? (
             <ShopFilterSection
@@ -391,6 +373,25 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 value={props.emotePlayMode ?? 'all'}
                 options={playModeOptions}
                 onChange={props.onEmotePlayMode}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+      {props.onNetwork
+        ? (
+            <ShopFilterSection
+              variant="filterSection"
+              divider
+              title={t('filter.advanced')}
+              open={openAdvanced}
+              onToggle={() => setOpenAdvanced((o) => !o)}
+              selected={network !== 'all'}
+            >
+              <RadioGroup
+                label={t('filter.network')}
+                value={network}
+                options={networkOptions}
+                onChange={props.onNetwork}
               />
             </ShopFilterSection>
           )

@@ -218,7 +218,8 @@ fn asset_catalog_cmd(
 struct InitAssetCommand {
     /// Catalog asset id
     asset_id: String,
-    /// Destination base dir within the scene (default: assets/imported/<asset_id>)
+    /// Destination base dir within the scene (default: assets/imported/<asset_id>); a `/`-separated
+    /// path that stays inside the scene folder, or the import is refused
     base_dir: Option<String>,
 }
 
@@ -237,10 +238,13 @@ fn init_asset_cmd(
                 return;
             }
         };
-        let base_dir = cmd
-            .base_dir
-            .clone()
-            .unwrap_or_else(|| format!("assets/imported/{}", cmd.asset_id));
+        let base_dir = match import_base_dir(&cmd.asset_id, cmd.base_dir.clone()) {
+            Ok(base_dir) => base_dir,
+            Err(e) => {
+                input.reply_failed(e);
+                return;
+            }
+        };
         let asset_id = cmd.asset_id.clone();
         let client = ipfs.client();
         let io = ipfs.inner.clone();
@@ -262,7 +266,17 @@ fn init_asset_cmd(
                     // Scene identity for the web save's project-folder matching (ignored on native).
                     let target = scene_target_json(&io, &scene_hash).await;
                     for (path, hash) in &asset.contents {
-                        let rel = format!("{base_dir}/{path}");
+                        // a catalog path that would leave the scene folder is neither fetched,
+                        // written nor mapped
+                        let rel = match import_path(&base_dir, path) {
+                            Ok(rel) => rel,
+                            Err(e) => {
+                                if errors.len() < 5 {
+                                    errors.push(e);
+                                }
+                                continue;
+                            }
+                        };
                         // Fetch the bytes to seed the native live-render cache and write the file to
                         // the scene folder immediately. The asset renders before a save, and the dev
                         // server can serve it on the live merge.
@@ -364,6 +378,31 @@ fn init_asset_cmd(
     }
 }
 
+/// The folder `/init_asset` imports into: `base_dir` (a trailing `/` dropped), or
+/// `assets/imported/<asset_id>`, refused when it is not a path inside the scene folder
+/// (`platform::check_scene_path`).
+fn import_base_dir(asset_id: &str, base_dir: Option<String>) -> Result<String, String> {
+    let base_dir = match base_dir {
+        // `/` alone stays as given, so its refusal names what was typed
+        Some(base_dir) => match base_dir.trim_end_matches('/') {
+            "" => base_dir,
+            trimmed => trimmed.to_owned(),
+        },
+        None => format!("assets/imported/{asset_id}"),
+    };
+    platform::check_scene_path(&base_dir)
+        .map_err(|why| format!("base dir {base_dir} refused: {why}"))?;
+    Ok(base_dir)
+}
+
+/// Where a catalog file goes: `path` under `base_dir`, refused when the catalog's path would take
+/// it out of the scene folder.
+fn import_path(base_dir: &str, path: &str) -> Result<String, String> {
+    let rel = format!("{base_dir}/{path}");
+    platform::check_scene_path(&rel).map_err(|why| format!("{rel}: refused: {why}"))?;
+    Ok(rel)
+}
+
 // --- scene target (web save folder matching) ---
 
 /// Build the scene-identity JSON the web save uses to locate + verify the scene's project folder
@@ -400,4 +439,85 @@ pub async fn scene_target_json(io: &IpfsIo, scene_hash: &str) -> String {
         "title": str_at("/display/title"),
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{import_base_dir, import_path};
+
+    #[test]
+    fn the_base_dir_defaults_to_the_asset_s_own_folder() {
+        assert_eq!(
+            import_base_dir("2f9c", None),
+            Ok("assets/imported/2f9c".to_owned())
+        );
+        assert_eq!(
+            import_base_dir("2f9c", Some("assets/props".to_owned())),
+            Ok("assets/props".to_owned())
+        );
+        // a trailing `/` would leave an empty segment in every file's path
+        assert_eq!(
+            import_base_dir("2f9c", Some("assets/props/".to_owned())),
+            Ok("assets/props".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_base_dir_outside_the_scene_folder_is_refused_with_why() {
+        assert_eq!(
+            import_base_dir("2f9c", Some("../outside".to_owned())),
+            Err(
+                "base dir ../outside refused: a `..` segment climbs out of the scene folder"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            import_base_dir("2f9c", Some("/tmp/outside".to_owned())),
+            Err(
+                "base dir /tmp/outside refused: an absolute path is outside the scene folder"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            import_base_dir("2f9c", Some("/".to_owned())),
+            Err("base dir / refused: an absolute path is outside the scene folder".to_owned())
+        );
+        // the asset id makes the default folder, so it is held to the same rule
+        assert_eq!(
+            import_base_dir("../../outside", None),
+            Err(
+                "base dir assets/imported/../../outside refused: a `..` segment climbs out of \
+                 the scene folder"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_catalog_file_lands_under_the_base_dir() {
+        assert_eq!(
+            import_path("assets/imported/2f9c", "models/chair.glb"),
+            Ok("assets/imported/2f9c/models/chair.glb".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_catalog_file_that_leaves_the_scene_folder_is_refused_with_why() {
+        assert_eq!(
+            import_path("assets/imported/2f9c", "../../../../escape.glb"),
+            Err(
+                "assets/imported/2f9c/../../../../escape.glb: refused: a `..` segment climbs out \
+                 of the scene folder"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            import_path("assets/imported/2f9c", "C:\\Windows\\escape.glb"),
+            Err(
+                "assets/imported/2f9c/C:\\Windows\\escape.glb: refused: a `\\` is a separator \
+                 on Windows; scene paths use `/` alone"
+                    .to_owned()
+            )
+        );
+    }
 }

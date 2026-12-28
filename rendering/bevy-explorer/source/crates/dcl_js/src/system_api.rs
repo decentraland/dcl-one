@@ -22,10 +22,11 @@ use system_bridge::{
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PerformanceIssue, PermanentPermissionItem, PermissionRequestEvent,
     PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent,
-    ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
-    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
-    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
-    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    ReactionData, RealmKind, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData,
+    SetAvatarResult, SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused,
+    SetSinglePermission, ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus,
+    VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent,
+    WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -499,6 +500,20 @@ pub async fn op_get_satellite_view(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetSatelliteView(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_realm_kind(
+    state: Rc<RefCell<impl State>>,
+) -> Result<Option<RealmKind>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetRealmKind(sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

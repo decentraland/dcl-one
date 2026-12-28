@@ -84,6 +84,8 @@ use crate::shared::writes::DataWrites;
 
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 300;
 pub const JOB_NAME: &str = "mana-price-poll";
+/// The longest wait after a failed poll, well inside [`store::SNAPSHOT_MAX_AGE`].
+const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(600);
 /// MANA's CoinGecko coin id: what the poller asks for and the price route
 /// answers under.
 pub const MANA_ID: &str = "decentraland";
@@ -228,6 +230,12 @@ impl Settings {
     }
 }
 
+fn job_cfg(poll_interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(poll_interval)
+        .with_jitter(Duration::from_secs(15))
+        .with_error_backoff(MAX_ERROR_BACKOFF)
+}
+
 pub struct State {
     pub settings: Settings,
     pub prices: store::Prices,
@@ -251,7 +259,7 @@ impl State {
     }
 
     /// Attaches `mana-price-poll` when `PRICE_POLL_ENABLED`: one periodic job
-    /// with a 15 s first-fire jitter and a 1 h error cap. Off, the route
+    /// with a 15 s first-fire jitter and a [`MAX_ERROR_BACKOFF`]. Off, the route
     /// serves whatever row an external ingester keeps fresh, and logs it.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if !self.settings.poll_enabled {
@@ -265,9 +273,7 @@ impl State {
         let state = self.clone();
         jobs.spawn_periodic_leased(
             JOB_NAME,
-            PeriodicCfg::every(self.settings.poll_interval)
-                .with_jitter(Duration::from_secs(15))
-                .with_error_backoff(Duration::from_secs(3600)),
+            job_cfg(self.settings.poll_interval),
             move |_ctx| {
                 let state = state.clone();
                 async move {

@@ -79,6 +79,20 @@ beforeEach(async () => {
   )
 })
 
+it('should reveal the focused date arrow even when it is inside the viewport under the site header', async () => {
+  await browser.evaluate(`
+    document.documentElement.style.setProperty('--site-header-h', '92px')
+    document.body.style.minHeight = '200vh'
+    document.querySelector('input[aria-label=Before]').focus()
+    window.scrollBy(0, document.querySelector('nav').getBoundingClientRect().top)
+  `)
+  await press('Tab')
+  expect(await read()).toMatchObject({ focused: NEXT, focusVisible: true })
+  expect(
+    await browser.evaluate<number>('document.activeElement.getBoundingClientRect().top')
+  ).toBeGreaterThan(92)
+})
+
 describe('All Events date bar in Chrome, where a button loses the focus the moment it is disabled', () => {
   describe('when the arrow that gets disabled has the keyboard focus', () => {
     it('should move the focus from Previous to Next when the bar is back on its first days', async () => {

@@ -526,10 +526,6 @@ pub enum SweepOutcome {
 /// Deactivates the active mirrored communities last listed before `cutoff`,
 /// keeping their local members, behind the volume fuse. Local communities
 /// are never candidates.
-pub async fn sweep_unlisted(pool: &PgPool, cutoff: NaiveDateTime) -> sqlx::Result<SweepOutcome> {
-    sweep_unlisted_on(&mut *pool.acquire().await?, cutoff).await
-}
-
 async fn sweep_unlisted_on(
     conn: &mut PgConnection,
     cutoff: NaiveDateTime,

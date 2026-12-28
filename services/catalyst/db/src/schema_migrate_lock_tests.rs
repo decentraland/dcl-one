@@ -598,9 +598,11 @@ async fn a_dropped_constraints_table_is_locked_up_front_with_the_others() {
     assert!(!has_constraint(&pool, "ul.x", "x_c_check").await);
     assert!(has_column(&pool, "ul.a", "w").await);
 
+    // A run that locks `ul.x` fails after its attempts, since the reader stays: the limit
+    // only ends a hang.
     let (holder, _) = holding(&pool, "SELECT count(*) FROM ul.x").await;
     let done = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         migrate(
             &pool,
             crate::SCHEMA_SQL,
@@ -611,8 +613,8 @@ async fn a_dropped_constraints_table_is_locked_up_front_with_the_others() {
         ),
     )
     .await
-    .expect("a constraint already gone takes no lock")
-    .unwrap();
+    .expect("the run ends")
+    .expect("a constraint already gone takes no lock");
     assert_eq!(done.steps, ["9343_drop_again"]);
     assert!(done.exclusive_lock_tables.is_empty(), "{done:?}");
     holder.commit().await.unwrap();
@@ -1645,6 +1647,43 @@ async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_post_commit_backfill_disables_only_its_own_statement_timeout() {
+    let Some(db) = fixture("uf-seed").await else {
+        return;
+    };
+    let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.options([("statement_timeout", "5s")]))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE ul.batches (id integer GENERATED ALWAYS AS IDENTITY, timeout text)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_backfill(
+        &pool,
+        "ul",
+        "seed",
+        "INSERT INTO ul.batches(timeout) VALUES (current_setting('statement_timeout')) RETURNING id = 1",
+    )
+    .await
+    .unwrap();
+    let observed: Vec<String> = sqlx::query_scalar("SELECT timeout FROM ul.batches")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(observed, ["0", "0"]);
+    let normal: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(normal, "5s");
+    pool.close().await;
+    db.drop().await;
+}
+
 /// An `UPDATE` keeps the session's own `lock_timeout` (its waits are on
 /// rows): the backfill sees the session's 0, not the bound.
 #[tokio::test]
@@ -2257,4 +2296,18 @@ const MAIN_STEP_LOCKS: &str = r#"
 0139 credits.usage_settlements constraint usage_settlements_kind_check
 0139 credits.usage_settlements ACCESS EXCLUSIVE
 0140 builder.items ACCESS EXCLUSIVE
+0141 shop.land_listing ACCESS EXCLUSIVE
+0142 social.private_voice_chats ACCESS EXCLUSIVE
+0142 social.community_voice_chat_users ACCESS EXCLUSIVE
+0142 social.voice_room_cleanup ACCESS EXCLUSIVE
+0142 -
+0143 explore_api.auth_requests ACCESS EXCLUSIVE
+0144 builder.collection_events constraint collection_events_type_check
+0144 builder.collection_events ACCESS EXCLUSIVE
+0145 credits.idempotency ACCESS EXCLUSIVE
+0145 credits.idempotency constraint idempotency_scope_check
+0145 credits.idempotency ACCESS EXCLUSIVE
+0147 social.room_presenters ACCESS EXCLUSIVE
+0149 explore.place_content_ratings ACCESS EXCLUSIVE
+0150 credits.usage_index_cursor ACCESS EXCLUSIVE
 "#;

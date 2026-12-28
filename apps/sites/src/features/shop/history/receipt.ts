@@ -10,6 +10,8 @@ export type ReceiptLine = {
   contractAddress?: string;
   itemId?: string;
   credits?: number;
+  /** Where its MANA was paid. A receipt stored before it was kept has none. */
+  manaNetwork?: "ethereum" | "polygon";
 };
 export type ReceiptTx = { hash: string; chainId: number; method: "credits" | "mana" };
 

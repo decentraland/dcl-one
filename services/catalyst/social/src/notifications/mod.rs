@@ -22,6 +22,7 @@ pub(crate) mod assets;
 pub mod common_email;
 pub mod community;
 pub mod delivery;
+mod disposable;
 pub mod email;
 pub mod errors;
 mod event_ended;
@@ -48,6 +49,7 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::notifications::KEY_REFUSED;
 
 pub use email::EmailConfig;
 pub use errors::ApiError;
@@ -170,8 +172,10 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
-            store: NotificationsStore::new(pool).with_broadcast_horizon(settings.broadcast_horizon),
+            store: NotificationsStore::new(pool.clone())
+                .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
+                .with_domain_cache(pool)
                 .with_unsubscribe(settings.signing_key.as_deref(), &settings.service_base_url),
             settings,
             http,
@@ -204,6 +208,7 @@ impl State {
     /// Register the inbox email handler even without credentials so that the
     /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
         let configured = self.email.notifications_configured();
@@ -251,7 +256,7 @@ impl State {
                         delivery::run_pass(pool, &state.email, configured, max_age).await?;
                     let previous =
                         last_held.swap(summary.held, std::sync::atomic::Ordering::Relaxed);
-                    if summary.held != previous && summary.held > 0 {
+                    if summary.held != previous && summary.held > 0 && !summary.key_refused {
                         tracing::warn!(
                             held = summary.held,
                             sendgrid_configured = configured,
@@ -263,19 +268,21 @@ impl State {
                         tracing::info!(?summary, "notification deliveries pass");
                         ctx.progress(format!("{summary:?}"));
                     }
+                    if summary.retried > 0 && summary.sent + summary.failed == 0 {
+                        tracing::warn!(
+                            waiting = summary.retried,
+                            "the email provider took no notification email of this pass; they wait for a retry"
+                        );
+                    }
                     let pruned = delivery::prune(pool, crate::shared::now_utc()).await?;
                     if pruned > 0 {
                         tracing::info!(pruned, "notification deliveries pruned");
                     }
+                    anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }
             },
         );
-        if !self.email.spawn_disposable_refresh(jobs) {
-            tracing::info!(
-                "DISPOSABLE_EMAIL_DOMAINS_URL empty: no disposable-domain list is fetched"
-            );
-        }
         let store = self.store.clone();
         if self.settings.broadcast_horizon.is_some() {
             jobs.register_delivery(

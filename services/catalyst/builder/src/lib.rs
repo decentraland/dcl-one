@@ -532,7 +532,7 @@ pub struct State {
     pub limits: limits::Limits,
     /// The write switch the terms delivery handler last saw.
     pub(crate) terms_forward_gate: PassGate,
-    /// The write switch the `builder-validation-requests` job last saw.
+    /// The write switch the `builder-validation-requests` handler last saw.
     pub(crate) validation_sweep_gate: PassGate,
 }
 
@@ -566,12 +566,18 @@ impl State {
         content_sync: Arc<crate::content::SyncStatus>,
         settings: Settings,
     ) -> anyhow::Result<Self> {
-        let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
         let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
             .context("the builder keeps its files in the blob store's item-files tree")?;
+        let notices = curation::slack::Notices::new(
+            settings.slack.clone(),
+            settings.links.clone(),
+            pool.clone(),
+            blobs.clone(),
+            settings.validator_secret.is_some(),
+        );
         let mut limits = limits::Limits::default();
         limits.node_bytes = settings.unpublished_max_bytes.unwrap_or(limits.node_bytes);
         limits.node_files = settings.unpublished_max_files.unwrap_or(limits.node_files);
@@ -618,7 +624,7 @@ impl State {
     }
 
     /// Register warehouse retries with the delivery dispatcher and run
-    /// the validation request sweep independently every ten minutes.
+    /// the validation request sweep through expiry dispatch every ten minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // Do not hold either lease on a read-only replica.
         if !self.settings.writes_enabled {
@@ -636,7 +642,7 @@ impl State {
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "builder-validation-requests",
             PeriodicCfg::every(Duration::from_secs(600)),
             move |_ctx| {

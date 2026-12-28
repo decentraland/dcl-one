@@ -238,6 +238,15 @@ describe("the success page (receipt)", () => {
     expect(await screen.findByText("ITEMS PAGE")).toBeTruthy();
   });
 
+  it.each(["ethereum", "polygon", undefined] as const)("marks the MANA paid with its network (%s), and none when the stored receipt doesn't say", async (manaNetwork) => {
+    saveReceipt({ ...RECEIPT, items: [{ name: "Vintage Jacket", quantity: 1, method: "mana", manaNetwork }] });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    await act(async () => {});
+    const paid = screen.getByText(/^Paid with/);
+    expect(paid).toHaveTextContent(/^Paid with MANA$/);
+    expect([...paid.querySelectorAll("[data-network]")].map((mark) => mark.getAttribute("data-network"))).toEqual(manaNetwork ? [manaNetwork] : []);
+  });
+
   it("settled, from the stored receipt after a reload: what was bought, how it was paid, each transaction linked for a self-custody wallet", async () => {
     saveReceipt(RECEIPT);
     renderAt(<SuccessPage />, { path: "/shop/success" });

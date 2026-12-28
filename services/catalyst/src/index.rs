@@ -10,9 +10,27 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     config.resolve_secret_files()?;
+    crate::chain_index::rpc::observe_log_reads(
+        &config.marketplace.chain_rpc_observe_scope,
+        &config.marketplace.chain_rpc_observe_replica,
+    )?;
     let metrics_bind =
         dcl_metrics::loopback_bind("INDEX_METRICS_BIND", &config.node.index_metrics_bind)?;
-    registry()?.listen(dcl_metrics::PrometheusBuilder::new(), metrics_bind)?;
+    let monitor = Arc::new(std::sync::OnceLock::<metrics::Sampler>::new());
+    let reader = monitor.clone();
+    registry()?.listen_with_scrape_hook(
+        dcl_metrics::PrometheusBuilder::new(),
+        metrics_bind,
+        axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        move || {
+            let reader = reader.clone();
+            async move {
+                if let Some(sample) = reader.get() {
+                    sample.refresh().await;
+                }
+            }
+        },
+    )?;
     tracing::info!(%metrics_bind, "index /metrics listening");
     let pool = db::connect_pool(
         &config.node.database_url,
@@ -66,16 +84,22 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         http,
         land_settings(&config)?,
     ));
-    land.spawn_jobs(&jobs);
-    metrics::spawn(
-        &jobs,
-        &market,
-        &land.settings,
-        config.shop.shop_rentals_index_enabled,
-    );
+    let rentals = Arc::new(shop::rentals::status::OwnershipChecks::new(market.clone()));
+    land.spawn_jobs_with(&jobs, move || {
+        let rentals = rentals.clone();
+        async move { rentals.after_publication().await }
+    });
+    monitor.get_or_init(|| {
+        metrics::Sampler::new(
+            &market,
+            &land.settings,
+            config.shop.shop_rentals_index_enabled,
+        )
+    });
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     let shutdown = crate::serve::shutdown_signal();
-    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");
+    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), expiry = ?jobs.expiry_names(), groups = ?jobs.group_reports().iter().map(|op| &op.name).collect::<Vec<_>>(), "index worker started");
     shutdown.await;
     let aborted = jobs.shutdown(Duration::from_secs(30)).await;
     if !aborted.is_empty() {

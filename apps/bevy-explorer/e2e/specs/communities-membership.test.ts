@@ -91,7 +91,7 @@ const RAIL_CHAT: Selector = { name: 'Chat', role: 'button' }
 const CLOSE_CHAT: Selector = { name: 'Close chat', role: 'button' }
 
 const VIEW_ALL: Selector = { name: 'VIEW ALL ›', role: 'button' }
-const BACK_TO_BROWSE: Selector = { name: '‹ BACK', role: 'button' }
+const BACK_TO_BROWSE: Selector = { name: 'Back to Browse Communities', role: 'button' }
 
 async function buttons(explorer: Explorer): Promise<string[]> {
   return (await explorer.hud.list('button')).map((button) => button.name)

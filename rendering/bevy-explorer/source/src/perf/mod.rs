@@ -58,15 +58,24 @@ impl Plugin for PerformanceMonitoringPlugin {
         app.add_console_command::<PerformanceStateCommand, _>(performance_state)
             .add_debug_section(DebugSection {
                 title: "Performance",
-                inputs: &[DebugInput {
-                    label: "30 FPS limit",
-                    field: "limit30",
-                    command: "/session_graphics fps {value}",
-                    kind: DebugInputKind::ActionButton {
-                        enable: ("Limit to 30 FPS", "30"),
-                        disable: ("Use configured FPS", ""),
+                inputs: &[
+                    DebugInput {
+                        label: "30 FPS limit",
+                        field: "limit30",
+                        command: "/session_graphics fps {value}",
+                        kind: DebugInputKind::ActionButton {
+                            enable: ("Limit to 30 FPS", "30"),
+                            disable: ("Use configured FPS", ""),
+                        },
                     },
-                }],
+                    #[cfg(target_arch = "wasm32")]
+                    DebugInput {
+                        label: "Run in Background (session)",
+                        field: "runInBackground",
+                        command: "/session_graphics run_in_background {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                ],
                 query: "/performance_state",
                 fields: &[
                     ("Client version", "version"),
@@ -114,7 +123,14 @@ impl Plugin for PerformanceMonitoringPlugin {
                         "performanceIssue",
                     ),
                 ],
-                actions: &[("Simulate a freeze", "/simulate_freeze")],
+                actions: &[
+                    ("Simulate a freeze", "/simulate_freeze"),
+                    #[cfg(target_arch = "wasm32")]
+                    (
+                        "Restore saved background setting",
+                        "/session_graphics run_in_background",
+                    ),
+                ],
             });
         #[cfg(feature = "performance-profiler")]
         {

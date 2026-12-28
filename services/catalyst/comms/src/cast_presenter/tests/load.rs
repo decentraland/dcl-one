@@ -32,6 +32,10 @@ impl Rooms for Authority {
         self.service.holds_credential(room, identity).await
     }
 
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool> {
+        self.service.has_link_viewers(identity).await
+    }
+
     async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool> {
         Ok(identity == CONTROLLER
             && self
@@ -94,7 +98,7 @@ impl Controller {
         let slide = (round + 1) % 2;
         let command = json!({"type":"presentation:navigate", "action":"goto", "slideIndex":slide});
         let packet = command_packet(command, &scene);
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         self.connection.link.publish_data(packet).await.unwrap();
         tokio::time::timeout(Duration::from_secs(60), self.state(&scene, slide))
             .await

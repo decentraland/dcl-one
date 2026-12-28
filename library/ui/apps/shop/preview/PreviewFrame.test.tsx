@@ -2,10 +2,12 @@
 // mount may stay silent.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { useEffect } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { useEffect, useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import PreviewFrame, { type PreviewFrameOptions } from "./PreviewFrame";
+import PreviewFrame, { ItemPreviewSession, type PreviewFrameOptions } from "./PreviewFrame";
 
 const MAINNET = "https://wearable-preview.decentraland.org";
 const TESTNET = "https://wearable-preview.decentraland.zone";
@@ -488,6 +490,40 @@ describe("ambient playback", () => {
   });
 });
 
+describe("a frame's first moments in the document", () => {
+  // Whatever mounts the frame, and whenever React gets round to the effects that follow, a message the frame posts once
+  // it is in the document is heard: here it posts from the same commit that inserts it, before any passive effect runs.
+  function PostsOnInsert({ data, origin }: { data: unknown; origin: string }) {
+    useLayoutEffect(() => {
+      const node = document.querySelector<HTMLIFrameElement>('iframe[title="3D preview"]')!;
+      window.dispatchEvent(new MessageEvent("message", { data, source: node.contentWindow, origin }));
+    }, []);
+    return null;
+  }
+
+  test("a `load` posted as the frame enters the document is heard", () => {
+    const onLoad = vi.fn();
+    render(
+      <>
+        <PreviewFrame options={{ urns: [HOODIE], bevy: true }} onLoad={onLoad} onError={vi.fn()} />
+        <PostsOnInsert data={{ type: "load", payload: { renderer: "bevy" } }} origin={window.location.origin} />
+      </>,
+    );
+    expect(onLoad).toHaveBeenCalledWith("bevy");
+  });
+
+  test("an `error` posted as the frame enters the document is heard", () => {
+    const onError = vi.fn();
+    render(
+      <>
+        <PreviewFrame options={{ urns: [HOODIE], bevy: true }} onLoad={vi.fn()} onError={onError} />
+        <PostsOnInsert data={{ type: "error", payload: { message: "no start" } }} origin={window.location.origin} />
+      </>,
+    );
+    expect(onError).toHaveBeenCalledWith("no start");
+  });
+});
+
 describe("the Bevy avatar preview", () => {
   const BEVY = () => window.location.origin;
   const fromBevy = (data: unknown) => fromPreview(data, BEVY());
@@ -746,5 +782,182 @@ describe("the Bevy avatar preview", () => {
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     change({ urns: [HOODIE] });
     expect(new URL(frame().src).origin).toBe(MAINNET);
+  });
+});
+
+describe("a decorative frame", () => {
+  const BEVY = () => window.location.origin;
+  const OUTFIT: PreviewFrameOptions = { urns: [HOODIE], profile: "default", bevy: true };
+  // A press on the drawing moves focus into the frame's document: this page sees the iframe focused and its own window blur.
+  const pressed = () =>
+    act(() => {
+      frame().focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+  const released = () =>
+    act(() => {
+      frame().contentWindow!.dispatchEvent(new Event("pointerup"));
+    });
+
+  test("hands focus back to the nearest focusable box around it once the pointer is released, not during a drag", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <div>
+          <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+        </div>
+      </div>,
+    );
+    pressed();
+    // The preview ends a drag when its document loses focus.
+    expect(document.activeElement).toBe(frame());
+    released();
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+    // A second press and release does the same.
+    pressed();
+    released();
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
+  test("with no focusable box around it, lets go of focus once the pointer is released", () => {
+    render(<PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />);
+    // jsdom does not move focus out of an iframe on blur(); a browser does.
+    const blur = vi.spyOn(frame(), "blur");
+    pressed();
+    expect(blur).not.toHaveBeenCalled();
+    released();
+    expect(blur).toHaveBeenCalled();
+  });
+
+  test("a frame that is not decorative keeps the focus a press gave it", () => {
+    render(
+      <div tabIndex={-1}>
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} />
+      </div>,
+    );
+    pressed();
+    released();
+    expect(document.activeElement).toBe(frame());
+  });
+
+  test("watches the page the frame shows when pressed, not a page it showed before (the blank one before Bevy loads)", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+      </div>,
+    );
+    // contentWindow is one proxy for every page the frame loads; listeners live on the page loaded at the time.
+    let page = new EventTarget();
+    const proxy = {
+      addEventListener: (...a: Parameters<EventTarget["addEventListener"]>) => page.addEventListener(...a),
+      removeEventListener: (...a: Parameters<EventTarget["removeEventListener"]>) => page.removeEventListener(...a),
+    };
+    Object.defineProperty(frame(), "contentWindow", { configurable: true, get: () => proxy });
+    // The window blurs while the blank page is up (the visitor switched tabs), then the preview's page loads.
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    page = new EventTarget();
+    pressed();
+    act(() => {
+      page.dispatchEvent(new Event("pointerup"));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
+  test("watches the preview's page from its load as well, for a press that comes with no blur of this page first", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+      </div>,
+    );
+    let page = new EventTarget();
+    const proxy = {
+      addEventListener: (...a: Parameters<EventTarget["addEventListener"]>) => page.addEventListener(...a),
+      removeEventListener: (...a: Parameters<EventTarget["removeEventListener"]>) => page.removeEventListener(...a),
+    };
+    Object.defineProperty(frame(), "contentWindow", { configurable: true, get: () => proxy });
+    // The window blurs while the blank page is up (the visitor switched apps); the preview's page loads meanwhile.
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    page = new EventTarget();
+    act(() => {
+      frame().dispatchEvent(new Event("load"));
+    });
+    // Back by clicking the avatar directly: the frame takes focus with no blur of this page.
+    act(() => {
+      frame().focus();
+      page.dispatchEvent(new Event("pointerup"));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
+  test("a concealed decorative frame takes no pointer, so a press on the picture under it does nothing; a concealed Shop frame keeps it", () => {
+    // jsdom applies no CSS modules: the rule is read from the stylesheet
+    const css = readFileSync(join(__dirname, "PreviewFrame.module.css"), "utf8");
+    expect(css).toMatch(/\.frame\[data-concealed\]\[data-decorative\]\s*\{[^}]*pointer-events:\s*none\b/);
+    expect(/\.frame\[data-concealed\]\s*\{([^}]*)\}/.exec(css)?.[1]).not.toMatch(/pointer-events/);
+  });
+
+  test("turning decorative on or off keeps the mounted frame where it is, with no pause and no update", () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+    Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: Node.prototype.insertBefore });
+    try {
+      const host = (decorative: boolean) => (
+        <ItemPreviewSession>
+          <PreviewFrame detailAccount={null} options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative={decorative} />
+        </ItemPreviewSession>
+      );
+      const view = render(host(true));
+      const first = frame();
+      fromPreview({ type: "ready" }, BEVY());
+      fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      const parent = first.parentElement;
+      const posted = vi.spyOn(first.contentWindow!, "postMessage");
+      view.rerender(host(false));
+      expect(frame()).toBe(first);
+      expect(first.parentElement).toBe(parent);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual([false, false, false]);
+      view.rerender(host(true));
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
+      expect(posted).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
+      else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    }
+  });
+
+  test("a parked frame taken over by the next host carries that host's attributes, decorative or not", () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+    Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: Node.prototype.insertBefore });
+    try {
+      const host = (decorative: boolean | null) => (
+        <ItemPreviewSession>
+          {decorative === null ? null : (
+            <PreviewFrame detailAccount={null} options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative={decorative} />
+          )}
+        </ItemPreviewSession>
+      );
+      const view = render(host(true));
+      const first = frame();
+      const draws = () => {
+        fromPreview({ type: "ready" }, BEVY());
+        fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      };
+      draws();
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
+      view.rerender(host(null));
+      view.rerender(host(false));
+      expect(frame()).toBe(first);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual([false, false, false]);
+      fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      view.rerender(host(null));
+      view.rerender(host(true));
+      expect(frame()).toBe(first);
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
+      else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    }
   });
 });

@@ -15,6 +15,7 @@ import { toBytes32 } from './bytes32'
 import { MARKET_PREFIX, catalystUrl } from '../catalyst/bases'
 import { config } from './config'
 import { readContract, signedFetch, type ContractData, type TypedDataDomain, type TypedDataTypes } from './auth'
+import type { ReviewToken } from '@shop/model/review'
 
 export type UnsignedTrade = Omit<TradeCreation, 'signature'>
 
@@ -257,14 +258,18 @@ export class TradeConflictError extends Error {
   }
 }
 
-/** Stores a signed order: POST /v1/trades. Answers the stored trade id. */
-export async function createTrade(address: string, trade: TradeCreation): Promise<string> {
+/**
+ * Stores a signed order: POST /v1/trades. Answers the stored trade id. With `review`, it is sent, a clock retry included,
+ * only while that lasts (`signedFetch`).
+ */
+export async function createTrade(address: string, trade: TradeCreation, review?: ReviewToken): Promise<string> {
   const response = await signedFetch(
     address,
     marketplaceUrl(),
     '/v1/trades',
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(trade) },
-    TRADE_AUTH_METADATA
+    TRADE_AUTH_METADATA,
+    review
   )
   const body = (await response.json().catch(() => null)) as {
     ok?: boolean

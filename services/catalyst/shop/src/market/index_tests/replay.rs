@@ -6,18 +6,18 @@ use super::*;
 use crate::chain_index::{committee_index::members, rpc::RpcLog};
 use crate::market::committee_index::{AMOY, CommitteeIndex, MEMBER_SET, POLYGON};
 
-struct Replay<'a> {
+pub(super) struct Replay<'a> {
     index: &'a dyn ChainIndex,
     pool: &'a PgPool,
-    chain: Arc<FakeChain>,
-    url: String,
+    pub(super) chain: Arc<FakeChain>,
+    pub(super) url: String,
     http: crate::http::Outbound,
-    settings: IndexSettings,
-    holdings: chain_walk::Holdings,
+    pub(super) settings: IndexSettings,
+    pub(super) holdings: chain_walk::Holdings,
 }
 
 impl<'a> Replay<'a> {
-    async fn new(
+    pub(super) async fn new(
         pool: &'a PgPool,
         index: &'a dyn ChainIndex,
         through: u64,
@@ -42,7 +42,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    async fn run(&self) -> anyhow::Result<PassOutcome> {
+    pub(super) async fn run(&self) -> anyhow::Result<PassOutcome> {
         let source = chain_walk::RpcSource::new(Rpc::at(&self.http, &self.url));
         chain_walk::job_pass(
             self.pool,
@@ -57,14 +57,14 @@ impl<'a> Replay<'a> {
         .await
     }
 
-    async fn cursor(&self) -> chain_walk::Cursor {
+    pub(super) async fn cursor(&self) -> chain_walk::Cursor {
         chain_walk::cursor(self.pool, self.index.indexer(), self.index.net())
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn assert_published(&self, block: u64) {
+    pub(super) async fn assert_published(&self, block: u64) {
         let c = self.cursor().await;
         assert_eq!(c.chain_id, Some(self.index.chain_id()));
         assert_eq!(c.last_block, block as i64);
@@ -114,11 +114,7 @@ async fn committee_replay(ix: CommitteeIndex, other: i64) {
             member_set(last, ALICE, false, s + 4, 1),
         ]
     };
-    let settings = |budget, window| IndexSettings {
-        chain_id_matic: id,
-        chain_id_ethereum: if id == 137 { 1 } else { 11_155_111 },
-        ..index_settings(budget, window)
-    };
+    let settings = |budget, window| fixture_settings(id, budget, window);
     let clean = Replay::new(&db.pool, &ix, s + 7, history(), settings(100, 8)).await;
     assert!(clean.run().await.unwrap().published);
     clean.assert_published(s + 7).await;
@@ -306,6 +302,24 @@ async fn checkpoint_append_failure_rolls_back_pruning_and_cursor_progress() {
     replay.assert_published(tip + 1).await;
     assert_eq!(heights().await.unwrap(), [tip as i64, tip as i64 + 1]);
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_mixed_case_checkpoint_matches_a_stable_solo_header() {
+    let chain = FakeChain::new(100, vec![], 1000, 1000);
+    let url = serve(chain).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
+    let header = chain_walk::LogSource::header(&source, 42)
+        .await
+        .unwrap()
+        .value;
+    let stored = header.hash.to_ascii_uppercase();
+    assert_ne!(stored, header.hash);
+    chain_walk::Spent::default()
+        .close_bracket(&source, (42, &stored), header, "checking checkpoint")
+        .await
+        .unwrap();
 }
 
 /// An idle pass renews the publication under the same owner without even
@@ -744,3 +758,7 @@ async fn measure_committee(history: History) {
     }
     db.drop().await;
 }
+
+#[path = "version_checks.rs"]
+pub(super) mod versions;
+use versions::fixture_settings;
