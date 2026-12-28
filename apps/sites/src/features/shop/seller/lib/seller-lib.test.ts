@@ -50,7 +50,7 @@ import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
 import { standardLeafHash, standardMerkleRoot } from "./merkle";
 import { fetchSellerSales } from "@shop/market/sales";
-import { buildStoreMetadata, draftFromStore, isValidLink, storeUrn } from "@shop/market/creatorStore";
+import { buildStoreMetadata, draftFromStore, emptyStore, isValidLink, storeUrn } from "@shop/market/creatorStore";
 import { fetchStore, saveStore } from "./store";
 
 const FIXTURES = join(__dirname, "../../../../../../../services/catalyst/tests/fixtures/shop/offchain-marketplace-contract@87350c63e/derived");
@@ -602,7 +602,7 @@ describe("the store entity", () => {
     expect(await hashV1(gen(1_000_000))).toBe("bafybeibzkbowoigzk4wlvh2sybr3yn2ywbeuuxivvac6tt2matk4l5jvpi");
   });
 
-  it("reads the active store entity, keeps only https links, and an empty store on failure", async () => {
+  it("reads the active store entity and keeps only https links", async () => {
     const peer = "https://node.test";
     const fetchImpl = vi.fn(async () =>
       Response.json([
@@ -615,11 +615,24 @@ describe("the store entity", () => {
     const store = await fetchStore(BOOK.creator, { base: peer, fetchImpl: fetchImpl as unknown as typeof fetch });
     expect(store).toEqual({ cover: `${peer}/content/contents/bafkcover`, coverHash: "bafkcover", description: "Hi", links: { website: "", twitter: "https://www.twitter.com/me", discord: "", facebook: "" } });
     expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ pointers: [storeUrn(BOOK.creator)] });
-    expect(await fetchStore(BOOK.creator, { base: peer, fetchImpl: (async () => { throw new Error("down"); }) as typeof fetch })).toMatchObject({ description: "" });
     expect(draftFromStore(store).coverName).toBe("cover/bafkcover");
     expect(isValidLink("discord", "https://discord.gg/abc")).toBe(true);
     expect(isValidLink("discord", "https://evil.example")).toBe(false);
     expect(buildStoreMetadata(BOOK.creator.toUpperCase(), draftFromStore(store))).toMatchObject({ owner: BOOK.creator, links: [{ name: "twitter" }], version: 1 });
+  });
+
+  it("answers an empty store only when the server lists none for the account", async () => {
+    const read = (answer: () => Promise<Response>) => fetchStore(BOOK.creator, { base: "https://node.test", fetchImpl: answer as typeof fetch });
+    expect(await read(async () => Response.json([]))).toEqual(emptyStore());
+    await expect(read(async () => Response.json([], { status: 503 }))).rejects.toThrow();
+    await expect(read(async () => Response.json({ error: "busy" }))).rejects.toThrow();
+    await expect(read(async () => new Response("<html>"))).rejects.toThrow();
+    await expect(read(async () => Response.json([{ content: [] }]))).rejects.toThrow();
+    await expect(
+      read(async () => {
+        throw new Error("down");
+      }),
+    ).rejects.toThrow("down");
   });
 
   it("deploys a STORE entity signed on top of the owner's auth chain; refuses another account's identity", async () => {
