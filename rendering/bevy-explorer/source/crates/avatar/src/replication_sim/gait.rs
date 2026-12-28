@@ -98,12 +98,7 @@ fn on_the_ground(long: bool) -> Vec<Scenario> {
 }
 
 fn record(scenario: &Scenario, net: &Net, seed: u64, fps: f64) -> Recording {
-    let receiver = CurrentReceiver::new(SOURCE_WALLET);
-    let mut receiver = if scenario.clips_over_pulse {
-        receiver.with_pulse_clips()
-    } else {
-        receiver
-    };
+    let mut receiver = CurrentReceiver::of(SOURCE_WALLET, scenario);
     run(scenario, net, Frames::at(fps), seed, &mut receiver)
 }
 
