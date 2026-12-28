@@ -261,9 +261,13 @@ shift unless `--lag-shift` gives one. The docstring describes the file and the o
 
 A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch. It says
 nothing of what the ghost does while the player stands: M8 of the self-replica table's `--perception`
-reads that. Nor does the observer's frame rate decide anything: `hitch_share`, `steady_s` and `b_fps`
-say how much motion was left out, and `--min-fps` leaves slow observers out of the check as it does
-of the reference.
+reads that from a recording or a live pair. Nor does the observer's frame rate decide anything:
+`hitch_share`, `steady_s` and `b_fps` say how much motion was left out (run the inputs once without
+`--reference` to see them), and `--min-fps` leaves slow observers out of the check as it does of the
+reference. The lag is judged by the runs' median, so fewer than half of them can be drawn later without
+a failure. Two cases are not detected yet, since the reference would need to keep more: a stall that
+begins as the player runs again after a stand is no hole, and a run that ended before its last repeat
+is not reported as stopped early.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:
