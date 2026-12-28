@@ -705,9 +705,8 @@ fn build_item_winners_query(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
-    keys: Option<&[super::trending_sales::ItemKey]>,
+    of: OffersOf<'_>,
 ) -> (String, sqlx::postgres::PgArguments) {
-    let of = keys.map_or(OffersOf::All, OffersOf::Keys);
     build_ordered_offers_query(now, since, of, |b| {
         catalog_offer_order(&b.bind_string(rate.to_owned()))
     })
@@ -715,9 +714,14 @@ fn build_item_winners_query(
 
 /// The items whose open orders a statement reads.
 #[derive(Clone, Copy)]
-enum OffersOf<'a> {
+pub(crate) enum OffersOf<'a> {
     All,
     Contracts(&'a [String]),
+    /// The items these wallets created, lowercase.
+    Creators(&'a [String]),
+    /// The items of the wallets that created an item of these contracts. Read
+    /// by contract, every resale of a contract is read and dropped.
+    CreatorsOf(&'a [String]),
     Keys(&'a [super::trending_sales::ItemKey]),
 }
 
@@ -734,16 +738,32 @@ fn build_ordered_offers_query(
     let order = order(&mut b);
     let contracts_p = match of {
         OffersOf::Contracts(contracts) => Some(b.bind_strings(contracts)),
-        OffersOf::All | OffersOf::Keys(_) => None,
+        _ => None,
     };
+    let creators = match of {
+        OffersOf::Creators(creators) => Some(b.bind_strings(creators)),
+        OffersOf::CreatorsOf(contracts) => Some(format!(
+            "(SELECT array_agg(DISTINCT lower(ci.creator)) FROM shop.items ci WHERE ci.contract_address = ANY({}))",
+            b.bind_strings(contracts)
+        )),
+        _ => None,
+    };
+    let primary = Some(super::shop::ShopListingType::Primary);
     let trades = match of {
         OffersOf::All | OffersOf::Contracts(_) => super::catalog::unified_trades_cte_for_listing(
             &now_p,
             &since_p,
             contracts_p.as_deref(),
-            Some(super::shop::ShopListingType::Primary),
+            primary,
             None,
         ),
+        OffersOf::Creators(_) | OffersOf::CreatorsOf(_) => {
+            let scope = super::catalog::TradeScope {
+                creators: creators.as_deref(),
+                ..Default::default()
+            };
+            super::catalog::unified_trades_cte_scoped(&now_p, &since_p, scope, primary, None)
+        }
         OffersOf::Keys(keys) => {
             let bound = bind_keys(&mut b, keys);
             winners_trades_for_keys(&mut b, &now_p, &since_p, keys, &bound)
@@ -883,7 +903,8 @@ fn build_item_winners_offers_query(
 /// snapshot, and whether they came from the stored item offers: from the
 /// offers ([`build_item_winners_offers_query`]) when `ITEM_OFFER_READS`
 /// serves and the gate (`item_offer::gate`) passes on this snapshot, else
-/// live ([`build_item_winners_query`]). A read with a MANA price filter
+/// live ([`build_item_winners_query`]), for the creators of the items `f` can
+/// reach when it names creators or contracts. A read with a MANA price filter
 /// (`minPrice`, `maxPrice`) is read live: those keep an item by its open
 /// order with no `available > 0`, and the offers hold no sold-out item's
 /// order. Every other consumer of the winners requires `available > 0`, so
@@ -898,6 +919,15 @@ async fn winners_from_offers(
     since: Option<chrono::NaiveDateTime>,
 ) -> Result<(ItemWinners, bool), sqlx::Error> {
     use super::item_offer::{self, WinnersPath};
+    let lower = |values: &[String]| values.iter().map(|v| v.to_lowercase()).collect::<Vec<_>>();
+    let (contracts, creators) = (lower(&f.contract_addresses), lower(&f.creator));
+    let of = if !creators.is_empty() {
+        OffersOf::Creators(&creators)
+    } else if !contracts.is_empty() {
+        OffersOf::CreatorsOf(&contracts)
+    } else {
+        OffersOf::All
+    };
     let live = if !item_offer::reads_served() {
         Some(WinnersPath::Off)
     } else if f.min_price.is_some() || f.max_price.is_some() {
@@ -908,13 +938,13 @@ async fn winners_from_offers(
     let (path, winners, stored) = match live {
         Some(path) => (
             path,
-            read_item_winners(conn, rate, now, since).await?,
+            read_item_winners(conn, rate, now, since, of).await?,
             false,
         ),
         None => match item_offer::gate(&mut *conn, now).await? {
             item_offer::Gate::Live(reason) => (
                 WinnersPath::Live(reason),
-                read_item_winners(conn, rate, now, since).await?,
+                read_item_winners(conn, rate, now, since, of).await?,
                 false,
             ),
             item_offer::Gate::Serve { live } => {
@@ -949,8 +979,9 @@ pub(crate) async fn read_item_winners(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
+    of: OffersOf<'_>,
 ) -> Result<ItemWinners, sqlx::Error> {
-    let (sql, args) = build_item_winners_query(rate, now, since, None);
+    let (sql, args) = build_item_winners_query(rate, now, since, of);
     winners_of(conn, sql, args).await
 }
 
@@ -1794,7 +1825,7 @@ async fn sold_out_rows_read_live(
     if sold_out.is_empty() {
         return Ok(rows);
     }
-    let (sql, args) = build_item_winners_query(rate, now, since, Some(&sold_out));
+    let (sql, args) = build_item_winners_query(rate, now, since, OffersOf::Keys(&sold_out));
     let winners = winners_of(&mut *conn, sql, args).await?;
     let with_winner: Vec<Key> = sold_out
         .into_iter()

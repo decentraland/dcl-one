@@ -13027,7 +13027,11 @@ builder (`market::items::build_items_query`).
   1. **The winners:** each item key's order, as the lateral picks it, from
      the item orders of `unified_trades` (`DISTINCT ON` in the same order).
      The statement doesn't read the item, so a sold-out or unapproved item
-     keeps its order.
+     keeps its order. A request that names creators reads only the orders
+     they signed, and one that names contracts the orders signed by the
+     creators of those contracts' items (`items::OffersOf`): an order counts
+     only when its item's creator signed it. Read by contract, every resale
+     of a contract would be read and dropped.
   2. **The page:** it joins the winners on the item's key, from bound
      arrays.
   3. **The total:** run when the page is full and a predicate reads the
@@ -13049,8 +13053,9 @@ builder (`market::items::build_items_query`).
 
   The other pages stop at their LIMIT after one lateral per row, and keep
   it: newest, name, `ids=`, and one contract with one item id.
-- **Known limit:** each such request re-verifies every open item order, and
-  its page and total read every filtered item.
+- **Known limit:** each such request that names no creator and no contract
+  re-verifies every open item order, and its page and total read every
+  filtered item.
   - **Warm:** on the development deployment (2026-12-07) the winners cost
     1,485 orders, 24,186 buffers and about 70 ms. A page or a total then
     reads at most about 2,970 buffers, both tables whole, in 15–125 ms.

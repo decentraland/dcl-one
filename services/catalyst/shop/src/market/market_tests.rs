@@ -4922,7 +4922,7 @@ async fn a_stored_malformed_token_id_does_not_break_the_bid_or_listing_reads() {
 #[tokio::test]
 async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
     use super::items::{
-        CatalogItemsParams, ItemFilters, ItemOffers, ServedItems, build_items_query,
+        CatalogItemsParams, ItemFilters, ItemOffers, OffersOf, ServedItems, build_items_query,
         build_items_query_over, read_item_winners,
     };
     use super::shop::ShopSortBy;
@@ -4996,7 +4996,9 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
     let now = chrono::Utc::now().naive_utc();
     // The full page takes the orders read once, so the two reads stay independent.
     let mut conn = pool.acquire().await.unwrap();
-    let winners = read_item_winners(&mut conn, "1", now, None).await.unwrap();
+    let winners = read_item_winners(&mut conn, "1", now, None, OffersOf::All)
+        .await
+        .unwrap();
     drop(conn);
     let rows = async |filter: &ItemFilters, catalog: &CatalogItemsParams, count: bool| {
         let offers = if filter.ids.is_empty() {
@@ -5245,7 +5247,8 @@ async fn assert_grid_reads_its_winners(
     phase: &str,
 ) -> GridRun {
     use super::items::{
-        items_rows, parse_catalog_items_params, parse_filters, read_item_winners, reads_winners,
+        OffersOf, items_rows, parse_catalog_items_params, parse_filters, read_item_winners,
+        reads_winners,
     };
     use sqlx::Row;
     let _legs = super::trade_listing::test_support::reads_on(legs);
@@ -5254,7 +5257,9 @@ async fn assert_grid_reads_its_winners(
         .execute(&mut *tx)
         .await
         .unwrap();
-    let winners = read_item_winners(&mut tx, rate, now, since).await.unwrap();
+    let winners = read_item_winners(&mut tx, rate, now, since, OffersOf::All)
+        .await
+        .unwrap();
     let (mut read, mut read_answered) = (0, 0);
     let mut shown = std::collections::BTreeSet::new();
     for query in requests {
@@ -5671,6 +5676,143 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             run.shown
         );
     }
+    own.drop().await;
+}
+
+/// A grid that names creators or contracts reads only the orders those
+/// items' creators signed, and answers as the per-item lateral does.
+#[tokio::test]
+async fn an_items_grid_of_creators_or_contracts_reads_only_their_orders() {
+    use super::items::{
+        OffersOf, ServedItems, items_rows, parse_catalog_items_params, parse_filters,
+        read_item_winners,
+    };
+    use sqlx::Connection as _;
+    const OTHER: &str = "0x00000000000000000000000000000000000000e7";
+    const NOBODY: &str = "0x00000000000000000000000000000000000000e8";
+    let Some(own) = super::tests::support::OwnDb::create("items_grid_creators").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    super::owned_items::test_support::publish(
+        pool,
+        &super::chain_walk::ChainNet::ALL,
+        false,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let t = tag();
+    let (a, b, c) = (contract_of(&t, 1), contract_of(&t, 2), contract_of(&t, 3));
+    for (contract, item, creator, price) in [
+        (&a, "0", CREATOR, "3000000000000000000"),
+        (&a, "1", CREATOR, "1000000000000000000"),
+        (&b, "0", OTHER, "2000000000000000000"),
+        (&c, "0", CREATOR, "5000000000000000000"),
+    ] {
+        seed_item_row(pool, contract, item, creator).await;
+        item_listing(pool, "MATIC", 137, contract, item, price).await;
+    }
+    seed_item_row(pool, &a, "2", CREATOR).await;
+    // A resale beside each creator's own orders.
+    backed_resale(pool, "matic", 137, &a, "1").await;
+    backed_resale(pool, "matic", 137, &b, "1").await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mixed_case = CREATOR.to_uppercase().replace("0X", "0x");
+    let requests: Vec<String> = [
+        format!("creator={mixed_case}"),
+        format!("creator={OTHER}"),
+        format!("creator={CREATOR}&creator={OTHER}"),
+        format!("creator={NOBODY}"),
+        format!("contractAddress={a}"),
+        format!("contractAddress={b}&contractAddress={c}"),
+        format!("contractAddress={NOBODY}"),
+        format!("creator={OTHER}&contractAddress={a}"),
+        format!("creator={CREATOR}&contractAddress={a}"),
+    ]
+    .iter()
+    .flat_map(|of| {
+        [
+            "isOnSale=true",
+            "isOnSale=false",
+            "sortBy=cheapest",
+            "sortBy=most_expensive",
+            "minPriceCredits=11",
+        ]
+        .map(|q| format!("{q}&{of}"))
+    })
+    .collect();
+    let now = chrono::Utc::now().naive_utc();
+    let mainnets = ServedItems::mainnets();
+    let check = async |phase: &str, winners: usize| {
+        for legs in [false, true] {
+            let served = (&mainnets, "0.5");
+            let run =
+                assert_grid_reads_its_winners(pool, &requests, now, None, legs, served, phase)
+                    .await;
+            assert_eq!(run.winners, winners, "{phase}, legs {legs}");
+            assert_eq!(run.reading, requests.len(), "{phase}, legs {legs}");
+            let _legs = super::trade_listing::test_support::reads_on(legs);
+            // A connection of its own holds only the statements read here.
+            let mut conn = sqlx::PgConnection::connect_with(&pool.connect_options())
+                .await
+                .unwrap();
+            sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            for query in &requests {
+                let pairs: Vec<(String, String)> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect();
+                let f = parse_filters(&pairs).unwrap();
+                let catalog = parse_catalog_items_params(&pairs);
+                items_rows(
+                    &mut conn,
+                    &f,
+                    &mainnets,
+                    Some("0.5"),
+                    Some(&catalog),
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            }
+            let reads: Vec<String> = sqlx::query_scalar(
+                "SELECT statement FROM pg_prepared_statements WHERE statement LIKE '%DISTINCT ON (lower(u.network)%' AND statement NOT LIKE '%pg_prepared%'",
+            )
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+            assert!(!reads.is_empty(), "{phase}, legs {legs}");
+            for sql in &reads {
+                assert!(sql.contains("signer = ANY("), "{phase}, legs {legs}: {sql}");
+            }
+            for (of, orders) in [
+                (OffersOf::Creators(&[CREATOR.to_owned()]), winners - 1),
+                (OffersOf::Creators(&[NOBODY.to_owned()]), 0),
+                (OffersOf::CreatorsOf(std::slice::from_ref(&b)), 1),
+                (OffersOf::CreatorsOf(&[b.clone(), c.clone()]), winners),
+                (OffersOf::CreatorsOf(&[NOBODY.to_owned()]), 0),
+            ] {
+                let read = read_item_winners(&mut conn, "0.5", now, None, of).await;
+                assert_eq!(read.unwrap().len(), orders, "{phase}, legs {legs}");
+            }
+            sqlx::query("ROLLBACK").execute(&mut conn).await.unwrap();
+        }
+    };
+    check("before the drain", 4).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    check("after the drain", 4).await;
+    // Journaled: the item without an order gets one.
+    item_listing(pool, "MATIC", 137, &a, "2", "4000000000000000000").await;
+    check("journaled", 5).await;
     own.drop().await;
 }
 
