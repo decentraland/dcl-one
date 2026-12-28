@@ -184,9 +184,9 @@ test.describe('Blueprints', () => {
     await Inspector.setComponent(coal, 'core::MeshRenderer', {
       mesh: { $case: 'box', box: { uvs: [] } },
     });
-    const black = { r: 0, g: 0, b: 0, a: 1 };
+    // Without light on it, which would make it gray.
     await Inspector.setComponent(coal, 'core::Material', {
-      material: { $case: 'pbr', pbr: { albedoColor: black, metallic: 0, roughness: 1 } },
+      material: { $case: 'unlit', unlit: { diffuseColor: { r: 0, g: 0, b: 0, a: 1 } } },
     });
     await Blueprints.create(coal, 'Coal');
 
