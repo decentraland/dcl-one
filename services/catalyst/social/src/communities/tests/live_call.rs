@@ -979,6 +979,7 @@ async fn take_seat(
         Profiles::new(None),
         media.gatekeeper.clone(),
     );
+    ctx.set_communities(rig.state.clone());
     let (me, id) = (w.address.as_str(), id.to_string());
     let url = if start {
         ops::start_community_voice_chat(&ctx, me, &id, false).await
@@ -1031,6 +1032,27 @@ async fn a_join_follows_a_change_that_lands_while_its_seat_is_stored() {
         seated(&[(&owner, true), (&member, true), (&moderator, false)])
     );
     assert_eq!(media.removed(), [guest.address.to_string()]);
+    rig.finish();
+}
+
+#[tokio::test]
+async fn a_refused_join_frees_its_seat_when_the_first_try_fails() {
+    let _voice = VOICE_ROWS.lock().await;
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let media = Media::attach(&rig).await;
+    let (owner, guest) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.voice(id, &owner, "connected", true).await;
+    let private = "UPDATE social.communities SET private = true WHERE id = NEW.community_id";
+    while_joining(&rig, &guest, private.into()).await;
+    seat_write_fails_once(&rig, &guest, "DELETE").await;
+    let refused = join(&rig, &media, id, &guest).await.unwrap_err();
+    assert!(refused.contains("is not a member"), "{refused}");
+    eventually_seated(&rig, id, &[(&owner, true)]).await;
+    let out = [guest.address.to_string()];
+    assert!(crate::shared::test_wait::until(async || media.removed() == out).await);
     rig.finish();
 }
 

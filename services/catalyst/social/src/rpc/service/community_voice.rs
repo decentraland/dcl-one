@@ -8,7 +8,6 @@ use super::domain::{
     host_gate, moderator_gate, not_a_member, target_membership_gate, target_user_gate,
 };
 use super::helpers::{Refusal, SocialError, normalize};
-use crate::CommunityStanding;
 use crate::comms::gatekeeper::voice::rooms::{CommunityVoiceAction, VoiceUnavailable};
 use crate::notifications::community::{Audience, CommunityEvent, notify, now_ms};
 use crate::rpc::context::Context;
@@ -18,6 +17,7 @@ use crate::rpc::proto::errors::{
     ConflictingError, ForbiddenError, InternalServerError, InvalidRequest, NotFoundError,
 };
 use crate::rpc::proto::v2::*;
+use crate::{Address, CommunityId, CommunityStanding};
 use uuid::Uuid;
 
 /// Upstream `InvalidCommunityIdError`.
@@ -212,6 +212,14 @@ async fn take_seat(
                     Ok(()) | Err(VoiceUnavailable::NotFound) => {}
                     Err(e) => {
                         tracing::error!(error = %e, community_id = %cid, "failed to evict after a refusal");
+                        // As after a leave: a removal that fails is repeated.
+                        if let (Some(communities), Ok(wallet)) =
+                            (ctx.communities(), Address::parse(me))
+                        {
+                            communities
+                                .call_follows_exit(CommunityId::from_uuid(cid), &wallet)
+                                .await;
+                        }
                     }
                 }
                 return Err(refusal);
