@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../services/catalyst/chain-index/src/runtime",
+    "crate_root": "coverage.rs",
+    "crate_name": "coverage_decision",
+    "source_files": ["coverage.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["fits"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

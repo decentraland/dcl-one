@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
+    nodePkgs.url = "github:NixOS/nixpkgs/611f667e3964bf6fb3bd7f1e7e92051155cbb303";
     rust-overlay = {
       url = "github:oxalica/rust-overlay/42076d1c6a0fb405ed04f9a674e4a8f69de62ba3";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -10,14 +11,19 @@
     crane.url = "github:ipetkov/crane/v0.24.0";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, crane, ... }:
+  outputs = { self, nixpkgs, nodePkgs, rust-overlay, crane, ... }:
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
+      nodeOverlay = _: prev:
+        let
+          source = if prev.lib.versionAtLeast prev.nodejs-slim_26.version "26.15.1"
+            then prev else nodePkgs.legacyPackages.${prev.stdenv.hostPlatform.system};
+        in { inherit (source) nodejs_26 nodejs-slim_26; };
       pnpmOverlay = import ./infra/dev/pnpm-overlay.nix;
       rustPackages = system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) nodeOverlay pnpmOverlay ]; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
         in { inherit pkgs; craneLib = (crane.mkLib pkgs).overrideToolchain rust; };
       # Three chained layers: third-party crates, Bevy and the crates that use it, the Explorer.
@@ -36,6 +42,7 @@
             cast-bot = import ./infra/packages/cast-bot.nix darwin;
           in import ./infra/packages/tools.nix { pkgs = import nixpkgs { system = "aarch64-darwin"; }; } // {
             inherit cast-bot;
+            cast-relay = darwin.pkgs.callPackage ./infra/packages/cast-relay.nix { };
             message-router = import ./infra/packages/message-router.nix (darwin // { inherit catalyst cast-bot; });
           } // import ./infra/packages/uuav.nix darwin;
         };
@@ -43,17 +50,24 @@
       # `nix build .#bevy-explorer` and `.#bevy-explorer.tests`. An evaluation of the Explorer
       # builds its patched sources, and `nix flake check` evaluates every attribute of
       # `packages` and `checks`, so the Explorer is in neither. The same holds for its avatar
-      # renderer and the profile-images image that carries it (`nix build .#image-profile-images`),
-      # built for both Linux systems.
+      # renderers, the profile-images image that carries them (`nix build .#image-profile-images`)
+      # and the wearable validator's image (`.#image-wearable-validator`), built for both Linux
+      # systems.
       legacyPackages = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         let
           rust = rustPackages system;
           avatar-render = import ./infra/packages/avatar-render.nix rust;
-        in { inherit avatar-render; }
+          wearable-validator = rust.pkgs.callPackage ./infra/packages/wearable-validator.nix { };
+        in { inherit avatar-render wearable-validator; }
           // import ./infra/containers/profile-images.nix {
             inherit (rust) pkgs;
             inherit avatar-render;
             inherit (self.packages.${system}) catalyst;
+            revision = self.rev or self.dirtyRev or "unversioned";
+          }
+          // import ./infra/containers/wearable-validator.nix {
+            inherit (rust) pkgs;
+            inherit avatar-render wearable-validator;
             revision = self.rev or self.dirtyRev or "unversioned";
           }
           // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
@@ -63,14 +77,14 @@
           });
 
       checks.x86_64-linux.dev-service = import ./infra/dev/service-test {
-        pkgs = import nixpkgs { system = "x86_64-linux"; overlays = [ pnpmOverlay ]; };
+        pkgs = import nixpkgs { system = "x86_64-linux"; overlays = [ nodeOverlay pnpmOverlay ]; };
         devShell = self.devShells.x86_64-linux.default;
-        inputs = { inherit nixpkgs rust-overlay crane; };
+        inputs = { inherit nixpkgs nodePkgs rust-overlay crane; };
       };
 
       devShells = eachSystem (system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) nodeOverlay pnpmOverlay ]; };
           shellPnpm = pkgs.pnpm-fleet.override { pnpm_12 = pkgs.pnpm_12.override { nodejs-slim = pkgs.nodejs-slim_26; }; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
           dev = pkgs.writeShellScriptBin "foundation-dev" ''

@@ -30,6 +30,13 @@ macro_rules! templates {
 // One list with the shared writer's `EMAILABLE_TYPES`.
 crate::shared::with_emailable_kinds!(templates);
 
+const EVENT_POSTER_EMAIL_TYPES: &[&str] = &[
+    "event_approved",
+    "event_rejected",
+    "events_started",
+    "events_starts_soon",
+];
+
 pub fn is_emailable(kind: &str) -> bool {
     EMAILABLE_TYPES.contains(&kind)
 }
@@ -173,6 +180,13 @@ pub fn render(
         "shopEmailAssets": config.shop_email_assets_url,
     });
     super::assets::resolve_icon(&mut ctx["metadata"], &config.notifications_cdn_url);
+    // Same-origin poster paths are usable in the app, but email has no node origin.
+    if EVENT_POSTER_EMAIL_TYPES.contains(&kind)
+        && let Some(image) = ctx["metadata"].get_mut("image")
+        && image.as_str().is_some_and(|url| url.starts_with('/'))
+    {
+        *image = Json::Null;
+    }
     let r = &*REGISTRIES;
     let subject = r
         .subjects
@@ -321,6 +335,32 @@ mod tests {
             assert!(!r.content.trim().is_empty(), "{kind}");
         }
         assert_eq!(render("event_created", "0xa", &json!({})), Ok(None));
+    }
+
+    #[test]
+    fn event_emails_render_a_poster_only_when_present() {
+        let poster = "https://node.example/events/assets/event-default.webp";
+        for &kind in EVENT_POSTER_EMAIL_TYPES {
+            let render_event = |image: &str| {
+                render(
+                    kind,
+                    "0xa",
+                    &json!({"title": "Local event", "name": "Local event", "image": image}),
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            for unavailable in ["", "/events-assets-099ac00/poster/a.webp"] {
+                let without_poster = render_event(unavailable);
+                assert!(without_poster.contains("Local event"), "{kind}");
+                assert!(!without_poster.contains("<img"), "{kind}: {unavailable}");
+            }
+            assert!(
+                render_event(poster).contains(&format!("src=\"{poster}\"")),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

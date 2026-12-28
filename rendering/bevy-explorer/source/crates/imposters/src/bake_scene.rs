@@ -1274,15 +1274,15 @@ mod test {
     #[test]
     #[ignore = "needs a GPU; run with --ignored"]
     fn text_bake_pipeline_compiles() {
-        use bevy::{
-            asset::RenderAssetUsages, math::Vec4, prelude::*, render::storage::ShaderStorageBuffer,
-        };
+        use bevy::{math::Vec4, prelude::*};
         use boimp::{
             bake::ImposterBakeMaterialPlugin, ImposterBakeBundle, ImposterBakeCamera,
             ImposterBakePlugin,
         };
-        use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app};
-        use scene_material::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        };
+        use scene_material::{SceneBound, SceneMaterial};
         use scene_runner::update_world::text_shape::{TextSdf, TextSdfMaterial, TextSdfParams};
 
         let mut app = headless_app();
@@ -1295,11 +1295,7 @@ mod test {
         app.cleanup();
 
         let world = app.world_mut();
-        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
-        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-            EMPTY_SCENE_CELLS.id(),
-            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-        );
+        scene_material::SceneBoundPlugin::init_buffers(world);
         // as a text shape's face layer
         let text = world
             .resource_mut::<Assets<TextSdfMaterial>>()
@@ -1340,6 +1336,7 @@ mod test {
         });
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<TextSdfMaterial>(&app);
         assert!(
             fragment_pipelines(&app, "embedded://shaders/text_sdf_baker.wgsl") >= 1,
             "no text_sdf_baker.wgsl pipeline compiled"

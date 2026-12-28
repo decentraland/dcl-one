@@ -14,6 +14,8 @@ export type RecordOutcome = "success" | "reverted" | "dropped" | "refused";
 export type SendRecord = {
   /** The purchase it belongs to (`purchaseKey`). */
   purchase: string;
+  /** The token a trade gives, as `<contract>:<id>`: an order's is in `purchase`, and a record from before this has none. */
+  token?: string;
   step: SendStep;
   /** The confirmation it was sent under: one per confirmed intent. */
   attempt: string;
@@ -21,6 +23,9 @@ export type SendRecord = {
   nonce: number;
   /** The most it could cost, ETH wei, as a decimal string. */
   maxFee: string;
+  /** The most and the tip it offered per gas, wei, as decimal strings: what takes its place has to offer more. */
+  feePerGas?: string;
+  tipPerGas?: string;
   sentAt: number;
   outcome?: RecordOutcome;
   /** The fee it cost once mined, ETH wei, as a decimal string. */
@@ -31,6 +36,8 @@ export type SendRecord = {
   price?: string;
   /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
   settledAt?: number;
+  /** The buyer put away this step, which the network lost: no page brings it up by itself. It counts for all else. */
+  dismissed?: boolean;
 };
 
 /** An account's records. An unreadable history is never an empty one: what a send is decided on is read whole or not at all. */
@@ -69,6 +76,7 @@ function isRecord(value: unknown): value is SendRecord {
   const r = value as Record<string, unknown>;
   return (
     typeof r.purchase === "string" &&
+    (r.token === undefined || typeof r.token === "string") &&
     (r.step === "reset" || r.step === "approve" || r.step === "buy") &&
     typeof r.attempt === "string" &&
     r.attempt !== "" &&
@@ -78,7 +86,10 @@ function isRecord(value: unknown): value is SendRecord {
     (r.nonce as number) >= 0 &&
     typeof r.maxFee === "string" &&
     DECIMAL.test(r.maxFee) &&
+    (r.feePerGas === undefined || (typeof r.feePerGas === "string" && DECIMAL.test(r.feePerGas))) &&
+    (r.tipPerGas === undefined || (typeof r.tipPerGas === "string" && DECIMAL.test(r.tipPerGas))) &&
     typeof r.sentAt === "number" &&
+    (r.dismissed === undefined || typeof r.dismissed === "boolean") &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
     (r.fee === undefined || (typeof r.fee === "string" && DECIMAL.test(r.fee))) &&
     (r.price === undefined || (typeof r.price === "string" && DECIMAL.test(r.price))) &&
@@ -165,6 +176,19 @@ export function recordsOf(records: readonly SendRecord[], purchase: string): Sen
 /** A record whose outcome isn't known yet: on its way, or unconfirmed. */
 export const unresolved = (record: SendRecord): boolean => record.outcome === undefined;
 
+/**
+ * The least a transaction may offer per gas to take the place of `lost` ones at their nonce: an eighth more than each, on
+ * both fees, or a node that still has one of them keeps that one. Null when none of them tells what it offered.
+ */
+export function feeFloor(lost: readonly SendRecord[]): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | null {
+  const more = (offered: string) => (BigInt(offered) * 9n + 7n) / 8n;
+  return lost.reduce<ReturnType<typeof feeFloor>>((floor, { feePerGas, tipPerGas }) => {
+    if (feePerGas === undefined || tipPerGas === undefined) return floor;
+    const [fee, tip] = [more(feePerGas), more(tipPerGas)];
+    return { maxFeePerGas: floor && floor.maxFeePerGas > fee ? floor.maxFeePerGas : fee, maxPriorityFeePerGas: floor && floor.maxPriorityFeePerGas > tip ? floor.maxPriorityFeePerGas : tip };
+  }, null);
+}
+
 /** A record of a purchase on `chainId`: nonces are the chain's, so only those count together. */
 export const onChain = (record: SendRecord, chainId: EthereumChainId): boolean => record.purchase.startsWith(`${chainId}:`);
 
@@ -174,10 +198,15 @@ export function notePrice(store: RecordStore, account: string, hash: Hex, price:
   if (records.some((r) => r.hash === hash)) store.write(account, records.map((r) => (r.hash === hash ? { ...r, price: price.toString() } : r)));
 }
 
-/** The newest block a step of `purchase` succeeded in, from any confirmation: what is read next must be there or past it. */
-export function minedFloor(records: readonly SendRecord[], purchase: string): bigint {
+/** Marks as dismissed the steps of `purchase` with no known end. Call it holding the account's send lock. */
+export function dismissRecords(store: RecordStore, account: string, purchase: string): void {
+  store.write(account, store.read(account).map((r) => (r.purchase === purchase && unresolved(r) ? { ...r, dismissed: true } : r)));
+}
+
+/** The newest block a step of the account succeeded in, of any purchase: what is read next must be there or past it. */
+export function minedFloor(records: readonly SendRecord[], chainId: EthereumChainId): bigint {
   return records.reduce((newest, r) => {
-    const block = r.purchase === purchase && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
+    const block = onChain(r, chainId) && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
     return block > newest ? block : newest;
   }, 0n);
 }

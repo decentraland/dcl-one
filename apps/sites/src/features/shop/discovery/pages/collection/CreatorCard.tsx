@@ -29,8 +29,8 @@ export default function CreatorCard({ address }: { address?: string | null }) {
             variant="text"
             size="sm"
             labelStyle="plain"
-            endIcon={<Icon name={state === "copied" ? "check" : "copy"} size={16} />}
-            aria-label={state === "copied" ? "Copied" : "Copy account"}
+            endIcon={<Icon name={state === "copied" ? "check" : state === "failed" ? "warning-fill" : "copy"} size={16} />}
+            aria-label={state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy the account" : "Copy account"}
             data-testid="creator-card-copy"
             onClick={copy}
           >

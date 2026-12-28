@@ -123,7 +123,7 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
  */
 export const ShopManaHeldContext = createContext<boolean | null>(false);
 
-/** `sendsOnEthereum`: only the page of one token on Ethereum passes it (market/access-rule.ts). */
+/** `sendsOnEthereum`: only a token's or an item's page on Ethereum passes it (market/access-rule.ts). */
 export function useMarketplaceAccess(audience: MarketplaceAudience, { sendsOnEthereum = false }: { sendsOnEthereum?: boolean } = {}): MarketplaceAccess {
   // A host (the native shop, a journey) may declare the switch itself.
   const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));

@@ -30,6 +30,7 @@ use axum::routing::get;
 
 use super::{SharedState, auth, session};
 use crate::content::SyncState;
+use crate::shared::markup::escape_html as esc;
 
 const TEMPLATE: &str = include_str!("console.html");
 
@@ -76,21 +77,6 @@ pub(super) fn routes() -> axum::Router<SharedState> {
     axum::Router::new()
         .route("/admin", get(index))
         .route("/admin/{family}", get(family))
-}
-
-fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            '"' => o.push_str("&quot;"),
-            '\'' => o.push_str("&#39;"),
-            _ => o.push(c),
-        }
-    }
-    o
 }
 
 fn human(n: u64) -> String {
@@ -374,7 +360,7 @@ fn content_cards(n: &mut usize) -> String {
 fn data_cards(n: &mut usize) -> String {
     card(
         "Credits",
-        "Grant, revoke and the claim block: the ledger records the signed-in wallet (OPS_WRITES_ENABLED).",
+        "Grant, revoke and the claim block: the ledger records the signed-in wallet (OPS_WRITES_ENABLED). A revoke answers in uncovered the credits already signed for open purchases that the balance left does not cover.",
         &[
             Form {
                 danger: true,
@@ -382,7 +368,7 @@ fn data_cards(n: &mut usize) -> String {
                 extras: &[Extra(
                     "Revoke",
                     "/admin/api/credits/revoke",
-                    "address,amount,reason",
+                    "address,amount,reason,idempotencyKey",
                     "Revoke these credits?",
                 )],
                 ..form(
@@ -392,7 +378,11 @@ fn data_cards(n: &mut usize) -> String {
                         ADDRESS,
                         Field("amount", "Amount", Input::Text("credits")),
                         REASON,
-                        Field("idempotencyKey", "Idempotency key", Input::Text("optional")),
+                        Field(
+                            "idempotencyKey",
+                            "Idempotency key",
+                            Input::Text("made when blank"),
+                        ),
                     ],
                 )
             },
@@ -435,7 +425,7 @@ fn data_cards(n: &mut usize) -> String {
         n,
     ) + &card(
         "EVM relay",
-        "The read-only method allowlist and the per-network upstreams (process state, audited).",
+        "The read-only method allowlist, stored for every replica, and the per-network upstreams, which change only the process that answers until it restarts (audited).",
         &[
             Form {
                 pre: true,
@@ -578,7 +568,7 @@ fn social_cards(n: &mut usize) -> String {
                         Field(
                             "broadcastId",
                             "Broadcast id",
-                            Input::Text("optional idempotency key"),
+                            Input::Text("made when blank"),
                         ),
                     ],
                 )
@@ -797,7 +787,7 @@ fn worlds_cards(n: &mut usize) -> String {
                         "Remove",
                         "/admin/api/explorer-api/blocklist-remove",
                         "wallet",
-                        "Remove this wallet from the denylist?",
+                        "Remove this wallet from the denylist? This undoes an entry only you made. A wallet on the fetched list, or without an entry of yours, is exempted from it instead. The answer's entry field tells which, also when it reports an error. After undone the fetched list still applies, so a wallet on it stays refused.",
                     ),
                     Extra("Reload", "/admin/api/explorer-api/blocklist-reload", "", ""),
                 ],
@@ -834,27 +824,6 @@ fn worlds_cards(n: &mut usize) -> String {
                     "/admin/api/explorer-api/challenge-revoke",
                     "Revoke request",
                     &[Field("id", "Request or identity id", Input::Text("uuid"))],
-                )
-            },
-            Form {
-                confirm: "Set this runtime config key?",
-                extras: &[
-                    Extra("Get", "/admin/api/explorer-api/config-get", "key", ""),
-                    Extra(
-                        "Delete",
-                        "/admin/api/explorer-api/config-delete",
-                        "key",
-                        "Delete this key?",
-                    ),
-                    Extra("List", "/admin/api/explorer-api/config-list", "", ""),
-                ],
-                ..form(
-                    "/admin/api/explorer-api/config-set",
-                    "Set config",
-                    &[
-                        Field("key", "Key", Input::Text("key")),
-                        Field("value", "Value", Input::Text("value")),
-                    ],
                 )
             },
             Form {
@@ -1223,6 +1192,7 @@ fn controls(family: Option<&str>) -> String {
 
 async fn status(state: &SharedState) -> String {
     let sync = &state.content.sync;
+    sync.refresh().await;
     let sync_state = match sync.state() {
         SyncState::Bootstrapping => "Bootstrapping".to_string(),
         SyncState::PartiallySynced { .. } => "PartiallySynced".to_string(),
@@ -1341,7 +1311,7 @@ async fn status(state: &SharedState) -> String {
         Err(_) => b.push_str("<p>Fleet job observations unavailable.</p>"),
         Ok(report) => {
             b.push_str(&format!(
-                "<p>Sync intent: {}; revision {}; force generation {}. Snapshot generations: requested {}, completed {} ({}). Place rebuild generations: requested {}, completed {} ({}). Cache epoch: {}.</p>",
+                "<p>Sync intent: {}; revision {}; force generation {}. Snapshot generations: requested {}, completed {} ({}). Place rebuild generations: requested {}, completed {} ({}). Cache epoch: {}. Stored switches: read-only {}, accepting users {}; revision {}.</p>",
                 if report.sync_intent.paused { "paused" } else { "running" },
                 report.sync_intent.revision, report.sync_intent.force_generation,
                 report.snapshot_intent.requested_generation, report.snapshot_intent.completed_generation,
@@ -1349,6 +1319,8 @@ async fn status(state: &SharedState) -> String {
                 report.place_rebuild_intent.requested_generation, report.place_rebuild_intent.completed_generation,
                 if report.place_rebuild_intent.pending() { "pending; requires the places-derive leaseholder" } else { "complete" },
                 report.cache_epoch,
+                report.operator_switches.read_only, report.operator_switches.accepting_users,
+                report.operator_switches.revision,
             ));
             b.push_str(&format!("<p>Each row is one process and job. Process heartbeats become stale after {} seconds. Job details refresh every {} seconds and on changes to job membership, restarts, state, errors, fleet-wide status or lease ownership. Details become stale when the heartbeat is stale or the details are over {} seconds old. Processes become eligible for pruning after 24 hours; at most 128 processes and 4,096 rows are shown.</p>", super::fleet_jobs::HEARTBEAT_STALE.num_seconds(), super::fleet_jobs::FULL_INTERVAL.as_secs(), super::fleet_jobs::DETAIL_STALE.num_seconds()));
             if let Some(cleanup) = &report.worlds_cleanup {

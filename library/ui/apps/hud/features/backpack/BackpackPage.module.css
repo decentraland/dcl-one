@@ -56,12 +56,9 @@
 /* In the lobby's modal the page is 1600px wide and the close button takes the header's right edge:
    a narrower search, the avatar's column 576px wide with the avatar framed in 576×886 of the preview, and the card without the
    detail column's 380px. The detail panel has no room beside the grid there, so the modal has none. */
-.inModal .searchWrap {
-  right: 82px;
-  --search-light-width: 334px;
-}
-.inModal .filterWrap {
-  right: 430px;
+/* In the lobby's modal the close button sits at the header's end (BackpackModal's .close: 42px, 20px in). */
+.headModal {
+  padding-right: 82px;
 }
 .inModal .backdrop {
   /* continues the engine's backdrop past the preview; the glow fades out before the preview's edge */
@@ -121,54 +118,31 @@
 .head {
   position: relative;
   z-index: 2;
-  height: 68px;
-  background: var(--scrim-head);
   pointer-events: auto;
 }
-.title {
-  position: absolute;
-  left: 20px;
-  top: 12px;
-  margin: 0;
-  height: 44px;
-  font-size: var(--type-36);
-  font-weight: var(--fw-semibold);
-  line-height: 44px;
-  color: var(--text);
-}
-.tabs {
-  position: absolute;
-  left: 214px;
-  top: 13px;
-}
-/* the pills: 16px apart, Emotes 116px wide */
-.tabs.tabs {
-  gap: 16px;
-}
-.tabs [role='tab']:nth-child(2) {
-  box-sizing: border-box;
-  width: 116px;
-  padding-left: 0;
-  padding-right: 0;
-  justify-content: center;
-}
 .filterWrap {
-  position: absolute;
-  right: 430px;
-  top: 13px;
+  position: relative;
 }
+/* The design's dropdown-trigger: its label as written, 16px semibold, between the filters glyph and a chevron. */
 .filterBtn {
-  width: 190px;
   gap: 8px;
+  text-transform: none;
+}
+.filterLabel {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chevronOpen {
+  transform: scaleY(-1);
 }
 .disabled {
   opacity: 0.5;
   pointer-events: none;
 }
 .searchWrap {
-  position: absolute;
-  right: 20px;
-  top: 13px;
+  width: 100%;
+  --search-light-width: 100%;
 }
 
 .stage {
@@ -208,12 +182,12 @@
   transform: translate(-50%, -50%);
 }
 /* Where a drag turns the avatar and the wheel zooms it: everything beside the card, from the window's left
-   edge to the card's (538px). The hints and the randomize bar sit over it. */
+   edge to the card's (532px). The hints and the randomize bar sit over it. */
 .avatarDrag {
   position: absolute;
   left: calc(960px - 50cqw);
   top: 0;
-  width: calc(50cqw - 422px);
+  width: calc(50cqw - 428px);
   height: 942px;
 }
 .hints {
@@ -234,59 +208,11 @@
   transform: translateX(-50%);
   pointer-events: auto;
 }
-.historyGroup {
-  display: flex;
-  align-items: center;
-  height: 38px;
-  overflow: hidden;
-  border-radius: var(--r-md);
-  background: var(--scrim-40);
-}
-.historyDivider {
-  width: 1px;
-  height: 18px;
-  background: var(--fill-5);
-}
-.historyBtn,
-.randomizeBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 38px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-}
-.historyBtn {
-  width: 40px;
-}
-.randomizeBtn {
-  gap: 8px;
-  padding: 0 14px;
-  border-radius: var(--r-md);
-  background: var(--scrim-40);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-}
-.historyBtn:hover:not(:disabled),
-.randomizeBtn:hover:not(:disabled) {
-  background-color: var(--fill-faint);
-}
-/* Locked: the content fades, the container stays. */
-.historyBtn:disabled,
-.randomizeBtn:disabled {
-  cursor: default;
-}
-.historyBtn:disabled > *,
-.randomizeBtn:disabled > * {
-  opacity: 0.2;
-}
 .card {
   position: absolute;
-  left: 538px;
+  left: 532px;
   top: 20px;
-  width: 1364px;
+  width: 1368px;
   height: 902px;
   display: flex;
   flex-direction: column;
@@ -311,8 +237,6 @@
   position: absolute;
   right: 16px;
   top: 15px;
-  width: 136px;
-  gap: 8px;
 }
 
 .catalog {
@@ -329,12 +253,12 @@
 .catColumn {
   position: absolute;
   left: 29px;
-  top: 93px;
+  top: 99px;
   width: 286px;
   height: 774px;
   display: grid;
   grid-template-columns: 138px 138px;
-  grid-template-rows: repeat(3, 80px) 8px repeat(2, 80px) 6px repeat(4, 80px);
+  grid-template-rows: repeat(3, 80px) 7px repeat(2, 80px) 7px repeat(4, 80px);
   column-gap: 10px;
   row-gap: 4px;
 }
@@ -354,67 +278,6 @@
 .catColumn::after {
   grid-row: 7;
 }
-.slot {
-  position: relative;
-  width: 138px;
-  height: 80px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text);
-  cursor: pointer;
-}
-.slotSelected,
-.slotHover {
-  position: absolute;
-  pointer-events: none;
-  transform: scale(0);
-  transition: transform var(--dur-pop) var(--ease-spring);
-}
-.slotSelected {
-  inset: 0;
-  border-radius: var(--r-lg);
-  background: var(--accent);
-}
-.slotActive .slotSelected {
-  transform: scale(1);
-}
-.slotIcon {
-  position: absolute;
-  left: 12px;
-  top: 20.5px;
-  display: flex;
-}
-.slotThumb {
-  position: absolute;
-  left: 62px;
-  top: 4px;
-  width: 72px;
-  height: 72px;
-  border-radius: var(--r-slot);
-  background-size: cover;
-  background-position: center;
-  box-shadow: inset 0 0 0 2.6px var(--text);
-}
-.slotEmpty {
-  background: linear-gradient(transparent 50%, var(--slot-edge-20) 50%), var(--slot-empty);
-  box-shadow: inset 0 0 0 2.6px var(--slot-edge);
-}
-.slotImg {
-  position: absolute;
-  inset: 5px;
-  width: 62px;
-  height: 62px;
-  object-fit: contain;
-}
-.slotHover {
-  inset: 0;
-  border-radius: var(--r-slot);
-  box-shadow: inset 0 0 0 2.6px var(--accent);
-}
-.slot:hover .slotHover {
-  transform: scale(1);
-}
 .slotTip {
   z-index: 3;
 }
@@ -430,79 +293,32 @@
 .tooltipNote b {
   font-weight: var(--fw-bold);
 }
-.hideToggle {
-  position: absolute;
-  left: 111px;
-  top: 53px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-button);
-  background: var(--hide-overlay);
-}
-.hideToggleInner {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--r-sm);
-  background: var(--surface-light);
-  color: var(--red);
-}
-.hideToggleInner[data-forced='true'] {
-  color: var(--shown);
-}
-.hideToggle:hover .hideToggleInner {
-  background: var(--pearl);
-}
-.slotUnequip {
-  position: absolute;
-  left: 106.5px;
-  top: 10px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--r-xs);
-  background: var(--panel);
-  color: var(--text);
-  opacity: 0;
-  pointer-events: none;
-  transition: background-color var(--dur-tap) linear;
-}
-.slot:hover .slotUnequip {
-  opacity: 1;
-  pointer-events: auto;
-}
-.slotUnequip:hover {
-  background: var(--unequip-hover);
-}
-.slotUnequip:active {
-  background: var(--black);
-}
-
 /* Grid area. */
 .gridArea {
   position: absolute;
-  left: 356px;
-  top: 98px;
+  left: 364px;
+  top: 104px;
   width: 616px;
   bottom: 20px;
   display: flex;
   flex-direction: column;
 }
+/* The breadcrumb starts 5px right of the grid, as the design draws it. */
 .breadcrumb {
   display: flex;
   align-items: flex-start;
   gap: 20px;
+  margin-left: 5px;
   height: 42px;
-  margin-bottom: 38px;
+  margin-bottom: 42px;
+}
+/* All keeps the light root's look while it is pressed: the shared Chip would draw a pressed chip orange. */
+.crumbRoot {
+  display: contents;
+}
+.crumbRoot > span {
+  background: var(--dcl-neutrals-snow);
+  color: var(--dcl-neutrals-shadow);
 }
 .crumbArrow {
   display: flex;
@@ -523,12 +339,11 @@
   align-content: start;
   width: 570px;
   height: 582px;
-  margin-left: 4px;
 }
 .pager {
   position: absolute;
-  left: 4px;
-  top: 714px;
+  left: 0;
+  top: 712px;
   width: 570px;
   justify-content: center;
 }
@@ -537,141 +352,43 @@
 .slotList {
   position: absolute;
   left: 28px;
-  top: 50px;
+  top: 34px;
   display: flex;
   flex-direction: column;
-  gap: 5.4px;
+  gap: 4.7px;
   width: 286px;
-  height: 809px;
 }
+/* Figma's emote-slot rows, 80px high and 84.7px apart, a rule between each two from the name's start. */
 .emoteRow {
   position: relative;
   flex: none;
   width: 286px;
-  height: 76px;
+  height: 80px;
 }
 .emoteDivider {
   position: absolute;
   left: 60px;
-  top: -2.7px;
+  top: -2.35px;
   width: 226px;
   height: 1px;
   background: var(--divider-pink);
 }
-.emoteSlot {
-  position: relative;
-  width: 286px;
-  height: 76px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.emoteSlotSelected,
-.emoteSlotHover {
-  position: absolute;
-  pointer-events: none;
-  transform: scale(0);
-  transition: transform var(--dur-pop) var(--ease-spring);
-}
-.emoteSlotSelected {
-  inset: 0;
-  border-radius: var(--r-slot);
-  background: var(--accent);
-}
-.emoteSlotActive .emoteSlotSelected {
-  transform: scale(1);
-}
-.emoteSlotNum {
-  position: absolute;
-  left: 6px;
-  top: 13.5px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 49px;
-  height: 49px;
-  background-size: contain;
-  font-size: var(--type-22);
-  font-weight: var(--fw-semibold);
-}
-.emoteSlotName {
-  position: absolute;
-  left: 65px;
-  top: 27px;
-  width: 136px;
-  overflow: hidden;
-  font-size: var(--type-18);
-  font-weight: var(--fw-semibold);
-  line-height: 22px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.emoteSlotThumb {
-  position: absolute;
-  left: 211.4px;
-  top: 3px;
-  width: 70px;
-  height: 70px;
-  border-radius: var(--r-lg);
-  background-color: var(--slot-empty);
-  background-size: cover;
-  box-shadow: inset 0 0 0 2.6px var(--text);
-}
-.emoteSlotThumb img {
-  position: absolute;
-  inset: 5px;
-  width: 60px;
-  height: 60px;
-  object-fit: contain;
-}
-.emoteSlotHover {
-  inset: -4px;
-  border-radius: var(--r-slot);
-  box-shadow: inset 0 0 0 2.6px var(--accent);
-}
-.emoteSlot:hover .emoteSlotHover {
-  transform: scale(1);
-}
-.emoteUnequip {
-  position: absolute;
-  left: 253.4px;
-  top: 11.2px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-xs);
-  background: var(--panel);
-  color: var(--text);
-  opacity: 0;
-  cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
-}
-.emoteRow:hover .emoteUnequip {
-  opacity: 1;
-}
-.emoteUnequip:hover {
-  background: var(--unequip-hover);
-}
 .gridAreaEmotes {
-  left: 357px;
+  left: 363px;
   top: 53px;
 }
 .gridAreaEmotes .breadcrumb {
-  margin-bottom: 41px;
+  margin-bottom: 50px;
 }
 .gridAreaEmotes .grid {
   margin-left: 2.5px;
 }
 .gridAreaEmotes .pager {
   top: 753px;
+}
+/* The emotes grid starts 51px higher; its empty state sits where the wearables' does. */
+.gridAreaEmotes .emptyState {
+  top: 398px;
 }
 .chipDeck {
   display: flex;
@@ -687,7 +404,7 @@
 /* Detail panel (right), inside the card: a rarity-coloured 9-slice background. */
 .detail {
   position: absolute;
-  left: 984px;
+  left: 988px;
   top: 86px;
   width: 364px;
   height: 800px;
@@ -753,15 +470,19 @@
 }
 .detailRarity {
   display: flex;
+}
+.detailCreator {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.detailCreatorName {
+  display: flex;
   align-items: center;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--r-sm);
-  background: var(--rm);
+  gap: 8px;
   color: var(--text);
-  font-size: var(--type-14);
+  font-size: var(--type-16);
   font-weight: var(--fw-semibold);
-  text-transform: uppercase;
 }
 .detailDescLabel {
   margin-top: 12px;
@@ -792,22 +513,8 @@
 .detailHides {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px 8px;
+  gap: 8px;
 }
-.hideChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 3px 8px 0 5px;
-  border-radius: var(--r-sm);
-  background: var(--scrim-20);
-  color: var(--text);
-  font-size: var(--type-12);
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-}
-
 /* Saved Outfits: two rows of five 237×360 slots across the card (the second row is the NAME
    banner for accounts without a NAME). */
 .outfits {
@@ -842,223 +549,6 @@
   justify-content: center;
   gap: 30px;
   height: 360px;
-}
-.outfitSlot {
-  position: relative;
-  flex: none;
-  width: 237px;
-  height: 360px;
-  padding: 0;
-  border: none;
-  background-color: transparent;
-  background-size: 100% 100%;
-  font-family: inherit;
-  cursor: pointer;
-  transition: transform var(--dur-tap) linear;
-}
-.outfitSilhouette {
-  position: absolute;
-  left: 38.5px;
-  top: 40px;
-  width: 160px;
-  height: 280px;
-  background: var(--scrim-40);
-  mask-size: contain;
-  mask-repeat: no-repeat;
-  -webkit-mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-}
-.outfitEmptyLabel,
-.outfitSave {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  text-align: center;
-}
-.outfitEmptyLabel {
-  color: var(--ink-50);
-  font-size: var(--type-16);
-  line-height: 19px;
-}
-.outfitSave {
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  top: calc(50% + 4px);
-  gap: 19px;
-  color: var(--text);
-  font-size: var(--type-16);
-  font-weight: var(--fw-bold);
-}
-/* An empty slot shows SAVE OUTFIT under the pointer or the keyboard's focus, the first one also unasked while
-   no outfit is saved. */
-.outfitFirstEmpty,
-.outfitEmpty:hover,
-.outfitEmpty:focus-visible {
-  border-radius: 30px;
-  outline: 3px solid var(--outfit-edge);
-  outline-offset: -3px;
-}
-.outfitFirstEmpty .outfitSilhouette,
-.outfitFirstEmpty .outfitEmptyLabel,
-.outfitEmpty:hover .outfitSilhouette,
-.outfitEmpty:hover .outfitEmptyLabel,
-.outfitEmpty:focus-visible .outfitSilhouette,
-.outfitEmpty:focus-visible .outfitEmptyLabel {
-  display: none;
-}
-.outfitFirstEmpty .outfitSave,
-.outfitEmpty:hover .outfitSave,
-.outfitEmpty:focus-visible .outfitSave {
-  display: flex;
-}
-.outfitFull:hover,
-.outfitFull:has(:focus-visible) {
-  z-index: 2;
-  transform: scale(1.02);
-}
-.outfitSkeleton {
-  position: absolute;
-  inset: 0;
-  border-radius: var(--r-slot);
-}
-.outfitBusy {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
-}
-/* Another slot's work keeps this one from the pointer; nothing in it answers a hover. */
-.outfitLocked {
-  pointer-events: none;
-  cursor: default;
-}
-/* A hovered or keyboard-focused saved outfit is framed and shows EQUIP, both within 12px of its slot:
-   the rows are 28px apart and the HUD canvas has no room to spread them, so anything further would
-   cover the slot below and its delete button. */
-.outfitHover {
-  position: absolute;
-  left: -12px;
-  top: -12px;
-  width: 261px;
-  height: 384px;
-  border-style: solid;
-  border-width: 34.7px 25.9px 32.4px 25.3px;
-  border-image: url('../../assets/backpack/hover-bg.webp') 59 44 55 43 fill / 34.7px 25.9px 32.4px 25.3px stretch;
-  transform: scale(0);
-  transition: transform var(--dur-tap) linear;
-  pointer-events: none;
-}
-.outfitFull:hover .outfitHover,
-.outfitFull:has(:focus-visible) .outfitHover {
-  transform: scale(1);
-  pointer-events: auto;
-}
-.outfitArt {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  border-radius: var(--r-slot);
-  background-size: 100% 100%;
-  pointer-events: none;
-}
-.outfitThumbs {
-  position: absolute;
-  inset: 52px 0 0;
-  padding: 0;
-  border: none;
-  border-radius: 0 0 var(--r-slot) var(--r-slot);
-  background: none;
-  cursor: pointer;
-}
-/* The square picture overflows the card by 80px on every side, so the avatar fills its height. */
-.outfitPicture {
-  position: absolute;
-  left: -80px;
-  top: -80px;
-  width: 397px;
-  height: 520px;
-  object-fit: contain;
-}
-.outfitNoPicture {
-  position: absolute;
-  left: 38.5px;
-  top: 40px;
-  width: 160px;
-  height: 280px;
-  background: var(--scrim-40);
-  mask-size: contain;
-  mask-repeat: no-repeat;
-  mask-position: center;
-}
-.outfitRing {
-  position: absolute;
-  left: -7px;
-  top: -7px;
-  width: 251px;
-  height: 374px;
-  background: var(--accent);
-  -webkit-mask-box-image: url('../../assets/backpack/equipped-outline.webp') 43 / 21.5px stretch;
-  mask-border: url('../../assets/backpack/equipped-outline.webp') 43 / 21.5px stretch;
-  display: none;
-  pointer-events: none;
-}
-.outfitEquipped .outfitRing {
-  display: block;
-}
-.outfitFull:hover .outfitRing,
-.outfitFull:has(:focus-visible) .outfitRing {
-  display: none;
-}
-.outfitDelete {
-  position: absolute;
-  left: 191px;
-  top: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: none;
-  border-radius: 9.2px;
-  background: var(--scrim-60);
-  color: var(--text);
-  cursor: pointer;
-}
-.outfitDelete:hover {
-  background: var(--fill-faint);
-}
-.outfitEquipBtn {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  width: 217px;
-  height: 46px;
-  border: none;
-  border-radius: var(--r-md);
-  background: var(--brand);
-  color: var(--text);
-  font-family: inherit;
-  font-size: var(--type-16);
-  font-weight: var(--fw-semibold);
-  opacity: 0;
-  pointer-events: none;
-  cursor: pointer;
-  transition: opacity var(--dur-tap) linear;
-}
-.outfitFull:hover .outfitEquipBtn,
-.outfitFull:has(:focus-visible) .outfitEquipBtn {
-  opacity: 1;
-  pointer-events: auto;
-}
-.outfitEquipping .outfitEquipBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
 }
 .nameBanner {
   position: relative;
@@ -1095,28 +585,17 @@
   font-size: var(--type-16);
   line-height: 19px;
 }
-.nameBannerBody em {
+.nameBannerLink {
   color: var(--brand);
-  font-style: normal;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nameBannerLink:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 .nameBannerCta {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 300px;
-  height: 47px;
   margin: 19px 0 0 2px;
-  border-radius: 10.7px;
-  background: var(--cta-flare);
-  color: var(--text);
-  font-size: var(--type-14);
-  font-weight: var(--fw-bold);
-  text-decoration: none;
-  transition: transform var(--dur-hover) var(--ease-inout);
-}
-.nameBannerCta:hover {
-  transform: scale(1.05);
 }
 .nameBannerArt {
   position: absolute;
@@ -1128,17 +607,6 @@
   object-fit: contain;
 }
 
-.empty {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  text-align: center;
-  font-size: 14px;
-  color: var(--ink-45);
-}
 
 /* ---- Filter & Sort menu: 55px below the button top, 50px left of it ---- */
 .filterMenu {
@@ -1148,39 +616,23 @@
   z-index: 5;
 }
 
-/* Empty results: centred over the grid and detail area. */
+/* Empty results: Figma's empty-state, its middle 347px below the breadcrumb's top and 474.5px right of the grid's
+   left edge, its description up to the design's 581px. */
 .emptyState {
   position: absolute;
-  left: 0;
-  top: 265px;
-  width: 1008px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  left: -27.5px;
+  top: 347px;
+  width: 1004px;
+  transform: translateY(-50%);
+  --es-pad: 0;
+  --es-sub-width: 581px;
 }
-.emptyText {
-  width: 644px;
-  margin: 30px 0 0;
-  color: var(--text);
-  font-size: var(--type-18);
-  font-weight: var(--fw-semibold);
-  line-height: 21px;
-  text-align: center;
-}
-/* The modal's card has no detail column: it ends 628px past the grid's left edge. */
+/* The modal's card has no detail column: the empty state is centred in the 620px between the grid's left edge and
+   the card's right edge, 10px clear of each. */
 .inModal .emptyState {
-  width: 628px;
-}
-.inModal .emptyText {
-  width: 580px;
-  text-wrap: balance;
-}
-.emptyLink {
-  color: var(--brand);
-  text-decoration: none;
-}
-.emptyLink:hover {
-  text-decoration: underline;
+  left: 10px;
+  width: 600px;
+  --es-sub-width: 560px;
 }
 
 /* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */
@@ -1239,10 +691,10 @@
     fadeIn 280ms var(--ease-outquad);
 }
 .slideFromLeft {
-  --slide-from: -1364px;
+  --slide-from: -1368px;
 }
 .slideFromRight {
-  --slide-from: 1364px;
+  --slide-from: 1368px;
 }
 @keyframes slideIn {
   from {

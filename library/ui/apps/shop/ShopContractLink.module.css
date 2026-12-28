@@ -1,0 +1,17 @@
+/* A contract's name: bold in a row or in running text, so it reads as the thing a step involves. */
+.contract {
+  color: var(--dcl-text-primary);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* Linked: underlined, with the new-tab mark after it. */
+.linked {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.linked svg {
+  margin-inline-start: var(--dcl-space-4);
+  vertical-align: -2px;
+}

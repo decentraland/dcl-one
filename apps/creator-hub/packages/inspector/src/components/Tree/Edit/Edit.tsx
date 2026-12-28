@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 
-import { Modal } from '../../Modal';
-import { Button } from '../../Button';
+import { ConfirmModal } from '../../Modal';
 import { Input } from '../../Input';
 import type { Props } from './types';
 
@@ -31,32 +30,16 @@ export function Edit({ value, onCancel, onSubmit }: Props) {
 
   return (
     <>
-      <Modal
+      <ConfirmModal
         isOpen={isOpen && tmpValue !== value}
-        onRequestClose={handleModalClose}
+        title="Rename"
+        confirmLabel="Rename"
+        onConfirm={handleConfirm}
+        onCancel={handleModalClose}
         className="EditTree"
       >
-        <h2>⚠️ Rename</h2>
-        <span>
-          Do you want to rename "{value}" to "{tmpValue}"
-        </span>
-        <div>
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleConfirm}
-          >
-            Yes
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={handleModalClose}
-          >
-            Cancel
-          </Button>
-        </div>
-      </Modal>
+        Do you want to rename "{value}" to "{tmpValue}"?
+      </ConfirmModal>
       <Input
         value={value}
         onCancel={onCancel}

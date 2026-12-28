@@ -1,5 +1,6 @@
 // from: decentraland-transactions@3.3.0:src/contracts/{bid,bidV2,rentals,manaToken,collectionStore,creditsManager,offChainMarketplace,offChainMarketplaceV2,offChainMarketplaceV3,couponManagerV2,couponManagerV3,erc721CollectionV2,marketplaceV2}.ts
 //       (the version shop@94584a5c's app/package-lock.json resolves), cross-checked with docs/shop/CONTRACTS.md "Addresses"
+import { previousManagerAddresses } from "./selection";
 import { evmAddress, type EvmAddress } from "../../model/address";
 import { CHAIN, type ChainId } from "../../model/chain";
 
@@ -153,9 +154,10 @@ export const COLLECTION_V2_DOMAIN = { name: "Decentraland Collection", version: 
 export function createShopContracts(
   configuredCreditsManager: (chainId: ChainId) => string | null,
   listedNameRoute: (chainId: ChainId) => NameRoute | null = (chainId) => BOOK[chainId]?.nameRoute ?? null,
+  buildCreditsManager: (chainId: ChainId) => string | null = () => null,
 ) {
   /**
-   * A chain's contracts. The CreditsManager is the deployment's own when the build names one for this chain
+   * A chain's contracts. The CreditsManager is the deployment's own when configured for this chain
    * (`configuredCreditsManager`; same contract, so same EIP-712 domain): it is the manager the server signs
    * credits for, the only one a credit may be spent through, and so the spender of a combined purchase's MANA.
    */
@@ -168,15 +170,14 @@ export function createShopContracts(
     return { ...book, creditsManager: { ...book.creditsManager, address: evmAddress(manager) } };
   }
 
-  /**
-   * The chain's registry CreditsManager when the build names another one: listed so approvals made to it
-   * still show their spender and can be revoked, never spent through.
-   */
-  function replacedCreditsManager(chainId: ChainId): ContractInfo | null {
-    const registry = BOOK[chainId]?.creditsManager ?? null;
-    const current = chainContracts(chainId)?.creditsManager ?? null;
-    if (!registry || !current || current.address === registry.address) return null;
-    return { ...registry, label: `${registry.label} (previous)` };
+  /** Include displaced build and registry managers so that any outstanding allowances can be revoked. */
+  function replacedCreditsManagers(chainId: ChainId): ContractInfo[] {
+    const registry = BOOK[chainId]?.creditsManager;
+    const current = chainContracts(chainId)?.creditsManager;
+    if (!registry || !current) return [];
+    return previousManagerAddresses(registry.address, buildCreditsManager(chainId), current.address).map((address) => ({
+      ...registry, address: evmAddress(address), label: `${registry.label} (previous)`,
+    }));
   }
 
   function requireContracts(chainId: ChainId): ChainContracts {
@@ -190,7 +191,7 @@ export function createShopContracts(
       [
         b.mana,
         b.creditsManager,
-        replacedCreditsManager(b.chainId),
+        ...replacedCreditsManagers(b.chainId),
         b.collectionStore,
         b.legacyMarketplace,
         b.bids,
@@ -205,5 +206,5 @@ export function createShopContracts(
     return allContracts().find((x) => x.chainId === chainId && x.address === lower) ?? null;
   }
 
-  return { chainContracts, replacedCreditsManager, requireContracts, allContracts, contractAt };
+  return { chainContracts, replacedCreditsManagers, requireContracts, allContracts, contractAt };
 }

@@ -74,7 +74,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::identity::Address;
 use crate::shared::limits::{KeyedLimiter, preauth_keys};
-use crate::shared::notifications::{NewNotification, queue_notifications};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 
 pub const KIND: &str = "tip_received";
@@ -623,7 +623,7 @@ async fn resolve_unstored(
         .collect();
     Ok(Some(match judge(settings, first, &transfers) {
         Ok(n) => {
-            if queue_notifications(pool, &[n]).await?.1 {
+            if queue_shop_notifications(pool, &[n]).await?.1 {
                 crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
             }
             Outcome::Notified
@@ -698,6 +698,10 @@ pub async fn resolve(
     .bind(RESOLVE_LIMIT)
     .fetch_all(&mut *txn)
     .await?;
+    if rows.is_empty() {
+        txn.rollback().await?;
+        return Ok(Vec::new());
+    }
     let mut outcomes = Vec::new();
     let mut notifications = Vec::new();
     let mut settled: Vec<(String, String)> = Vec::new();
@@ -727,7 +731,7 @@ pub async fn resolve(
         settled.push((first.transaction_hash.clone(), first.sender.clone()));
         outcomes.push((first.transaction_hash.clone(), outcome));
     }
-    let (_, pending) = queue_notifications(&mut *txn, &notifications).await?;
+    let (_, pending) = queue_shop_notifications(&mut *txn, &notifications).await?;
     let (txs, senders): (Vec<String>, Vec<String>) = settled.into_iter().unzip();
     sqlx::query(
         "DELETE FROM shop.tip_claim c USING UNNEST($1::text[], $2::text[]) AS s(tx, sender) \
@@ -783,13 +787,26 @@ pub struct Pass {
 /// One pass of the job: with the index published, settles what it holds and
 /// expires what it decided against; without it, keeps every claim.
 pub async fn pass(pool: &PgPool, settings: &TipSettings) -> anyhow::Result<Pass> {
-    let ready = chain_walk::ready_cursor(pool, INDEXER_MANA, NET, chrono::Utc::now())
-        .await
-        .is_some();
+    // A signed claim is the intent. A MANA transfer alone must never
+    // generate a tip. Test both predicates in one snapshot on every wake.
+    let (ready, claims): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM shop.chain_cursor k \
+                       WHERE k.indexer = $1 AND k.network = $2 AND {}), \
+                EXISTS(SELECT 1 FROM shop.tip_claim)",
+        chain_walk::ready_sql("k", "$3::timestamp")
+    )))
+    .bind(INDEXER_MANA)
+    .bind(NET.db_name())
+    .bind(chrono::Utc::now().naive_utc())
+    .fetch_one(pool)
+    .await?;
     let mut pass = Pass {
         ready,
         ..Pass::default()
     };
+    if !claims {
+        return Ok(pass);
+    }
     if ready {
         let outcomes = resolve(pool, settings, None).await?;
         pass.notified = outcomes

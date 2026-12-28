@@ -56,7 +56,7 @@ pub use types::{
     Coupon, CouponCreation, CouponPagination, CouponState, CouponStatus, DbCouponWithState,
 };
 
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{PeriodicCfg, PeriodicGroup};
 use crate::market::signed::{MARKETPLACE_AUTH_SIGNERS, require_auth_metadata, require_signer};
 use crate::market::wire::{ApiError, get_pagination_params};
 use crate::market::{MarketplaceState, SharedState, Source, is_valid_eth_address, unavailable};
@@ -253,7 +253,7 @@ pub(crate) fn serves_a_coupon_chain(state: &MarketplaceState) -> bool {
 
 /// Attaches `coupon-state-refresh` when an RPC endpoint serves a coupon
 /// chain: one bounded batch of the due coupons per tick.
-pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+pub(crate) fn register(state: &Arc<MarketplaceState>, group: &mut PeriodicGroup<'_>) {
     if !serves_a_coupon_chain(state) {
         tracing::info!(
             "no TRADE_RPC_URLS entry serves a coupon chain: coupon-state-refresh is off; stored coupon states stay as last read"
@@ -267,7 +267,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
         .indexes
         .coupon_refresh_interval
         .max(Duration::from_secs(30));
-    jobs.spawn_periodic_leased(
+    group.register(
         "coupon-state-refresh",
         PeriodicCfg::every(interval)
             .with_jitter(Duration::from_secs(30))

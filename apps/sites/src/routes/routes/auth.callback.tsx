@@ -1,3 +1,4 @@
+import { profileTarget } from "@/features/auth/login/profile-target";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 
@@ -7,8 +8,8 @@ import {
 } from "@/core/lib/telemetry/session";
 import { readStoredReferrer, referrerFromPath, signInReferrer } from "@/core/lib/referrer";
 import { useAuth } from "@/data/lib/auth/context";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { postAuthCallback } from "@/data/lib/auth/session-change";
+import { thirdwebSecretKey } from "@/data/lib/auth/thirdweb/config";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
 import { safeRedirectTarget } from "@/features/auth/login/redirect";
@@ -65,7 +66,7 @@ export async function action({ request }: Route.ActionArgs) {
     );
   }
 
-  const address = token ? await getWalletForToken(token, request.signal) : null;
+  const address = token ? await getWalletForToken(token, request.signal, thirdwebSecretKey()) : null;
   if (!address) {
     return Response.json(
       { ok: false },
@@ -166,8 +167,7 @@ function InAppCallback() {
         // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
         await postAuthCallback({ token });
         const referrer = signInReferrer(params) ?? referrerFromPath(next, window.location.origin) ?? readStoredReferrer();
-        if (referrer) await attributeInvitedSignIn(identity, referrer);
-        navigate(next, { replace: true });
+        navigate(await profileTarget(identity, next, { inviter: referrer }), { replace: true });
       } else {
         setError(auth.error ?? "Couldn't finish signing you in.");
       }

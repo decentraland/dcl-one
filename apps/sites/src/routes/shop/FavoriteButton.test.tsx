@@ -60,12 +60,12 @@ describe("the favorite pill", () => {
 
   beforeEach(() => invalidateShopQueries());
 
-  function heart(count: number) {
+  function heart(count: number, pick: () => { status?: number; body: unknown } = () => ({ body: { ok: true, data: { pickedByUser: true } } })) {
     const shop = fakeShop([
       { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) },
       { method: "GET", path: /^\/v1\/picks\/stats$/, reply: () => ({ body: { ok: true, data: [{ itemId: key, count, pickedByUser: false }] } }) },
       { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [{ id: key, contractAddress: BOOK.collection, itemId: "7", name: "Jacket", thumbnail: "", rarity: "rare", category: "wearable", chainId: 137, creator: BOOK.creator, isOnSale: false, available: 2 }], total: 1 } }) },
-      { method: "POST", path: /^\/v1\/picks\//, reply: () => ({ body: { ok: true, data: { pickedByUser: true } } }) },
+      { method: "POST", path: /^\/v1\/picks\//, reply: pick },
     ]);
     setShopClient(shop.client);
     render(
@@ -87,6 +87,16 @@ describe("the favorite pill", () => {
     expect(within(pill as HTMLElement).getAllByRole("button", { hidden: true })).toHaveLength(1);
     expect(within(pill as HTMLElement).getByRole("button").getAttribute("aria-label")).toMatch(/^Save Jacket\. /);
     expect(screen.queryByRole("button", { name: /See who saved/ })).toBeNull();
+  });
+
+  it("says a refused save failed, and doesn't count it", async () => {
+    heart(51, () => ({ status: 503, body: { ok: false } }));
+    const shown = await screen.findByTestId("fav-count");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Save Jacket/ })).not.toHaveAttribute("aria-busy"));
+    fireEvent.click(screen.getByRole("button", { name: /^Save Jacket/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't update favorites");
+    expect(screen.getByRole("button", { name: /^Save Jacket/ })).toHaveAttribute("aria-pressed", "false");
+    expect(shown).toHaveTextContent("51");
   });
 
   it("saves the item from the pill, counts the save, opens nothing and never reads who saved it", async () => {

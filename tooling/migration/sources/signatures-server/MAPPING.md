@@ -30,6 +30,9 @@ LAND/Estate rentals listings.
   including its listing tenant/lessor, with the one exception below. Periods
   load only when the parent signature and update timestamp match the
   extracted parent version.
+- Before checking duplicate offers, close expired open node listings for the
+  imported assets with reason `expired`. Treat expired staged offers as
+  cancelled while preserving their version for period matching.
 - `cancel_reason` is not upstream's: upstream records no cause, so an imported
   cancellation lands with NULL (an unknown cause, which a rebuild of the
   `rentals` index never reopens). An update over a node row keeps the node's
@@ -37,10 +40,9 @@ LAND/Estate rentals listings.
 - A rent of the listing wins over a cancellation. An upstream `executed` or
   `claimed` replaces a target row that is `cancelled`, whatever the two
   `updated_at` values and whatever the reason, and clears the reason. This
-  covers the node's `rental-listing-status` job, which runs whatever
-  `DATA_WRITES_ENABLED` says, as the `rentals` fold does, and stamps
-  `updated_at` with the time it cancels a listing (`expired`, `transferred`,
-  `dissolved`): a rent that upstream recorded before that time still lands.
+  covers cancellations written during relisting, refresh or indexing. A rent
+  that upstream recorded before the cancellation still lands. The additive
+  recheck table is derived locally. The import writes no new columns.
   The row then carries the upstream `updated_at`, which can be older than the
   one it replaces. A later upstream version (the `claimed` after an
   `executed`) and the listing's periods therefore compare against the

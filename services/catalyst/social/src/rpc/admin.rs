@@ -132,16 +132,25 @@ pub struct AddressBody {
     address: String,
 }
 
+/// Ends the wallet's sockets on every replica. `disconnected` counts this
+/// one's; the others end theirs when the message reaches them, and are not
+/// counted. A replica the bus cannot reach keeps its sockets.
 pub async fn post_disconnect(
     AxumState(state): AxumState<Arc<State>>,
     headers: HeaderMap,
     Json(body): Json<AddressBody>,
 ) -> Result<Json<Value>, StatusCode> {
     gate(&state, &headers)?;
-    let kicked = state.ctx.disconnect_address(&body.address);
-    Ok(Json(
-        json!({ "address": body.address.to_lowercase(), "disconnected": kicked }),
-    ))
+    let address = body.address.to_lowercase();
+    let kicked = state.ctx.disconnect_address(&address);
+    let event = super::fanout::Event::Disconnect {
+        address: address.clone(),
+    };
+    let queued = state.ctx.pubsub().forward_mutation(event).await;
+    Ok(Json(json!({
+        "address": address, "disconnected": kicked, "disconnectedScope": "local",
+        "queuedForReplicas": queued,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

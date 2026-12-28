@@ -3,6 +3,8 @@
 //! operator edits. Only banned names are mirrored. Both reads apply the
 //! `lists_local` overlay over `explore_api.lists`.
 
+use std::sync::LazyLock;
+
 use crate::shared::routing::post;
 use anyhow::Context as _;
 use axum::extract::State;
@@ -48,6 +50,19 @@ pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Re
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
+/// [`digest`] of what [`values`] answers for the banned names, as one scalar.
+pub const BANNED_NAMES_DIGEST: &str = "(SELECT encode(sha256(convert_to(
+    COALESCE(string_agg(value, E'\\n' ORDER BY value COLLATE \"C\"), ''), 'UTF8')), 'hex')
+  FROM (SELECT value FROM explore_api.lists WHERE list = 'banned-names'
+        UNION
+        SELECT value FROM explore_api.lists_local WHERE list = 'banned-names' AND present) v
+  WHERE value NOT IN (SELECT value FROM explore_api.lists_local WHERE list = 'banned-names' AND NOT present))";
+
+pub fn digest(values: &[String]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(values.join("\n")))
+}
+
 /// `present = true` adds a value to the effective list. `false` hides it.
 pub async fn set_local(pool: &PgPool, list: &str, value: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(
@@ -77,6 +92,15 @@ pub async fn clear_local(pool: &PgPool, list: &str, value: &str) -> sqlx::Result
 /// still applies to the new base rows.
 pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
+    replace_on(&mut tx, list, values).await?;
+    tx.commit().await
+}
+
+async fn replace_on(
+    tx: &mut sqlx::PgConnection,
+    list: &str,
+    values: &[String],
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.lists (list, value)
          SELECT $1, v FROM unnest($2::text[]) AS v
@@ -86,16 +110,19 @@ pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Resu
     .bind(values)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM explore_api.lists WHERE list = $1 AND value <> ALL($2::text[])")
+    sqlx::query("DELETE FROM explore_api.lists l WHERE l.list = $1
+                 AND NOT EXISTS (SELECT FROM unnest($2::text[]) AS src(name) WHERE src.name = l.value)")
         .bind(list)
         .bind(values)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    Ok(())
 }
 
-/// Refreshes the banned-name policy. An empty upstream answer would lift
-/// every mirrored ban, so a pass only publishes a nonempty list.
+/// Publishes only a nonempty list of nonempty names without surrounding
+/// whitespace, control, format or default-ignorable characters. Readers
+/// lowercase the stored names without trimming them. Rejecting the whole
+/// refresh keeps the last policy in force if any entry is malformed.
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
     mirror::run(&state.pool, MIRROR, ctx, || async {
         let url = format!("{}/{BANNED_NAMES}", state.settings.sources.lists);
@@ -111,6 +138,17 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         .await?;
         let doc: ListResponse = serde_json::from_slice(&fetched.body)
             .with_context(|| format!("{}: body is not {{\"data\": [...]}}", mirror::shown(&url)))?;
+        static INVISIBLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]")
+                .expect("literal regex compiles")
+        });
+        anyhow::ensure!(
+            doc.data.iter().all(|name| {
+                !name.is_empty() && name.trim() == name && !INVISIBLE.is_match(name)
+            }),
+            "{} answered a blank or malformed name. Keeping stored banned names.",
+            mirror::shown(&url)
+        );
         let mut values = doc.data;
         values.sort();
         values.dedup();
@@ -119,9 +157,11 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             "{} answered an empty list. Keeping stored banned names.",
             mirror::shown(&url)
         );
-        replace(&state.pool, BANNED_NAMES, &values)
+        let mut tx = state.pool.begin().await?;
+        replace_on(&mut tx, BANNED_NAMES, &values)
             .await
             .context("replacing explore_api.lists banned-names")?;
+        mirror::commit(tx, ctx).await?;
         Ok(mirror::PassOutcome {
             items: crate::casts::len_i64(values.len()),
             cursor: None,

@@ -3,9 +3,9 @@ use bevy_console::ConsoleCommand;
 use common::{
     dynamics,
     rpc::{RpcCall, RpcCallEvent, RpcResultReceiver, RpcResultSender},
-    structs::{AvatarDynamicState, PrimaryUser},
+    structs::{AvatarDynamicState, EditorMode, PreviewMode, PrimaryUser},
 };
-use console::{reply, DoAddConsoleCommand, PendingConsoleResponses};
+use console::{is_preview_or_editor, reply, DoAddConsoleCommand, PendingConsoleResponses};
 use dcl_component::transform_and_parent::DclTranslation;
 use scene_runner::{
     initialize_scene::{LiveScenes, PortableKind, PortableScenes},
@@ -243,8 +243,14 @@ impl MoveWait {
 
 // --- /walk_player_to ---
 
+/// What `/walk_player_to --ignore-input-modifiers` fails with outside preview and editor mode.
+const IGNORE_NEEDS_PREVIEW: &str = "--ignore-input-modifiers works only in preview or editor mode";
+
 /// Walk the player to a DCL world-space position using the movement scene controller.
-/// Coordinates are in Decentraland world space (x right, y up, z forward).
+/// Coordinates are in Decentraland world space (x right, y up, z forward). A scene's InputModifier
+/// that disables movement stops the walk ("walk failed or timed out"); --ignore-input-modifiers
+/// walks as though none were set, for this walk only: while it runs, the scenes are sent no active
+/// input modifier. That flag is refused outside preview and editor mode
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/walk_player_to")]
 struct WalkPlayerToCommand {
@@ -257,20 +263,32 @@ struct WalkPlayerToCommand {
     /// Timeout in seconds before the walk is cancelled. Omit for no timeout.
     #[arg(allow_hyphen_values(true))]
     timeout: Option<f32>,
+    /// Walk as though the scene had set no InputModifier (preview and editor mode only)
+    #[arg(long)]
+    ignore_input_modifiers: bool,
 }
 
 fn walk_player_to_cmd(
     mut input: ConsoleCommand<WalkPlayerToCommand>,
     mut events: EventWriter<RpcCallEvent>,
     mut pending: ResMut<PendingConsoleResponses>,
+    preview: Option<Res<PreviewMode>>,
+    editor: Option<Res<EditorMode>>,
 ) {
     if let Some(Ok(command)) = input.take() {
+        // walking through a scene's freeze is for building and testing a scene, as the
+        // preview-only `/move_player_to` is: a player in a published scene does not get it
+        if command.ignore_input_modifiers && !is_preview_or_editor(preview, editor) {
+            input.reply_failed(IGNORE_NEEDS_PREVIEW);
+            return;
+        }
         let to = DclTranslation([command.x, command.y, command.z]).to_bevy_translation();
         let (response, rx) = RpcResultSender::<bool>::channel();
         events.write(RpcCallEvent::engine(RpcCall::WalkPlayer {
             to,
             stop_threshold: 0.5,
             timeout: command.timeout,
+            ignore_input_modifiers: command.ignore_input_modifiers,
             response,
         }));
         let (x, y, z) = (command.x, command.y, command.z);
@@ -482,13 +500,18 @@ mod tests {
 
     /// Sends `/move_player_to <line>` and runs the frame that takes it.
     fn send(app: &mut App, line: &str) -> Answer {
+        send_to(app, "/move_player_to", line)
+    }
+
+    /// Sends `<command> <line>` and runs the frame that takes it.
+    fn send_to(app: &mut App, command: &str, line: &str) -> Answer {
         let answer = Answer::default();
         let responder: ConsoleResponder = {
             let answer = answer.clone();
             Arc::new(move |result| *answer.lock_ignore_poison() = Some(result))
         };
         app.world_mut().send_event(ConsoleCommandEntered {
-            command_name: "/move_player_to".to_owned(),
+            command_name: command.to_owned(),
             args: line.split_whitespace().map(str::to_owned).collect(),
             responder: Some(responder),
         });
@@ -527,6 +550,54 @@ mod tests {
             panic!("a move with a reply");
         };
         response.send(moved);
+    }
+
+    /// `/walk_player_to <line>` sent to a console with that command alone, in a preview or not:
+    /// its reply so far and the walks it asked of the engine.
+    fn walk(preview: bool, line: &str) -> (Option<Result<String, String>>, Vec<RpcCall>) {
+        let mut app = App::new();
+        app.add_plugins(ConsolePlugin {
+            add_bevy_console: false,
+        })
+        .add_event::<RpcCallEvent>()
+        .init_resource::<Time>()
+        .insert_resource(PreviewMode {
+            is_preview: preview,
+            ..default()
+        })
+        .add_systems(Update, walk_player_to_cmd);
+        let answer = send_to(&mut app, "/walk_player_to", line);
+        (reply(&answer), moves(&mut app))
+    }
+
+    #[test]
+    fn a_walk_ignores_input_modifiers_only_in_a_preview() {
+        let (answered, walks) = walk(false, "8 0 -8 --ignore-input-modifiers");
+        assert!(
+            matches!(&answered, Some(Err(text)) if text.contains(IGNORE_NEEDS_PREVIEW)),
+            "{answered:?}"
+        );
+        assert!(
+            walks.is_empty(),
+            "a refused walk asks nothing of the engine"
+        );
+
+        for (preview, line, ignores) in [
+            (true, "8 0 -8 --ignore-input-modifiers", true),
+            (true, "8 0 -8", false),
+            (false, "8 0 -8", false),
+        ] {
+            let (answered, walks) = walk(preview, line);
+            assert!(answered.is_none(), "{line}: it waits for the walk");
+            assert!(
+                matches!(
+                    walks.as_slice(),
+                    [RpcCall::WalkPlayer { ignore_input_modifiers, .. }]
+                        if *ignore_input_modifiers == ignores
+                ),
+                "{line} in preview {preview}"
+            );
+        }
     }
 
     #[test]

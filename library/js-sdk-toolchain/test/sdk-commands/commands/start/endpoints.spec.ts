@@ -86,6 +86,59 @@ describe('start/server/endpoints', () => {
     await expect(readBody(response.body)).resolves.toBe('{"creationTimestamp":1}')
   })
 
+  describe('when the preview server is asked for the wearables of the workspace', () => {
+    let tmpDir: string
+
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-commands-endpoints-'))
+    })
+
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    })
+
+    async function previewWearable(dataExtra: Record<string, unknown>) {
+      const wearable = {
+        name: 'Glasses',
+        description: 'A smart wearable',
+        data: {
+          replaces: [],
+          hides: [],
+          tags: [],
+          category: 'eyewear',
+          representations: [
+            {
+              bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'],
+              mainFile: 'glasses.glb',
+              contents: ['glasses.glb'],
+              overrideHides: [],
+              overrideReplaces: []
+            }
+          ],
+          ...dataExtra
+        }
+      }
+      fs.writeFileSync(path.join(tmpDir, 'wearable.json'), JSON.stringify(wearable))
+      fs.writeFileSync(path.join(tmpDir, 'glasses.glb'), 'glb')
+      const project = { kind: 'smart-wearable', workingDirectory: tmpDir }
+      const { handlers } = await makeEndpoints([project], createFsComponent())
+      const handler = handlers.get('GET /preview-wearables')!
+      const response = await handler({ url: new URL('http://localhost:8000/preview-wearables') })
+      expect(response.body.data).toHaveLength(1)
+      return response.body.data[0]
+    }
+
+    it('should carry a boolean data.useVertexColor from wearable.json', async () => {
+      expect((await previewWearable({ useVertexColor: true })).data.useVertexColor).toBe(true)
+      expect((await previewWearable({ useVertexColor: false })).data.useVertexColor).toBe(false)
+    })
+
+    it('should leave the flag out when wearable.json has none or one that is no boolean', async () => {
+      expect('useVertexColor' in (await previewWearable({})).data).toBe(false)
+      expect('useVertexColor' in (await previewWearable({ useVertexColor: 'yes' })).data).toBe(false)
+    })
+  })
+
   describe('when the preview server is asked for the entities of the requested pointers', () => {
     let tmpDir: string
     let handler: (ctx: any) => Promise<any>

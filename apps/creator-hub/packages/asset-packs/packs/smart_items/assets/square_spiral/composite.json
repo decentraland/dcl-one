@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Animator",
@@ -86,16 +86,6 @@
                 "jsonPayload": "{\"scriptPath\":\"{assetPath}/VisualEffect.ts\",\"methodName\":\"hide\",\"params\":{}}"
               }
             ]
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": ["core::Animator", "core::VisibilityComponent"]
           }
         }
       }

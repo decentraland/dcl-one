@@ -1,16 +1,21 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "@/features/test-utils/browser/harness";
 
 const page = browserPage("/src/routes/shop/frames/shopBars.browser.tsx", { aliases: true });
 beforeAll(page.open, 120_000);
 afterAll(page.close);
+afterEach(async () => {
+  await page.send("Emulation.clearDeviceMetricsOverride");
+  expect(page.runtimeErrors).toEqual([]);
+});
 
 type Bar = { transform: string; blur: string };
 
 async function bars(width: number): Promise<{ top: Bar; tools: Bar }> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
   await page.load();
+  await page.send("Page.bringToFront");
   await page.until("!!document.querySelector('[data-section-subnav]')");
   return page.evaluate(`(() => {
     const bar = (el, blurred) => ({ transform: getComputedStyle(el).transform, blur: getComputedStyle(blurred, "::before").backdropFilter });
@@ -22,6 +27,81 @@ async function bars(width: number): Promise<{ top: Bar; tools: Bar }> {
 }
 
 describe("the Shop's pinned bars", () => {
+  it.each([320, 390, 430, 991, 992])("keeps the Sites gutters in the Shop header at %ipx", async (width) => {
+    await bars(width);
+    const { left, right, gutter } = await page.evaluate<{ left: string; right: string; gutter: string }>(`(() => {
+      const nav = getComputedStyle(document.querySelector("[data-site-layout-navigation] header nav"));
+      const layout = getComputedStyle(document.querySelector("[data-site-layout]"));
+      return { left: nav.paddingLeft, right: nav.paddingRight, gutter: layout.getPropertyValue("--site-nav-pad").trim() };
+    })()`);
+    expect([left, right]).toEqual([gutter, gutter]);
+  }, 30_000);
+
+  it.each([
+    [1440, "4", 1],
+    [1440, "6", 1],
+    [1280, "6", 2],
+    [1200, "4", 1],
+    [1100, "4", 2],
+    [1024, "4", 2],
+    [901, "4", 2],
+    [768, "4", 3],
+    [1100, "signed-out", 1],
+    [1024, "signed-out", 2],
+    [901, "signed-out", 2],
+  ])("at %ipx, #%s: its tabs show whole and take a click, in a bar of %i row(s)", async (width, tabs, rows) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.load(`#${tabs}`);
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    const bar = await page.evaluate<{ cut: string[]; hit: boolean; rows: number; under: boolean; search: number }>(`(() => {
+      const root = document.querySelector("[data-testid=subnav-tabs]");
+      const box = root.getBoundingClientRect();
+      const cut = [...root.querySelectorAll("a")].filter((a) => { const r = a.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1; });
+      const boxes = [root, ...document.querySelectorAll(".shop-search, .shop-subnav__credits")].map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      const last = [...root.querySelectorAll("a")].at(-1);
+      const l = last.getBoundingClientRect();
+      return {
+        hit: last.contains(document.elementFromPoint((l.left + l.right) / 2, (l.top + l.bottom) / 2)),
+        cut: cut.map((a) => a.textContent),
+        // A row starts where a box is under every one above it.
+        rows: boxes.filter((r, i) => boxes.slice(0, i).every((above) => r.top > above.bottom - 1)).length,
+        under: box.top >= document.querySelector(".shop-search").getBoundingClientRect().bottom,
+        search: document.querySelector(".shop-search").getBoundingClientRect().width,
+      };
+    })()`);
+    expect(bar.cut).toEqual([]);
+    expect(bar.hit).toBe(true);
+    expect(bar.rows).toBe(rows);
+    expect(bar.under).toBe(rows > 1);
+    expect(bar.search).toBeGreaterThanOrEqual(240);
+  }, 60_000);
+
+  it.each([
+    [1440, "4", 1],
+    [1280, "6", 2],
+    [1024, "4", 2],
+    [901, "4", 2],
+  ])("at %ipx, #%s: a bar of %i row(s) leaves the filters whole while the page scrolls", async (width, tabs, rows) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.load(`#${tabs}`);
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    await page.evaluate("window.scrollTo(0, 1000)");
+    await page.until("window.scrollY === 1000");
+    const { bar, height, top, bottom, hit } = await page.evaluate<{ bar: number; height: number; top: number; bottom: number; hit: boolean }>(`(() => {
+      const bar = document.querySelector(".cs__tools").getBoundingClientRect();
+      const filters = document.querySelector("[data-testid=browse-sidebar]").getBoundingClientRect();
+      const first = document.querySelector("[data-testid=browse-sidebar] button");
+      const f = first.getBoundingClientRect();
+      const hit = document.elementFromPoint((f.left + f.right) / 2, (f.top + f.bottom) / 2) === first;
+      return { bar: bar.bottom, height: bar.height, top: filters.top, bottom: filters.bottom, hit };
+    })()`);
+    expect(height > 100).toBe(rows > 1);
+    expect(hit).toBe(true);
+    expect(top).toBeGreaterThanOrEqual(bar);
+    expect(top - bar).toBeLessThanOrEqual(2);
+    expect(bottom).toBeLessThanOrEqual(800);
+  }, 60_000);
+
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {
     const { top, tools } = await bars(1440);
     for (const bar of [top, tools]) {

@@ -10,6 +10,7 @@ const property0 = instance.getEnum('variant', {
   secondary: ' variant={"secondary"}',
   'secondary-light': ' variant={"secondaryLight"}',
   outline: ' variant={"outline"}',
+  'tertiary-light': ' variant={"outline"}',
   dark: ' variant={"dark"}',
   text: ' variant={"text"}',
   'outline-on-light': ' variant={"outlineOnLight"}'

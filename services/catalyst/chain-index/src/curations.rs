@@ -239,7 +239,7 @@ static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
-/// Publish all heights in the status job's repeatable-read transaction.
+/// Publish all heights in the collections gate's repeatable-read transaction.
 /// The publisher consumes only the marks in its snapshot. A concurrent
 /// writer inserts its own mark, even for the same key.
 pub async fn refresh_repair_debt(
@@ -372,10 +372,7 @@ impl RepairCounts {
     /// no row, and an unresolved or unchecked one is not settled — so a
     /// repair still running costs that collection its curation and never
     /// names a curator the repair has not proven. Decide it on
-    /// counts read live
-    /// ([`repair_counts`]), or on the repair's status summary only while it
-    /// is fresh and counted on the current walk: a stale, foreign or absent
-    /// summary never satisfies it.
+    /// counts read live with [`repair_counts`]. The API caches diagnostics.
     pub fn complete(&self) -> bool {
         self.rowless == 0 && self.unresolved == 0 && self.unchecked == 0
     }

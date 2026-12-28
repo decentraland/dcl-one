@@ -210,6 +210,24 @@
     ];
   }
   {
+    key = "~ ^/v1/parcels/-?[0-9]+/-?[0-9]+/map\\.png$";
+    to = "/api$uri";
+    probe = [
+      "GET"
+      "/v1/parcels/-50/15/map.png?size=24&width=1024"
+      "/api/v1/parcels/-50/15/map.png?size=24&width=1024"
+    ];
+  }
+  {
+    key = "~ ^/v1/estates/[0-9]+/map\\.png$";
+    to = "/api$uri";
+    probe = [
+      "GET"
+      "/v1/estates/1/map.png?size=24&width=1024"
+      "/api/v1/estates/1/map.png?size=24&width=1024"
+    ];
+  }
+  {
     key = "^~ /v1/minimap.png";
     to = "/api$uri";
     probe = [

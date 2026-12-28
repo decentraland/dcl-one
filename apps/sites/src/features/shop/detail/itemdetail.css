@@ -271,6 +271,13 @@
   flex: none;
   max-width: 50%;
 }
+/* A token's owner is often a bare address, too wide for half of a narrow column: the collection goes under it there. */
+.shop-pdp .shop-detail__meta[data-owner] {
+  flex-wrap: wrap;
+}
+.shop-pdp .shop-detail__meta[data-owner] > * {
+  max-width: 100%;
+}
 .shop-pdp__col {
   display: flex;
   flex-direction: column;
@@ -297,16 +304,10 @@
   -webkit-line-clamp: unset;
   overflow: visible;
 }
-.shop-pdp .shop-detail__more {
+/* Its label lines up with the text above it. */
+.shop-detail__more {
   align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--pdp-soft);
-  font: inherit;
-  font-size: 13px;
-  text-decoration: underline;
-  cursor: pointer;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 .shop-pdp .shop-detail__permissions {
   grid-column: 1 / -1;
@@ -348,12 +349,6 @@
 .shop-pdp .shop-detail__manage-action {
   width: 100%;
 }
-.shop-pdp .shop-detail__manage-more {
-  display: flex;
-  justify-content: center;
-  gap: 20px;
-}
-.shop-pdp .shop-detail__manage-more a,
 .shop-pdp__textlink {
   align-self: center;
   padding: 8px 0;
@@ -366,8 +361,22 @@
   text-decoration: underline;
 }
 /* Figma's action: the library Button (text, lg) across the column. */
-.shop-pdp__resale {
+.shop-pdp__resale,
+.shop-pdp__make-offer > button {
   width: 100%;
+}
+.shop-pdp__make-offer > p {
+  margin: var(--dcl-space-8) 0 0;
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+  color: var(--dcl-text-secondary);
+}
+/* Under a purchase's buttons; the not-for-sale section spaces its own. */
+.shop-pdp__make-offer {
+  margin-top: var(--dcl-space-16);
+}
+.shop-pdp__nfs > .shop-pdp__make-offer {
+  margin-top: 0;
 }
 
 .shop-pdp__tip {
@@ -653,30 +662,15 @@
 .shop-reel__nav {
   position: absolute;
   top: 50%;
+  left: 16px;
   z-index: 2;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #fff;
-  cursor: pointer;
   opacity: 0;
   transform: translateY(-50%);
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45));
   transition: opacity 0.2s ease;
-}
-.shop-reel__nav .shop-ico {
-  color: #fff;
-}
-.shop-reel__nav[data-side="left"] {
-  left: 16px;
-}
-.shop-reel__nav[data-side="left"] .shop-ico {
-  transform: scaleX(-1);
 }
 .shop-reel__nav[data-side="right"] {
   right: 16px;
+  left: auto;
 }
 @media (hover: hover) {
   .shop-reel__strip:hover > .shop-reel__nav,
@@ -741,7 +735,7 @@
     order: 3;
     margin-top: var(--dcl-space-32);
   }
-  .shop-pdp .shop-pdp__ctas,
+  .shop-pdp .shop-detail__info > .shop-pdp__make-offer,
   .shop-pdp .shop-detail__offer,
   .shop-pdp .shop-detail__own {
     order: 6;

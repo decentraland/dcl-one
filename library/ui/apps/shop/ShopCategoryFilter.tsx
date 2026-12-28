@@ -115,7 +115,7 @@ export function ShopCategoryFilter({
               aria-pressed={browsing}
               onClick={() => onCategory(browsing ? 'all' : top.key)}
             >
-              {top.key === 'names' ? <MaskIcon src={namesIcon} size={20} /> : null}
+              {top.key === 'names' ? <ShopCategoryNamesIcon /> : null}
               <span className={styles.fs_label}>{t(top.labelKey)}</span>
             </button>
           )
@@ -333,6 +333,11 @@ export function ShopRarityFilter({
     </div>
   )
 }
+/** The NAMEs row's "@", which also stands for a NAME with no picture. */
+export function ShopCategoryNamesIcon() {
+  return <MaskIcon src={namesIcon} size={20} />
+}
+
 /** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
 export function ShopCategoryLandsIcon() {
   return (

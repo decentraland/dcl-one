@@ -18,14 +18,25 @@ vi.mock("@/data/lib/catalyst/social/badges", async (original) => ({
   fetchUserBadges: net.fetchUserBadges,
 }));
 
-import type { AvatarStatus } from "../wearable-preview/avatar";
-import WearablePreview from "../wearable-preview/WearablePreview";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
-vi.mock("../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => null) }));
+// The three.js renderer: the page must never load it.
+// `reads`: how often the device was read, which only a mounted stage does.
+const device = vi.hoisted(() => ({ renderer: "lite", reason: "mobile", reads: 0 }));
+vi.mock("../shop/detail/lib/pickRenderer", () => ({
+  pickRenderer: () => {
+    device.reads++;
+    return { renderer: device.renderer, reason: device.reason };
+  },
+}));
 
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { ProfileOverviewScreen } from "./ProfileOverviewScreen";
+import { ProfileShell } from "./ProfileShell";
+import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
+// The page loads its stage lazily. Loaded with this file, the stage module is in the module cache before any test runs,
+// so a test's wait for the frame is not spent on the module's first load (seconds on a busy machine).
+import "../shop/detail/components/AvatarStage";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const tabs = [
@@ -49,7 +60,9 @@ function show(vm: ProfileVM, own = false, onTab = vi.fn(), hasProfile = false) {
     [
       {
         path: "*",
-        element: <ProfileOverviewScreen profile={vm} hasProfile={hasProfile} own={own} tabs={tabs} onTab={onTab} />,
+        element: <ProfileShell profile={vm} own={own} tabs={tabs} active="overview" onTab={onTab} aside={<ProfilePortrait profile={vm} hasProfile={hasProfile} />}>
+          <ProfileOverviewScreen profile={vm} hasProfile={hasProfile} own={own} />
+        </ProfileShell>,
       },
     ],
     { initialEntries: [`/profile/${A}`] },
@@ -423,40 +436,184 @@ describe("ProfileOverviewScreen About", () => {
 
 describe("ProfileOverviewScreen avatar", () => {
   const snapshot = "https://example.com/body.png";
-  const report = (status: AvatarStatus) =>
-    vi.mocked(WearablePreview).mock.lastCall?.[0].onStatus?.(status);
+  const BEVY = window.location.origin;
+  const frame = () => document.querySelector<HTMLIFrameElement>('iframe[title="3D preview"]');
+  const params = () => new URL(frame()!.src).searchParams;
+  const fromFrame = (data: unknown, origin = BEVY) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin }));
+    });
+  const draws = () => fromFrame({ type: "load", payload: { renderer: "bevy" } });
+  const failsToStart = () => fromFrame({ type: "error", payload: { message: "renderer failed to start" } });
+
+  type Observer = { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; target?: Element; disconnected: boolean };
+  let observers: Observer[];
+  // Only an observer still watching a box hears about it.
+  const near = () =>
+    act(() => {
+      for (const o of observers) {
+        if (o.target && !o.disconnected) o.callback([{ isIntersecting: true, target: o.target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      }
+    });
 
   beforeEach(() => {
-    vi.mocked(WearablePreview).mockClear();
+    device.renderer = "lite";
+    device.reason = "mobile";
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true });
+    observers = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        entry: Observer;
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          this.entry = { callback, options, disconnected: false };
+          observers.push(this.entry);
+        }
+        observe(target: Element) {
+          this.entry.target = target;
+        }
+        disconnect() {
+          this.entry.disconnected = true;
+        }
+        unobserve() {}
+      },
+    );
+    net.fetchUserBadges.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    primeRemoteFlags(null);
   });
 
   describe("when viewing another member", () => {
     beforeEach(() => {
-      net.fetchUserBadges.mockResolvedValue([]);
       show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
     });
 
-    it("should load the viewed wallet's outfit", () => {
-      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].profile).toBe(A);
+    it("should mount nothing until the avatar's box is near the viewport", async () => {
+      expect(frame()).toBeNull();
+      expect(observers.some((o) => o.options?.rootMargin === "120px" && !o.disconnected)).toBe(true);
+      near();
+      expect(await screen.findByTitle("3D preview")).toBeTruthy();
     });
 
-    it("should disable the portrait's camera controls", () => {
-      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].controls).toBe(false);
+    it("should stop watching the box once it has been near, keeping the same frame", async () => {
+      near();
+      const mounted = await screen.findByTitle("3D preview");
+      expect(observers.length).toBeGreaterThan(0);
+      expect(observers.every((o) => o.disconnected)).toBe(true);
+      near();
+      expect(frame()).toBe(mounted);
     });
 
-    it("should show the snapshot while the preview loads", () => {
+    it("should load the viewed wallet's outfit in this site's Bevy preview, turned by dragging only", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      expect(new URL(frame()!.src).origin).toBe(BEVY);
+      expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+      const p = params();
+      expect(p.get("profile")).toBe(A);
+      expect(p.get("mode")).toBe("marketplace");
+      expect(p.get("disableAutoRotate")).toBe("true");
+      expect(p.get("lockRadius")).toBe("true");
+      expect(p.get("panning")).toBe("false");
+      expect(p.get("hideControls")).toBe("true");
+      expect(p.get("disableBackground")).toBe("true");
+      expect(p.get("zoom")).toBe("22");
+      expect(p.has("offsetY")).toBe(false);
+      expect(p.get("shadow")).toBe("off");
+      expect(document.querySelector('iframe[src*="wearable-preview"]')).toBeNull();
+    });
+
+    it("should keep the frame out of the Tab order and hidden from assistive technology, under the avatar's image role", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      expect(frame()!.getAttribute("tabindex")).toBe("-1");
+      expect(frame()!.getAttribute("aria-hidden")).toBe("true");
+      draws();
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("aria-hidden")).toBe("false");
+    });
+
+    it("should show the snapshot while the preview loads", async () => {
+      near();
+      await screen.findByTitle("3D preview");
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
     });
 
-    it("should reveal the live avatar once the renderer reports ready", () => {
-      act(() => report("ready"));
+    it("should reveal the live avatar once the preview has drawn", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      draws();
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("aria-hidden")).toBe("false");
       expect(screen.queryByAltText("Alice's avatar")).toBeNull();
     });
 
-    it.each(["error", "empty", "loading"] as const)("should restore the snapshot after a %s report", (status) => {
-      act(() => report("ready"));
-      act(() => report(status));
+    it("should keep the snapshot for good when Bevy fails to start on a light device", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      failsToStart();
+      expect(frame()).toBeNull();
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+    });
+
+    it("should restore the snapshot when the preview dies after it drew", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      draws();
+      fromFrame({ type: "error", payload: { message: "panicked", fatal: true } });
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+    });
+  });
+
+  describe("when the device has no WebGL", () => {
+    it("should mount nothing and keep the snapshot", async () => {
+      device.reason = "no-webgl";
+      device.reads = 0;
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      near();
+      // The lazily loaded stage has mounted and read the device; what it renders then is settled.
+      await waitFor(() => expect(device.reads).toBeGreaterThan(0));
+      await act(async () => {});
+      expect(frame()).toBeNull();
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+    });
+  });
+
+  describe("when the browser has no IntersectionObserver", () => {
+    it("should mount the preview at once", async () => {
+      vi.stubGlobal("IntersectionObserver", undefined);
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      expect(await screen.findByTitle("3D preview")).toBeTruthy();
+      expect(observers).toHaveLength(0);
+    });
+  });
+
+  describe("when Bevy fails to start on a full device", () => {
+    beforeEach(() => {
+      device.renderer = "full";
+      device.reason = "connection-ok";
+    });
+
+    it("should draw with Unity from wearable-preview when the Unity flag is on, keeping the snapshot until it draws", async () => {
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      near();
+      await screen.findByTitle("3D preview");
+      failsToStart();
+      expect(new URL(frame()!.src).origin).toBe("https://wearable-preview.decentraland.org");
+      expect(params().get("unity")).toBe("true");
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+      fromFrame({ type: "load", payload: { renderer: "unity" } }, "https://wearable-preview.decentraland.org");
+      expect(screen.queryByAltText("Alice's avatar")).toBeNull();
+    });
+
+    it("should keep the snapshot when the Unity flag is off", async () => {
+      primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      near();
+      await screen.findByTitle("3D preview");
+      failsToStart();
+      expect(frame()).toBeNull();
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
     });
   });
@@ -467,8 +624,9 @@ describe("ProfileOverviewScreen avatar", () => {
     });
 
     it("should keep the avatar column without requesting an outfit", () => {
+      near();
       expect(screen.getByRole("complementary").firstElementChild).toBeTruthy();
-      expect(WearablePreview).not.toHaveBeenCalled();
+      expect(frame()).toBeNull();
     });
   });
 
@@ -476,25 +634,26 @@ describe("ProfileOverviewScreen avatar", () => {
     const otherAddress = "0x3be45f49b6c46e489dc89108bab84d0624903db2";
     const otherSnapshot = "https://example.com/other-body.png";
 
-    beforeEach(() => {
+    it("should show the new snapshot while loading the new wallet", async () => {
       client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      net.fetchUserBadges.mockResolvedValue([]);
       const onTab = vi.fn();
       const overview = (vm: ProfileVM) => (
         <QueryClientProvider client={client}>
           <MemoryRouter>
-            <ProfileOverviewScreen profile={vm} hasProfile own={false} tabs={tabs} onTab={onTab} />
+            <ProfileShell profile={vm} own={false} tabs={tabs} active="overview" onTab={onTab} aside={<ProfilePortrait profile={vm} hasProfile />}>
+              <ProfileOverviewScreen profile={vm} hasProfile own={false} />
+            </ProfileShell>
           </MemoryRouter>
         </QueryClientProvider>
       );
       const view = render(overview(profile({ bodyUrl: snapshot })));
-      act(() => report("ready"));
+      near();
+      await screen.findByTitle("3D preview");
+      draws();
       view.rerender(overview(profile({ address: otherAddress, name: "Bob", bodyUrl: otherSnapshot })));
-    });
-
-    it("should show the new snapshot while loading the new wallet", () => {
+      near();
+      await waitFor(() => expect(params().get("profile")).toBe(otherAddress));
       expect(screen.getByRole("img", { name: "Bob's avatar" }).getAttribute("src")).toBe(otherSnapshot);
-      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].profile).toBe(otherAddress);
     });
   });
 });

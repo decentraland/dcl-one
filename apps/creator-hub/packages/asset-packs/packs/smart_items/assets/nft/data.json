@@ -4,5 +4,6 @@
   "category": "media",
   "tags": ["nft", "collectible", "token", "digital", "art", "display"],
   "description": "Displays an image or gif NFT by using the item’s collection contract address and token ID. You can also optionally add a frame.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

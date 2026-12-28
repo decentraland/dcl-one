@@ -1,0 +1,47 @@
+/* Figma shoot-button: the primary Button at 220x46, the label in button/md over the shortcut in xs caps at 70%. The
+   Button draws the fill, its hover, press and disabled shades and the focus ring; this adds the size and the spring. */
+.root {
+  inline-size: 220px;
+  block-size: 46px;
+  min-height: 0;
+  padding: 6px 0;
+  transition:
+    background-color var(--dur-fast) ease,
+    transform var(--dur-mid) var(--ease-spring); /* springs back past its size on release */
+}
+.root:hover:not([aria-disabled='true']) {
+  transform: scale(1.04);
+}
+.root:active:not([aria-disabled='true']) {
+  transform: scale(0.94);
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.shortcut {
+  font-size: var(--dcl-font-size-label-xs-caps);
+  font-weight: 400; /* regular, under the Button's bold label; no token */
+  line-height: 1.5;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    transition: none;
+  }
+  .root:hover:not([aria-disabled='true']),
+  .root:active:not([aria-disabled='true']) {
+    transform: none;
+  }
+}

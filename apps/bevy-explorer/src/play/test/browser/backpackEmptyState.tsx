@@ -40,9 +40,10 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 
 let root: Root | undefined
 // The test renders the Backpack it measures, `window.renderBackpack({ modal, failed, inWorldShop })`, and finds its
-// card by class.
+// card and its empty state by class.
 Object.assign(window, {
   backpackCardClass: styles.card,
+  backpackEmptyClass: styles.emptyState,
   renderBackpack({ modal, failed, inWorldShop = false }: { modal: boolean; failed: boolean; inWorldShop?: boolean }) {
     root?.unmount()
     root = createRoot(document.getElementById('root')!)

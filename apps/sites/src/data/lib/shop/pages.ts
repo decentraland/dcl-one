@@ -9,8 +9,12 @@ export type PrimedQuery = [key: readonly unknown[], data: unknown, at: number];
 
 export type ShopSeo = {
   title: string;
+  /** The card's title when it says more than the tab's, which stays the page's own (its useSeo writes the same text). */
+  socialTitle?: string;
   description: string;
   image?: string;
+  /** What the image shows, for a card read aloud. */
+  imageAlt?: string;
   /** The image is a wide picture (a LAND map), shown as a large card rather than a thumbnail's small one. */
   largeImage?: boolean;
   /** Absolute URL of the page without its query (the canonical identity of the asset or list). */

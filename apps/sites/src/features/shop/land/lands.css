@@ -58,12 +58,9 @@
   width: 240px;
   margin: 0;
 }
-.shop-lb-note { margin: 0 0 12px; }
 /* Figma `mana-notice`: 16px above the results bar, and above the map on the map view. */
 .shop-lb-mananote { margin-bottom: var(--dcl-space-16); }
 .shop-lb--map > .shop-lb-mananote + .shop-lb-map { margin-top: 0; }
-.shop-lb__sidebar > .shop-lb-note { margin: 8px 24px 0; flex-direction: column; align-items: flex-start; }
-.shop-lb__sidebar > .shop-lb-note p { flex: none; }
 .shop-lb-more { margin-top: 16px; }
 .shop-lb-sentinel { height: 1px; }
 
@@ -113,7 +110,6 @@
 .shop-lb-view { display: flex; flex: none; }
 /* The map's age, shown in this bar only on phones (below): elsewhere it sits in the map's own corner. */
 .shop-lb-maptop__age { display: none; }
-.shop-lb--map > .shop-land-note { margin-top: 16px; }
 
 @media (max-width: 1024px) {
   .shop-lb:not(.shop-lb--map) { padding: 28px var(--shop-gutter, 54px) 80px; }
@@ -160,7 +156,6 @@
   .shop-lb-maptop__age { display: flex; flex-basis: 100%; }
   .shop-lb-maptop__age:empty { display: none; }
   .shop-lb-maptop__filters { flex-wrap: wrap; gap: 8px 14px; }
-  .shop-lb--map > .shop-land-note { margin: 16px; }
 }
 
 /* The Shop's card grid turns to two columns where the catalogue's does (browselayout.css .shop-grid). */

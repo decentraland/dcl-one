@@ -70,24 +70,6 @@ pub const FAMILIES: &[Descriptor] = &[
         Some(Unit::Count),
         &[],
     ),
-    Descriptor::counter(
-        "pulse_statistics_observations_rejected_total",
-        "Statistics observations that could not be admitted.",
-        Some(Unit::Count),
-        &[],
-    ),
-    Descriptor::counter(
-        "pulse_statistics_registration_capacity_refused_total",
-        "Connector registrations refused because the statistics registry was full.",
-        Some(Unit::Count),
-        &[],
-    ),
-    Descriptor::gauge(
-        "pulse_statistics_retained_connector_generations",
-        "Outgoing connector generations retained for statistics.",
-        None,
-        &[],
-    ),
     Descriptor::gauge(
         super::STATISTICS_MEMBERS,
         "Native members the latest member pass listed: wallets with a live native session.",

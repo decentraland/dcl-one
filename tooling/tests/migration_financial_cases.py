@@ -154,6 +154,28 @@ class FinancialMigrationCases:
         self.sql(db, stage + row.replace('2026-01-02', '2026-01-04') + step.load.read_text())
         self.assertEqual(self.sql(db, blocks).split(), ['0', '0'])
 
+    def test_expired_node_offer_does_not_block_a_live_replacement(self):
+        db = self.fresh_db('rental_replacement')
+        folder = migrate.SOURCES / 'signatures-server'
+        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, '''
+            INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
+                category,search_text,nft_created_at,nft_updated_at,fetched_at)
+            VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');
+        ''')
+        rental_id = '11111111-1111-1111-1111-111111111111'
+        rental_stage = self.financial_stage(self.financial_step('signatures-server', 'rentals'))
+        rental_row = f"""INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,now() + interval '1 day',
+            ARRAY['0','0','0'],'signature','contract','open','target',1,NULL,
+            '2026-01-01','2026-11-01',NULL,'lessor','old-tenant');"""
+        rental_load = (folder / 'rentals.load.sql').read_text()
+        self.sql(db, rental_stage + rental_row + rental_load)
+        self.sql(db, "UPDATE signatures.rentals SET expiration=timezone('UTC',now()) - interval '1 day'")
+        replacement = rental_row.replace(rental_id, '22222222-2222-2222-2222-222222222222').replace('signature', 'second')
+        self.sql(db, rental_stage + replacement + rental_load)
+        self.assertEqual(self.sql(db, "SELECT signature FROM signatures.rentals WHERE status='open'").strip(), 'second')
+        self.assertEqual(self.sql(db, "SELECT cancel_reason FROM signatures.rentals WHERE signature='signature'").strip(), 'expired')
+
     def test_when_rental_parent_is_newer_it_should_preserve_listing_and_periods(self):
         db = self.fresh_db('financial_fix_rentals')
         folder = migrate.SOURCES / 'signatures-server'
@@ -461,7 +483,12 @@ class FinancialMigrationCases:
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [op1, node_op])
         # The node removed op1: a later run does not add it back.
+        forget = migrate.forget_missing_rows(['credits.studio_operators'])[0]
+        self.sql(db, forget)
+        self.assertEqual(self.count(db, 'dcl_migration.credit_studio_operator_loaded'), 1)
         self.sql(db, f"DELETE FROM credits.studio_operators WHERE address = '{op1}';\n")
+        self.assertEqual(self.sql(db, f'BEGIN;\n{forget}\nSELECT count(*) FROM dcl_migration.credit_studio_operator_loaded;\n'
+                                      'ROLLBACK;\n').split()[-2], '0')
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [node_op])
         # An empty upstream set while imported operators are recorded is refused, unless allowed.
@@ -1205,7 +1232,7 @@ class FinancialMigrationCases:
             INSERT INTO marketplace.trades VALUES ('{other}', 'polygon', 137, '0x123', '0x456', '{{}}',
               '{signer}', 'bid', '2027-01-01', '2026-01-01', 'c', '2026-01-02', '0xnot-a-digest');
             INSERT INTO marketplace.trade_assets VALUES
-              ('{sent}', '{trade}', 'sent', 1, '{contract}', NULL, '0x', '2026-01-02'),
+              ('{sent}', '{trade}', 'sent', 1, '{contract}', '{signer}', '0x', '2026-01-02'),
               ('{received}', '{trade}', 'received', 4, '{contract}', '{signer}', '', '2026-01-02');
             INSERT INTO marketplace.trade_assets VALUES
               ('{other_sent}', '{other}', 'sent', 1, '{contract}', NULL, '', '2026-01-02');
@@ -1236,12 +1263,13 @@ class FinancialMigrationCases:
         self.assertEqual(self.sql(tgt, "SELECT signature, signer, mirrored_from IS NULL, COALESCE(trade_digest, 'none') "
                                        'FROM shop.trades ORDER BY id;').strip().splitlines(),
                          [f'0xabc\t{signer}\tt\t0x{"c" * 64}', f'0x123\t{signer}\tt\tnone'])
-        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
+        # Only a received asset keeps its beneficiary.
+        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.beneficiary, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
                                        'LEFT JOIN shop.trade_assets_erc20 e ON e.asset_id = a.id '
                                        'LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id '
                                        f"WHERE a.trade_id = '{trade}' ORDER BY a.id;")
                          .strip().splitlines(),
-                         [f'{sent}\t\t1000000000000000000\t', f'{received}\t\t\t7'])
+                         [f'{sent}\t\t\t1000000000000000000\t', f'{received}\t{signer}\t\t\t7'])
         self.assertEqual(self.sql(tgt, 'SELECT uses FROM shop.coupon_state;').strip(), '5')
 
     # ── marketplace-favorites-server: lists ──

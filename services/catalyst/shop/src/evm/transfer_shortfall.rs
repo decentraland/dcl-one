@@ -5,7 +5,7 @@
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolCall;
 
-use super::abi::{self, balanceOfCall, transferCall};
+use super::abi::{self, DecodeCall, balanceOfCall, transferCall};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferIntent {
@@ -17,7 +17,7 @@ pub struct TransferIntent {
 pub fn transfer_intent(full_data: &[u8]) -> Option<TransferIntent> {
     let user = abi::decode_meta_tx_user_address(full_data)?;
     let inner = abi::decode_meta_tx(full_data)?;
-    let call = transferCall::abi_decode(&inner).ok()?;
+    let call = transferCall::decode_call(&inner).ok()?;
     Some(TransferIntent {
         user,
         to: call.to,

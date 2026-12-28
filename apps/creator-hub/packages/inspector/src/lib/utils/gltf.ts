@@ -1,7 +1,19 @@
 const GLB_MAGIC = 0x46546c67;
 const GLB_CHUNK_JSON = 0x4e4f534a;
 const GLB_HEADER_BYTES = 12;
-const GLB_CHUNK_HEADER_BYTES = 8;
+export const GLB_CHUNK_HEADER_BYTES = 8;
+
+/** Reads up to `length` bytes of one file from `offset` (fewer when the file ends first). */
+export type ReadRange = (offset: number, length: number) => Promise<Uint8Array>;
+
+/**
+ * Bytes asked for first. A GLB's header and JSON fit in far less for nearly every model, so one
+ * read is usually enough.
+ */
+export const GLB_HEAD_BYTES = 64 * 1024;
+
+/** Most bytes read of one model for its JSON. */
+export const MAX_GLB_READ_BYTES = 1024 * 1024;
 
 type GltfJson = Record<string, unknown>;
 
@@ -27,6 +39,28 @@ export function getGlbJsonChunkEnd(head: Uint8Array): number | null {
   if (view.getUint32(0, true) !== GLB_MAGIC) return null;
   if (view.getUint32(GLB_HEADER_BYTES + 4, true) !== GLB_CHUNK_JSON) return null;
   return GLB_HEADER_BYTES + GLB_CHUNK_HEADER_BYTES + view.getUint32(GLB_HEADER_BYTES, true);
+}
+
+/**
+ * The part of a model file that holds its JSON: a GLB's header and JSON chunk, or the whole of a
+ * text glTF. A GLB's binary chunk (meshes, textures) is never read. Undefined when that part is
+ * longer than `MAX_GLB_READ_BYTES`.
+ */
+export async function readGltfJson(read: ReadRange): Promise<Uint8Array | undefined> {
+  const head = await read(0, GLB_HEAD_BYTES);
+  const glbEnd = getGlbJsonChunkEnd(head);
+  if (glbEnd === null && head.byteLength < GLB_HEAD_BYTES) return head;
+  if (glbEnd !== null && glbEnd > MAX_GLB_READ_BYTES) return undefined;
+  // The length of a text glTF is unknown: one byte past the limit tells that it is too long.
+  const end = glbEnd ?? MAX_GLB_READ_BYTES + 1;
+  let bytes = head.subarray(0, end);
+  if (bytes.byteLength < end) {
+    const rest = await read(head.byteLength, end - head.byteLength);
+    bytes = new Uint8Array(head.byteLength + rest.byteLength);
+    bytes.set(head);
+    bytes.set(rest, head.byteLength);
+  }
+  return bytes.byteLength > MAX_GLB_READ_BYTES ? undefined : bytes;
 }
 
 /** The JSON document of a GLB or glTF file; null when it is malformed. */

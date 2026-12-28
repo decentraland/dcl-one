@@ -77,7 +77,7 @@ describe('the gift transfer panel', () => {
     render(<GiftTransferPanel view={{ step: 'failed' }} handlers={h} />)
     expect(screen.getByText('Something went wrong')).toBeTruthy()
     const failed = screen.getByRole('dialog', { name: 'Something went wrong' })
-    expect(failed).toHaveAttribute('data-look', 'confirmation')
+    expect(failed).toHaveAttribute('data-look', 'explorer')
     expect(failed.querySelector('img')).toHaveAttribute('data-fit', 'contain')
     expect(failed.querySelector('img')?.getAttribute('src')).toMatch(/warning/)
     expect([...failed.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['CLOSE', 'TRY AGAIN', 'Contact Support'])

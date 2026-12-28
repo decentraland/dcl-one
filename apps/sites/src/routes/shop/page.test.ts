@@ -228,6 +228,37 @@ describe("a Shop page's head", () => {
     expect(content(land, "twitter:card")).toEqual(["summary_large_image"]);
   });
 
+  it("a card title of its own names the card and leaves the tab's title alone", () => {
+    const tags = shopMeta("tokenDetail")({ loaderData: data("tokenDetail", { title: "Parcel", socialTitle: "Parcel -12,40", noindex: true }), matches });
+    expect(tags[0]).toEqual({ title: "Parcel | Decentraland Shop" });
+    expect(content(tags, "og:title")).toEqual(["Parcel -12,40 | Decentraland Shop"]);
+    expect(content(tags, "twitter:title")).toEqual(["Parcel -12,40 | Decentraland Shop"]);
+  });
+
+  it("a picture of the page's own is described; the shared image is not", () => {
+    const own = shopMeta("itemDetail")({ loaderData: data("itemDetail", { title: "Pirate Hat", image: "https://img.test/7.png", imageAlt: "Pirate Hat" }), matches });
+    expect(content(own, "og:image:alt")).toEqual(["Pirate Hat"]);
+    expect(content(own, "twitter:image:alt")).toEqual(["Pirate Hat"]);
+    const shared = shopMeta("itemDetail")({ loaderData: data("itemDetail", { title: "Pirate Hat", imageAlt: "Pirate Hat" }), matches });
+    expect(content(shared, "og:image:alt")).toEqual([]);
+    expect(content(shared, "twitter:image:alt")).toEqual([]);
+    const silent = shopMeta("itemDetail")({ loaderData: data("itemDetail", { title: "Pirate Hat", image: "https://img.test/7.png" }), matches });
+    expect(content(silent, "og:image:alt")).toEqual([]);
+  });
+
+  it("content named exactly Shop keeps its name; only the Overview carries the Shop's default title", () => {
+    for (const page of ["itemDetail", "tokenDetail", "outfitDetail", "creator", "favoriteList", "collection"] as const) {
+      const tags = shopMeta(page)({ loaderData: { page, seo: { title: "Shop", description: "x", noindex: false }, queries: [] }, matches });
+      expect(tags[0]).toEqual({ title: "Shop | Decentraland Shop" });
+      expect(content(tags, "og:title")).toEqual(["Shop | Decentraland Shop"]);
+    }
+    const overview = shopMeta("overview")({ loaderData: data("overview", { title: "Shop" }), matches });
+    expect(overview[0]).toEqual({ title: "Decentraland Shop | Wearables & Emotes for Your Avatar" });
+    // Whatever the Overview's loader titled it.
+    const renamed = shopMeta("overview")({ loaderData: data("overview", { title: "Overview" }), matches });
+    expect(renamed[0]).toEqual({ title: "Decentraland Shop | Wearables & Emotes for Your Avatar" });
+  });
+
   it("a private page stays out of the index with no canonical", () => {
     const tags = shopMeta("cart")({ loaderData: null, matches });
     expect(content(tags, "robots")).toEqual(["noindex"]);

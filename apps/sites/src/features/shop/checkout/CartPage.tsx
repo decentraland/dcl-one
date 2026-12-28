@@ -18,22 +18,23 @@ import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
 import { creditsCeil, creditsFloor, type ManaWei } from "@shop/model/money";
+import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
-import type { GuidanceRevalidation } from "../wallet/ManaGuidance";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import AuthorizeStep from "./components/AuthorizeStep";
 import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
 import CartLineRow from "./components/CartLineRow";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import CheckoutGroups from "./components/CheckoutGroups";
+import { unanswered, UNANSWERED_TEXT } from "./unanswered";
 import { ShopFlowBanner as FlowBanner } from "@dcl/one-ui";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
-import { CREDITS_SHORT, useCheckout, type CheckoutView } from "./useCheckout";
+import { CHECKOUT_SIGN_IN_HASH, CREDITS_SHORT, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
 import cartEmptyIllustration from "./assets/cart-empty.svg?url";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -41,21 +42,6 @@ import "./cartpage.css";
 import { listingTypeFor } from "@shop/market/access-rule";
 
 export type CartNavState = { resumeCheckout?: boolean; creditsAdded?: number };
-
-function guidanceRevalidation(co: CheckoutView): GuidanceRevalidation | null {
-  switch (co.review.kind) {
-    case "checking":
-      return { status: "checking", onRetry: co.revalidate };
-    case "current":
-      return { status: "current", onRetry: co.revalidate };
-    case "changed":
-      return { status: "changed", onRetry: co.revalidate };
-    case "outage":
-      return { status: "failed", onRetry: co.revalidate };
-    default:
-      return null;
-  }
-}
 
 function lineItemKey(line: { asset: { contract: string; token: { kind: string; itemId?: string } } }): string | null {
   return line.asset.token.kind === "item" && line.asset.token.itemId ? `${line.asset.contract.toLowerCase()}-${line.asset.token.itemId}` : null;
@@ -114,17 +100,27 @@ function CartScreen() {
   const goBack = () => (location.key !== "default" ? navigate(-1) : navigate(`${SHOP_BASE}/items`));
   const services = useShopServices();
   const nav = (location.state ?? {}) as CartNavState;
+  const signedIn = location.hash === CHECKOUT_SIGN_IN_HASH;
+  // The hand-off of a top-up or a sign-in is this visit's alone (useCheckout took it as the page mounted): left in the
+  // history entry, a reload would start the checkout again with whatever the cart holds by then.
+  useEffect(() => {
+    if (!nav.resumeCheckout && !signedIn) return;
+    navigate(`${location.pathname}${location.search}${signedIn ? "" : location.hash}`, { replace: true, state: { ...nav, resumeCheckout: undefined } });
+  }, [nav, signedIn, navigate, location.pathname, location.search, location.hash]);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [fitting, setFitting] = useState<CatalogItem[] | null>(null);
   const [fittingBusy, setFittingBusy] = useState(false);
 
   const co = useCheckout({
+    shopCheckout: "cart",
     autoConfirm: !!nav.resumeCheckout,
+    signedIn,
     onComplete: (purchased, results, groups) => {
       const txs = groups.flatMap((g) => {
         const r = results[g.keyId];
         return r?.status === "confirmed" && r.txHash ? [{ hash: r.txHash, chainId: g.key.chainId, method: g.key.method }] : [];
       });
+      const paidOn = new Map(groups.map((g) => [g.keyId, g.key.chainId]));
       const state: SuccessNavState = {
         items: purchased.map((p) => ({
           name: p.name,
@@ -138,6 +134,7 @@ function CartScreen() {
           contractAddress: p.contractAddress,
           itemId: p.itemId,
           ...(p.method === "credits" && p.credits !== undefined ? { credits: p.credits } : {}),
+          ...(p.method === "mana" && paidOn.has(p.keyId) ? { manaNetwork: manaNetworkOf(paidOn.get(p.keyId)!) } : {}),
         })),
         txs,
         settled: true,
@@ -160,22 +157,11 @@ function CartScreen() {
     wasRunning.current = co.running;
   }, [co.running, co.results]);
   const host = co.wallet.host;
-  const guidanceProps = useMemo(
-    () => ({
-      returnTo: "/shop/cart",
-      wallet: { account: co.wallet.walletAccount, chainId: co.wallet.chainId, pendingChainId: co.wallet.pendingChainId, manaBalance: null },
-      onSignIn: host?.onSignIn,
-      onConnectWallet: host?.onConnectWallet,
-      onSwitchAccount: host?.onSwitchAccount,
-      onSwitchNetwork: (chainId: number) => void co.wallet.switchTo(chainId),
-      setupUrl: services.walletSetupUrl,
-      revalidation: guidanceRevalidation(co),
-    }),
-    [co, host, services.walletSetupUrl],
-  );
-
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const broadcasting = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
+  // One payment is in flight at a time (executor runGroups), so at most one waits on an answer.
+  const canSendAgain = !!services.locks;
+  const lost = unanswered(co.checkout?.groups.find((g) => unanswered(g, canSendAgain) !== null), canSendAgain);
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
   const units = co.lines.reduce((n, l) => n + lineUnitsOf(l), 0);
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
@@ -240,6 +226,10 @@ function CartScreen() {
 
   const working = co.running || rails.paying;
   const ctaLabel = working ? "Working…" : "Checkout";
+  // The cart's total in whole Credits, for the red button to show, while it is also what a confirmation would charge: every
+  // line paid in Credits, and none of them bought already by a checkout that stopped halfway. Signed out or short of
+  // Credits the press charges nothing yet (it asks for sign-in, or opens the top-up); the figure is the cart's total.
+  const creditsOnly = co.buysWholeCart && co.partition && co.partition.groups.length > 0 && co.partition.groups.every((g) => g.total.method === "credits") ? creditsFloor(co.partition.totals.credits.charged) : null;
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
@@ -320,9 +310,11 @@ function CartScreen() {
                   </span>
                 }
               >
-                {broadcasting
-                  ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
-                  : "Only the payments that didn't complete will run again."}
+                {lost
+                  ? UNANSWERED_TEXT[lost]
+                  : broadcasting
+                    ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
+                    : "Only the payments that didn't complete will run again."}
               </FlowBanner>
             ) : null}
             {co.settlementIssues?.unsupported.length ? (
@@ -364,7 +356,7 @@ function CartScreen() {
                       onQuantity={(q) => co.setQuantity(line.id, q)}
                       onRemove={() => co.remove(line.id)}
                       onRetry={co.revalidate}
-                      guidance={guidanceProps}
+                      offMarket={co.offMarket.includes(line.id)}
                     />
                   ))}
                 </div>
@@ -385,15 +377,18 @@ function CartScreen() {
                     group this session cannot pay (MANA without a web3 wallet) says so before. */}
                 {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
                   <CheckoutGroups
+                    canSendAgain={canSendAgain}
                     groups={co.partition?.groups ?? []}
                     lines={co.lines}
                     progress={co.checkout?.groups ?? []}
                     results={co.results}
                     walletNeededKeys={co.walletNeededKeys}
+                    running={co.running}
                   />
                 )}
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
+                  creditsPrice={working ? null : creditsOnly}
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
                   // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}

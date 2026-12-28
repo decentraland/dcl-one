@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { placesKeys } from "@/data/lib/catalyst/places/discover";
+import { LIVE_FEED_LIMIT, placesKeys } from "@/data/lib/catalyst/places/discover";
 import { fetchDestinations, type DestinationPage, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
 import { usePrivateQueryLifecycle } from "@/features/components/chrome/usePrivateQueryLifecycle";
@@ -45,7 +45,7 @@ type Feeds = { browse?: Destination[] | Error; live?: Destination[] | Promise<De
 
 function serve(feeds: Feeds) {
   vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
-    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === 40 ? feeds.live : feeds.browse;
+    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === LIVE_FEED_LIMIT ? feeds.live : feeds.browse;
     if (pick instanceof Error) throw pick;
     const data = await (pick ?? []);
     return { data, total: feeds.total ?? data.length, received: data.length, copy: null };
@@ -465,12 +465,16 @@ describe("Places page", () => {
     let resolveLive: (rows: Destination[]) => void;
     let rejectLive: (reason: Error) => void;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       serve({ live: new Promise<Destination[]>((resolve, reject) => {
         resolveLive = resolve;
         rejectLive = reject;
       }) });
       renderPage();
+      // The skeleton can render before the Live Now request starts awaiting the deferred response.
+      await waitFor(() => {
+        expect(fetchDestinations).toHaveBeenCalledWith(expect.objectContaining({ limit: LIVE_FEED_LIMIT }), expect.anything());
+      });
     });
 
     it("replaces the four noninteractive skeletons with the matching live cards", async () => {
@@ -1178,6 +1182,13 @@ describe("Places page", () => {
 
       it("should show the description", () => {
         expect(within(dialog).getByText("Come by")).toBeTruthy();
+      });
+
+      it("should let the phone back label dismiss the dialog and restore focus to the card", async () => {
+        const back = within(dialog).getByRole("button", { name: "Back to Places" });
+        await user.click(within(back).getByText("Back to Places"));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(link);
       });
 
       it("should open the shared place dialog and close on Escape, returning focus to the card", () => {

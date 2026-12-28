@@ -1,6 +1,6 @@
 import type { Entity } from '@dcl/ecs';
 
-import { findPlayerAttachments, parseEngineSceneState } from './engine-scene-state';
+import { findPlayerAttachments, isSceneSettled, parseEngineSceneState } from './engine-scene-state';
 
 const e = (n: number) => n as Entity;
 const PLAYER = e(1);
@@ -60,6 +60,46 @@ describe('parseEngineSceneState', () => {
       expect(parseEngineSceneState('player is not in any scene')).toBeNull();
       expect(parseEngineSceneState('[]')).toBeNull();
       expect(parseEngineSceneState('')).toBeNull();
+    });
+  });
+});
+
+describe('isSceneSettled', () => {
+  const stats = (tick: number, status: string, broken = false) =>
+    `scene: 'Scene'\nhash: b64-x\ntick: ${tick}\nentities: 3\nstatus: ${status}\nbroken: ${broken}\nin_flight: false`;
+
+  describe('when the engine has frozen the scene after main()', () => {
+    it('should be settled, also while its models load', () => {
+      expect(isSceneSettled(stats(3, 'blocked({"frozen"})'))).toBe(true);
+      expect(isSceneSettled(stats(3, 'blocked({"gltfs loading", "frozen"})'))).toBe(true);
+    });
+  });
+
+  describe('when the scene is still starting', () => {
+    it('should not be settled', () => {
+      expect(isSceneSettled(stats(0, 'running'))).toBe(false);
+      expect(isSceneSettled(stats(2, 'blocked({"gltfs loading"})'))).toBe(false);
+    });
+
+    it('should not be settled a tick before the limit, and be settled at it', () => {
+      expect(isSceneSettled(stats(9, 'running'))).toBe(false);
+      expect(isSceneSettled(stats(10, 'running'))).toBe(true);
+    });
+  });
+
+  describe('when the scene will not freeze', () => {
+    it('should be settled once it has run past its start', () => {
+      expect(isSceneSettled(stats(40, 'running'))).toBe(true);
+    });
+
+    it('should be settled when it broke while starting', () => {
+      expect(isSceneSettled(stats(1, 'running', true))).toBe(true);
+    });
+  });
+
+  describe('when the reply has no status', () => {
+    it('should be settled, so edits are not held for good', () => {
+      expect(isSceneSettled('')).toBe(true);
     });
   });
 });

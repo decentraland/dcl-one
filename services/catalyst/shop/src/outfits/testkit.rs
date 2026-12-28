@@ -20,7 +20,11 @@ pub struct Wallet {
 }
 
 pub fn scratch_wallet() -> Wallet {
-    let signer = PrivateKeySigner::random();
+    wallet_of(PrivateKeySigner::random())
+}
+
+/// The wallet of `signer`, for a test that also signs other data (a trade, a meta-transaction) with that key.
+pub fn wallet_of(signer: PrivateKeySigner) -> Wallet {
     let address = format!("{:#x}", signer.address());
     Wallet { signer, address }
 }

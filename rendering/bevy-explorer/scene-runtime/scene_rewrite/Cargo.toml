@@ -13,5 +13,10 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 oxc = { version = "0.158", features = ["ast_visit", "semantic", "codegen"] }
 
+# (what the engine reads a component as, from the protocol: `build.rs`)
+[build-dependencies]
+prost = "0.14"
+prost-types = "0.14"
+
 [profile.release]
 opt-level = 3

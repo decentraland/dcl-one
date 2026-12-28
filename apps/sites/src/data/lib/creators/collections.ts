@@ -118,8 +118,14 @@ export type FetchCollectionsParams = {
 
 export type PaginationStats = { total: number; limit: number; page: number; pages: number }
 export type PaginatedResource<T> = { results: T[] } & PaginationStats
-/** Paginated `/:address/collections` lists also count the collections in each status, search included. */
-export type CollectionsList = PaginatedResource<Collection> & { counts?: CollectionStatusCounts }
+/**
+ * Paginated `/:address/collections` lists also count the collections in each status, search included.
+ * `isLinkedUnavailable`: the node couldn't tell the linked collections, so neither the rows nor `total` hold them.
+ */
+export type CollectionsList = PaginatedResource<Collection> & {
+  counts?: CollectionStatusCounts
+  isLinkedUnavailable?: boolean
+}
 
 const CONTRACT_ADDRESS = /^0x[0-9a-fA-F]{40}$/
 
@@ -148,7 +154,8 @@ export function listFilterToParams(filter: CollectionListFilter): Partial<FetchC
   return filter === CollectionStatusFilter.ALL ? {} : { status: filter }
 }
 
-export type CollectionsSummary = { counts: CollectionStatusCounts; linkedTotal: number }
+/** `linkedTotal` is undefined while the node can't tell the linked collections. */
+export type CollectionsSummary = { counts: CollectionStatusCounts; linkedTotal?: number }
 
 /**
  * A cached collections page without the collection just deleted, so the list stops rendering it (and its cover
@@ -175,6 +182,7 @@ function isCollectionsPage(data: unknown): data is PaginatedResource<Collection>
 export function summarizeCollections(list: CollectionsList): CollectionsSummary | undefined {
   if (!list.counts) return undefined
   const counts = list.counts
+  if (list.isLinkedUnavailable) return { counts }
   const standardTotal = counts.published + counts.draft + counts.under_review + counts.rejected + counts.disabled
   return { counts, linkedTotal: Math.max(0, list.total - standardTotal) }
 }

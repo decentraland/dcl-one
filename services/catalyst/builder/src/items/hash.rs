@@ -3,7 +3,8 @@
 //! of its files and the entity metadata the catalyst would receive; for a
 //! third-party item, the keccak-256 of that metadata with its files and
 //! mappings. Both serialize the metadata as `JSON.stringify` does, so the
-//! documents keep the order they were saved in.
+//! documents keep the order they were saved in, and each token mapping's keys
+//! are in one order ([`order_mappings`]).
 
 use std::cmp::Ordering;
 
@@ -12,6 +13,10 @@ use crate::content::{JsJson, js_stringify};
 use super::schema::ItemType;
 
 const VIDEO_PATH: &str = "video.mp4";
+
+/// A token mapping's keys in the order the web app writes them and the
+/// deployed entities hold them.
+const MAPPING_KEYS: [&str; 5] = ["type", "id", "ids", "from", "to"];
 
 /// The parts of a saved item the hashes read.
 pub(crate) struct Hashed<'a> {
@@ -60,6 +65,7 @@ fn wearable_data(data: &JsJson) -> JsJson {
         "representations",
         "blockVrmExport",
         "outlineCompatible",
+        "useVertexColor",
     ] {
         field(&mut out, key, data.get(key));
     }
@@ -184,9 +190,45 @@ pub(crate) fn standard(
     dcl_auth::hash_bytes_v1(js_stringify(&payload).as_bytes())
 }
 
-/// The keccak-256 of a third-party item's metadata, files and mappings.
+/// Puts the keys of each token mapping in [`MAPPING_KEYS`]' order, the one an
+/// item's hash and its answered body share: the `jsonb` column keeps none.
+pub(crate) fn order_mappings(mappings: &mut JsJson) {
+    let place = |key: &str| MAPPING_KEYS.iter().position(|k| *k == key);
+    sort_mapping_keys(mappings, |a, b| {
+        let last = MAPPING_KEYS.len();
+        place(a).unwrap_or(last).cmp(&place(b).unwrap_or(last))
+    });
+}
+
+fn sort_mapping_keys(mappings: &mut JsJson, cmp: impl Fn(&str, &str) -> Ordering) {
+    let JsJson::Object(networks) = mappings else {
+        return;
+    };
+    for (_, contracts) in networks {
+        let JsJson::Object(contracts) = contracts else {
+            continue;
+        };
+        for (_, list) in contracts {
+            let JsJson::Array(list) = list else {
+                continue;
+            };
+            for mapping in list {
+                if let JsJson::Object(fields) = mapping {
+                    fields.sort_by(|(a, _), (b, _)| cmp(a, b));
+                }
+            }
+        }
+    }
+}
+
+/// The keccak-256 of a third-party item's metadata, files and mappings. The
+/// web app deploys an item without a description with an empty one.
 pub(crate) fn third_party(item: &Hashed, urn: &str) -> String {
-    let mut metadata = head(item, urn, None);
+    let described = Hashed {
+        description: Some(item.description.unwrap_or_default()),
+        ..*item
+    };
+    let mut metadata = head(&described, urn, None);
     metadata.push(("data".to_string(), wearable_data(item.data)));
     metadata.push(("image".to_string(), string("image.png")));
     metadata.push(("thumbnail".to_string(), string("thumbnail.png")));
@@ -204,6 +246,29 @@ pub(crate) fn third_party(item: &Hashed, urn: &str) -> String {
     hex::encode(alloy_primitives::keccak256(
         js_stringify(&JsJson::Object(metadata)).as_bytes(),
     ))
+}
+
+/// [`third_party`], or `stored` when it is the hash of the same content with
+/// its token mappings in `jsonb`'s key order (shorter keys first), which some
+/// approved items have: saving one unchanged leaves it as approved.
+pub(crate) fn third_party_saved(item: &Hashed, urn: &str, stored: Option<&str>) -> String {
+    let hash = third_party(item, urn);
+    let (Some(stored), Some(mappings)) = (stored, item.mappings) else {
+        return hash;
+    };
+    if stored == hash {
+        return hash;
+    }
+    let mut mappings = mappings.clone();
+    sort_mapping_keys(&mut mappings, |a, b| (a.len(), a).cmp(&(b.len(), b)));
+    let other = third_party(
+        &Hashed {
+            mappings: Some(&mappings),
+            ..*item
+        },
+        urn,
+    );
+    if other == stored { other } else { hash }
 }
 
 #[cfg(test)]
@@ -260,6 +325,93 @@ mod tests {
         assert_eq!(
             standard(&POLYGON, &item, contract, "0"),
             "bafkreihav73zvqoxx32g2v7q4alu5o6q25ilgb4l34umist5mpifk3xole"
+        );
+    }
+
+    #[test]
+    fn only_a_token_mappings_known_keys_are_moved() {
+        for (given, ordered) in [
+            (
+                r#"{"matic":{"0x1":[{"to":"9","from":"1","type":"range"},{"ids":["2","1"],"type":"multiple"}]}}"#,
+                r#"{"matic":{"0x1":[{"type":"range","from":"1","to":"9"},{"type":"multiple","ids":["2","1"]}]}}"#,
+            ),
+            (
+                r#"{"matic":{"0x1":[{"z":1,"id":"1","a":{"to":1,"from":2},"type":"single"}]}}"#,
+                r#"{"matic":{"0x1":[{"type":"single","id":"1","z":1,"a":{"to":1,"from":2}}]}}"#,
+            ),
+            (
+                r#"{"matic":{"0x1":{"id":"1","type":"any"}},"amoy":[]}"#,
+                r#"{"matic":{"0x1":{"id":"1","type":"any"}},"amoy":[]}"#,
+            ),
+            ("[1]", "[1]"),
+        ] {
+            let mut mappings: JsJson = serde_json::from_str(given).unwrap();
+            order_mappings(&mut mappings);
+            assert_eq!(js_stringify(&mappings), ordered);
+        }
+    }
+
+    /// The item editor's `catalystEntity.test.ts` pins the same two CIDs.
+    #[test]
+    fn a_wearables_vertex_colour_flag_is_part_of_its_hash() {
+        let hash = |flags: &str| {
+            let data: JsJson = serde_json::from_str(&format!(
+                r#"{{"replaces":["earring"],"hides":["eyewear"],"tags":[],"category":"earring",
+                "representations":[{{"bodyShapes":["urn:decentraland:off-chain:base-avatars:BaseMale"],
+                "mainFile":"male/F_3LAU_Hat_Blue.glb","contents":["male/F_3LAU_Hat_Blue.glb"],
+                "overrideHides":["eyewear"],"overrideReplaces":["earring"]}}]{flags}}}"#
+            ))
+            .unwrap();
+            let metrics: JsJson = serde_json::from_str(
+                r#"{"triangles":468,"materials":2,"textures":2,"meshes":1,"bodies":2,"entities":1}"#,
+            )
+            .unwrap();
+            let contents = [
+                (
+                    "thumbnail.png",
+                    "QmeSfHFqSk73esyE5ZsW4yRqWsr5eJ8vXLx7v7L2dsXTmM",
+                ),
+                (
+                    "male/F_3LAU_Hat_Blue.glb",
+                    "Qmf7dnGi5fyF9AwdJGzVnFCUUGBB8w2mW1v6AZAWh7rJVd",
+                ),
+                (
+                    "image.png",
+                    "QmXga5BnDE16XR6UH5Tgw3rDNLgA1RN8PkGZWpw7aQsUyN",
+                ),
+            ]
+            .map(|(file, hash)| (file.to_string(), hash.to_string()));
+            let item = Hashed {
+                name: "F 3LAU Hat Blue",
+                description: Some(""),
+                rarity: Some(Some("unique")),
+                item_type: ItemType::Wearable,
+                data: &data,
+                metrics: &metrics,
+                contents: &contents,
+                mappings: None,
+            };
+            standard(
+                &AMOY,
+                &item,
+                "0x6319d66715faf411f8c37a2f5858e0bce90da5ae",
+                "0",
+            )
+        };
+        assert_eq!(
+            hash(""),
+            "bafkreigblh3xd4r57xvpvokhyhzydmmb5wt6ri7tyf25hpm7flknjkyqma"
+        );
+        // Stored in another order, the flag still hashes in the list's.
+        let flagged =
+            hash(r#","useVertexColor":true,"outlineCompatible":true,"blockVrmExport":false"#);
+        assert_eq!(
+            flagged,
+            "bafkreig6aq6ztsjoitcsmy6owshd6zvpy5cvyl3uak7ijud4jnvbbu56bq"
+        );
+        assert_ne!(
+            hash(r#","useVertexColor":false,"outlineCompatible":true,"blockVrmExport":false"#),
+            flagged
         );
     }
 }

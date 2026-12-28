@@ -45,6 +45,7 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::market::MarketplaceState;
 use crate::market::features::OUTFIT_CREATORS;
+use crate::shared::image_type::image_type;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedFetchError, SignedPath};
 use crate::shared::writes::DataWrites;
 use crate::storage::Storage;
@@ -443,20 +444,11 @@ pub fn normalize(mut req: OutfitRequest) -> OutfitRequest {
     req
 }
 
-/// The image type from the magic bytes: the Content-Type header is
+/// The image type from the first bytes: the Content-Type header is
 /// caller-controlled and therefore meaningless. `None` for anything but
 /// png / jpeg / webp.
 pub fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
-        return Some("image/png");
-    }
-    if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    None
+    image_type(bytes).filter(|kind| *kind != "image/gif")
 }
 
 /// Whether the (possibly unsigned) caller may see an outfit: published, or an allowlisted author view.
@@ -712,7 +704,7 @@ async fn upload_thumbnail(
     let cid = crate::auth::hash_bytes_v1(&bytes);
     let size = i32::try_from(bytes.len())
         .map_err(|_| ApiError::labelled(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
-    state
+    if let Err(error) = state
         .store
         .put_thumbnail(
             &state.storage,
@@ -726,12 +718,15 @@ async fn upload_thumbnail(
             &author,
         )
         .await
-        .map_err(|e| match e {
-            crate::storage::gc::GcError::LockTimeout => {
-                ApiError::labelled(StatusCode::SERVICE_UNAVAILABLE, "store_busy")
-            }
-            e => ApiError::Internal(format!("blob store: {e}")),
-        })?;
+    {
+        if error.retryable_write() {
+            return Ok(crate::storage::retry_later(ApiError::labelled(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_busy",
+            )));
+        }
+        return Err(ApiError::Internal(format!("blob store: {error}")));
+    }
     Ok((StatusCode::CREATED, Json(json!({ "hash": hash }))).into_response())
 }
 

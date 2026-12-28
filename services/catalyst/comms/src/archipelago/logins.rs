@@ -2,18 +2,16 @@
 //! connector's single-use challenge, so the login cannot be replayed. The
 //! credit never delays or fails the handshake: it runs on a spawned task,
 //! bounded in concurrency and backlog, and retries a transient failure with
-//! the same login id. The job `archipelago-login-credits` ends the pending
-//! credits at shutdown and counts them as dropped.
+//! the same login id. After socket teardown the server cancels pending
+//! credits, counts them as dropped and waits for their permits to return.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::interfaces::{LoginRecordError, LoginRecorder};
-use crate::jobs::Jobs;
 use crate::metrics::declarations;
 
 /// Namespace of the login ids derived from a handshake's challenge.
@@ -46,9 +44,7 @@ struct Inner {
     recorder: Arc<dyn LoginRecorder>,
     limits: Limits,
     slots: Semaphore,
-    backlog: AtomicUsize,
-    /// Signalled when the backlog empties.
-    idle: Notify,
+    backlog: Arc<Semaphore>,
     stop: CancellationToken,
 }
 
@@ -57,30 +53,30 @@ impl LoginCredits {
         Self { inner: None }
     }
 
-    /// Credits logins to `recorder`; `jobs` stops them at shutdown.
-    pub fn start(recorder: Arc<dyn LoginRecorder>, jobs: &Jobs) -> Self {
-        Self::with_limits(recorder, jobs, LIMITS)
+    pub fn start(recorder: Arc<dyn LoginRecorder>) -> Self {
+        Self::with_limits(recorder, LIMITS)
     }
 
-    fn with_limits(recorder: Arc<dyn LoginRecorder>, jobs: &Jobs, limits: Limits) -> Self {
+    fn with_limits(recorder: Arc<dyn LoginRecorder>, limits: Limits) -> Self {
         let inner = Arc::new(Inner {
             recorder,
             limits,
             slots: Semaphore::new(limits.concurrency),
-            backlog: AtomicUsize::new(0),
-            idle: Notify::new(),
+            backlog: Arc::new(Semaphore::new(limits.backlog)),
             stop: CancellationToken::new(),
         });
-        let job = inner.clone();
-        jobs.spawn("archipelago-login-credits", move |ctx| async move {
-            ctx.cancel.cancelled().await;
-            job.stop.cancel();
-            while job.backlog.load(Ordering::Acquire) > 0 {
-                job.idle.notified().await;
-            }
-            Ok(())
-        });
         Self { inner: Some(inner) }
+    }
+
+    /// Cancel pending credits and wait for all admitted tasks to release their permits.
+    pub async fn shutdown(&self) {
+        let Some(inner) = &self.inner else { return };
+        inner.stop.cancel();
+        let _all = inner
+            .backlog
+            .acquire_many(u32::try_from(inner.limits.backlog).expect("login backlog fits in u32"))
+            .await
+            .expect("the login backlog stays open");
     }
 
     /// The login id of the handshake that signed `challenge`.
@@ -91,25 +87,28 @@ impl LoginCredits {
     /// Credits `wallet`'s login for the handshake that signed `challenge`.
     pub fn credit(&self, wallet: &str, challenge: &str) {
         let Some(inner) = &self.inner else { return };
+        let Ok(permit) = inner.backlog.clone().try_acquire_owned() else {
+            dropped(if inner.stop.is_cancelled() {
+                "shutdown"
+            } else {
+                "backlog"
+            });
+            return;
+        };
+        // An admission racing shutdown either sees cancellation here or
+        // holds a permit that shutdown must wait for.
         if inner.stop.is_cancelled() {
             dropped("shutdown");
-            return;
-        }
-        if inner.backlog.fetch_add(1, Ordering::AcqRel) >= inner.limits.backlog {
-            inner.backlog.fetch_sub(1, Ordering::AcqRel);
-            dropped("backlog");
             return;
         }
         let inner = inner.clone();
         let (wallet, login_id) = (wallet.to_string(), Self::login_id(challenge));
         crate::shared::task::spawn(async move {
+            let _permit = permit;
             tokio::select! {
                 biased;
                 _ = inner.stop.cancelled() => dropped("shutdown"),
                 _ = inner.record(&wallet, login_id) => {}
-            }
-            if inner.backlog.fetch_sub(1, Ordering::AcqRel) == 1 {
-                inner.idle.notify_one();
             }
         });
     }
@@ -217,18 +216,14 @@ mod tests {
     }
 
     fn backlog(credits: &LoginCredits) -> usize {
-        credits
-            .inner
-            .as_ref()
-            .unwrap()
-            .backlog
-            .load(Ordering::SeqCst)
+        let inner = credits.inner.as_ref().unwrap();
+        inner.limits.backlog - inner.backlog.available_permits()
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_transient_failure_retries_with_the_same_login_id() {
         let recorder = Scripted::new([Step::Transient]);
-        let credits = LoginCredits::start(recorder.clone(), &Jobs::new());
+        let credits = LoginCredits::start(recorder.clone());
         credits.credit(WALLET, "dcl-abc");
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(recorder.calls(), vec![id("dcl-abc"); 2]);
@@ -238,7 +233,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_login_is_not_retried() {
         let recorder = Scripted::new([Step::Refused]);
-        let credits = LoginCredits::start(recorder.clone(), &Jobs::new());
+        let credits = LoginCredits::start(recorder.clone());
         credits.credit(WALLET, "dcl-abc");
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(recorder.calls(), vec![id("dcl-abc")]);
@@ -248,7 +243,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_attempt_that_times_out_is_retried() {
         let recorder = Scripted::new([Step::Hang]);
-        let credits = LoginCredits::start(recorder.clone(), &Jobs::new());
+        let credits = LoginCredits::start(recorder.clone());
         credits.credit(WALLET, "dcl-abc");
         tokio::time::sleep(LIMITS.attempt_timeout + LIMITS.retry_delay / 2).await;
         assert_eq!(recorder.calls(), vec![id("dcl-abc")]);
@@ -264,7 +259,7 @@ mod tests {
             concurrency: 1,
             ..LIMITS
         };
-        let credits = LoginCredits::with_limits(recorder.clone(), &Jobs::new(), limits);
+        let credits = LoginCredits::with_limits(recorder.clone(), limits);
         credits.credit(WALLET, "dcl-a");
         tokio::time::sleep(Duration::from_millis(10)).await;
         credits.credit(WALLET, "dcl-b");
@@ -279,7 +274,7 @@ mod tests {
             backlog: 2,
             ..LIMITS
         };
-        let credits = LoginCredits::with_limits(recorder.clone(), &Jobs::new(), limits);
+        let credits = LoginCredits::with_limits(recorder.clone(), limits);
         for challenge in ["dcl-a", "dcl-b", "dcl-c"] {
             credits.credit(WALLET, challenge);
         }
@@ -291,18 +286,65 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_ends_the_pending_credits() {
         let recorder = Scripted::new([Step::Hang, Step::Hang]);
-        let jobs = Jobs::new();
-        let credits = LoginCredits::start(recorder.clone(), &jobs);
+        let credits = LoginCredits::start(recorder.clone());
         credits.credit(WALLET, "dcl-a");
         credits.credit(WALLET, "dcl-b");
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(backlog(&credits), 2);
-        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        tokio::time::timeout(Duration::from_secs(1), credits.shutdown())
+            .await
+            .unwrap();
         assert_eq!(backlog(&credits), 0);
         credits.credit(WALLET, "dcl-c");
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(backlog(&credits), 0);
         assert_eq!(recorder.calls().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_cancels_backoff_active_and_queued_credits() {
+        let recorder = Scripted::new([Step::Transient, Step::Hang]);
+        let credits = LoginCredits::with_limits(
+            recorder.clone(),
+            Limits {
+                concurrency: 1,
+                ..LIMITS
+            },
+        );
+        for challenge in ["retry", "active", "queued"] {
+            credits.credit(WALLET, challenge);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(backlog(&credits), 3);
+        tokio::time::timeout(Duration::from_secs(1), credits.shutdown())
+            .await
+            .unwrap();
+        assert_eq!(backlog(&credits), 0);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(recorder.calls(), vec![id("retry"), id("active")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_an_admitted_permit_and_rejects_late_work() {
+        let recorder = Scripted::new([Step::Hang]);
+        let credits = LoginCredits::start(recorder.clone());
+        let inner = credits.inner.as_ref().unwrap();
+        let permit = inner.backlog.clone().try_acquire_owned().unwrap();
+        let drain = credits.shutdown();
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            _ = &mut drain => panic!("shutdown returned before the permit"),
+            _ = inner.stop.cancelled() => {}
+        }
+        credits.credit(WALLET, "during-drain");
+        drop(permit);
+        tokio::time::timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap();
+        credits.credit(WALLET, "after-drain");
+        assert_eq!(backlog(&credits), 0);
+        assert!(recorder.calls().is_empty());
     }
 
     #[test]

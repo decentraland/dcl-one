@@ -26,6 +26,18 @@
   align-self: end;
 }
 
+/* A phone draws the panels edge to edge with a 20px inset (Figma 3213, 3133:18815), so five badges fit one row. */
+@media (max-width: 767.98px) {
+  .root {
+    margin-inline: calc(-1 * var(--dcl-space-16));
+  }
+
+  .surface {
+    padding-inline: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    border-radius: 0;
+  }
+}
+
 @media (min-width: 768px) {
   .edit {
     position: absolute;
@@ -56,9 +68,10 @@
   word-break: break-word;
 }
 
+/* The design's grey for an empty line (neutrals/gray): the disabled grey reads under 3.1:1 on the panel. */
 .empty {
   margin: var(--dcl-space-8) 0 0;
-  color: var(--dcl-text-disabled);
+  color: var(--dcl-text-secondary-on-brand);
   font-size: var(--dcl-font-size-body-sm);
   font-style: italic;
   line-height: 1.5;
@@ -156,12 +169,18 @@
 .bodyPreview {
   position: absolute;
   inset: var(--profile-avatar-top-padding) 0 0;
-  /* The rendering canvas suppresses touch scrolling when it is the hit target. */
-  pointer-events: none;
+  cursor: grab;
 }
 
+.bodyPreview:active {
+  cursor: grabbing;
+}
+
+/* Not drawn yet: transparent and out of the pointer's way, but still laid out and drawing. A hidden frame from another
+   origin would be throttled by the browser and never draw. */
 .bodyPreview[aria-hidden='true'] {
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .bodyImage {

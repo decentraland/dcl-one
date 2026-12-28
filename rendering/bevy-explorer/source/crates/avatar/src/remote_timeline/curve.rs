@@ -23,9 +23,10 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// carries while it walks, seconds ([`carried_walk_speed`]): three pairs at the 10 Hz cadence.
 const CARRY_SPAN_SECS: f64 = 0.3;
 /// The shortest pair of the regular stream a carry is read over, seconds ([`carried_walk_speed`]):
-/// the 100 ms interval of the tiers that send velocities over 1.7, the catch-up's bound. A queue
-/// the sender's uplink drains steadily packs states sent 100 ms apart closer, and each of their
-/// pairs runs further than its sent velocities, the same way, as a walk on moving ground does.
+/// the sender's 100 ms regular spacing, the shortest interval a tier sends at, over 1.7, the
+/// catch-up's bound. A queue the sender's uplink drains steadily packs states sent 100 ms apart
+/// closer, and each of their pairs runs further than its sent velocities, the same way, as a walk
+/// on moving ground does.
 /// Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
 /// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
 /// its pairs 100 ms apart and still reads as a carry.
@@ -237,12 +238,12 @@ pub(crate) fn fitted(a: &Point, b: &Point) -> Fitted {
 }
 
 /// Position on the pair `a`–`b` at `u ∈ [0, 1)` and its derivative in `u`, as
-/// [`EdgeMode::TwoPiece`] draws it.
-fn fitted_segment(a: &Point, b: &Point, u: f64) -> (Vec3, Vec3) {
+/// [`EdgeMode::TwoPiece`] draws it for its `fit`.
+fn fitted_segment(a: &Point, b: &Point, fit: Fitted, u: f64) -> (Vec3, Vec3) {
     let span = (b.s - a.s) as f32;
     let chord = b.position - a.position;
     let u = u as f32;
-    let (offset, slope) = match (fitted(a, b), a.velocity, b.velocity) {
+    let (offset, slope) = match (fit, a.velocity, b.velocity) {
         (Fitted::Smooth, Some(va), Some(vb)) => {
             let chord = chord.to_array().map(f64::from);
             let (m0, m1) = (va * span, vb * span);
@@ -272,6 +273,56 @@ fn fitted_segment(a: &Point, b: &Point, u: f64) -> (Vec3, Vec3) {
     (a.position + offset, slope)
 }
 
+/// The mean speed across the ground, m/s, that was sent for the times `from` to `to` of the pair
+/// `a`–`b`, or for the moment when they are one. It changes as the pair is drawn, so a start or a
+/// stop without a loss is no catch-up. `fit` is the pair's [`fitted`] where it is known already.
+fn sent_over(a: &Point, b: Option<&Point>, fit: Option<Fitted>, from: f64, to: f64) -> f32 {
+    let across = |velocity: Vec3| horizontal(velocity).length();
+    let Some(va) = a.velocity else {
+        return 0.0;
+    };
+    let Some((b, vb)) = b.filter(|b| !b.snap).and_then(|b| Some((b, b.velocity?))) else {
+        return across(va);
+    };
+    let share = |t: f64| ((t - a.s) / (b.s - a.s)).clamp(0.0, 1.0) as f32;
+    let (start, end) = (share(from), share(to));
+    match fit.unwrap_or_else(|| fitted(a, b)) {
+        // The speed changes evenly, so its mean is the one of its ends.
+        Fitted::Smooth => 0.5 * (across(va.lerp(vb, start)) + across(va.lerp(vb, end))),
+        // Past a step down the clip of the faster state still plays, and slows with the avatar.
+        Fitted::Stepped { share: step } => {
+            let after = if end > start {
+                ((end - step) / (end - start)).clamp(0.0, 1.0)
+            } else {
+                f32::from(u8::from(end >= step))
+            };
+            across(va) + after * (across(vb) - across(va)).max(0.0)
+        }
+        Fitted::Line => across(va),
+    }
+}
+
+/// The mean speed across the ground, m/s, that was sent for the path from `from` to `t`, where it
+/// was read as `now`; the speed at `t` when no time passed, or when the sender stands there.
+fn sent_speed(points: &[Point], now: &CurvePose, from: f64, t: f64) -> f32 {
+    let mean = |i: usize, fit, from, to| sent_over(&points[i], points.get(i + 1), fit, from, to);
+    let (mut i, mut fit, mut to) = (now.reached, now.fit, t);
+    let reached = mean(i, fit, t, t);
+    if from >= t || reached < REST_SPEED {
+        return reached;
+    }
+    let mut travel = 0.0;
+    loop {
+        let start = if i == 0 { from } else { from.max(points[i].s) };
+        travel += mean(i, fit, start, to) * (to - start) as f32;
+        if start <= from {
+            return travel / (t - from) as f32;
+        }
+        // The frame passed this point: the rest of it is on the pair before.
+        (i, fit, to) = (i - 1, None, start);
+    }
+}
+
 /// The pose of a path at one server time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CurvePose {
@@ -282,6 +333,10 @@ pub(crate) struct CurvePose {
     pub(crate) yaw: f32,
     /// Past the newest point.
     pub(crate) extrapolating: bool,
+    /// The last point reached, the first one before it.
+    reached: usize,
+    /// How the pair from there is drawn, where [`EdgeMode::TwoPiece`] draws one.
+    fit: Option<Fitted>,
 }
 
 /// The pose of the path through `points` at server time `t`: before the first point, the first
@@ -290,7 +345,7 @@ pub(crate) struct CurvePose {
 pub(crate) fn evaluate(points: &[Point], t: f64, edge: EdgeMode, reach: f64) -> Option<CurvePose> {
     let first = points.first()?;
     if t <= first.s {
-        return Some(hold(first));
+        return Some(hold(first, 0));
     }
     let i = points.partition_point(|p| p.s <= t) - 1;
     if i + 1 == points.len() {
@@ -298,11 +353,15 @@ pub(crate) fn evaluate(points: &[Point], t: f64, edge: EdgeMode, reach: f64) -> 
     }
     let (a, b) = (&points[i], &points[i + 1]);
     if b.snap {
-        return Some(hold(a));
+        return Some(hold(a, i));
     }
     let span = b.s - a.s;
     let u = (t - a.s) / span;
-    let (position, velocity) = segment_position(points, i, u, edge);
+    let fit = (edge == EdgeMode::TwoPiece).then(|| fitted(a, b));
+    let (position, velocity) = match fit {
+        Some(fit) => fitted_segment(a, b, fit, u),
+        None => segment_position(points, i, u, edge),
+    };
     // The heading: a Catmull-Rom curve through the samples' headings, clamped monotone, so a turn
     // arriving in coarse steps neither stairs nor overshoots.
     let chord = f64::from(b.yaw - a.yaw);
@@ -315,24 +374,27 @@ pub(crate) fn evaluate(points: &[Point], t: f64, edge: EdgeMode, reach: f64) -> 
         velocity: velocity / span as f32,
         yaw: wrap_angle(yaw),
         extrapolating: false,
+        reached: i,
+        fit,
     })
 }
 
-fn hold(point: &Point) -> CurvePose {
+/// The pose at rest on `point`, the one at `reached`.
+fn hold(point: &Point, reached: usize) -> CurvePose {
     CurvePose {
         position: point.position,
         velocity: Vec3::ZERO,
         yaw: wrap_angle(point.yaw),
         extrapolating: false,
+        reached,
+        fit: None,
     }
 }
 
-/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`.
+/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`, in the modes that draw a pair
+/// from more than its fit.
 fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3, Vec3) {
     let (a, b) = (&points[i], &points[i + 1]);
-    if edge == EdgeMode::TwoPiece {
-        return fitted_segment(a, b, u);
-    }
     let span = b.s - a.s;
     let chord = (b.position - a.position).to_array().map(f64::from);
     if edge == EdgeMode::SharedTangent && !unexplained_hole(a, b) {
@@ -371,7 +433,7 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
                 m0 = chord;
                 m1 = chord;
             }
-            // Drawn by `shared_segment` and `fitted_segment` above.
+            // Drawn by `shared_segment` above and by `fitted_segment`.
             EdgeMode::SharedTangent | EdgeMode::TwoPiece => {}
         }
     }
@@ -630,6 +692,8 @@ fn extrapolate(points: &[Point], t: f64, reach: f64) -> CurvePose {
         velocity: velocity * speed as f32,
         yaw: wrap_angle(last.yaw),
         extrapolating: true,
+        reached: n,
+        fit: None,
     }
 }
 
@@ -758,9 +822,15 @@ impl RunOn {
 pub(crate) struct RenderedPose {
     /// The path's position plus the correction offset.
     pub(crate) position: Vec3,
-    /// The path's own velocity, without the offset's motion: the gait does not react to a
-    /// correction.
+    /// The path's own velocity, without the offset's motion.
     pub(crate) velocity: Vec3,
+    /// The velocity across the ground this frame's step was drawn at, path and offset together;
+    /// the path's own where the pose starts or snaps.
+    pub(crate) drawn_velocity: Vec3,
+    /// The mean speed across the ground, m/s, that was sent for the stretch of the path this frame
+    /// played, the one [`Self::drawn_velocity`] is drawn over; the speed sent for its end where
+    /// the pose starts, snaps or its playhead jumps, and where the sender stands there.
+    pub(crate) sent_speed: f32,
     /// The path's heading plus [`Self::yaw_offset`], radians in `[−π, π)`.
     pub(crate) yaw: f32,
     pub(crate) offset: Vec3,
@@ -894,7 +964,7 @@ impl PoseSampler {
             if let Some(last) = points.last().filter(|last| t > last.s) {
                 return Some(CurvePose {
                     extrapolating: true,
-                    ..hold(last)
+                    ..hold(last, points.len() - 1)
                 });
             }
         }
@@ -1017,7 +1087,11 @@ impl PoseSampler {
             self.path.clear();
             self.path.extend_from_slice(points);
         }
-        self.last = Some((step.t_play, revision));
+        let played_from = self
+            .last
+            .replace((step.t_play, revision))
+            .filter(|_| !snapped && !step.hard_reset)
+            .map_or(step.t_play, |(t_last, _)| t_last);
         if let Some(drawn) = self.drawn.filter(|_| shaping.spring && !snapped) {
             // The path itself may run faster than the cap: a playhead closing on its goal, a
             // start after a gap, a pair whose receive stamps the sender's uplink packed close.
@@ -1033,11 +1107,19 @@ impl PoseSampler {
             }
         }
         let offset = (self.across.offset + self.height.offset).as_vec3();
-        self.drawn = Some(now.position + offset);
+        let drawn_velocity = self
+            .drawn
+            .replace(now.position + offset)
+            .filter(|_| !snapped && dt_real > 0.0)
+            .map_or(horizontal(now.velocity), |drawn| {
+                horizontal(now.position + offset - drawn) / dt_real as f32
+            });
         let yaw_offset = wrap_angle(self.heading.offset.x as f32);
         Some(RenderedPose {
             position: now.position + offset,
             velocity: now.velocity,
+            drawn_velocity,
+            sent_speed: sent_speed(points, &now, played_from, step.t_play),
             yaw: wrap_angle(now.yaw + yaw_offset),
             offset,
             yaw_offset,
@@ -1366,7 +1448,6 @@ mod tests {
             tests::{moving, quantize, sample, HALF_STEP},
             Inserted,
         },
-        delay::Tier,
         legacy_animation::Announced,
         Pose, SampleKind,
     };
@@ -1400,7 +1481,7 @@ mod tests {
     }
 
     fn buffer_of(samples: impl IntoIterator<Item = (f64, Pose)>) -> SampleBuffer {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for (s, pose) in samples {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
@@ -1449,7 +1530,7 @@ mod tests {
         let launch = Vec3::new(3.0, JUMP_SPEED, -1.0);
         for edge in MODES {
             for quantized in [false, true] {
-                let mut buffer = SampleBuffer::new(Tier::Mid);
+                let mut buffer = SampleBuffer::new();
                 for k in 1..=8 {
                     let s = 0.1 * k as f64;
                     let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
@@ -2128,7 +2209,7 @@ mod tests {
             kind,
         ) in cases
         {
-            let mut buffer = SampleBuffer::new(Tier::Mid);
+            let mut buffer = SampleBuffer::new();
             let travel = 0.5 * (first.x + slow.x) * s as f32;
             let first = pose(0.0, first, first_grounded, 1, first_announced);
             buffer.insert(sample(0.0, SampleKind::Delta, first));
@@ -2529,7 +2610,7 @@ mod tests {
             };
             (0.2 * k as f64, pose)
         });
-        let mut buffer = SampleBuffer::new(Tier::Far);
+        let mut buffer = SampleBuffer::new();
         for (s, pose) in samples {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
@@ -2547,7 +2628,7 @@ mod tests {
 
     #[test]
     fn a_discontinuity_holds_and_then_snaps() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let here = Vec3::new(1.0, 0.0, 1.0);
         let there = Vec3::new(41.0, 0.0, 1.0);
         let nearby = Vec3::new(43.0, 0.0, 1.0);
@@ -2611,7 +2692,7 @@ mod tests {
         until: f64,
         ground: Option<f32>,
     ) -> Vec<(f64, RenderedPose)> {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
         let dt = 1.0 / f64::from(fps);
@@ -2724,7 +2805,7 @@ mod tests {
                 ..a
             })
             .collect();
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut kept = PoseSampler::new(EdgeMode::default());
         let mut switched = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
@@ -3036,7 +3117,7 @@ mod tests {
         // The same jump, its buffer pruned as the receiver prunes
         // it, 0.6 s behind the playhead: the avatar rises on to its apex and holds its height
         // there, whatever becomes of the points it stood on.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for arrival in jump_cut_off(10.0) {
             if arrival.r < 1.0 {
                 buffer.insert(arrival.sample);
@@ -3239,7 +3320,7 @@ mod tests {
         samples: &[(f64, Pose)],
         camera: impl Fn(Vec3) -> bool,
     ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let asked = std::cell::Cell::new(0);
@@ -3449,7 +3530,7 @@ mod tests {
     /// the buffer pruned 0.6 s behind it as the playback prunes it. Returns the frames and the
     /// snaps.
     fn play_pruned(samples: &[(f64, Pose)]) -> (Vec<(f64, RenderedPose)>, u64) {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -3532,7 +3613,7 @@ mod tests {
         // and pruned behind it: every frame draws with the speeds of the buffer as it stands, the
         // carry's included, and the carry shows in them once a whole run has it.
         let samples = walk_on_platform(|s| 10.0 * (s - 3.0).max(0.0) as f32);
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -3770,7 +3851,7 @@ mod tests {
             })
             .collect();
         arrivals.sort_by(|a, b| a.r.total_cmp(&b.r));
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 120.0;
         let mut pending = arrivals.iter().peekable();
@@ -3844,7 +3925,7 @@ mod tests {
         // 12 m further at a jog. The playhead jumps past the teleport onto that path: the pose
         // stood at the teleport already, so the way to the path is a correction run over, not
         // a snap.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(sample(
             0.0,
             SampleKind::Teleport,
@@ -3867,7 +3948,7 @@ mod tests {
 
         // A teleport that arrives ahead of the playhead older than every kept point is the first
         // one, which the path holds before it: the pose snaps to it as it arrives.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(sample(
             1.0,
             SampleKind::Delta,

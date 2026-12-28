@@ -43,6 +43,40 @@ impl BanChecker {
         Arc::new(Self { policy, bans })
     }
 
+    /// Only the full admission check can authorize an eviction. If one
+    /// prefilter fails, still enforce the other authority's candidates.
+    pub(super) async fn candidates(
+        &self,
+        wallets: Vec<String>,
+    ) -> (Vec<String>, anyhow::Result<()>) {
+        // Policy keys are canonical. Kick the exact registry keys, even
+        // when multiple sessions use different casing for the same wallet.
+        let keys: Vec<_> = wallets
+            .iter()
+            .map(|wallet| wallet.trim().to_ascii_lowercase())
+            .collect();
+        let mut candidates = std::collections::HashSet::new();
+        let mut status = Ok(());
+        for result in [
+            self.policy.block_candidates(&keys).await,
+            self.bans.ban_candidates(&keys).await,
+        ] {
+            match result {
+                Ok(hits) => candidates.extend(hits),
+                Err(error) => {
+                    tracing::warn!(%error, "connected ban lookup failed");
+                    status = Err(anyhow::anyhow!("connected ban lookup failed: {error}"));
+                }
+            }
+        }
+        let hits = wallets
+            .into_iter()
+            .zip(keys)
+            .filter_map(|(wallet, key)| candidates.contains(&key).then_some(wallet))
+            .collect();
+        (hits, status)
+    }
+
     /// Reads the store on every call, so a ban issued on any replica refuses the next handshake.
     pub async fn is_banned(&self, address: &str) -> bool {
         Self::lookup(self.policy.as_ref(), self.bans.as_ref(), address)
@@ -164,9 +198,31 @@ mod tests {
         assert!(checker.is_banned(address).await);
     }
 
+    #[tokio::test]
+    async fn failed_prefilter_reports_an_error_and_keeps_other_candidates() {
+        let checker = BanChecker::new(
+            Arc::new(StubPolicy::default()),
+            Arc::new(FailingBans(0.into())),
+        );
+        let key = "0x0000000000000000000000000000000000000aBc";
+        let (candidates, result) = checker.candidates(vec![key.into()]).await;
+        assert!(result.is_err());
+        assert_eq!(candidates, [key]);
+    }
+
     struct FailingBans(std::sync::atomic::AtomicUsize);
     #[async_trait::async_trait]
     impl BanStatus for FailingBans {
+        async fn ban_candidates(
+            &self,
+            _: &[String],
+        ) -> Result<Vec<String>, AuthorityNotEstablished> {
+            Err(AuthorityNotEstablished::store_unavailable(
+                "social.user_bans",
+                &sqlx::Error::PoolClosed,
+            ))
+        }
+
         async fn ban(
             &self,
             _: &Address,

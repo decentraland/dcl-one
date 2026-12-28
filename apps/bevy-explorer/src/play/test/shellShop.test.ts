@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { CartGroup } from '@shop/cart/partition'
 import { createFakeLocks, createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
-import type { CheckoutDeps, GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
+import { watchGroup, type CheckoutDeps, type GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { GroupProgress } from '@shop/model/purchase'
@@ -123,8 +123,10 @@ function setup(
     tick?: number
     /** The chain's receipts by hash (a missing hash has none yet). */
     receipts?: Record<string, 'success' | 'reverted'>
-    /** What the chain says a hash's transaction is (./manaEvidence), for purchases checked against their own call. */
+    /** What the chain says a hash's transaction is (chain/manaEvidence), for purchases checked against their own call. */
     evidence?: ShellShopServices['manaEvidence']
+    /** The buyer's purchases as the server lists them, for a test that runs the real watcher. */
+    purchases?: () => unknown[]
     /** The node's record of one credit (its status and the hash it indexed); none by default. */
     creditRecordOf?: ShellShopServices['creditRecordOf']
     /** The creator's profile name; Aurora by default. */
@@ -174,7 +176,8 @@ function setup(
             cancels.push(salts)
             return { released: salts.length }
           }
-        }
+        },
+        credits: { purchases: async () => ({ purchases: opts.purchases?.() ?? [] }) }
       } as never
     },
     fetchItem: async (_contract, itemId) => opts.items?.[itemId] ?? (opts.listing === undefined ? LISTING : opts.listing),
@@ -356,6 +359,7 @@ describe('the shell purchase', () => {
     expect(t.run).toHaveBeenCalledTimes(1)
     const [deps] = t.run.mock.calls[0]
     expect(deps.creditSurface).toBe('in_world')
+    expect(deps.shopCheckout).toBe('buy_now')
     expect(deps.ctx).toMatchObject({ buyer: BUYER, walletKind: 'managed' })
     const [provider, intent] = t.guard.mock.calls[0]
     // The login's wallet, bound to the purchase confirmed (innermost: the guard asks about what it will sign).
@@ -637,6 +641,55 @@ describe('the shell purchase', () => {
     await after.shop.request('shop.capabilities', undefined)
     await vi.waitFor(() => expect(after.events.find((e) => e.operation === op.operation)?.state).toBe('succeeded'))
     expect(after.events.some((e) => e.operation === op.operation && e.state === 'cancelled')).toBe(false)
+  })
+
+  /** A Credits purchase handed off with no hash, as a relay that never answered leaves it; only the checkout's first `kept` writes land. */
+  async function unanswered(kept: number) {
+    const storage = memoryStorage()
+    const write = storage.setItem.bind(storage)
+    let checkoutWrites = 0
+    storage.setItem = (key, value) => {
+      if (key.includes('dcl-shop-checkout') && ++checkoutWrites > kept) throw new DOMException('full', 'QuotaExceededError')
+      write(key, value)
+    }
+    const before = setup({
+      storage,
+      run: async (deps, group) => {
+        deps.store.dispatch(group.keyId, { type: 'authorize' })
+        deps.store.dispatch(group.keyId, { type: 'authorized', creditIds: ['0x' + 'a1'.repeat(32)] })
+        deps.store.dispatch(group.keyId, { type: 'submit' })
+        return { status: 'pending', txHash: null }
+      }
+    })
+    const { operation } = await before.buy()
+    ;(await before.until('confirm')).handlers.onConfirm?.()
+    await before.until('pending')
+    return { storage, operation }
+  }
+  const listed = (status: string, txHash?: string) => [{ id: '0x' + 'a1'.repeat(32), status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
+
+  it.each([
+    ['was never written', 0],
+    ['stopped before its attempt', 1]
+  ])('ends, after a reload, a hand-off with no hash whose checkout %s, once its credit is spent', async (_case, kept) => {
+    const { storage, operation } = await unanswered(kept)
+    let purchases = listed('PENDING')
+    const after = setup({ storage, watch: watchGroup, purchases: () => purchases })
+    await after.shop.request('shop.capabilities', undefined)
+    await vi.waitFor(() => expect(after.watch.mock.calls.length).toBeGreaterThan(1))
+    expect(await after.shop.request('shop.status', { operation })).toMatchObject({ state: 'pending' })
+    purchases = listed('SETTLED', TX)
+    await vi.waitFor(() => expect(after.events.find((e) => e.operation === operation)).toMatchObject({ state: 'succeeded', txHash: TX }))
+    expect(after.run).not.toHaveBeenCalled()
+    expect(after.cancels).toEqual([])
+  })
+
+  it('ends, after a reload, a hand-off with no hash and no checkout as unbought once its credit expired unused', async () => {
+    const { storage, operation } = await unanswered(0)
+    const after = setup({ storage, watch: watchGroup, purchases: () => listed('EXPIRED') })
+    await after.shop.request('shop.capabilities', undefined)
+    await vi.waitFor(() => expect(after.events.find((e) => e.operation === operation)?.state).toBe('failed'))
+    expect(after.run).not.toHaveBeenCalled()
   })
 
   it('never gives back the credit of a handed-off purchase whose checkout stopped at its reservation', async () => {
@@ -1534,6 +1587,7 @@ describe('a purchase of several items (the cart)', () => {
     handlers.onConfirm?.()
     const done = await t.until('success')
     expect(done.view.step === 'success' && done.view.items).toHaveLength(3)
+    expect(t.run.mock.calls[0][0].shopCheckout).toBe('cart')
     // One group, one transaction: the guard bound to every unit of it.
     expect(t.run).toHaveBeenCalledTimes(1)
     const units = t.guard.mock.calls[0][1].units

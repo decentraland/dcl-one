@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const rendererInstances: { loop: (() => void) | null }[] = [];
+const rendererInstances: { domElement: HTMLCanvasElement; loop: (() => void) | null }[] = [];
 const controlsInstances: InstanceType<
   typeof import("three/examples/jsm/controls/OrbitControls.js").OrbitControls
 >[] = [];
@@ -55,10 +55,10 @@ function mockReducedMotion(matches: boolean) {
   })) as unknown as typeof window.matchMedia;
 }
 
-function mount() {
+function mount(controls: true | "rotate" = true) {
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const scene = createAvatarScene(container, { controls: true });
+  const scene = createAvatarScene(container, { controls });
   return {
     scene,
     renderer: rendererInstances.at(-1)!,
@@ -114,4 +114,15 @@ test("normal motion: the continuous loop already runs, so OrbitControls activity
   controls.dispatchEvent({ type: "start" });
   expect(renderer.loop).toBe(continuousLoop);
   teardown();
+});
+
+test("rotation leaves wheel zoom and vertical page scrolling to the browser", () => {
+  const live = mount("rotate");
+  try {
+    expect(live.controls.enableRotate).toBe(true);
+    expect(live.controls.enableZoom).toBe(false);
+    expect(live.renderer.domElement.style.touchAction).toBe("pan-y");
+  } finally {
+    live.teardown();
+  }
 });

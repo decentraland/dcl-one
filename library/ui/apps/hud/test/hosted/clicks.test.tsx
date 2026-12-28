@@ -62,7 +62,7 @@ describe('sidebar clicks', () => {
     const labels = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))
     expect(labels).toEqual([
       'Sidebar settings', 'Me', 'Backpack', 'Map', 'Discover', 'Shop', 'System', 'Notifications',
-      'Scene permissions', 'Volume', 'Emotes', 'Friends', 'Camera', 'Nearby Voice', 'Chat'
+      'Volume', 'Emotes', 'Friends', 'Camera', 'Nearby Voice', 'Chat'
     ])
   })
 
