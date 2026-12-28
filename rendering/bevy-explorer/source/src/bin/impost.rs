@@ -36,7 +36,7 @@ use imposters::{
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
 };
-use scene_runner::initialize_scene::ScenePointers;
+use scene_runner::initialize_scene::{ScenePointers, PARCEL_SIZE};
 use webgpu_build::{
     headless::setup_runtime_entities,
     offline_app::{deny_scene_requests, offline_app_with_comms},
@@ -129,6 +129,17 @@ fn parse_parcel(parcel: &str) -> Result<IVec2, String> {
         .map_err(|e| e.to_string())
 }
 
+fn bake_distances(levels: u8, range: Option<u16>) -> Vec<f32> {
+    // Both tile selection and per-parcel scene resolution use a radius.
+    // Reach the corners of the square that set_bake_clip limits them to.
+    let radius = range.map_or(f32::MAX, |r| {
+        Vec2::splat(f32::from(r) * PARCEL_SIZE).length()
+    });
+    std::iter::repeat_n(0.0, usize::from(levels))
+        .chain([radius])
+        .collect()
+}
+
 fn main() -> AppExit {
     let args = Args::parse();
 
@@ -181,9 +192,10 @@ fn main() -> AppExit {
         scene_unload_extra_distance: 0.0,
         scene_imposter_bake: SceneImposterBake::FullSpeed,
         // one ring of the largest tiles; the smaller ones are baked as their ingredients
-        scene_imposter_distances: std::iter::repeat_n(0.0, usize::from(args.levels))
-            .chain([args.range.map_or(f32::MAX, |range| f32::from(range) * 16.0)])
-            .collect(),
+        scene_imposter_distances: bake_distances(
+            args.levels,
+            args.range.filter(|_| args.expect_key.is_none()),
+        ),
         ..default()
     };
     if let Some(threads) = args.threads {
@@ -396,6 +408,21 @@ fn exit_when_done(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_range_resolves_every_parcel_in_the_square_without_a_scene_list() {
+        use scene_runner::initialize_scene::parcels_in_range;
+        let focus = GlobalTransform::from_translation(Vec3::new(8.0, 0.0, -8.0));
+        for levels in [0, 1, MAX_LEVEL] {
+            let config = AppConfig {
+                scene_imposter_distances: bake_distances(levels, Some(10)),
+                ..default()
+            };
+            let edge = IVec2::splat(10);
+            let parcels = parcels_in_range(&focus, config.imposter_range(), -edge, edge);
+            assert_eq!(parcels.len(), 21 * 21);
+        }
+    }
 
     #[test]
     fn a_finished_download_renews_the_deadline() {

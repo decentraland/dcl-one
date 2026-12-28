@@ -126,9 +126,22 @@ struct SceneBakeWait {
     hash: String,
     saw_context: bool,
     wait: AssetWait,
+    settle_tick: Option<u32>,
 }
 
 impl SceneBakeWait {
+    fn active_hash<'a>(&mut self, current: &'a CurrentImposterScene) -> Option<&'a String> {
+        match &current.0 {
+            Some((PointerResult::Exists { hash, .. }, false)) => Some(hash),
+            _ => {
+                // A later bake may use the same hash. A script retry, in
+                // contrast, keeps the current bake active throughout.
+                *self = default();
+                None
+            }
+        }
+    }
+
     fn timed_out(&mut self, hash: &str, has_context: bool) -> bool {
         // A context exists before the main script loads. Retrying that script
         // replaces the entity, but only the first context starts the asset wait.
@@ -136,6 +149,7 @@ impl SceneBakeWait {
             hash.clone_into(&mut self.hash);
             self.saw_context = has_context;
             self.wait = AssetWait::default();
+            self.settle_tick = None;
         }
         self.wait.is_over()
     }
@@ -171,8 +185,6 @@ fn make_scene_oven(
     live_scenes: Res<LiveScenes>,
     tick: Res<FrameCount>,
     mut wait: Local<SceneBakeWait>,
-    // (scene hash, scene tick_number at which all textures were first observed loaded)
-    mut settle_tick: Local<Option<(String, u32)>>,
     pointers: Res<ScenePointers>,
     assets: SceneAssets,
     failed: Res<FailedFiles>,
@@ -181,7 +193,7 @@ fn make_scene_oven(
         return;
     }
 
-    let Some((PointerResult::Exists { hash, .. }, false)) = &current_imposter.0 else {
+    let Some(hash) = wait.active_hash(&current_imposter) else {
         return;
     };
 
@@ -229,13 +241,7 @@ fn make_scene_oven(
 
         // A broken scene no longer ticks. Its assets can still load, but it cannot settle.
         if !timed_out && !context.broken() {
-            if settle_tick
-                .as_ref()
-                .is_none_or(|(settle_hash, _)| hash != settle_hash)
-            {
-                *settle_tick = Some((hash.clone(), context.tick_number));
-            }
-            let ready_at = settle_tick.as_ref().unwrap().1;
+            let ready_at = *wait.settle_tick.get_or_insert(context.tick_number);
             if context.tick_number < ready_at.saturating_add(SCENE_BAKE_SETTLE_TICKS) {
                 return;
             }
@@ -1446,6 +1452,37 @@ mod test {
         assert_eq!(regions[0].parcel_max(), IVec2::ZERO);
         assert_eq!(regions[0].height, 42.0);
         assert_eq!(regions[0].parcel_count, 3);
+    }
+
+    #[test]
+    fn baking_the_same_hash_again_gets_a_fresh_wait_and_settle_tick() {
+        use super::*;
+        use bevy::platform::time::Instant;
+        use scene_runner::capture_assets::SCENE_ASSET_TIMEOUT;
+
+        let mut current = CurrentImposterScene(Some((
+            PointerResult::Exists {
+                hash: "again".into(),
+                urn: None,
+            },
+            false,
+        )));
+        let mut wait = SceneBakeWait::default();
+        let hash = wait.active_hash(&current).unwrap();
+        assert!(!wait.timed_out(hash, true));
+        wait.wait = AssetWait::since(Instant::now() - SCENE_ASSET_TIMEOUT);
+        wait.settle_tick = Some(300);
+        assert!(wait.timed_out(hash, true));
+        current.0.as_mut().unwrap().1 = true;
+        assert!(wait.active_hash(&current).is_none());
+        current.0.as_mut().unwrap().1 = false;
+        let hash = wait.active_hash(&current).unwrap();
+        assert!(!wait.timed_out(hash, false));
+        assert_eq!(wait.settle_tick, None);
+        assert!(!wait.timed_out(hash, true));
+        current.0 = None;
+        assert!(wait.active_hash(&current).is_none());
+        assert!(!wait.saw_context);
     }
 
     #[test]
