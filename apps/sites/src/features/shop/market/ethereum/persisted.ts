@@ -31,18 +31,25 @@ export function keptPurchase(
   return newest && { kind: "kept", key: newest.purchase, item };
 }
 
+/** A rent followed from its records, with the days its rent step was sent for: the rent page says when it ends with them. */
+export type KeptRent = Extract<EthereumPurchase, { kind: "kept" }> & { days: number | null };
+
 /**
  * The account's rent of a LAND or an Estate that this browser hasn't seen end, from storage alone: the rent page opens its
- * dialog on it, after a reload too. Null when there is none, and once the account dismissed it.
+ * dialog on it, after a reload too. `days`: the newest rent step's; null if none was sent. Null when there is none, and
+ * once the account dismissed it.
  */
 export function keptRent(
   account: string,
   token: { chainId: number; contractAddress: string; tokenId: string },
   item: EthereumPurchase["item"],
   records: RecordStore = pageRecords,
-): Extract<EthereumPurchase, { kind: "kept" }> | null {
+): KeptRent | null {
   const key = rentKey(token.chainId, token.contractAddress, token.tokenId);
-  return recordsOf(records.show(account), key).some((r) => unresolved(r) && !r.dismissed) ? { kind: "kept", key, item } : null;
+  const mine = recordsOf(records.show(account), key);
+  if (!mine.some((r) => unresolved(r) && !r.dismissed)) return null;
+  const sent = mine.filter((r) => r.days !== undefined && /^\d+$/.test(r.days)).reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
+  return { kind: "kept", key, item, days: sent ? Number(sent.days) : null };
 }
 
 /**

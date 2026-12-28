@@ -147,8 +147,11 @@ export function rentAmount({ listing, index, days }: Pick<Extract<EthereumVenue,
 /** The most gas a rent may take: the Estate registry checks its fingerprint over every parcel, about 2,300 gas each. */
 export const rentGasCeiling = (parcels: bigint): bigint => 550_000n + 2_500n * parcels;
 
-/** The most parcels a rented Estate may have: what one block can check. */
-export const RENT_PARCELS_CEILING = 20_000n;
+/** The most gas one transaction may carry on Ethereum (EIP-7825): a transaction asking for more is refused. */
+export const TRANSACTION_GAS_LIMIT = 16_777_216n;
+
+/** The most parcels a rented Estate may have: the most whose rent's gas ceiling fits in one transaction (6,490). */
+export const RENT_PARCELS_CEILING = (TRANSACTION_GAS_LIMIT - rentGasCeiling(0n)) / 2_500n;
 
 
 /** Whether `venue` hands a NAME's ENS record over before the NAME. */

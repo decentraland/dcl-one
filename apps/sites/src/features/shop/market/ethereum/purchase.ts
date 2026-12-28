@@ -23,6 +23,7 @@ import {
   stepCall,
   TRANSFER_GAS_CEILING,
   rentGasCeiling,
+  RENT_PARCELS_CEILING,
   type EthereumChainId,
   type EthereumPurchaseIntent,
   type EthereumVenue,
@@ -38,7 +39,7 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -211,9 +212,9 @@ export type PurchaseDeps = {
 
 export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, mustStayOpen: false, busy: false };
 
-/** How a purchase that isn't bought ends; undefined for one that is, and for an offer's approval. */
+/** How a purchase that isn't bought ends; undefined for one that is, and for an offer's approval. A rent followed from its records after a reload ends rented too. */
 const doneKindOf = (purchase: EthereumPurchase): Done["kind"] | undefined =>
-  purchase.kind === "cancel" ? "cancelled" : purchase.kind === "transfer" ? "transferred" : purchase.kind === "rent" ? "rented" : purchase.kind === "action" ? actionDone(purchase.action) : undefined;
+  purchase.kind === "cancel" ? "cancelled" : purchase.kind === "transfer" ? "transferred" : isRent(purchase) ? "rented" : purchase.kind === "action" ? actionDone(purchase.action) : undefined;
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
 
@@ -240,11 +241,17 @@ export class EthereumPurchaseStore {
    * changed. The next review is made from it, and so is one still being read; a review on screen, and what was confirmed,
    * keep the one they were made from. An offer's amounts are the form's, and a permission is the same purchase for every
    * token of its collection, so another offer, or the permission for another token, is read again at once: what was shown
-   * for the old one is neither shown nor confirmed any more.
+   * for the old one is neither shown nor confirmed any more. So is another rent of the same LAND: another listing, period,
+   * number of days, operator or Estate fingerprint (`rentTerms`).
    */
   adopt(purchase: EthereumPurchase): void {
     const before = this.purchase;
-    const another = purchase.kind === "offer" ? stringify(purchase) !== stringify(before) : purchase.kind === "action" && before.kind === "action" && stringify(purchase.token) !== stringify(before.token);
+    const another =
+      purchase.kind === "offer"
+        ? stringify(purchase) !== stringify(before)
+        : purchase.kind === "rent"
+          ? before.kind !== "rent" || rentTerms(purchase) !== rentTerms(before)
+          : purchase.kind === "action" && before.kind === "action" && stringify(purchase.token) !== stringify(before.token);
     this.purchase = purchase;
     if (!another) return;
     // A new fee waiting to be confirmed was for the old one: it goes even if the read below fails.
@@ -692,6 +699,8 @@ export class EthereumPurchaseStore {
     if (state.kind === "over") return nothing;
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
     const unread = { kind: "unknown" as const, funds: noFee };
+    // An Estate with more parcels than one transaction can check: refused before anything is paid, its approval included.
+    if (venue.kind === "rent" && venue.parcels > RENT_PARCELS_CEILING) return { kind: "ended", cause: "too-large", funds: noFee };
     if (state.kind === "unknown" || allowance === null || code === null) return unread;
     // A price in USD is held to its cap by the allowance alone, so it has to be exactly that; any other price takes its own
     // amount, whatever is allowed. An allowance already set is reset to zero first: Ethereum's MANA won't change one

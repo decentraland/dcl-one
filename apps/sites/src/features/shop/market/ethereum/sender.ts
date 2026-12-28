@@ -312,8 +312,15 @@ async function transferHolds(intent: EthereumPurchaseIntent, step: SendStep, acc
   if (gas > intent.fee.gas.buy) throw new SendRefusedError("fee");
 }
 
-/** Whether the intent's signed trade has run out by now, by the chain's clock: the one part of an intent that stops holding on its own. */
-const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && clock !== null && venue.trade.checks.expiration <= chainTime(clock, now);
+/**
+ * Whether the intent's signed trade or rental listing has run out by now, by the chain's clock: the one part of an intent
+ * that stops holding on its own. Both expirations are in seconds.
+ */
+const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => {
+  if (clock === null) return false;
+  const expiration = venue.kind === "trade" ? venue.trade.checks.expiration : venue.kind === "rent" ? venue.listing.expiration : null;
+  return expiration !== null && expiration <= chainTime(clock, now);
+};
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {

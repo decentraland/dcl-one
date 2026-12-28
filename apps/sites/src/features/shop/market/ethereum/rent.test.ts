@@ -10,7 +10,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { manaToken } from "@shop/market/lib/contracts";
-import { rentGasCeiling } from "@shop/market/lib/sendIntent";
+import { RENT_PARCELS_CEILING, rentGasCeiling, TRANSACTION_GAS_LIMIT } from "@shop/market/lib/sendIntent";
 import { RpcError } from "../lib/rpc";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS } from "./purchase";
 import { LOST_AFTER_MS } from "./resolve";
@@ -297,6 +297,113 @@ describe("a rent on Ethereum", () => {
     });
   });
 
+  describe("when the page comes back to a rent from its records alone", () => {
+    const followed = (): EthereumPurchase => ({ kind: "kept", key: purchaseKey(rent(), TEST_CHAIN), item: { name: "Parcel", kind: "LAND" } });
+
+    it("should follow it as a rent, and end it rented once it confirms", async () => {
+      fate = "kept";
+      allowance = 7n * PER_DAY;
+      const first = store(rent());
+      await first.refresh();
+      void first.confirm();
+      await until(() => records.show(account).length === 1);
+      // A reload: the listing isn't asked for, only the records are left.
+      const kept = store(followed());
+      await kept.refresh();
+      expect(kept.snapshot().send).toMatchObject({ kind: "sending", steps: [{ step: "rent", state: "sent" }] });
+      mine(raws.at(-1)!);
+      await until(() => kept.snapshot().done !== null);
+      expect(kept.snapshot()).toMatchObject({ send: null, done: { kind: "rented", steps: [{ step: "rent", state: "confirmed" }] } });
+    });
+  });
+
+  describe("when the page asks for another rent of the same LAND while a new fee waits", () => {
+    const periods = [
+      { minDays: 7, maxDays: 7, pricePerDay: PER_DAY.toString() },
+      { minDays: 30, maxDays: 30, pricePerDay: PER_DAY.toString() },
+      { minDays: 7, maxDays: 7, pricePerDay: (2n * PER_DAY).toString() },
+    ];
+    const allowanceRead = () => `${MANA}:${toFunctionSelector("allowance(address,address)")}`;
+    /** A rent whose fee moved at its send: a new one waits to be confirmed. */
+    const feeMoved = async () => {
+      allowance = 7n * PER_DAY;
+      const s = store(rent({}, { periods }));
+      await s.refresh();
+      // The review's 400,000 sends 480,000; the send's estimate needs more, still under the LAND's cap.
+      chain.estimate = () => 500_000n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      // The next read can't tell the allowance.
+      const read = chain.calls.get(allowanceRead());
+      chain.calls.set(allowanceRead(), () => {
+        throw new RpcError("down", -32000);
+      });
+      return { s, back: () => chain.calls.set(allowanceRead(), read!) };
+    };
+
+    it.each<[string, Partial<Rent>, Partial<RentalListing>]>([
+      ["another operator", { operator: SOMEBODY }, {}],
+      ["another period", { index: 1, days: 30 }, {}],
+      ["another period of as many days", { index: 2, days: 7 }, {}],
+      ["another listing", {}, { id: "rental-2", signature: `0x${"cd".repeat(64)}1c` }],
+    ])("should drop the new fee for %s, so its button can't send the first rent", async (_, over, list) => {
+      const { s } = await feeMoved();
+      s.adopt(rent(over, { periods, ...list }));
+      await s.refresh();
+      expect(s.snapshot().send).toBeNull();
+      expect(await s.confirmFee()).toBe(false);
+      expect(raws).toEqual([]);
+    });
+
+    it("should keep the new fee for the same rent the page builds again", async () => {
+      const { s, back } = await feeMoved();
+      s.adopt(rent({}, { periods }));
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      back();
+      expect(await s.confirmFee()).toBe(true);
+      expect(accepted(raws.at(-1)!).args![3]).toBe(7n);
+    });
+  });
+
+  it("should free the dialog when the rent can't be estimated after its authorization and a read of the rent fails too", async () => {
+    const isApproveCall = (call: unknown) => String((call as { data?: string }).data ?? "").startsWith(toFunctionSelector("approve(address,uint256)"));
+    const s = store(rent());
+    await s.refresh();
+    chain.estimate = (call) => {
+      if (isApproveCall(call)) return 46_000n;
+      throw new RpcError("execution reverted", 3);
+    };
+    // Once the authorization is mined, the Rentals contract can't be read.
+    const broadcast = chain.broadcast;
+    chain.broadcast = (raw) => {
+      const hash = broadcast(raw);
+      if (isApprove(raw)) {
+        chain.calls.set(`${RENTALS}:${toFunctionSelector((RENTALS_ABI as readonly { type: string; name?: string }[]).find((f) => f.type === "function" && f.name === "getRental") as never)}`, () => {
+          throw new RpcError("down", -32000);
+        });
+      }
+      return hash;
+    };
+    await s.confirm();
+    expect(s.snapshot()).toMatchObject({ busy: false, mustStayOpen: false, send: { kind: "failed" } });
+    expect(raws.map((raw) => (isApprove(raw) ? "approve" : "rent"))).toEqual(["approve"]);
+  });
+
+  it("should say the listing isn't valid any more when it expires while its authorization goes, before the rent is signed", async () => {
+    const s = store(rent({}, { expiration: Number(chain.time + 600n) * 1000 }));
+    await s.refresh();
+    expect(s.snapshot().review).not.toBeNull();
+    // The authorization takes an hour by the chain's clock, as the sender reads it.
+    const broadcast = chain.broadcast;
+    chain.broadcast = (raw) => {
+      if (isApprove(raw)) clock += 3_600_000;
+      return broadcast(raw);
+    };
+    await s.confirm();
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "listing-ended" });
+    expect(raws.map((raw) => (isApprove(raw) ? "approve" : "rent"))).toEqual(["approve"]);
+  });
+
   describe("when the account already rents the LAND some other way", () => {
     /** A rent of the first listing that the network never got: its record is all this browser knows. */
     const lose = async () => {
@@ -490,6 +597,20 @@ describe("a rent on Ethereum", () => {
         expect(sent()).toEqual(["approve"]);
         expect(allowance).toBe(7n * PER_DAY);
       });
+    });
+
+    it("should call an Estate larger than one transaction can check too large before its authorization, and review one at the bound", async () => {
+      allowance = 0n;
+      size = RENT_PARCELS_CEILING + 1n;
+      const over = store(estate(Number(RENT_PARCELS_CEILING) + 1));
+      await over.refresh();
+      expect(over.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "too-large" } });
+      expect(raws).toHaveLength(0);
+      size = RENT_PARCELS_CEILING;
+      const at = store(estate(Number(RENT_PARCELS_CEILING)));
+      await at.refresh();
+      expect(at.snapshot().review).not.toBeNull();
+      expect(rentGasCeiling(RENT_PARCELS_CEILING)).toBeLessThanOrEqual(TRANSACTION_GAS_LIMIT);
     });
 
     it("should refuse a rent the network estimates above the cap for its size, with nothing sent", async () => {

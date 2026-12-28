@@ -9,6 +9,7 @@ import type { ShopEthereumItem, ShopEthereumRefusal, ShopEthereumStep } from "@d
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
+import { generateECDSASignatureWithValidV } from "@shop/land/rentalTerms";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { ASSET_TYPE, ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
@@ -97,6 +98,16 @@ const keyOf = {
 
 /** A rent's key: one per LAND or Estate, whatever listing or period it takes. */
 export const rentKey = (chain: number, contract: string, tokenId: string): string => keyOf.rent(chain, contract, tokenId);
+
+/** Whether `purchase` rents a LAND or an Estate: one reviewed here, or one followed from its records alone after a reload. */
+export const isRent = (purchase: EthereumPurchase): boolean => purchase.kind === "rent" || (purchase.kind === "kept" && purchase.key.split(":")[1] === "rent");
+
+/**
+ * What a rent sends, beyond its LAND: the listing as its lessor signed it, the period and days, the operator and an Estate's
+ * fingerprint. Two rents of one LAND share a store (`rentKey`), so one that differs in these is another rent.
+ */
+export const rentTerms = (purchase: Extract<EthereumPurchase, { kind: "rent" }>): string =>
+  JSON.stringify([purchase.rental.id, purchase.rental.signature, purchase.rental.nonces, purchase.index, purchase.days, purchase.operator?.toLowerCase() ?? null, purchase.fingerprint ?? null]);
 
 /** Whether a key is a cancel's, or an action's like it. It takes no MANA, so it waits for no purchase and none waits for it. */
 export const waitsForNobody = (key: string): boolean => /^\d+:cancel:/.test(key) || isActionAlone(key);
@@ -223,12 +234,13 @@ export function decimalTokenId(id: string): string {
 export function screenStep(purchase: EthereumPurchase, step: "approve" | "buy"): ShopEthereumStep {
   if (step === "approve") return purchase.kind === "transfer" ? "record" : "approve";
   if (purchase.kind === "action") return actionStep(purchase.action);
-  return purchase.kind === "name" ? "register" : purchase.kind === "cancel" || purchase.kind === "transfer" || purchase.kind === "rent" ? purchase.kind : "buy";
+  if (isRent(purchase)) return "rent";
+  return purchase.kind === "name" ? "register" : purchase.kind === "cancel" || purchase.kind === "transfer" ? purchase.kind : "buy";
 }
 
 /** Who takes the MANA once it is allowed, as the approve step names it. */
 export function spenderLabel(purchase: EthereumPurchase): string {
-  return purchase.kind === "name" ? "the NAMEs contract" : purchase.kind === "rent" ? "the Rentals contract" : "the Marketplace";
+  return purchase.kind === "name" ? "the NAMEs contract" : isRent(purchase) ? "the Rentals contract" : "the Marketplace";
 }
 
 /** The MANA a USD-pegged trade may take: the node's quote with the cap headroom the browser-wallet path allows. */
@@ -332,7 +344,7 @@ function rentVenue(purchase: Extract<EthereumPurchase, { kind: "rent" }>, accoun
       maxDays: rental.periods.map((p) => BigInt(p.maxDays)),
       minDays: rental.periods.map((p) => BigInt(p.minDays)),
       target: (rental.target || ZERO_ADDRESS).toLowerCase() as Hex,
-      signature: withValidV(rental.signature) as Hex,
+      signature: generateECDSASignatureWithValidV(rental.signature) as Hex,
     };
     const index = BigInt(purchase.index);
     const days = BigInt(purchase.days);
@@ -345,11 +357,6 @@ function rentVenue(purchase: Extract<EthereumPurchase, { kind: "rent" }>, accoun
 }
 
 /** Some wallets sign with v = 0/1; the Rentals contract wants 27/28. */
-const withValidV = (signature: string): string => {
-  const last = Number.parseInt(signature.slice(-2), 16);
-  return last === 27 || last === 28 ? signature : signature.slice(0, -2) + (last + 27).toString(16);
-};
-
 const ZERO_WORD = `0x${"00".repeat(32)}` as Hex;
 
 /** A signed trade's venue; null too when its amounts or its token id are no numbers. */
@@ -505,7 +512,8 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         return gone ? { kind: "over" } : { kind: "live" };
       }
       case "rent":
-        return rentState(venue, account, at, timeOf, opts);
+        // Awaited, so a failed read is caught below as an unknown state, as the action's is.
+        return await rentState(venue, account, at, timeOf, opts);
       case "transfer": {
         const owner = ((await at({ address: venue.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string).toLowerCase();
         if (owner === venue.to) return { kind: "over" };
