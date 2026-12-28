@@ -235,7 +235,11 @@ describe("when an email account accepts an offer on Ethereum", () => {
       watch.observe(document.body, { childList: true, subtree: true, characterData: true });
       onTestFinished(() => watch.disconnect());
       s.listed = () => [];
-      fireEvent.focus(window);
+      // The dialog may listen for it only some time after it shows the text.
+      await waitFor(() => {
+        fireEvent.focus(window);
+        expect(screen.queryByTestId("shop-accept-blocked")).toBeNull();
+      });
       expect(await next()).toBeInTheDocument();
       expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
       expect(did.confirm).not.toHaveBeenCalled();

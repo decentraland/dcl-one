@@ -2681,53 +2681,61 @@ describe("Accept a bid", () => {
     expect(screen.queryByRole("link", { name: "Make an offer" })).toBeNull();
   });
 
-  it("reads the bids a page at a time, and opens the one a link names from a later page", async () => {
-    const wallet = fakeWallet();
-    chain();
-    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
-    const all = Array.from({ length: 101 }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, price: String(BigInt(101 - i) * 10n ** 18n) }));
-    const asked: string[] = [];
-    let down = false;
-    // As the server: no more than 100 at once, whatever is asked.
-    const bids: FakeRoute = {
-      method: "GET",
-      path: /^\/v1\/bids$/,
-      reply: ({ url }) => {
-        const offset = Number(url.searchParams.get("offset"));
-        asked.push(`${url.searchParams.get("limit")}@${offset}`);
-        if (down && offset > 0) return { status: 503, body: { error: "down" } };
-        return { body: { ok: true, data: { results: all.slice(offset, offset + 100), total: 101 } } };
-      },
-    };
-    const visit = (path: string) => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids${path}`, who: "web3", wallet, routes: [nfts([token]), bids] });
+  describe("with more bids than a page holds", () => {
+    let asked: string[];
+    let down: boolean;
+    let visit: (path: string) => void;
+    beforeEach(() => {
+      const wallet = fakeWallet();
+      chain();
+      const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+      const all = Array.from({ length: 101 }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, price: String(BigInt(101 - i) * 10n ** 18n) }));
+      asked = [];
+      down = false;
+      // As the server: no more than 100 at once, whatever is asked.
+      const bids: FakeRoute = {
+        method: "GET",
+        path: /^\/v1\/bids$/,
+        reply: ({ url }) => {
+          const offset = Number(url.searchParams.get("offset"));
+          asked.push(`${url.searchParams.get("limit")}@${offset}`);
+          if (down && offset > 0) return { status: 503, body: { error: "down" } };
+          return { body: { ok: true, data: { results: all.slice(offset, offset + 100), total: 101 } } };
+        },
+      };
+      visit = (path) => void mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids${path}`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    });
 
-    const plain = visit("");
-    expect(await screen.findAllByTestId("shop-token-bid")).toHaveLength(100);
-    expect(asked).toEqual(["100@0"]);
-    fireEvent.click(screen.getByTestId("load-more"));
-    await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(101));
-    expect(screen.queryByTestId("load-more")).toBeNull();
-    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
-    plain.unmount();
+    it("reads them a page at a time", async () => {
+      visit("");
+      expect(await screen.findAllByTestId("shop-token-bid")).toHaveLength(100);
+      expect(asked).toEqual(["100@0"]);
+      fireEvent.click(screen.getByTestId("load-more"));
+      await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(101));
+      expect(screen.queryByTestId("load-more")).toBeNull();
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+    });
 
-    asked.length = 0;
-    const linked = visit("?bid=b100");
-    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
-    expect(asked).toEqual(["100@0", "100@100"]);
-    linked.unmount();
+    it("opens the one a link names from a later page", async () => {
+      visit("?bid=b100");
+      expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
+      expect(asked).toEqual(["100@0", "100@100"]);
+    });
 
-    // A page that fails keeps the bids read so far and is asked for once; the retry goes on to the linked bid.
-    down = true;
-    asked.length = 0;
-    visit("?bid=b100");
-    const retry = await screen.findByRole("button", { name: /try again|retry/i });
-    expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(100);
-    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
-    const before = asked.length;
-    down = false;
-    fireEvent.click(retry);
-    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
-    expect(asked.slice(before)).toEqual(["100@100"]);
+    it("keeps the bids read so far when a page fails, and goes on to the linked one with the retry", async () => {
+      down = true;
+      visit("?bid=b100");
+      // Looked for beside the bids: to look for it by its role among a hundred of them takes long.
+      const more = (await screen.findByTestId("load-more")).parentElement!;
+      const retry = await within(more).findByRole("button", { name: /try again|retry/i });
+      expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(100);
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      const before = asked.length;
+      down = false;
+      fireEvent.click(retry);
+      expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
+      expect(asked.slice(before)).toEqual(["100@100"]);
+    });
   });
 
   it.each([
