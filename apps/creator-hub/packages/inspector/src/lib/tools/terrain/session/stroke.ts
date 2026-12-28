@@ -246,7 +246,7 @@ export function installStroke(shared: Shared): void {
     shared.strokeTooWide = null;
     const edit = shared.heldEdit;
     shared.heldEdit = null;
-    if (parcels.length === 0 || !edit) {
+    if (parcels.length === 0 || !edit || !shared.field) {
       if (tooWide && (shared.strokeMode === 'scatter' || shared.strokeMode === 'biome')) {
         shared.setState({
           hint: `${tooWide.name} is too wide to stand here: a copy must stay inside the scene, and this one reaches ${tooWide.reach.toFixed(1)} m from its middle. Paint nearer the middle of the scene or lower its smallest size.`,

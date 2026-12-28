@@ -44,7 +44,11 @@ export function installInput(shared: Shared): void {
   };
 
   const onPointer = (event: ToolPointerEvent) => {
-    if (!shared.field || shared.state.status !== 'ready') return;
+    if (!shared.field || shared.state.status !== 'ready') {
+      // A button let go while the ground can't be read must not leave the brush drawing after.
+      if (event.phase === 'up' || event.phase === 'leave') shared.endStroke();
+      return;
+    }
     shared.modifiers = event.modifiers;
     const point = raycastTerrain(shared.field, event.ray);
     if (shared.adjust) {

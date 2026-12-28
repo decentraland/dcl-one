@@ -1615,6 +1615,71 @@ describe('the terrain session with model previews', () => {
       await session.dispose();
     });
 
+    /** Make every read of a file fail; the function given back ends that. */
+    const failReads = (path: string) => {
+      const read = dataLayer.getFile.getMockImplementation()!;
+      dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+        if (req.path === path) throw new Error('EBUSY');
+        return read(req);
+      });
+      return () => void dataLayer.getFile.mockImplementation(read);
+    };
+
+    it.each(['up', 'leave'] as const)(
+      'should end a held stroke on pointer %s while the ground could not be read',
+      async phase => {
+        const session = await start();
+        await session.perform({ type: 'fill', height: 3 });
+        await session.perform({ type: 'setBrush', brush: raise });
+        const save = await failingEdit(session);
+        await hold(4, 4, 100);
+        const readAgain = failReads(sourcePath(parcel));
+        save.fail();
+        await until(() => session.getState().status === 'error');
+        await session.settled!();
+        pointer(phase, 4, 4);
+        readAgain();
+        await session.perform({ type: 'reload' });
+        const writes = dataLayer.importAsset.mock.calls.length;
+        pointer('move', 12, 12);
+        await wait(200);
+        pointer('up', 12, 12);
+        await session.settled!();
+        expect(saved().sample(12, 12)).toBeCloseTo(3, 2);
+        expect(dataLayer.importAsset.mock.calls.length).toBe(writes);
+        await session.dispose();
+      },
+    );
+
+    it.each([
+      ['settings', [SETTINGS_PATH]],
+      ['settings and ground', [SETTINGS_PATH, sourcePath({ x: 0, y: 0 })]],
+      ['ground', [sourcePath({ x: 0, y: 0 })]],
+    ])('should keep the saved settings when the %s fail to read', async (_, paths) => {
+      const session = await start();
+      await session.perform({ type: 'removeLayer', index: 1 });
+      const layers = () => decodeSettings(files.get(SETTINGS_PATH)!).layers.map(l => l.id);
+      const before = layers();
+      await session.perform({ type: 'setBrush', brush: raise });
+      const save = await failingEdit(session);
+      await press(8, 8, 200);
+      void session.perform({ type: 'setEdges', edges: { lock: false, falloff: 1 } });
+      const text = new TextDecoder().decode(files.get(SETTINGS_PATH)!);
+      const again = paths.map(failReads);
+      save.fail();
+      await session.settled!();
+      again.reverse().forEach(readAgain => readAgain());
+      expect(session.getState().status).toBe('error');
+      expect(session.getState().error).toBe('The disk is full');
+      expect(new TextDecoder().decode(files.get(SETTINGS_PATH)!)).toBe(text);
+
+      await session.perform({ type: 'reload' });
+      expect(session.getState().layers.map(l => l.id)).toEqual(before);
+      await stroke(session, 8, 8, 100);
+      expect(layers()).toEqual(before);
+      await session.dispose();
+    });
+
     it('should leave the ground alone under a stroke held while it could not be read', async () => {
       const session = await start();
       await session.perform({ type: 'fill', height: 3 });

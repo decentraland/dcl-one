@@ -363,22 +363,22 @@ export function installLoad(shared: Shared): void {
     shared.generateBackup = null;
     shared.hideForGenerate(false);
     const layout = await ctx.scene.layout();
-    const settingsBytes = await ctx.files.read(SETTINGS_PATH);
+    const baked = await readBaked();
+    shared.knownFiles.clear();
+    for (const path of await ctx.files.list(TERRAIN_DIR)) {
+      shared.knownFiles.add(path);
+      shared.keptFiles.add(path);
+    }
+    const settingsBytes = await readListed(SETTINGS_PATH, baked.ground.size > 0);
     shared.settingsText = textOf(settingsBytes);
     shared.settings = decodeSettings(settingsBytes);
     await loadLayers();
-    const baked = await readBaked();
     shared.chunks = baked.ground;
     shared.scatterEntities = baked.scatter;
     shared.waterEntities = baked.water;
     shared.rippleEntities = await readRipples();
     shared.grassEntities = baked.grass;
     shared.grassTriangles.clear();
-    shared.knownFiles.clear();
-    for (const path of await ctx.files.list(TERRAIN_DIR)) {
-      shared.knownFiles.add(path);
-      shared.keptFiles.add(path);
-    }
     const ground = await ctx.scene.query(GROUND);
     shared.root = null;
     const common = {
