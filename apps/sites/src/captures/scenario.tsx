@@ -121,8 +121,12 @@ function loud(transport: ShopTransport, fake: string): ShopTransport {
   };
 }
 
-/** What the catalogue answers beyond the fixtures: nobody has saved the item, and the buyer has saved nothing. */
+/**
+ * What the catalogue answers beyond the fixtures: nobody has saved the item, the buyer has saved nothing, and no item on
+ * Ethereum beside it has a copy on sale.
+ */
 const PAGE_READS: CatalogAnswers = {
+  "/v2/catalog": { data: [], total: 0 },
   "/v1/picks/stats": [],
   [`/v1/lists/${DEFAULT_LIST_ID}/picks`]: { results: [], total: 0 },
 };
