@@ -1,4 +1,4 @@
-import { ColliderLayer, engine, Entity, InputAction, inputSystem, PointerEventsResult, PointerEventType, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
+import { ColliderLayer, engine, Entity, InputAction, inputSystem, PointerEventType, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
 import { capsuleHitThisTick, castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, GroundHit, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, setPrevGrounded, steepAngle } from './ground';
 import {
@@ -203,7 +203,6 @@ export function initialVState(): VState {
 }
 const vstate: VState = initialVState();
 var prevJumpPressed = false;
-var jumpInputOrdinal = -1;
 var prevRunning = false;
 
 // Above `floor`, the ground's height (-Infinity: none).
@@ -602,23 +601,17 @@ function applyJumpAndGravity(noGravity: boolean) {
     jumpStartHeight = playerPosition.y;
   }
 
-  // Only root action events reach the controller. Entity callbacks can report the same input.
   const jump = InputAction.IA_JUMP;
   const down = PointerEventType.PET_DOWN;
   const up = PointerEventType.PET_UP;
   let pressed = prevJumpPressed;
   let started = false;
-  if (inputSystem.isTriggered(jump, down) || inputSystem.isTriggered(jump, up)) {
-    const edges = Array.from(PointerEventsResult.get(engine.RootEntity))
-      .filter(event => event.button === jump && event.timestamp > jumpInputOrdinal && (event.state === down || event.state === up))
-      .sort((a, b) => a.timestamp - b.timestamp);
-    for (const edge of edges) {
-      if (edge.timestamp <= jumpInputOrdinal) continue;
-      jumpInputOrdinal = edge.timestamp;
-      const held = edge.state === down;
-      started ||= held && !pressed;
-      pressed = held;
-    }
+  // Every Jump edge since the last tick, oldest first: a tap can begin and end between two ticks.
+  for (const { button, state } of inputSystem.getInputCommands()) {
+    if (button !== jump || (state !== down && state !== up)) continue;
+    const held = state === down;
+    started ||= held && !pressed;
+    pressed = held;
   }
   // Schedule at most one press for the next step. Height and gliding use the final held state.
   if (started) {

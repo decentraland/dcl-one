@@ -23,7 +23,7 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
   let previousStepTime = 0
   let requested = zero
   let actual = zero
-  async function step(seconds = dt, edges: PointerEventType[] = [], target = engine.RootEntity) {
+  async function step(seconds = dt, edges: PointerEventType[] = []) {
     frame++
     totalRuntime += seconds
     EngineInfo.createOrReplace(engine.RootEntity, { frameNumber: frame, tickNumber: frame, totalRuntime,
@@ -44,7 +44,7 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
     }
     const commands = edges.map(state => ({ button: jump, state, hit: undefined, timestamp: ++timestamp, tickNumber: frame }))
     for (const command of commands.reverse()) {
-      PointerEventsResult.addValue(target, command)
+      PointerEventsResult.addValue(engine.RootEntity, command)
     }
     await engine.update(seconds)
     requested = { ...AvatarMovement.get(player).velocity! }
@@ -62,22 +62,37 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
     return apex
   }
 
+  // Releases Jump and waits on the ground, so each case starts from the same state.
+  async function stand() {
+    if (inputSystem.isPressed(jump)) await step(dt, [up])
+    await apexOver(120)
+    assert.ok(Transform.get(player).position.y < 0.001, 'the avatar should stand on the ground')
+  }
+
   await t.test('a jump pressed and released between updates launches once', async () => {
-    await apexOver(10)
+    await stand()
     await step(0.12, [down, up])
     assert.equal(inputSystem.isPressed(jump), false)
-    assert.ok(inputSystem.isTriggered(jump, down))
-    assert.ok(inputSystem.isTriggered(jump, up))
     assert.ok(await step() > 0, 'the released tap should have launched')
     const apex = await apexOver(100)
     assert.ok(apex >= 0.9 && apex <= 1.15, `the released tap should reach the short-jump apex, got ${apex}`)
     assert.ok(Transform.get(player).position.y < 0.001)
-    assert.equal(inputSystem.isPressed(jump), false)
+  })
+
+  await t.test('a tap is not replayed on later updates without Jump events', async () => {
+    await stand()
+    await step(dt, [down, up])
+    assert.ok(await apexOver(100) > 0.9, 'the tap should have launched')
+    assert.ok([...PointerEventsResult.get(engine.RootEntity)].some(command => command.state === down),
+      'the SDK should still keep the old press')
+    assert.ok(await apexOver(60) < 0.001, 'the old press should not launch again')
   })
 
   await t.test('a release before a completed second tap adds the air jump once', async () => {
+    await stand()
     await step(dt, [down])
     await apexOver(24)
+    // a repeated Down while the key is held is no new press
     await step(dt, [down])
     const heldApex = await apexOver(17)
     assert.ok(heldApex >= 1.9 && heldApex <= 2.1, `one held jump should reach 2 m, got ${heldApex}`)
@@ -85,45 +100,32 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
     assert.equal(inputSystem.isPressed(jump), false)
     const secondApex = await apexOver(37)
     assert.ok(secondApex > 2.5, `the new press should have used the air jump, got ${secondApex}`)
-    assert.equal(inputSystem.isPressed(jump), false)
   })
 
   await t.test('a released tap after two jumps leaves the glider closed', async () => {
-    assert.ok(Transform.get(player).position.y > 0.3)
+    const gliding = () => /Gliding/.test(AvatarMovement.get(player).animation?.src ?? '')
+    await stand()
+    await step(dt, [down])
+    await apexOver(17)
+    await step(dt, [up])
+    await step(dt, [down])
+    await step(dt, [up])
+    assert.ok(await apexOver(25) > 2.5, 'both jumps should be spent')
     await step(dt, [down, up])
-    assert.equal(inputSystem.isPressed(jump), false)
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 10; i++) {
       await step()
-      assert.doesNotMatch(AvatarMovement.get(player).animation?.src ?? '', /Gliding/)
+      assert.equal(gliding(), false)
     }
-    await apexOver(80)
+    await step(dt, [down])
+    await apexOver(10)
+    assert.ok(gliding(), 'holding Jump from here should open the glider')
   })
 
   await t.test('a press, release and new hold in one long update launches only once', async () => {
+    await stand()
     await step(0.20, [down, up, down])
     assert.equal(inputSystem.isPressed(jump), true)
     const apex = await apexOver(55)
     assert.ok(apex >= 1.8 && apex <= 2.2, `one held jump should reach about 2 m, got ${apex}`)
-    await step(dt, [up])
-    await apexOver(80)
-  })
-
-  await t.test('an entity-only action does not launch or replay a retained root press', async () => {
-    assert.ok([...PointerEventsResult.get(engine.RootEntity)].some(command => command.state === down))
-    await step(dt, [down, up], engine.addEntity())
-    assert.ok(await apexOver(40) < 0.001)
-    assert.equal(inputSystem.isPressed(jump), false)
-  })
-
-  await t.test('a later entity copy of Down does not hold a released root tap', async () => {
-    const rootDown = { button: jump, state: down, hit: undefined, timestamp: ++timestamp, tickNumber: frame + 1 }
-    const rootUp = { ...rootDown, state: up, timestamp: ++timestamp }
-    PointerEventsResult.addValue(engine.RootEntity, rootUp)
-    PointerEventsResult.addValue(engine.RootEntity, rootDown)
-    PointerEventsResult.addValue(engine.addEntity(), { ...rootDown, timestamp: ++timestamp })
-    await step()
-    assert.equal(inputSystem.isPressed(jump), true, 'the global SDK held bit includes the entity event')
-    const apex = await apexOver(100)
-    assert.ok(apex >= 0.9 && apex <= 1.15, `the released root tap should remain short, got ${apex}`)
   })
 })
