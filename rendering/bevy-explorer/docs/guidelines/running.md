@@ -751,7 +751,7 @@ State, in every build:
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. `appliedVolume` is the last volume sent to the player's output (its own
   volume, the Streaming Volume and its distance gain; 0 outside its scene) and `appliedPanning`
-  the last panning, 0 (left) to 1 (right), null for a player that has never been spatial.
+  the last panning, 0 (left) to 1 (right), null for a player that is not spatial.
   `spatial` holds a spatial player's `minDistance` and `maxDistance`, else null. On the web each
   row also carries `panningRefused` (the source could not be loaded with CORS, so it plays
   unpanned) and the source's reopen state:

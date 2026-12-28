@@ -264,7 +264,7 @@ mod tests {
             AVCommand::Repeat(true),
             AVCommand::Seek(2.0),
             AVCommand::Volume(0.5),
-            AVCommand::Panning(0.5),
+            AVCommand::Panning(Some(0.5)),
             AVCommand::Dispose,
         ] {
             sinks.send_command(command).unwrap();
@@ -292,6 +292,6 @@ mod tests {
         sinks.command_sender = Some(sender);
         drop(receiver);
         sinks.send_command(AVCommand::Volume(0.5)).unwrap();
-        sinks.send_command(AVCommand::Panning(0.5)).unwrap();
+        sinks.send_command(AVCommand::Panning(Some(0.5))).unwrap();
     }
 }

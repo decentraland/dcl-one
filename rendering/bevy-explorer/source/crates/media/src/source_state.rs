@@ -25,9 +25,9 @@ pub enum MediaSourceMsg {
     SceneVolumeChanged {
         volume: f32,
     },
-    /// Sent to a player once it is spatial, and from then on.
+    /// `None` once the player is not spatial any more.
     ScenePanningChanged {
-        panning: f32,
+        panning: Option<f32>,
     },
     ElementObserved {
         observation: ElementObservation,
@@ -136,10 +136,10 @@ pub enum MediaSourceCmd {
         volume: f32,
     },
     /// Only for a source loaded with CORS: the page's audio context plays any other as silence,
-    /// and an element it took over never plays on its own again.
+    /// and an element it took over never plays on its own again. `None` plays its sound as it is.
     SetPanning {
         media_id: MediaId,
-        panning: f32,
+        panning: Option<f32>,
     },
     ClearScreen {
         media_id: MediaId,
@@ -232,7 +232,7 @@ pub struct MediaSourceState {
     reopen_policy: MediaReopenPolicy,
     stream_kind: MediaStreamKind,
     sound_route: SoundRoute,
-    /// The scene's last panning; `None` until its first.
+    /// The scene's last panning; `None` while the player is not spatial.
     panning: Option<f32>,
     retry: MediaRetry,
     failure_count: u32,
@@ -360,11 +360,11 @@ pub fn update(state: &mut MediaSourceState, msg: MediaSourceMsg) -> MediaSourceC
             MediaSourceCmd::SetVolume { media_id, volume }
         }
         MediaSourceMsg::SceneVolumeChanged { .. } => MediaSourceCmd::None,
-        MediaSourceMsg::ScenePanningChanged { panning } if !panning.is_finite() => {
-            MediaSourceCmd::None
-        }
+        MediaSourceMsg::ScenePanningChanged {
+            panning: Some(panning),
+        } if !panning.is_finite() => MediaSourceCmd::None,
         MediaSourceMsg::ScenePanningChanged { panning } => {
-            state.panning = Some(panning);
+            state.panning = panning;
             match (state.sound_route, state.phase) {
                 // nothing is loaded into it from a url, so nothing can be loaded again
                 _ if state.reopen_policy == MediaReopenPolicy::Never => MediaSourceCmd::None,
@@ -374,11 +374,15 @@ pub fn update(state: &mut MediaSourceState, msg: MediaSourceMsg) -> MediaSourceC
                 {
                     MediaSourceCmd::None
                 }
-                (SoundRoute::Direct, _) => {
+                (SoundRoute::Direct, _) if panning.is_some() => {
                     state.sound_route = SoundRoute::Requested;
                     load_again(state)
                 }
-                (SoundRoute::Pannable, MediaSourcePhase::Open { .. }) => {
+                // the element keeps its last panning while it loads again, so turning it off
+                // does not wait for the source to open
+                (SoundRoute::Pannable, phase)
+                    if panning.is_none() || matches!(phase, MediaSourcePhase::Open { .. }) =>
+                {
                     MediaSourceCmd::SetPanning { media_id, panning }
                 }
                 // applied once the source can play, unless the server refuses
@@ -475,7 +479,7 @@ fn element_observed(
                 state.sound_route = SoundRoute::Pannable;
             }
             let pan = match (state.sound_route, state.panning) {
-                (SoundRoute::Pannable, Some(panning)) => {
+                (SoundRoute::Pannable, panning @ Some(_)) => {
                     MediaSourceCmd::SetPanning { media_id, panning }
                 }
                 _ => MediaSourceCmd::None,
@@ -538,7 +542,8 @@ fn set_element_state(state: &mut MediaSourceState, new_state: VideoState) {
     }
 }
 
-/// Whether the source was panned while it played nothing, which left the load with CORS for later.
+/// Whether the source is panned since a time it played nothing, which left the load with CORS for
+/// later.
 fn awaits_cors(state: &MediaSourceState) -> bool {
     state.sound_route == SoundRoute::Direct
         && state.panning.is_some()
@@ -601,9 +606,13 @@ fn fail(
         } => resume_position_seconds,
         _ => None,
     };
-    // the load with CORS may have failed for a passing reason: the reopen tries it again
-    if state.sound_route == SoundRoute::Refused || awaits_cors(state) {
-        state.sound_route = SoundRoute::Requested;
+    // the load with CORS may have failed for a passing reason: the reopen tries it again, if the
+    // sound is still panned
+    if matches!(state.sound_route, SoundRoute::Direct | SoundRoute::Refused) {
+        state.sound_route = match state.panning {
+            Some(_) => SoundRoute::Requested,
+            None => SoundRoute::Direct,
+        };
     }
     let resume_position_seconds = match state.stream_kind {
         MediaStreamKind::Live => None,
@@ -1413,13 +1422,17 @@ mod tests {
     }
 
     fn pan(panning: f32) -> MediaSourceMsg {
-        MediaSourceMsg::ScenePanningChanged { panning }
+        MediaSourceMsg::ScenePanningChanged {
+            panning: Some(panning),
+        }
     }
+
+    const UNPAN: MediaSourceMsg = MediaSourceMsg::ScenePanningChanged { panning: None };
 
     fn panned(panning: f32) -> MediaSourceCmd {
         MediaSourceCmd::SetPanning {
             media_id: ID,
-            panning,
+            panning: Some(panning),
         }
     }
 
@@ -1646,6 +1659,67 @@ mod tests {
             ),
             reopened(true)
         );
+    }
+
+    /// A stream made spatial while it was paused, and not spatial again before it plays, needs no
+    /// load with CORS.
+    #[test]
+    fn a_paused_source_no_longer_panned_plays_without_a_reload() {
+        let mut state = playing();
+        update(&mut state, MediaSourceMsg::ScenePauseRequested);
+        assert_eq!(update(&mut state, pan(0.2)), MediaSourceCmd::None);
+        assert_eq!(update(&mut state, UNPAN), MediaSourceCmd::None);
+        assert_eq!(
+            update(&mut state, MediaSourceMsg::ScenePlayRequested),
+            play()
+        );
+        // nor when it fails and reopens
+        update(&mut state, failed(3.0));
+        assert_eq!(
+            update(
+                &mut state,
+                MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
+            ),
+            reopened(false)
+        );
+    }
+
+    /// A source refused with CORS and no longer panned reopens without trying it again.
+    #[test]
+    fn a_refused_source_no_longer_panned_reopens_without_cors() {
+        let mut state = playing();
+        update(&mut state, pan(0.2));
+        update(&mut state, failed(0.0));
+        assert_eq!(update(&mut state, UNPAN), MediaSourceCmd::None);
+        update(&mut state, failed(0.0));
+        assert_eq!(
+            update(
+                &mut state,
+                MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
+            ),
+            reopened(false)
+        );
+    }
+
+    /// The element keeps its panning across a reload, so turning it off reaches it in any phase.
+    #[test]
+    fn a_source_no_longer_panned_is_told_at_once() {
+        let unpanned = MediaSourceCmd::SetPanning {
+            media_id: ID,
+            panning: None,
+        };
+        let (mut state, _) = init(ID, MediaReopenPolicy::Reopen, SoundRoute::Pannable);
+        update(&mut state, pan(0.2));
+        assert_eq!(update(&mut state, UNPAN), unpanned);
+        update(&mut state, pan(0.2));
+        update(
+            &mut state,
+            observed(ElementObservation::BecamePlayable, snapshot(0.0)),
+        );
+        assert_eq!(update(&mut state, UNPAN), unpanned);
+        update(&mut state, pan(0.2));
+        update(&mut state, failed(0.0));
+        assert_eq!(update(&mut state, UNPAN), unpanned);
     }
 
     #[test]

@@ -552,16 +552,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
   `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
   in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
-  camera, as in unity-explorer; all three fields apply while it plays. Without it the sound is the
-  same everywhere in the scene. Where the two clients differ:
+  camera, as in unity-explorer; all three fields apply while it plays. A stereo sound is mixed to
+  one channel first, so that what only one side holds is heard wherever the player is. Without
+  `spatial` the sound is the same everywhere in the scene and keeps its two channels. Where the two
+  clients differ:
   - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
     only change.
   - A spatial player on an entity without a Transform is heard from its place in the scene, the
     scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
-  - A stereo sound pans as a balance: each side keeps its own channel, the farther one fades and
-    the nearer one rises, up to √2 with the sound fully to that side. unity-explorer narrows a
-    stereo sound to a point first.
-  - Inside half a metre the sound fades to the centre, as every positioned sound here does.
+  - As every positioned sound here does, it rises on the side it is on, up to √2 when fully to that
+    side, and fades to the centre inside half a metre.
   - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
     a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
     default one is silent to the user, and a camera beside it holds it at its full volume.

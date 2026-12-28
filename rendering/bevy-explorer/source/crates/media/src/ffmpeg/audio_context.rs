@@ -1,4 +1,11 @@
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use bevy::prelude::*;
 use common::{structs::AudioDecoderError, util::ReportErr};
@@ -93,6 +100,20 @@ pub struct FfmpegKiraBridge {
     channels: usize,
     data: tokio::sync::mpsc::Receiver<ffmpeg_next::frame::Audio>,
     step: usize,
+    /// Whether the sound is mixed to one channel, which its output pans.
+    mono: Arc<AtomicBool>,
+}
+
+impl FfmpegKiraBridge {
+    /// kira pans by fading the farther channel out: what only that channel holds would be lost.
+    fn mixed(&self, mut frames: Vec<kira::Frame>) -> Vec<kira::Frame> {
+        if self.mono.load(Ordering::Relaxed) {
+            for frame in &mut frames {
+                *frame = frame.as_mono();
+            }
+        }
+        frames
+    }
 }
 
 impl kira::sound::streaming::Decoder for FfmpegKiraBridge {
@@ -177,14 +198,14 @@ impl kira::sound::streaming::Decoder for FfmpegKiraBridge {
                         std::thread::sleep(Duration::from_secs_f64(self.frame_time.max(0.1)));
                     } else {
                         trace!("Collected {} frames.", frames.len());
-                        return Ok(frames);
+                        return Ok(self.mixed(frames));
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
                     if frames.is_empty() {
                         return Err(AudioDecoderError::StreamClosed);
                     } else {
-                        return Ok(frames);
+                        return Ok(self.mixed(frames));
                     }
                 }
             }
@@ -228,6 +249,7 @@ impl AudioContext {
     pub fn init(
         input_context: &Input,
         channel: tokio::sync::mpsc::Sender<StreamingSoundData<AudioDecoderError>>,
+        mono: Arc<AtomicBool>,
     ) -> Result<Self, AudioError> {
         let input_stream = input_context
             .streams()
@@ -278,6 +300,7 @@ impl AudioContext {
             channels: decoder.channels() as usize,
             data: rx,
             step: 0,
+            mono,
         };
 
         let sound_data = kira::sound::streaming::StreamingSoundData::from_decoder(kira_decoder);
@@ -354,5 +377,111 @@ impl FfmpegContext for AudioContext {
         self.buffer.clear();
         self.current_frame = 0;
         self.start_frame = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ffmpeg::stream_processor::AudioOutput;
+    use ffmpeg_next::{ChannelLayout, format::Sample, format::sample::Type as SampleType};
+    use kira::{
+        Frame,
+        manager::{
+            AudioManager, AudioManagerSettings,
+            backend::mock::{MockBackend, MockBackendSettings},
+        },
+    };
+    use std::time::Instant;
+
+    const RATE: u32 = 48_000;
+    const FRAME_SIZE: usize = 480;
+
+    /// A stereo frame, planar or interleaved, with one level on each channel.
+    fn stereo_frame(layout: SampleType, left: f32, right: f32) -> frame::Audio {
+        let mut frame = frame::Audio::new(Sample::F32(layout), FRAME_SIZE, ChannelLayout::STEREO);
+        let mut write = |plane: usize, levels: &[f32]| {
+            let bytes: Vec<u8> = levels
+                .iter()
+                .flat_map(|level| level.to_ne_bytes())
+                .collect();
+            for sample in frame.data_mut(plane).chunks_exact_mut(bytes.len()) {
+                sample.copy_from_slice(&bytes);
+            }
+        };
+        match layout {
+            SampleType::Planar => {
+                write(0, &[left]);
+                write(1, &[right]);
+            }
+            SampleType::Packed => write(0, &[left, right]),
+        }
+        frame
+    }
+
+    /// What only one channel holds is heard with the player on either side, and a player that is
+    /// not spatial, or no longer, keeps its two channels.
+    #[test]
+    fn a_panned_stereo_sound_loses_neither_channel() {
+        let side = std::f32::consts::SQRT_2;
+        for layout in [SampleType::Planar, SampleType::Packed] {
+            for (left, right) in [(0.8, 0.0), (0.0, 0.8), (0.6, 0.2)] {
+                let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
+                    backend_settings: MockBackendSettings { sample_rate: RATE },
+                    ..Default::default()
+                })
+                .unwrap();
+                let (sender, handle) = tokio::sync::oneshot::channel();
+                let mut output = AudioOutput::new(handle);
+                let (frames, data) = tokio::sync::mpsc::channel(4);
+                let sound = manager
+                    .play(StreamingSoundData::from_decoder(FfmpegKiraBridge {
+                        sample_rate: RATE,
+                        num_frames: 0,
+                        frame_time: 0.0,
+                        frame_size: FRAME_SIZE,
+                        format: Sample::F32(layout).into(),
+                        channels: 2,
+                        data,
+                        step: 0,
+                        mono: output.mono(),
+                    }))
+                    .unwrap();
+                assert!(sender.send(sound).is_ok());
+                output.poll();
+
+                let mono = (left + right) / 2.0;
+                for (panning, expected) in [
+                    (None, Frame::new(left, right)),
+                    (Some(1.0), Frame::new(0.0, mono * side)),
+                    (Some(0.0), Frame::new(mono * side, 0.0)),
+                    (Some(0.5), Frame::new(mono, mono)),
+                    (None, Frame::new(left, right)),
+                ] {
+                    output.set_panning(panning);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        // full: kira has yet to decode the ones before
+                        let _ = frames.try_send(stereo_frame(layout, left, right));
+                        manager.backend_mut().on_start_processing();
+                        let heard = (0..FRAME_SIZE)
+                            .map(|_| manager.backend_mut().process())
+                            .last()
+                            .unwrap();
+                        if (heard.left - expected.left).abs() < 1e-3
+                            && (heard.right - expected.right).abs() < 1e-3
+                        {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "{layout:?} ({left}, {right}) panned {panning:?}: heard {heard:?}, \
+                             expected {expected:?}"
+                        );
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+        }
     }
 }

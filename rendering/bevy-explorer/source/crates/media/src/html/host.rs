@@ -361,8 +361,9 @@ fn execute(cmd: MediaSourceCmd) {
     }
 }
 
-/// Pans media `id`'s sound, routing it through the page's audio context the first time.
-fn set_panning(id: MediaId, panning: f32) {
+/// Pans media `id`'s sound, routing it through the page's audio context the first time; `None`
+/// plays it as it is.
+fn set_panning(id: MediaId, panning: Option<f32>) {
     MEDIA.with(|media| {
         let Ok(mut media) = media.try_borrow_mut() else {
             error!("media {id}: panned during another update; dropped");
@@ -371,7 +372,7 @@ fn set_panning(id: MediaId, panning: f32) {
         let Some(m) = media.get_mut(&id) else {
             return;
         };
-        if m.panner.is_none() {
+        if m.panner.is_none() && panning.is_some() {
             match Panner::new(&page_audio_context(), &m.media) {
                 Ok(panner) => m.panner = Some(panner),
                 Err(e) => {
@@ -386,21 +387,27 @@ fn set_panning(id: MediaId, panning: f32) {
     });
 }
 
-/// An element's sound through the page's audio context: one gain per output channel, as the
-/// native mixer pans. The element's own volume still applies, before these.
+/// An element's sound through the page's audio context: mixed to one channel while it is panned,
+/// then one gain per output channel, as the native output does. The element's own volume still
+/// applies, before these.
 struct Panner {
     source: MediaElementAudioSourceNode,
+    mix: GainNode,
     left: GainNode,
     right: GainNode,
 }
 
 impl Panner {
     fn new(context: &AudioContext, media: &HtmlMediaElement) -> Result<Self, JsValue> {
-        // a mono sound plays on both channels before they are weighed, a stereo one keeps its own
+        let mix = context.create_gain()?;
+        // the splitter takes channels as they come: a mono sound plays on both before it
         let stereo = context.create_gain()?;
-        stereo.set_channel_count(2);
-        stereo.set_channel_count_mode(ChannelCountMode::Explicit);
-        stereo.set_channel_interpretation(ChannelInterpretation::Speakers);
+        for node in [&mix, &stereo] {
+            node.set_channel_count(2);
+            node.set_channel_count_mode(ChannelCountMode::Explicit);
+            node.set_channel_interpretation(ChannelInterpretation::Speakers);
+        }
+        mix.connect_with_audio_node(&stereo)?;
         let splitter = context.create_channel_splitter_with_number_of_outputs(2)?;
         let left = context.create_gain()?;
         let right = context.create_gain()?;
@@ -413,16 +420,19 @@ impl Panner {
         merger.connect_with_audio_node(&context.destination())?;
         // last: from here on the element is heard only through these nodes
         let source = context.create_media_element_source(media)?;
-        source.connect_with_audio_node(&stereo)?;
+        source.connect_with_audio_node(&mix)?;
         Ok(Self {
             source,
+            mix,
             left,
             right,
         })
     }
 
-    fn set(&self, panning: f32) {
-        let gains = channel_gains(1.0, panning);
+    fn set(&self, panning: Option<f32>) {
+        self.mix
+            .set_channel_count(if panning.is_some() { 1 } else { 2 });
+        let gains = channel_gains(1.0, panning.unwrap_or(0.5));
         self.left.gain().set_value(gains.left);
         self.right.gain().set_value(gains.right);
     }

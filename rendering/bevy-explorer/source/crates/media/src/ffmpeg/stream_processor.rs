@@ -4,7 +4,13 @@ use common::util::watch_send_if_modified;
 use dcl_component::proto_components::sdk::components::VideoState;
 use ffmpeg_next::Packet;
 use kira::tween::Tween;
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
@@ -23,6 +29,8 @@ pub struct AudioOutput {
     sound: Option<AudioHandle>,
     volume: f32,
     panning: f32,
+    /// Tells the sound's decoder to mix it to one channel, while it is panned.
+    mono: Arc<AtomicBool>,
 }
 
 impl AudioOutput {
@@ -32,10 +40,15 @@ impl AudioOutput {
             sound: None,
             volume: 1.0,
             panning: 0.5,
+            mono: Arc::default(),
         }
     }
 
-    fn poll(&mut self) {
+    pub(super) fn mono(&self) -> Arc<AtomicBool> {
+        self.mono.clone()
+    }
+
+    pub(super) fn poll(&mut self) {
         if self.sound.is_none()
             && let Ok(mut sound) = self.handle.try_recv()
         {
@@ -52,7 +65,9 @@ impl AudioOutput {
         }
     }
 
-    fn set_panning(&mut self, panning: f32) {
+    pub(super) fn set_panning(&mut self, panning: Option<f32>) {
+        self.mono.store(panning.is_some(), Ordering::Relaxed);
+        let panning = panning.unwrap_or(0.5);
         self.panning = panning;
         if let Some(sound) = &mut self.sound {
             sound.set_panning(panning as f64, Tween::default());
@@ -480,7 +495,7 @@ mod tests {
         let (sender, handle) = tokio::sync::oneshot::channel();
         let mut output = AudioOutput::new(handle);
         output.set_volume(0.5);
-        output.set_panning(1.0);
+        output.set_panning(Some(1.0));
         let sound = manager
             .play(StreamingSoundData::from_decoder(Tone))
             .unwrap();
@@ -506,10 +521,10 @@ mod tests {
         };
         let side = std::f32::consts::SQRT_2;
         hear(0.0, 0.5 * side);
-        output.set_panning(0.0);
+        output.set_panning(Some(0.0));
         hear(0.5 * side, 0.0);
         output.set_volume(0.25);
-        output.set_panning(0.5);
+        output.set_panning(None);
         hear(0.25, 0.25);
     }
 
@@ -517,7 +532,7 @@ mod tests {
     /// level is what reports it paused once the seek has buffered.
     #[test]
     fn a_level_sent_after_a_seek_reports_a_stopped_player_paused() {
-        for level in [AVCommand::Volume(0.5), AVCommand::Panning(0.5)] {
+        for level in [AVCommand::Volume(0.5), AVCommand::Panning(Some(0.5))] {
             let case = format!("{level:?}");
             let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
             for command in [
@@ -576,7 +591,7 @@ mod tests {
         for step in 0..100 {
             let level = step as f32 / 100.0;
             sender.send(AVCommand::Volume(level)).unwrap();
-            sender.send(AVCommand::Panning(level)).unwrap();
+            sender.send(AVCommand::Panning(Some(level))).unwrap();
         }
         sender.send(AVCommand::Dispose).unwrap();
 

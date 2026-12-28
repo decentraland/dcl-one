@@ -129,8 +129,8 @@ pub struct AVSinks<T: AVPlayer> {
     pub sent_event: f64,
     /// The last volume sent, to send only changes.
     pub sent_volume: Option<f32>,
-    /// The last panning sent, 0 (left) to 1 (right); `None` while the player has never been
-    /// spatial, which plays its sound as it is.
+    /// The last panning sent, 0 (left) to 1 (right); `None` while the player is not spatial, which
+    /// plays its sound as it is.
     pub sent_panning: Option<f32>,
     pub sent_state: VideoState,
     /// The web source's reopen state.

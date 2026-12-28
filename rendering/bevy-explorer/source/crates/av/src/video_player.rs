@@ -320,14 +320,13 @@ fn update_av_volume<T: AVPlayer>(
         } else {
             (0.0, 0.5)
         };
-        // sent from the first time the player is spatial, in the user's scene or not: panning a
-        // sound can cost the backend a reload, which a player that is heard the same everywhere
-        // never needs. A source that is still opening reloads at once, before the user walks in;
-        // one that is open and paused, as outside the scene, reloads when it next plays
-        if (rolloff.is_some() || sinks.sent_panning.is_some())
-            && sinks.sent_panning != Some(panning)
-        {
-            sinks.sent_panning = Some(panning);
+        // sent while the player is spatial, in the user's scene or not: panning a sound can cost
+        // the backend a reload, which a player that is heard the same everywhere never needs. A
+        // source that is still opening reloads at once, before the user walks in; one that is open
+        // and paused, as outside the scene, reloads when it next plays
+        let panning = rolloff.is_some().then_some(panning);
+        if sinks.sent_panning != panning {
+            sinks.sent_panning = panning;
             sinks.send_command(AVCommand::Panning(panning)).report();
         }
         if sinks.sent_volume != Some(volume) {
@@ -1117,18 +1116,21 @@ mod spatial_tests {
     }
 
     /// The panning follows the side the player is on, and one whose `spatial` is turned off is
-    /// centred again.
+    /// told to play its sound as it is.
     fn pans_to_its_side<T: SpatialPlayer>() {
         let mut spatial = Spatial {
             spatial: Some(true),
             ..Default::default()
         };
         let mut setup = Setup::new::<T>(spatial, Vec3::X * 15.0);
-        let expect = |setup: &mut Setup, expected: f32, case: &str| {
-            let sent = setup.frame().into_iter().find_map(|command| match command {
+        let sent = |setup: &mut Setup| {
+            setup.frame().into_iter().find_map(|command| match command {
                 AVCommand::Panning(panning) => Some(panning),
                 _ => None,
-            });
+            })
+        };
+        let expect = |setup: &mut Setup, expected: f32, case: &str| {
+            let sent = sent(setup).flatten();
             assert!(
                 sent.is_some_and(|sent| (sent - expected).abs() < 1e-5),
                 "{case}: sent {sent:?}, expected {expected}"
@@ -1143,7 +1145,9 @@ mod spatial_tests {
         expect(&mut setup, 1.0, "to the right again");
         spatial.spatial = Some(false);
         setup.write::<T>(spatial);
-        expect(&mut setup, 0.5, "spatial turned off");
+        assert_eq!(sent(&mut setup), Some(None), "spatial turned off");
+        setup.move_to(Vec3::NEG_X * 15.0);
+        assert_eq!(sent(&mut setup), None, "moved while not spatial");
     }
 
     #[test]
@@ -1170,7 +1174,10 @@ mod spatial_tests {
         setup.app.insert_resource(PortableScenes::default());
         let sent = setup.frame();
         assert!(
-            matches!(sent[..], [AVCommand::Panning(0.5), AVCommand::Volume(0.0)]),
+            matches!(
+                sent[..],
+                [AVCommand::Panning(Some(0.5)), AVCommand::Volume(0.0)]
+            ),
             "{sent:?}"
         );
     }

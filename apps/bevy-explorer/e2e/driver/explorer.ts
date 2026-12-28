@@ -224,7 +224,7 @@ export interface MediaPlayerRow {
   lastPlaybackState?: string | null
   textureSize?: [number, number] | null
   appliedVolume?: number | null
-  /** 0 (left) to 1 (right); null for a player that has never been spatial. */
+  /** 0 (left) to 1 (right); null for a player that is not spatial. */
   appliedPanning?: number | null
   /** The distances a spatial player fades between; null for one that is not. */
   spatial?: { minDistance: number; maxDistance: number } | null
