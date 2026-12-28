@@ -158,6 +158,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
       {
         name: "A presses Buy, and rejects the signature", part: "when",
         actor: "A",
+        asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
         async run(s) {
           await reviewItem(c.a.page, c.sites, c.item, "mana", s);
           c.a.wallet.refuses = true;

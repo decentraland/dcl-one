@@ -167,9 +167,9 @@ E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the j
 
 The use cases are in `lib/cases-*.mts`, numbered, each with its variants. Each goes through the real site up to the moment
 the wallet would send a transaction, or sign something that leaves a listing, an offer or a permission behind. There the
-wallet checks that it is asked for what the step expects (`lib/stops.mts`: the contract, the item and the price), the screen is
-pictured, and the wallet declines. The report says of each step that it was done, that it stopped before sending, or that
-it wasn't reached.
+wallet checks that it is asked for what the step expects (`lib/stops.mts`: the chain, the contract, the item, the price and
+who gets it), the screen is pictured, and the wallet declines. The report says of each step that it was done, that it
+stopped before sending, or that it wasn't reached.
 
 - Signing in, moving around, wrong inputs, rejected requests and reading notifications leave nothing to clean up, so they run whole.
 - The balances of A, B, the treasury and the relay are read before the run and after its windows close. A run fails if any of
@@ -177,7 +177,8 @@ it wasn't reached.
   people pay the relay's account, or it pays for them, doesn't count.
 - The wallet writes down every signature and transaction it is asked for, the moment it is asked, and each step answers for
   all of them, up to its last picture. One that the step doesn't expect is declined and fails it, and so is one for another
-  chain, account or contract, or that comes between two steps. One that comes once the last step is over fails the run.
+  chain, account or contract, or that comes between two steps. One that the person says no to is checked all the same. One
+  that comes once the last step is over fails the run.
 - What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
   hour, and shown only in the run's own windows (`lib/staged.mts`).
 - The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
@@ -211,10 +212,11 @@ A use case that sends goes on where it stops without `--spend-gas`:
 - Its wallet agrees to exactly what each step lists (`asks`, or its `stops` alone), each request once, and to nothing between
   steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
   signature, and then the wallet pays with a transaction of its own.
-- After it, each listing and offer that it made and that nobody took is cancelled, also when a step failed. Once the batch
-  ends, the permissions of A and B go back to what they were.
+- After it, each listing and offer that it made and that nobody took is cancelled, also when a step failed.
 - The ones that stay without sending are those that end before a signature, an offer that has to expire, and an offer on
   an item of someone else's collection.
+
+Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL`, when the relay's account is nearly empty, or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
@@ -225,7 +227,8 @@ Each checks its result on chain and in the Shop, and that A and B get the notifi
 half a minute after its last step: read from the site's API, with how long each took, and shown in the bell's panel. A
 missing notification fails its own step and the run carries on.
 
-Two side checks are shown in the report and leave the scenario's result as it is:
+Two side checks are shown in the report, and their own failure leaves the scenario's result as it is. What a page asks a
+wallet for meanwhile still fails the run:
 
 - After a purchase in MANA, the top bar shows the wallet's new balance within 30 seconds, without a reload. The report also
   says when the page read that balance after the purchase's receipt, and what it was told.
@@ -233,8 +236,8 @@ Two side checks are shown in the report and leave the scenario's result as it is
   permission they gave.
 
 A journey that needs a token uses one of the collection that A holds and has not put up for sale, or buys one. A journey that
-stops halfway can leave a listing or an offer open, and permissions on: the listing comes down from the token's page, the
-offer from My items, and the next run turns the permissions off. So can any run that is killed.
+stops halfway can leave a listing or an offer open: the listing comes down from the token's page, and the offer from My
+items. A run that is killed can leave those too, and the permissions as they were at that moment.
 
 The scenarios use the settings above for `E2E_SELLER_KEY` (A), `E2E_BUYER_KEY` (B), `E2E_PRICE`, `E2E_TOPUP` and
 `E2E_RPC_AMOY` (the runner's own reads and the treasury; A and B send through the default RPC), and these:
@@ -271,7 +274,7 @@ full, and the earlier ones folded under it. It keeps smaller copies of the pictu
 for each run, and the videos of the latest and of the runs that failed. An older batch keeps its results. No trace goes
 in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
 full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
-folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs.
+folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs, or that has runs of its own.
 
 A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says

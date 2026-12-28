@@ -6,7 +6,7 @@ import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { waitUntil } from "../../../library/async/index.ts";
 import type { Actor } from "./actor.mts";
-import type { Asked } from "./asked.mts";
+import { onAmoy, type Asked } from "./asked.mts";
 import { acts, duration, maskAddresses, plainError, renderReport, spendOf, totalPol, type RunRecord, type StepRecord, type Tx } from "./report.mts";
 import type { Wanted } from "./wallet.mts";
 
@@ -244,7 +244,8 @@ export class Evidence {
     const named = this.#actors.filter((a) => acts(record, a.name));
     const acting = named.length ? named : this.#actors;
     const expected = expecting(asks === "any" ? [] : asks);
-    for (const a of this.#actors) a.wallet.allows = asks === "any" ? undefined : acting.includes(a) ? expected.allows : expecting([]).allows;
+    // A step of the harness's own has no page that should ask for anything.
+    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? onAmoy : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -334,6 +335,8 @@ export class Evidence {
     }
     const declined = news.filter(({ w }) => w.declined);
     const cut = before.flatMap(({ a, cut }) => a.cut.slice(cut));
+    // A side check is let off its own failure, and not what a page asked for or sent meanwhile.
+    if (cut.length || !quiet || declined.length) delete record.aside;
     const fails = (why: string) => {
       record.ok = false;
       record.error = why;
@@ -360,7 +363,7 @@ export class Evidence {
         fails(plainError(e));
       }
     } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
-    else if (record.ok && expected.left() && !acting.some((a) => a.wallet.holds)) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });

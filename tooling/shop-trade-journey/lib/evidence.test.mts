@@ -226,6 +226,61 @@ describe("Evidence", () => {
         assert.deepEqual([evidence.run.steps.map((s) => s.ok), actors[0]!.wallet.bound], [[true, false], []]);
       }
     });
+    it("fails the run when it comes during a side check, right before one or while its last picture is taken", async () => {
+      for (const holds of [true, false]) for (const when of ["during", "before", "last picture"]) {
+        const { evidence, actors, asks } = await asking(`aside-${when}-${holds}`, holds);
+        evidence.run.planned.push({ name: "two", part: "then" }, { name: "three", part: "then" });
+        await evidence.step("one", "A", async () => {});
+        if (when === "before") asks();
+        let asked = false;
+        if (when === "last picture") actors[0]!.page.screenshot = async () => (asked ||= (asks(), true), Buffer.of());
+        await evidence.step("two", "A", async () => void (when === "during" && asks()), "aside");
+        // The run goes on, and has failed.
+        await evidence.step("three", "A", async () => {});
+        assert.deepEqual([evidence.run.steps.map((s) => [s.ok, s.aside]), actors[0]!.wallet.bound], [[[true, undefined], [false, undefined], [true, undefined]], []]);
+        assert.match(evidence.run.steps[1]!.error!, when === "before" ? /between two steps/ : /does not expect/);
+        assert.deepEqual(await ended(evidence), ["failed", undefined]);
+      }
+    });
+    it("fails the run when a side check fails by itself too, and passes one where only that happens", async () => {
+      for (const asked of [true, false]) {
+        const { evidence, asks } = await asking(`aside-both-${asked}`, false);
+        await evidence.step("one", "A", async () => {
+          if (asked) asks();
+          throw new Error("too late");
+        }, "aside");
+        assert.deepEqual(await ended(evidence), [asked ? "failed" : "passed", undefined]);
+      }
+    });
+    it("fails the run when a page sends something during a side check", async () => {
+      const { evidence, actors } = await asking("aside-cut");
+      await evidence.step("one", "A", async () => void actors[0]!.cut.push("/transactions"), "aside");
+      assert.deepEqual(await ended(evidence), ["failed", undefined]);
+    });
+    it("fails the step for one that the person says no to, unless it is what the step expects", async () => {
+      const cases: [string, (asked: Asked) => string, RegExp | null][] = [
+        ["right", (asked) => asked.what, null],
+        ["wrong", () => assert.fail("it is for another price"), /it is for another price/],
+      ];
+      for (const holds of [true, false]) for (const [folder, judges, why] of cases) {
+        const { evidence, actors, asks } = await asking(`says-no-${folder}-${holds}`, holds);
+        const step = evidence.step("one", "A", async () => {
+          actors[0]!.wallet.refuses = true;
+          asks();
+        }, "ends", undefined, [judges]);
+        await (why ? assert.rejects(step, why) : step);
+        assert.deepEqual([evidence.run.steps[0]!.ok, actors[0]!.wallet.bound], [!why, []]);
+      }
+    });
+    it("fails a step where the person would say no and is never asked, also in a run that sends nothing", async () => {
+      const { evidence } = await asking("never-asked");
+      await assert.rejects(evidence.step("one", "A", async () => {}, "ends", undefined, [(asked) => asked.what]), /wasn't asked for 1 of the 1/);
+    });
+    it("agrees to nothing on the other testnet, even in a step that sends what it likes", async () => {
+      const { evidence, actors, asks } = await asking("other-testnet", false);
+      await assert.rejects(evidence.step("one", "A", async () => asks(11155111), "ends", undefined, "any"), /on chain 11155111, and the Shop settles on Amoy/);
+      assert.deepEqual(actors[0]!.wallet.bound, []);
+    });
     it("fails the first step when it comes before it, and agrees to nothing there", async () => {
       const { evidence, actors, asks } = await asking("before-the-first", false);
       asks();
@@ -243,8 +298,18 @@ describe("Evidence", () => {
       const again = async (): Promise<void> => {
         while (on) await answer(wallet, { method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed(80002))] });
       };
-      await assert.rejects(evidence.step("one", "A", async () => void again(), "ends", (asked) => asked.what), /the page asked the wallet \d+ times and didn't stop/);
-      on = false;
+      // A page that never stops would hold the whole suite.
+      await assert.rejects(evidence.step("one", "A", async () => void again(), "ends", (asked) => asked.what).finally(() => (on = false)), /the page asked the wallet \d+ times and didn't stop/);
+    });
+    it("waits for what a page asks once its last request is answered", async () => {
+      const { evidence, actors } = await asking("one-after-another", false);
+      const { wallet } = actors[0]!;
+      const sign = () => answer(wallet, { method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed(80002))] });
+      const note = (asked: Asked) => asked.what;
+      let asked = false;
+      actors[0]!.page.screenshot = async () => (asked ||= (void sign().then(sign).then(sign), true), Buffer.of());
+      await evidence.step("one", "A", async () => {}, "ends", undefined, [note, note, note]);
+      assert.deepEqual([evidence.run.steps[0]!.ok, wallet.bound.length], [true, 3]);
     });
     it("fails what cleans up, and lets it go on to its end", async () => {
       const { evidence, actors, asks } = await asking("cleaning");
@@ -297,6 +362,18 @@ describe("Evidence", () => {
       const free = await filmed("any", {});
       await free.evidence.step("one", "A", async () => [1, 2].map(() => asks(free.actors[0]!, "to tidy up")).join(), "ends", undefined, "any");
       assert.equal(free.evidence.run.steps[0]!.detail, "agreed,agreed");
+    });
+    it("lets only the window that acts agree to what it likes", async () => {
+      const { evidence, actors } = await filmed("any-whose", {});
+      let said = "";
+      await assert.rejects(evidence.step("one", "A", async () => void (said = [asks(actors[0]!, "to tidy up"), asks(actors[1]!, "to buy")].join()), "ends", undefined, "any"), /asked to buy, which this step does not expect/);
+      assert.equal(said, "agreed,declined");
+    });
+    it("lets no window agree while the harness does something of its own", async () => {
+      const { evidence, actors } = await filmed("any-harness", {});
+      let said = "";
+      await assert.rejects(evidence.step("one", "Chain", async () => void (said = asks(actors[0]!, "to buy")), "ends", undefined, "any"), /asked to buy, which this step does not expect/);
+      assert.equal(said, "declined");
     });
     it("forgets what the wallet declined when the next step starts", async () => {
       const { evidence, actors } = await filmed("next", {});

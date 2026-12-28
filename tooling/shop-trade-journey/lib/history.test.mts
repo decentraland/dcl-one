@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { batchesIn, batchRecord, inOrder, kept, overlap, packMissing, packOf, realPlace, renderHistory, type Batch } from "./history.mts";
+import { batchesIn, batchRecord, holdsRuns, inOrder, kept, overlap, packMissing, packOf, realPlace, renderHistory, type Batch } from "./history.mts";
 import { RESULT, type RunRecord } from "./report.mts";
 
 const run = (day: number, ok = true): RunRecord => ({
@@ -103,6 +103,22 @@ describe("overlap", () => {
       assert.equal(overlap(runs, join(to, "runs")), false);
       assert.equal(overlap(realPlace(runs), realPlace(join(to, "runs"))), true);
       assert.equal(realPlace(join(dir, "same-page", "not", "yet")), join(realpathSync(to), "not", "yet"));
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
+
+describe("holdsRuns", () => {
+  it("tells a folder with someone's runs from a page made here, and from none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "history-runs-"));
+    try {
+      const at = (...path: string[]) => join(dir, ...path);
+      mkdirSync(at("page", "2026-01-01-resale"), { recursive: true });
+      writeFileSync(at("page", "2026-01-01-resale", "captures.js"), "");
+      mkdirSync(at("other", "2026-01-01-resale"), { recursive: true });
+      writeFileSync(at("other", "2026-01-01-resale", "run.json"), "{}");
+      assert.deepEqual(["none", "page", "other", "."].map((f) => holdsRuns(at(f))), [false, false, true, true]);
     } finally {
       rmSync(dir, { recursive: true });
     }

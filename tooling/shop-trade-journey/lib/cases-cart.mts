@@ -4,11 +4,12 @@ import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
 import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
 import { mintsIn, succeeded } from "./chain.mts";
-import { CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, type Item, type ItemRow, type Token } from "./shop.mts";
 import type { Stops } from "./evidence.mts";
+import { fundsOf } from "./funding.mts";
 import { restage } from "./stage.mts";
-import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, payment, STORE } from "./stops.mts";
+import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
 const TWO = "Two items and not three: a run that sends nothing can't top the wallets up, and theirs covers no more.";
 const lines = (x: Person) => x.page.locator("article.shop-cartline");
@@ -102,7 +103,10 @@ const CART = variants("UC-07", "Pay for several items at once", [
     steps(c) {
       let listed!: ItemRow;
       let sent: () => Hex[];
-      const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], false)(asked)];
+      let had = 0n;
+      const listedFor = (gas: boolean): Stops => (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], gas)(asked);
+      const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), listedFor(false)];
+      const byItself = once(listedFor(true));
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         ...(c.gas ? [manaPermission(c, c.a, MARKETPLACE, "the marketplace", false)] : []),
@@ -120,20 +124,30 @@ const CART = variants("UC-07", "Pay for several items at once", [
           actor: "A",
           stops: either(fromStore!, permission!, listing!),
           // The relay can refuse a payment right after its permission.
-          asks: inAnyOrder(fromStore!, permission!, listing!).flatMap((one) => [one, { maybe: (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], true)(asked) }]),
-          run(s) {
+          asks: inAnyOrder(fromStore!, permission!, listing!).flatMap((one) => [one, { maybe: byItself }]),
+          async run(s) {
             sent = sentFromNow(c.a);
-            return pays(c.a, s);
+            had = (await fundsOf(c.amoy, c.a.address)).mana;
+            await pays(c.a, s);
           },
         },
         {
-          name: "A owns both, and the cart is empty", part: "then",
+          name: "A owns one of each and paid for them once, and the cart is empty", part: "then",
           actor: "A",
-          async run() {
+          async run(s) {
             const receipts = await succeeded(c.amoy, sent());
-            for (const i of [c.item, asItem(listed)]) if (!mintsIn(receipts, i.contract, c.a.address).some((t) => t.itemId === i.itemId)) throw new Error(`A didn't get item ${i.itemId} of ${i.contract}`);
+            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
+            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
             await c.a.page.goto(`${c.sites}/shop/cart`);
             await c.a.page.getByTestId("cart-empty").waitFor({ timeout: PAGE_MS });
+            // The relay can send a payment and lose its answer: only the balance tells of that one.
+            const total = 2n * parseEther(c.price);
+            const spent = await s.wait("A's balance after both payments", async () => {
+              const now = had - (await fundsOf(c.amoy, c.a.address)).mana;
+              return now >= total ? now : undefined;
+            }, CHAIN_MS);
+            if (spent !== total) throw new Error(`A paid ${formatEther(spent)} MANA, not ${formatEther(total)}`);
+            return `Paid ${formatEther(spent)} MANA in all`;
           },
         },
       ];
@@ -305,6 +319,13 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
       // Either can be paid first. With both permissions on, each is one request.
       const [fromStore, permission, listing]: Stops[] = [buysNew(c.a.address, [{ item: c.item, price: c.price }]), letsSpendMana(MARKETPLACE, c.price), (asked) => accepts("listing", [{ asset: asItem(listed), price: c.price }], false)(asked)];
       const payments = inAnyOrder(fromStore!, listing!);
+      /** The payment that A said no to, which is the one that Resume has to ask for. */
+      let unpaid!: Stops;
+      const saysNo: Stops = (asked) => {
+        const said = payments[1]!(asked);
+        unpaid = asked.call!.name === "buy" ? fromStore! : listing!;
+        return said;
+      };
       return [
         manaPermission(c, c.a, STORE, "the Collection Store", true),
         ...(c.gas ? [manaPermission(c, c.a, MARKETPLACE, "the marketplace", true)] : []),
@@ -320,7 +341,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           name: "A pays the first, and says no to the second", part: "when",
           actor: "A",
           stops: either(fromStore!, permission!, listing!),
-          asks: [payments[0]!],
+          asks: [payments[0]!, saysNo],
           async run(s) {
             sent = sentFromNow(c.a);
             await appears(c.a.page, s, payAll(c.a));
@@ -337,7 +358,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
         {
           name: "“Resume” pays only the second", part: "then",
           actor: "A",
-          asks: [payments[1]!],
+          asks: [(asked) => unpaid(asked)],
           async run(s) {
             await c.a.page.getByTestId("resume-checkout").click();
             await followPurchase(c.a.page, s, "success-done");

@@ -10,9 +10,11 @@ const SITE = "https://testnet.example.com";
 async function opened(holds: boolean) {
   type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
   const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
+  type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
+  let toWallet!: (source: Source, req: { method: string }) => Promise<unknown>;
   const page = { on: () => {}, evaluate: async () => {} };
   const context = {
-    setDefaultNavigationTimeout: () => {}, exposeBinding: async () => {}, addInitScript: async () => {}, newPage: async () => page,
+    setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
   };
   const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, holds });
@@ -21,8 +23,24 @@ async function opened(holds: boolean) {
     for (const { matches, handler } of routes) if (matches(new URL(path, SITE))) handler({ request: () => ({ method: () => method, url: () => `${SITE}${path}` }), abort: () => void (end = "cut off"), fallback: () => {} });
     return end;
   };
-  return { actor, ask };
+  /** The wallet's answer to a page at `url`, or to a frame of it. */
+  const from = (url: string, main = true) => {
+    const frame = { url: () => url };
+    return toWallet({ frame, page: { mainFrame: () => (main ? frame : {}) } }, { method: "eth_chainId" });
+  };
+  return { actor, ask, from };
 }
+
+describe("who reaches a window's wallet", () => {
+  it("is the site's own page, and no frame or other site", async () => {
+    const { from } = await opened(true);
+    const refused = async (...who: Parameters<typeof from>) => JSON.stringify(await from(...who));
+    assert.match(await refused(`${SITE}/shop`), /0x13882/);
+    assert.match(await refused(`${SITE}/preview`, false), /a frame of https:\/\/testnet\.example\.com is not the Shop's page/);
+    assert.match(await refused("https://other.example.com/shop"), /https:\/\/other\.example\.com is not the Shop's page/);
+    assert.match(await refused("about:blank"), /is not the Shop's page/);
+  });
+});
 
 describe("a window of a run that may send nothing", () => {
   it("cuts off what its page sends to the relay or signs for the Shop, and says so", async () => {

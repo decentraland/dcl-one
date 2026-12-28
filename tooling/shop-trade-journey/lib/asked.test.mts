@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, erc20Abi, erc721Abi, parseAbi, parseEther } from "viem";
-import { askedToSend, askedToSign } from "./asked.mts";
+import { askedToSend as sends, askedToSign, type Asked } from "./asked.mts";
 import { AMOY_MANA } from "./contracts.mts";
-import { accepts, buysNew, cancels, letsSell, letsSpendMana, MARKETPLACE, signs, STORE, stopsMana, transfers } from "./stops.mts";
+import { accepts, buysNew, cancels, letsSell, letsSpendMana, MARKETPLACE, once, signs, STORE, stopsMana, transfers } from "./stops.mts";
 
 const COLLECTION = `0x${"c0".repeat(20)}` as const;
 const [ME, YOU] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
@@ -25,8 +25,10 @@ const theToken = side(3n, COLLECTION, BigInt(token.tokenId));
 const manaOf = (amount: string) => side(1n, AMOY_MANA, parseEther(amount));
 const checks = { uses: 1n, expiration: BigInt(Math.floor(Date.now() / 1000) + 30 * 86_400), effective: 0n, salt: word, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: word, allowedProof: [], externalChecks: [] };
 const listing = { signer: YOU, signature: "0x12" as const, checks, sent: [theToken], received: [manaOf("2")] };
-const relayed = (contract: string, functionSignature: string) => askedToSign({ domain: { name: "Any", verifyingContract: contract }, types: {}, primaryType: "MetaTransaction", message: { nonce: "0", from: ME, functionSignature } });
-const signed = (sent: object[], received: object[]) => askedToSign({ domain: { name: "DecentralandMarketplacePolygon", verifyingContract: MARKETPLACE }, types: {}, primaryType: "Trade", message: { checks, sent, received } });
+const BY = { from: ME, chain: 80002 };
+const askedToSend = (tx: { to?: string; data?: string }) => sends(tx, BY);
+const relayed = (contract: string, functionSignature: string) => askedToSign({ domain: { name: "Any", verifyingContract: contract }, types: {}, primaryType: "MetaTransaction", message: { nonce: "0", from: ME, functionSignature } }, BY);
+const signed = (sent: object[], received: object[]) => askedToSign({ domain: { name: "DecentralandMarketplacePolygon", verifyingContract: MARKETPLACE }, types: {}, primaryType: "Trade", message: { checks, sent, received } }, BY);
 const buy = encodeFunctionData({ abi: TRADES, functionName: "buy", args: [[{ collection: COLLECTION, ids: [3n], prices: [parseEther("1")], beneficiaries: [ME] }]] });
 
 describe("what a wallet is asked", () => {
@@ -83,6 +85,37 @@ describe("where a run that sends nothing ends", () => {
     refuses(signs("offer", token, "2"), signed([theToken], [manaOf("2")]), /token on the screen/);
     refuses(signs("listing", token, "2"), signed([theToken], [side(1n, COLLECTION, parseEther("2"))]), /for 2 MANA/);
     passes(signs("offer", token, "2"), signed([manaOf("2")], [theToken]));
+  });
+  it("takes a trade only if the wallet itself gets its side of it", () => {
+    const to = (one: object, beneficiary: string) => ({ ...one, beneficiary });
+    refuses(signs("listing", token, "2"), signed([theToken], [to(manaOf("2"), YOU)]), /the wallet's own account to get the MANA/);
+    refuses(signs("offer", token, "2"), signed([manaOf("2")], [to(theToken, YOU)]), /the wallet's own account to get the asset/);
+    const accept = (t: object) => relayed(MARKETPLACE, encodeFunctionData({ abi: TRADES, functionName: "accept", args: [[t as typeof listing]] }));
+    refuses(accepts("listing", [{ asset: token, price: "2" }], false), accept({ ...listing, sent: [to(theToken, YOU)] }), /own account/);
+    refuses(accepts("offer", [{ asset: token, price: "2" }], false), accept({ ...listing, sent: [to(manaOf("2"), YOU)], received: [theToken] }), /own account/);
+    // What the other side gets is its own business.
+    passes(accepts("listing", [{ asset: token, price: "2" }], false), accept({ ...listing, received: [to(manaOf("2"), YOU)] }));
+  });
+  it("takes nothing on the other testnet, whatever it is", () => {
+    const there = (asked: Asked): Asked => ({ ...asked, by: { from: ME, chain: 11155111 } });
+    const accept = encodeFunctionData({ abi: TRADES, functionName: "accept", args: [[listing]] });
+    const all: [(a: Asked) => string, Asked][] = [
+      [buysNew(ME, [{ item, price: "1" }]), relayed(STORE, buy)],
+      [buysNew(ME, [{ item, price: "1" }], true), askedToSend({ to: STORE, data: buy })],
+      [accepts("listing", [{ asset: token, price: "2" }], false), relayed(MARKETPLACE, accept)],
+      [signs("listing", token, "2"), signed([theToken], [manaOf("2")])],
+      [letsSpendMana(STORE, "1"), relayed(AMOY_MANA, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [STORE, parseEther("1")] }))],
+    ];
+    for (const [stops, asked] of all) {
+      passes(stops, asked);
+      refuses(stops, there(asked), /on chain 11155111, and the Shop settles on Amoy/);
+    }
+  });
+  it("takes one of a kind once", () => {
+    const pays = once(buysNew(ME, [{ item, price: "1" }]));
+    refuses(pays, askedToSend({ to: MARKETPLACE, data: "0xdeadbeef" }), /Collection Store/);
+    passes(pays, relayed(STORE, buy));
+    refuses(pays, relayed(STORE, buy), /only once/);
   });
   it("takes a transfer only of the token, to the address on the screen", () => {
     const transfer = encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ME, YOU, BigInt(token.tokenId)] });

@@ -14,7 +14,7 @@ import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
 
-const CHAIN_MS = 2 * 60_000;
+export const CHAIN_MS = 2 * 60_000;
 export const INDEXED_MS = 5 * 60_000;
 export const PAGE_MS = 60_000;
 /** A notification of a sale waits for the chain's index; one of an offer comes at once. */

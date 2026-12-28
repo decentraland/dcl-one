@@ -235,13 +235,13 @@ const LANDS = [
         return [
           onSaleLand(c, c.b, () => {}),
           {
-            name: "B opens the offer, which says that it has too little MANA there", part: "when",
+            name: "B opens the offer, and can't offer more MANA than it has there", part: "when",
             actor: "B",
             async run(s) {
               await offerButton(c.b).click();
               const amount = c.b.page.getByLabel("Offer amount");
               await appears(c.b.page, s, amount);
-              await amount.fill("1");
+              await amount.fill("100000");
               const told = c.b.page.getByRole("dialog").getByText(/enough MANA/).first();
               await told.waitFor({ timeout: PAGE_MS });
               return mustSay((await told.innerText()).replace(/\s+/g, " "), /don't have enough MANA/);

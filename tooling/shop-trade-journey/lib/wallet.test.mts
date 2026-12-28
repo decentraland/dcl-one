@@ -278,6 +278,36 @@ describe("testnetWallet", () => {
     await assert.rejects(wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, meta] }), WalletRefusal);
     assert.deepEqual([wallet.bound.length, declined(wallet)], [1, []]);
   });
+  it("tells the step of what the person says no to, and keeps what it says against it", async () => {
+    for (const holds of [true, false]) {
+      const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds });
+      wallet.refuses = true;
+      const told: string[] = [];
+      wallet.allows = (asked) => void told.push(asked.what);
+      const sign = () => assert.rejects(wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, meta] }), WalletRefusal);
+      await sign();
+      assert.deepEqual([told.length, declined(wallet), wallet.bound], [1, [], []]);
+      wallet.allows = () => {
+        throw new Error("not that one");
+      };
+      await sign();
+      assert.deepEqual([wallet.wanted.map((w) => w.why), wallet.bound], [[undefined, "not that one"], []]);
+    }
+  });
+  it("says who is asked and for which chain, and sends a transaction where it was asked to", async () => {
+    const { calls, transport } = fakeRpc();
+    const wallet = testnetWallet({ key: KEY, transport });
+    for (const chain of [80002, 11155111]) await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, typed(chain)] });
+    // The page switches it to the other testnet while the person looks at the transaction.
+    wallet.onAsked = async () => void (await wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] }));
+    calls.length = 0;
+    await wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: `0x${"01".repeat(20)}`, data: "0x" }] });
+    assert.deepEqual(wallet.wanted.map((w) => w.asked.by), [80002, 11155111, 80002].map((chain) => ({ from: wallet.address, chain })));
+    assert.deepEqual([wallet.chainId(), [...new Set(calls.map((c) => c.chainId))]], [11155111, [80002]]);
+    calls.length = 0;
+    await wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: `0x${"01".repeat(20)}`, data: "0x" }] });
+    assert.deepEqual([wallet.wanted.at(-1)!.asked.by!.chain, [...new Set(calls.map((c) => c.chainId))]], [11155111, [11155111]]);
+  });
   it("names the account it was switched to, and signs nothing for it or for its own", async () => {
     const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
     await wallet.request({ method: "eth_requestAccounts" });

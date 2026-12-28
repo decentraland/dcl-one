@@ -248,8 +248,9 @@ async function main(): Promise<boolean> {
       }
     }),
   );
-  // The use cases that send give and take permissions as they need them: they all go back at the end, whatever happened.
-  const people = gas && scenarios.some((s) => s !== PREFLIGHT && !isJourney(s)) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
+  // What sends gives and takes permissions as it needs them: they all go back at the end, whatever happened, and wherever the
+  // batch stopped.
+  const people = gas && scenarios.some((s) => s !== PREFLIGHT) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
   const putBack = await Promise.all(people.map(([name, key]) => permissionsNow(setup, name, testnetWallet({ key, allowedTo: allowedTo(setup) }))));
   let spent = 0;
   let full: string | null = null;

@@ -147,19 +147,18 @@ export function testnetWallet(opts: {
     // As it is when the request comes: another step can start before the answer.
     const { allows } = wallet;
     await wallet.onAsked?.(asked.what);
-    if (typeof wallet.refuses === "function" ? wallet.refuses(asked) : wallet.refuses) throw rejected();
-    if (!judged) return;
-    if (!binds || !wallet.holds) {
+    const no = typeof wallet.refuses === "function" ? wallet.refuses(asked) : wallet.refuses === true;
+    // A person who says no was still asked for something, which has to be what the step expects.
+    if (judged && (no || !binds || !wallet.holds)) {
       try {
         allows?.(asked);
-        if (binds) wallet.bound.push(asked);
-        return;
       } catch (e) {
         one.why = (e as Error).message;
       }
     }
-    one.declined = true;
-    throw rejected();
+    if (one.why !== undefined || (binds && wallet.holds && !no)) one.declined = true;
+    if (one.declined || no) throw rejected();
+    if (binds) wallet.bound.push(asked);
   };
 
   type Tx = { from?: string; to?: Hex; data?: Hex; value?: Hex; gas?: Hex; chainId?: Hex };
@@ -170,16 +169,16 @@ export function testnetWallet(opts: {
       throw new WalletRefusal(`refused: a transaction for chain ${Number(tx.chainId)} while the wallet is on ${current}`);
     }
   };
-  const broadcast = async (tx: Tx): Promise<Hex> => {
-    const { wallet: w, pub } = client(current);
+  const broadcast = async (tx: Tx, on: number): Promise<Hex> => {
+    const { wallet: w, pub } = client(on);
     const hash = await w.sendTransaction({
       account,
-      chain: testnet(current),
+      chain: testnet(on),
       to: tx.to,
       data: tx.data,
       value: tx.value ? BigInt(tx.value) : undefined,
       gas: tx.gas ? BigInt(tx.gas) : undefined,
-      ...(await feesFor(current, pub)),
+      ...(await feesFor(on, pub)),
     });
     wallet.sent.push(hash);
     return hash;
@@ -197,7 +196,7 @@ export function testnetWallet(opts: {
       if (wallet.holds) throw new WalletRefusal("refused: this wallet sends nothing in this run");
       const tx: Tx = { to: to as Hex, data, chainId: `0x${polygonAmoy.id.toString(16)}` };
       check(tx);
-      return broadcast(tx);
+      return broadcast(tx, polygonAmoy.id);
     },
     request({ method, params = [] }, stranger) {
       const respond = async (one?: Wanted) => {
@@ -257,10 +256,10 @@ export function testnetWallet(opts: {
         const [from, json] = params as [string, string];
         own(from);
         const data = JSON.parse(json) as TypedData;
-        domainChain(data.domain);
+        const by = { from: account.address, chain: domainChain(data.domain) };
         const { EIP712Domain: _domain, ...types } = data.types;
         const toStandIn = data.primaryType === "MetaTransaction" ? wallet.standIn : undefined;
-        const asked = askedToSign(data);
+        const asked = askedToSign(data, by);
         // One that sends can still be made to pay for what it signs for a stand-in.
         await ask(one!, asked, !(toStandIn && wallet.holds), true);
         const signature = await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never);
@@ -272,8 +271,10 @@ export function testnetWallet(opts: {
         const [tx] = params as [Tx];
         own(tx.from);
         check(tx);
-        await ask(one!, askedToSend(tx), true);
-        return broadcast(tx);
+        // The page can switch the wallet to the other chain before the person answers.
+        const chain = current;
+        await ask(one!, askedToSend(tx, { from: account.address, chain }), true);
+        return broadcast(tx, chain);
       }
       default:
         if (SIGNS.includes(method)) throw new WalletRefusal(`refused: ${method} is not something the Shop should ask for`, 4200);

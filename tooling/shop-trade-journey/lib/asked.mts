@@ -1,14 +1,19 @@
 // What a page asks a wallet to sign or send, read from the request itself: in words for the report, and decoded, so a
 // scenario can check that the wallet would sign what the screen says.
 import { decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
+import { polygonAmoy } from "viem/chains";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 
 /** One side of a trade. `kind`: the marketplace's asset types; a MANA amount can also be named in dollars, and `other` is an
- * amount of anything else. */
-export type Asset = { kind: "MANA" | "dollars" | "token" | "item" | "other"; contract: string; value: bigint };
+ * amount of anything else. `to`: who gets it, where the request says so. */
+export type Asset = { kind: "MANA" | "dollars" | "token" | "item" | "other"; contract: string; value: bigint; to?: string };
+/** The wallet that is asked, and the chain that the request is for. */
+export type By = { from: string; chain: number };
 export type Asked = {
   /** Completes "the wallet is asked …". */
   what: string;
+  /** Not of a message, which is for no chain. */
+  by?: By;
   /** The contract the signature is for, or the transaction goes to. */
   contract?: string;
   /** The call it makes there, by the wallet or by the relay for it. */
@@ -47,9 +52,9 @@ export const contractName = (address: unknown): string => NAMES[String(address).
 const KINDS: Record<string, Asset["kind"]> = { "1": "MANA", "2": "dollars", "3": "token", "4": "item" };
 /** What the assets of a request are: an amount is MANA only in the MANA contract. */
 export const assets = (list: unknown): Asset[] =>
-  (list as { assetType: unknown; contractAddress: unknown; value: unknown }[]).map((a) => {
+  (list as { assetType: unknown; contractAddress: unknown; value: unknown; beneficiary?: unknown }[]).map((a) => {
     const [kind, contract] = [KINDS[String(a.assetType)] ?? "other", String(a.contractAddress).toLowerCase()];
-    return { kind: (kind === "MANA" || kind === "dollars") && contract !== AMOY_MANA ? "other" : kind, contract, value: BigInt(a.value as string) };
+    return { kind: (kind === "MANA" || kind === "dollars") && contract !== AMOY_MANA ? "other" : kind, contract, value: BigInt(a.value as string), ...(a.beneficiary === undefined ? {} : { to: String(a.beneficiary).toLowerCase() }) };
   });
 const number = (tokenId: bigint) => `#${tokenId & ((1n << 216n) - 1n)}`;
 const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? `token ${number(a.value)}` : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
@@ -91,9 +96,9 @@ function callWords(contract: unknown, call: Asked["call"]): string {
 }
 
 /** A typed-data signature: a listing or an offer, or a call the relay makes and pays for. */
-export function askedToSign({ domain, primaryType, message }: TypedData): Asked {
+export function askedToSign({ domain, primaryType, message }: TypedData, by: By): Asked {
   const contract = domain.verifyingContract === undefined ? undefined : String(domain.verifyingContract).toLowerCase();
-  const at = contract ? { contract } : {};
+  const at = { by, ...(contract ? { contract } : {}) };
   if (primaryType === "Trade" && message.sent && message.received) {
     const trade = { gives: assets(message.sent), gets: assets(message.received), expires: Number((message.checks as { expiration?: unknown } | undefined)?.expiration ?? 0) };
     const offer = trade.gives[0]?.kind === "MANA";
@@ -107,8 +112,13 @@ export function askedToSign({ domain, primaryType, message }: TypedData): Asked 
 }
 
 /** A transaction, whose gas the wallet pays. */
-export function askedToSend(tx: { to?: string; data?: string; input?: string }): Asked {
+export function askedToSend(tx: { to?: string; data?: string; input?: string }, by: By): Asked {
   const contract = tx.to?.toLowerCase();
   const call = callIn(tx.data ?? tx.input);
-  return { what: `${callWords(contract, call)}, and to pay the gas`, ...(contract ? { contract } : {}), ...(call ? { call } : {}) };
+  return { what: `${callWords(contract, call)}, and to pay the gas`, by, ...(contract ? { contract } : {}), ...(call ? { call } : {}) };
+}
+
+/** Throws at a request for a chain where the Shop settles nothing here. The other testnet has contracts of the same names. */
+export function onAmoy({ what, by }: Asked): void {
+  if (by && by.chain !== polygonAmoy.id) throw new Error(`the wallet was asked ${what}, on chain ${by.chain}, and the Shop settles on Amoy`);
 }

@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { launch } from "./lib/browser.mts";
-import { batchesIn, inOrder, kept, overlap, packMissing, packOf, packPath, realPlace, renderHistory } from "./lib/history.mts";
+import { batchesIn, holdsRuns, inOrder, kept, overlap, packMissing, packOf, packPath, realPlace, renderHistory } from "./lib/history.mts";
 
 /** What a host may take in one file. */
 const MAX_MIB = 32;
@@ -18,6 +18,7 @@ const [from, to] = positionals.map((a) => resolve(a));
 if (!from || !to) throw new Error("usage: node history.mts <folder of runs> <folder to make> [--top <batch>] [--note <text>]");
 // It deletes what the page doesn't show from the folder it makes, which must never be where the runs are.
 if (overlap(realPlace(from), realPlace(join(to, "runs")))) throw new Error("the folder to make can't hold the folder of runs, nor be in it");
+if (holdsRuns(join(to, "runs"))) throw new Error("the folder to make already holds runs of its own, with their run.json");
 const batches = inOrder(batchesIn(from), values.top);
 const runs = batches.flatMap((b, age) => b.rows.flatMap((r) => ("run" in r ? [kept(r, age)] : [])));
 const videos = runs.flatMap((r) => r.videos.map((v) => `${r.folder}/${v}`));

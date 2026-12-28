@@ -1,4 +1,5 @@
 // The catalogue's areas about what an account owns: buying a resale, selling, offers, transfers and permissions.
+import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin } from "./actor.mts";
 import type { Asked } from "./asked.mts";
@@ -386,6 +387,7 @@ const SELL = variants("UC-13", "Put an item up for sale", [
         {
           name: "A goes on to the signature, and rejects it", part: "when",
           actor: "A",
+          asks: [(asked) => signs("listing", token, c.price)(asked)],
           async run(s) {
             await ownerAction(c.a.page, c.sites, token, "owner-resell", s);
             c.a.wallet.refuses = true;
@@ -955,26 +957,24 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
       ];
     },
   },
-  {
-    v: "c", title: "the one who made it turned the permission off", roles: { b: "tries to accept it" }, staged: STAGED_OFFER, sends: "both",
-    steps(c) {
-      let token!: Token;
+  onlyForReal(waits("c", "the one who made it turned the permission off", "a pass that spends gas: B has to let the marketplace sell first, and the Shop asks for that before it looks at A's permission", "A has an open offer on B's token, and turned off the permission to spend its MANA", "B opens the offer to accept it", "The Shop says that it can't be paid, and B's wallet isn't asked to pay any gas", { b: "tries to accept it" }), (c) => {
+    let token!: Token;
+    return [
+      holds(c, c.b, (t) => (token = t)),
+      sellPermission(c, c.b, true),
       // A real offer can't be made with it off.
-      const [off, offer] = [allowsMarketplace(c, c.a, false), offered(c, c.a, c.b, () => token, c.price)];
-      return [
-        holds(c, c.b, (t) => (token = t)),
-        ...(c.gas ? [sellPermission(c, c.b, true), ...offer, off] : [off, ...offer]),
-        {
-          name: "B tries to accept it, and its wallet isn't asked to pay any gas", part: "then",
-          actor: "B",
-          async run(s) {
-            await openReview(c, c.b, token, s);
-            return mustSay(await triesToAccept(c.b, c.price, s), /can't pay|enough MANA/i);
-          },
+      ...offered(c, c.a, c.b, () => token, c.price),
+      allowsMarketplace(c, c.a, false),
+      {
+        name: "B tries to accept it, and its wallet isn't asked to pay any gas", part: "then",
+        actor: "B",
+        async run(s) {
+          await openReview(c, c.b, token, s);
+          return mustSay(await triesToAccept(c.b, c.price, s), /can't pay|enough MANA/i);
         },
-      ];
-    },
-  },
+      },
+    ];
+  }),
   {
     v: "d", title: "the offer ended", roles: { a: "tries to accept it" }, staged: STAGED_OFFER,
     steps(c) {
@@ -1144,16 +1144,19 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
   byEmail("e", "an email account", INBOX, ["A signs in with the code from the email", "A transfers it with no wallet window and no gas", "The other account owns it"], "sends it"),
 ]);
 
-/** What Settings says to an account with no permission on, whether or not it could check them all. */
-const NOTHING_ON = /Nothing is on for your MANA|We couldn't check all your permissions/;
+/** What Settings says when it lists no permission, whether or not it could check them all. */
+const LISTS_NONE = /Nothing is on for your MANA|We couldn't check all your permissions/;
 /** The permissions the Settings page lists, once it has read them all. */
 const listed = async (c: Context, x: Person, count: number) => {
   await x.page.goto(`${c.sites}/shop/settings`);
   const rows = x.page.getByTestId("authorization");
-  await (count ? rows.nth(count - 1) : x.page.getByText(NOTHING_ON).first()).waitFor({ timeout: PAGE_MS });
+  await (count ? rows.nth(count - 1) : x.page.getByText(LISTS_NONE).first()).waitFor({ timeout: PAGE_MS });
   await x.page.waitForTimeout(3000);
+  // A page that couldn't check says nothing of what is on.
+  if (!count && !(await rows.count()) && (await x.page.getByText(/We couldn't check all your permissions/).count())) throw new Error("the page lists no permission, and says that it couldn't check them all");
   return rows;
 };
+const linksOf = (row: Locator) => row.getByRole("link").evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href.toLowerCase()));
 const offs = (c: Context) => [stopsMana(STORE), stopsMana(MARKETPLACE), letsSell(c.item.contract, false)];
 const SETTINGS = variants("UC-21", "See and turn off permissions", [
   {
@@ -1229,22 +1232,32 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
   }),
   {
     v: "d", title: "A rejects it in the wallet", roles: { a: "changes its mind" },
-    steps: (c) => [
-      {
-        name: "A presses Turn off, and rejects it in the wallet", part: "when",
-        actor: "A",
-        async run(s) {
-          const on = (await givenBy(c, c.a)).length;
-          if (!on) throw new Error("A has no permission on to turn off");
-          const rows = await listed(c, c.a, on);
-          c.a.wallet.refuses = true;
-          await rows.first().getByRole("button", { name: /^Turn off / }).click();
-          const told = rows.first().getByRole("alert");
-          await appears(c.a.page, s, told);
-          return mustSay((await told.innerText()).replace(/\s+/g, " "), /still on/);
+    steps(c) {
+      let wanted!: Stops;
+      return [
+        {
+          name: "A presses Turn off, and rejects it in the wallet", part: "when",
+          actor: "A",
+          asks: [(asked) => wanted(asked)],
+          async run(s) {
+            const on = (await givenBy(c, c.a)).length;
+            if (!on) throw new Error("A has no permission on to turn off");
+            const row = (await listed(c, c.a, on)).first();
+            const button = row.getByRole("button", { name: /^Turn off / });
+            // What its row says is what the wallet has to be asked about.
+            const links = (await linksOf(row)).join(" ");
+            const of = [STORE, MARKETPLACE].find((contract) => links.includes(contract));
+            if (!of) throw new Error("the first row links to no contract of the Shop");
+            wanted = (await button.getAttribute("aria-label"))!.includes("MANA") ? stopsMana(of) : letsSell(c.item.contract, false, of);
+            c.a.wallet.refuses = true;
+            await button.click();
+            const told = row.getByRole("alert");
+            await appears(c.a.page, s, told);
+            return mustSay((await told.innerText()).replace(/\s+/g, " "), /still on/);
+          },
         },
-      },
-    ],
+      ];
+    },
   },
   {
     v: "e", title: "nothing is on", roles: { a: "opens Settings" }, newcomer: true, blocked: "the site's list of sales, which is turned off there: without it Settings can't tell whether it has them all",
@@ -1254,7 +1267,7 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
         actor: "A",
         async run() {
           await c.a.page.goto(`${c.sites}/shop/settings`);
-          const told = c.a.page.getByText(NOTHING_ON);
+          const told = c.a.page.getByText(LISTS_NONE);
           await told.first().waitFor({ timeout: PAGE_MS });
           const rows = await c.a.page.getByTestId("authorization").count();
           if (rows) throw new Error(`it lists ${rows}`);

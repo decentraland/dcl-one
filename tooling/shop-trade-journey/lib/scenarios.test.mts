@@ -24,7 +24,7 @@ describe("the use cases in a run that sends", () => {
   });
   it("start, whatever they wait for in one that doesn't", () => {
     const waiting = sending.filter((s) => startsBlocked(s));
-    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-11e", "UC-12f", "UC-18b", "UC-21c"]);
+    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-11e", "UC-12f", "UC-18b", "UC-19c", "UC-21c"]);
     assert.ok(waiting.every((s) => !startsBlocked(s, true)));
   });
   it("stage no listing and no offer", () => {

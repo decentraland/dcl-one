@@ -64,6 +64,9 @@ export const overlap = (a: string, b: string) => [relative(a, b), relative(b, a)
 /** Where a path really leads, through every link on the way. What isn't there yet is where it would be made. */
 export const realPlace = (path: string): string => (existsSync(path) || dirname(path) === path ? realpathSync(path) : join(realPlace(dirname(path)), basename(path)));
 
+/** Whether a folder has the evidence of a run in it, at any depth. The pages made here have none of its run.json. */
+export const holdsRuns = (folder: string) => existsSync(folder) && readdirSync(folder, { recursive: true }).some((f) => basename(String(f)) === "run.json");
+
 /** Whether a run's file of pictures is missing, or was made while the run went on: its run.json is last saved when it ends. */
 export const packMissing = (pack: string, run: string) => !existsSync(pack) || statSync(pack).mtimeMs < statSync(run).mtimeMs;
 
