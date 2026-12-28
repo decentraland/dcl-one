@@ -48,11 +48,13 @@ function resalePrice(id: string): Promise<string | null> {
  */
 export function useEthereumResalePrice(item: CatalogItem, unpriced: boolean): { wei: ManaWei | null; reading: boolean } {
   const access = useEthereumResaleAccess();
-  const shows = unpriced && access === "on" && item.itemId != null && isEthereumItem(item);
+  const resellable = unpriced && item.itemId != null && isEthereumItem(item);
+  const shows = resellable && access === "on";
   const id = `${item.contractAddress}-${item.itemId}`.toLowerCase();
   const said = item.resaleFromWei;
   const read = useShopQuery(shows && said === undefined ? ["ethereum-resale-price", id] : null, () => resalePrice(id));
-  if (!shows) return { wei: null, reading: false };
+  // Who sees resales isn't known yet, and so neither is this one's price, unless its row says that no copy is on sale.
+  if (!shows) return { wei: null, reading: resellable && access === "pending" && said !== null };
   if (said !== undefined) return { wei: parseManaWei(said), reading: false };
   return { wei: parseManaWei(read.data ?? null), reading: read.isLoading };
 }

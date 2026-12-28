@@ -8,6 +8,7 @@ import { createRoutesStub } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { shopCartDrawer } from "@shop/cart/drawer";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceOn } from "../../market/testing-flags";
 import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type SessionKind } from "../fixtures";
@@ -78,11 +79,11 @@ describe("an item on Ethereum, which only its owners sell", () => {
   beforeEach(() => marketplaceOn());
 
   /** The cards on one page, with the reads of their copies. */
-  function cards(shown: CatalogItem[], answer: unknown = resold) {
+  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false }: { session?: SessionKind; manaHeld?: boolean | null } = {}) {
     const client = catalogClient("ok", { "/v2/catalog": answer });
     render(
-      <ShopHarness path="*" entry="/shop/items" client={client}>
-        <>{shown.map((it, n) => <AssetCard key={n} item={it} />)}</>
+      <ShopHarness path="*" entry="/shop/items" client={client} session={session}>
+        <ShopManaHeldContext.Provider value={manaHeld}>{shown.map((it, n) => <AssetCard key={n} item={it} />)}</ShopManaHeldContext.Provider>
       </ShopHarness>,
     );
     return () => client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/v2/catalog"));
@@ -114,6 +115,15 @@ describe("an item on Ethereum, which only its owners sell", () => {
     const reads = cards([onEthereum()], () => Promise.reject(new Error("down")));
     expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
     expect(reads().length).toBeGreaterThan(0);
+  });
+
+  it("doesn't say Not for Sale before it knows whether the account sees resales, except of one with no copy on sale and of one on Polygon", async () => {
+    // A managed account whose MANA isn't read yet.
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum(), onEthereum({ resaleFromWei: null }), item(unpriced)], resold, { session: "web2", manaHeld: null });
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(screen.queryByTestId("card-price")).toBeNull();
+    expect(reads()).toEqual([]);
   });
 
   it("asks nothing and shows no resale price to who doesn't see resales", async () => {

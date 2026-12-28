@@ -79,8 +79,10 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
   const { defaultStatus, deals, category, status, isUnified, resold, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
-  // Ethereum's prices are in MANA and the other grids' in Credits: a range typed for one says nothing of the other.
-  const pickNetwork = (v: string) => setFilters({ network: v, ...(ethereumResales && (v === "ethereum") !== (network === "ethereum") ? { priceMin: "", priceMax: "" } : {}) });
+  // Ethereum's resales are priced in MANA and every other grid in Credits: a range typed for one says nothing of the other.
+  const inMana = (grid: { network: string; deals: boolean }) => ethereumResales && grid.network === "ethereum" && !grid.deals;
+  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ network, deals, ...patch }) !== resold ? { priceMin: "", priceMax: "" } : {}) });
+  const pickNetwork = (v: string) => setPriced({ network: v });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -147,7 +149,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   if (collection) chips.push({ key: "collection", label: collectionName!, onRemove: () => setFilters({ collection: "" }) });
   if (smart) chips.push({ key: "smart", label: t("filter.smart"), onRemove: () => setFilters({ smart: false }) });
   chips.push(...emoteFilters.chips);
-  if (deals) chips.push({ key: "deals", label: t("filter.deals"), onRemove: () => setFilters({ deals: false, sort: defaultSortFor(!!q, false) }) });
+  if (deals) chips.push({ key: "deals", label: t("filter.deals"), onRemove: () => setPriced({ deals: false, sort: defaultSortFor(!!q, false) }) });
   if (!lockStatus && status !== defaultStatus)
     chips.push({
       key: "status",
@@ -199,7 +201,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             onSmart={(v) => setFilters({ smart: v })}
             {...emoteFilters.props}
             deals={deals}
-            onDeals={flags.creatorSales ? (v) => setFilters({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}
+            onDeals={flags.creatorSales ? (v) => setPriced({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}
           />
         }
       >

@@ -213,6 +213,29 @@ describe("the collectibles grid", () => {
       expect(screen.getByRole("spinbutton", { name: "Minimum price in Credits" })).toHaveValue(null);
     });
 
+    it("drops the range as Deals moves the grid to Credits, and again as it comes back to MANA", async () => {
+      const client = resold();
+      items("/shop/items?network=ethereum&priceMin=50", { client, marketplace: true });
+      act(() => primeRemoteFlags({ "dapps-shop-marketplace-features": true, "dapps-shop-creator-sales": true }));
+      const where = () => screen.getByTestId("where").textContent;
+      const turn = (deals: boolean) => fireEvent.click(deals ? screen.getByRole("switch", { name: "Deals" }) : screen.getByRole("button", { name: "Remove Deals filter" }));
+      const setMinimum = (value: string) => {
+        const field = screen.getByRole("spinbutton", { name: /^Minimum price/ });
+        fireEvent.change(field, { target: { value } });
+        fireEvent.blur(field);
+      };
+      await screen.findByTestId("card");
+      turn(true);
+      await waitFor(() => expect(lastUrl(client).searchParams.get("discounted")).toBe("true"));
+      expect(where()).not.toContain("priceMin");
+      setMinimum("20");
+      await waitFor(() => expect(where()).toContain("priceMin=20"));
+      turn(false);
+      await waitFor(() => expect(where()).not.toContain("priceMin"));
+      expect(where()).toContain("network=ethereum");
+      expect(lastUrl(client).searchParams.get("minPrice")).toBeNull();
+    });
+
     it("keeps a range between two networks priced in Credits", async () => {
       const client = resold();
       items("/shop/items?priceMin=50", { client, marketplace: true });

@@ -492,7 +492,9 @@ export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" |
 export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filters }: EthereumItemsFilters, opts: Opts): Promise<ItemsPage> {
   // The route applies the smart filter to wearables only, so it goes with their category.
   const category = filters.isWearableSmart ? "wearable" : filters.category;
-  const q = catalogItemsQuery({ ...filters, category, network: "ETHEREUM" });
+  // It knows no "unisex" either: an item that fits both is asked for by both.
+  const wearableGenders = filters.wearableGenders?.includes("unisex") ? ["male", "female"] : filters.wearableGenders;
+  const q = catalogItemsQuery({ ...filters, category, wearableGenders, network: "ETHEREUM" });
   if (minPriceMana != null) q.minPrice = minPriceMana;
   if (maxPriceMana != null) q.maxPrice = maxPriceMana;
   const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>(q, o(opts));

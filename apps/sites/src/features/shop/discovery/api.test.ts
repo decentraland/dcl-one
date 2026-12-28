@@ -339,6 +339,15 @@ describe("the items resold on Ethereum", () => {
     expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map());
   });
 
+  it.each([
+    ["unisex", ["male", "female"]],
+    ["male", ["male"]],
+  ])("asks for %s wearables by the shapes the route knows", async (picked, sent) => {
+    const client = v2([]);
+    await fetchEthereumItems({ sortBy: "newest", wearableGenders: [picked] }, { client, creatorSales: OFF });
+    expect(asked(client).getAll("wearableGender")).toEqual(sent);
+  });
+
   it("sends the smart filter with the category the route applies it to", async () => {
     const client = v2([]);
     await fetchEthereumItems({ sortBy: "newest", isWearableSmart: true }, { client, creatorSales: OFF });
