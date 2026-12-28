@@ -1355,14 +1355,18 @@ class ReferenceTest(unittest.TestCase):
         self.assertRegex(rows['clean', 'pos_p95_cm']['why'], r'^one reference run, clean__60fps_s4')
 
     def test_a_case_played_otherwise_than_the_reference_is_no_agreement(self):
-        for name, play in (('ref', 'reverse'), ('layer', 'zigzag'), ('same', 'reverse')):
+        # the other play is drawn 300 ms later, so its metrics would disagree if they were compared
+        for name, play, late in (('ref', 'reverse', 0.2), ('layer', 'zigzag', 0.5), ('same', 'reverse', 0.2)):
             directory = self.dir / name
             directory.mkdir()
             for seed in range(rm.MIN_RUNS):
-                write_recording(directory / f'clean__{play}_s{seed}.jsonl', trajectory(hitch=(0, 0), extrap=(0, 0)))
+                write_recording(directory / f'clean__{play}_s{seed}.jsonl', [
+                    (k, t, a, b and {**b, 'pos': player(t - late)})
+                    for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0))])
         run_cli([str(self.dir / 'ref'), '--write-reference', str(self.ref), '--sha', 'client=abc'])
         code, rows = self.check(self.dir / 'layer')
         self.assertEqual((code, rows['clean', None]['why']), (3, 'the layer plays zigzag, the reference reverse'))
+        self.assertEqual([metric for case, metric in rows if case == 'clean'], [None])
         self.assertEqual(self.check(self.dir / 'same')[0], 0)
 
     def test_runs_named_by_their_seed_alone_are_repeats(self):

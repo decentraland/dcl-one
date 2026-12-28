@@ -1730,6 +1730,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 why = f"stopped early: {raw['window_s']:.1f} s of {full} s"
                 rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
                 unjudged = True
+    played_otherwise = set()  # another scenario than the reference's: its metrics are not compared
     for case, named in sorted((runs or {}).items()):
         mine = {raw['play'] for _, raw in named if raw.get('play') is not None}
         theirs = (reference.get(case) or {}).get('plays') or set()
@@ -1737,6 +1738,7 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
             why = f"the layer plays {', '.join(sorted(mine))}, the reference {', '.join(sorted(theirs))}"
             rows.append({'case': case, 'metric': None, 'ok': None, 'why': why})
             unjudged = True
+            played_otherwise.add(case)
     for case in sorted(set(reference) - set(cells)):
         rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'no input of this case'})
         unjudged |= not subset
@@ -1744,6 +1746,8 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
         if case not in reference:
             rows.append({'case': case, 'metric': None, 'ok': None, 'why': 'not in the reference'})
             unjudged = True
+            continue
+        if case in played_otherwise:
             continue
         verdicts = agree(c, reference[case], case, shift_ms, layer_name=layer)
         # stops the recordings, or their starts, end too soon after to read: what they would have drawn is unknown
