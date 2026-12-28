@@ -227,6 +227,33 @@ describe("useEthereumPurchase", () => {
       await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 9n } }));
     });
 
+    it("should tell once the purchase itself was sent, not its authorization, also with the page left", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const told = vi.fn();
+      const { result, unmount } = renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: () => told(chain.sent.length) }), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        unmount();
+        return broadcast(raw);
+      };
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(told).toHaveBeenCalled());
+      // Two were out by then: the authorization, which says nothing, and the purchase.
+      expect(told.mock.calls[0]).toEqual([2]);
+    });
+
+    it("should tell it of a purchase found already sent", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const sent: SendRecord = { purchase: purchaseKey(parcel("5"), TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"0b".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: 1_800_000_000_000, outcome: "success", block: "1", settledAt: 1_800_000_000_000 };
+      env.records.write(wallet.account, [sent]);
+      const told = vi.fn();
+      renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: told }), { wrapper });
+      await waitFor(() => expect(told).toHaveBeenCalled());
+    });
+
     it("should make its next review from the listing as the page holds it now", async () => {
       const { env } = paying();
       listedAt(5n);

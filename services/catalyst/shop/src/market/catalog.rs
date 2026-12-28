@@ -1415,19 +1415,31 @@ pub(super) fn unified_trades_cte_for_items(
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
-    let time = TradeTime::Live {
-        now: now_p,
-        since: since_p,
-    };
     let scope = TradeScope {
         contracts: contracts_p,
         items,
         ..TradeScope::default()
     };
+    unified_trades_cte_scoped(now_p, since_p, scope, listing_type, reads)
+}
+
+/// [`unified_trades_cte_for_listing`], over the trades `scope` keeps.
+pub(super) fn unified_trades_cte_scoped(
+    now_p: &str,
+    since_p: &str,
+    scope: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    let time = TradeTime::Live {
+        now: now_p,
+        since: since_p,
+    };
     if !super::trade_listing::reads_enabled() {
         let cursors = trade_cursors_cte_sql(now_p);
         return format!(
-            "{cursors}, unified_trades AS ({})",
+            "{cursors}, {} ({})",
+            scope.cte_name(),
             unified_trades_live_scoped_sql(
                 time,
                 scope,
@@ -1470,7 +1482,8 @@ fn legs_composition_sql(
     reads: Option<TradeReads>,
 ) -> String {
     format!(
-        "unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        "{name} ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        name = scope.cte_name(),
         legs = unified_trades_legs_sql(time, scope, listing_type, reads),
         dirty = unified_trades_live_scoped_sql(
             time,
@@ -1525,6 +1538,7 @@ pub(super) fn unified_trades_cte_for_offer_keys(
         contracts: Some(contracts_p),
         items: Some(items),
         accepted: true,
+        ..TradeScope::default()
     };
     format!(
         "{cursors}, {trades}",
@@ -1534,15 +1548,52 @@ pub(super) fn unified_trades_cte_for_offer_keys(
 }
 
 /// What `unified_trades` sells from: the contracts of a `text[]` parameter
-/// or expression, and the item keys of [`ItemKeysSql`]; each, when given, a
-/// restriction.
+/// or expression, the item keys of [`ItemKeysSql`], and the creators of a
+/// lowercase `text[]` parameter; each, when given, a restriction.
 #[derive(Clone, Copy, Default)]
-struct TradeScope<'a> {
-    contracts: Option<&'a str>,
-    items: Option<ItemKeysSql<'a>>,
+pub(super) struct TradeScope<'a> {
+    pub(super) contracts: Option<&'a str>,
+    pub(super) items: Option<ItemKeysSql<'a>>,
+    pub(super) creators: Option<&'a str>,
+    /// Verify every trade kept before the read's joins. A read with one
+    /// branch may otherwise start from the items, and verify the trades of a
+    /// contract again for each of its items. A read of `creators` always does.
+    pub(super) materialized: bool,
     /// The legs arm reads only the legs `trade_listing_legs_offer_item`
     /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
-    accepted: bool,
+    pub(super) accepted: bool,
+}
+
+impl TradeScope<'_> {
+    fn cte_name(&self) -> &'static str {
+        if self.materialized || self.creators.is_some() {
+            "unified_trades AS MATERIALIZED"
+        } else {
+            "unified_trades AS"
+        }
+    }
+
+    /// The trades that can sell an item of the creators. An item order is
+    /// signed by its item's creator ([`item_order_checks_sql`]), and a signer
+    /// is stored lowercase. An NFT order names no item, so it keeps the
+    /// contracts that hold an item of theirs.
+    fn creators_sql(
+        &self,
+        listing_type: Option<super::shop::ShopListingType>,
+        signer: &str,
+        sent_contract: &str,
+    ) -> String {
+        let Some(p) = self.creators else {
+            return String::new();
+        };
+        if listing_type == Some(super::shop::ShopListingType::Primary) {
+            return format!(" AND {signer} = ANY({p}::text[])");
+        }
+        format!(
+            " AND {sent_contract} IN (SELECT unnest((SELECT COALESCE(array_agg(DISTINCT ci.contract_address::text), '{{}}'::text[]) \
+             FROM shop.items ci WHERE lower(ci.creator) = ANY({p}::text[]))))"
+        )
+    }
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1636,7 +1687,8 @@ fn unified_trades_live_kind_sql(
         }
         _ => String::new(),
     };
-    let of = format!("{contracts}{items}");
+    let creators = sells.creators_sql(listing_type, "t.signer", "sent.contract_address");
+    let of = format!("{contracts}{items}{creators}");
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
@@ -1731,7 +1783,8 @@ fn unified_trades_legs_sql(
     } else {
         String::new()
     };
-    let of = format!("{contracts}{items}{accepted}");
+    let creators = sells.creators_sql(listing_type, "l.signer", "l.contract_address_sent");
+    let of = format!("{contracts}{items}{creators}{accepted}");
     // The legs of the networks whose legs are current. The item offers'
     // decision names a leg's network as `lower(l.network)`, the leading
     // expression of `trade_listing_legs_offer_item`, so that index serves
