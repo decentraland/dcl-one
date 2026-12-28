@@ -32,9 +32,10 @@ function resalePrice(id: string): Promise<string | null> {
 
 /**
  * What the cheapest copy on sale of an item on Ethereum costs, in wei: null when none is, and undefined while that isn't
- * known, with its read under way or failed. Nothing is read for no item.
+ * known, with its first read under way or its last one failed, whatever an earlier one said. Nothing is read for no item.
  */
 export function useEthereumResale(item: { contractAddress: string; itemId?: string | null } | null): string | null | undefined {
   const id = item && `${item.contractAddress}-${item.itemId}`.toLowerCase();
-  return useShopQuery(id ? ["ethereum-resale-price", id] : null, () => resalePrice(id!)).data;
+  const { data, error } = useShopQuery(id ? ["ethereum-resale-price", id] : null, () => resalePrice(id!));
+  return error ? undefined : data;
 }

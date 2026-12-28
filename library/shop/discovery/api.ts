@@ -9,6 +9,7 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { needsNotice } from "./freshnessState";
 import { catalogRowsByIds, firstRowPerKey } from "./lib/catalogRows";
 import { itemIdFromUrn, itemUrn } from "../detail/lib/urn";
 import { catalogCategoryParams } from "./lib/categories";
@@ -503,20 +504,21 @@ export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filter
 }
 
 /**
- * What nothing sells on either network: Polygon's items, then Ethereum's with no copy on sale either. Every item on Ethereum
- * is older than Polygon's first one, so the newest still go first. By price they go last: with no copy on sale, they have none.
+ * What nothing sells on either network, the newest first: Polygon's items, then Ethereum's with no copy on sale either, as every
+ * item on Ethereum is older than Polygon's first one.
  */
-export async function fetchItemsNotForSale({ first = 24, skip = 0, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale">, opts: Opts): Promise<ItemsPage> {
+export async function fetchItemsNotForSale({ first = 24, skip = 0, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale" | "sortBy">, opts: Opts): Promise<ItemsPage> {
   const onEthereum = (first: number, skip: number) => fetchEthereumItems({ ...filters, first, skip, isOnSale: false, sortBy: "newest" }, opts);
-  const [polygon, ethereum] = await Promise.all([fetchCatalogItems({ ...filters, first, skip, network: "MATIC", isOnSale: false }, opts), onEthereum(1, 0)]);
+  const [polygon, ethereum] = await Promise.all([fetchCatalogItems({ ...filters, first, skip, network: "MATIC", isOnSale: false, sortBy: "newest" }, opts), onEthereum(1, 0)]);
   const room = Math.min(first, skip + first - polygon.total);
   const rest = room > 0 && ethereum.total > 0 ? (await onEthereum(room, Math.max(0, skip - polygon.total))).items : [];
-  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: polygon.meta };
+  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: needsNotice(ethereum.meta?.freshness) ? ethereum.meta : polygon.meta };
 }
 
 /** What the cheapest copy on sale of each of these items on Ethereum (`<contract>-<itemId>`) costs, by lowercased ID. */
 export async function fetchEthereumResalePrices(ids: string[], opts: Opts): Promise<Map<string, string>> {
-  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>({ network: "ETHEREUM", id: ids, first: ids.length }, o(opts));
+  // Asked for what is on sale, the route fails when it can't read every listing: otherwise it leaves out those it can't.
+  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>({ network: "ETHEREUM", id: ids, isOnSale: "true", first: ids.length }, o(opts));
   const prices = new Map<string, string>();
   for (const row of json.data ?? []) {
     const wei = resaleFromWei(row);

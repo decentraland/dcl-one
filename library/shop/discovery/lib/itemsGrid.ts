@@ -21,6 +21,9 @@ export const DEALS_SORTS: SortOption[] = [{ key: "discount", label: "filterBar.s
 /** What the read of the items on Ethereum with their resales can sort by: neither a name nor a search's relevance. */
 export const RESALE_SORTS = SORTS.filter((s): s is SortOption & { server: ResaleSort } => s.server === "newest" || s.server === "cheapest" || s.server === "most_expensive");
 
+/** What is not for sale on either network has no price, and only its newest goes first on both together. */
+export const UNSOLD_SORTS = RESALE_SORTS.filter((s) => s.server === "newest");
+
 export type { FilterStatus } from "./urlFilters";
 export const STATUSES: FilterStatus[] = ["all", "on_sale", "not_for_sale"];
 
@@ -134,7 +137,7 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   // Only a wearable is smart.
   const smart = category !== "emote" && filterState.smart;
   const wearableGenders = category !== "emote" && bodyShape !== "all" ? [bodyShape] : undefined;
-  const sortOptions = resold ? RESALE_SORTS : [...(q ? [RELEVANCE_SORT] : []), ...(deals ? DEALS_SORTS : unsold ? RESALE_SORTS : SORTS)];
+  const sortOptions = unsold ? UNSOLD_SORTS : resold ? RESALE_SORTS : [...(q ? [RELEVANCE_SORT] : []), ...(deals ? DEALS_SORTS : SORTS)];
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const emote = emoteAttributes(category, filterState);
   // The creators and collection pickers; a page already scoped to its contracts (an event) offers neither.

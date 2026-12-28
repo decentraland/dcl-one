@@ -12,7 +12,7 @@ import { shortAddress } from "@shop/model/address";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { fetchCatalogItems, fetchCollection, fetchItemsNotForSale } from "@shop/discovery/api";
 import AssetCard from "../components/AssetCard";
-import { RESALE_SORTS, SORTS, STATUSES, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
+import { SORTS, STATUSES, UNSOLD_SORTS, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../catalogue-document";
@@ -54,8 +54,11 @@ export default function Collection() {
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
-  const unsold = useEthereumResaleAccess() !== "off" && !priced && category !== "emote";
-  const sortOptions = unsold ? RESALE_SORTS : SORTS;
+  const resales = useEthereumResaleAccess();
+  const unsold = resales !== "off" && !priced && category !== "emote";
+  // Which list it is waits to know who sees resales.
+  const waiting = unsold && resales === "pending";
+  const sortOptions = unsold ? UNSOLD_SORTS : SORTS;
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const filters = {
     contractAddress,
@@ -71,7 +74,9 @@ export default function Collection() {
   };
   const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(contractAddress ? [unsold ? "collection-page-not-for-sale" : "collection-page", filters] : null, (skip, signal) =>
     (unsold ? fetchItemsNotForSale : fetchCatalogItems)({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
+    { enabled: !waiting },
   );
+  const loading = waiting || grid.isLoading || grid.isPlaceholder;
   const meta = useShopQuery(contractAddress ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const title = meta.data?.name || t("collection.fallbackTitle");
   useSeo({ title: meta.data?.name });
@@ -134,7 +139,7 @@ export default function Collection() {
           />
         }
       >
-        <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={grid.isLoading || grid.isPlaceholder} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
+        <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={loading} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
         {unavailable ? <IndexNotice freshness={unavailable} what={title} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness} what={title} />}
         {grid.error && !unavailable ? (
           <div className="shop-page__error" role="alert" data-testid="collection-error">
@@ -144,12 +149,12 @@ export default function Collection() {
             </Button>
           </div>
         ) : null}
-        {!grid.isLoading && !grid.error && grid.items.length === 0 ? (
+        {!loading && !grid.error && grid.items.length === 0 ? (
           <EmptyState appearance="shop" titleAs="h2" data-testid="collection-empty" title={t("assets.empty.title")} subtitle={t("collection.empty")} actions={<Button size="md" onClick={clearFilters}>{t("filterBar.clearAll")}</Button>} />
         ) : unavailable ? null : (
           <>
             <div className="shop-grid" data-testid="grid">
-              {grid.isLoading || grid.isPlaceholder ? (
+              {loading ? (
                 <ShopSkeletonCards count={15} />
               ) : (
                 <>

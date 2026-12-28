@@ -379,7 +379,7 @@ describe("the items not for sale on either network", () => {
       "/v2/catalog": paged(onEthereum, (name) => ethereumRow("15", name, null)),
     });
   const read = async (client: ReturnType<typeof catalogClient>, skip: number) => {
-    const page = await fetchItemsNotForSale({ first: 3, skip, category: "wearable", rarities: ["epic"], isWearableSmart: true, creators: [CREATOR], search: "hat", sortBy: "relevance" }, { client, creatorSales: OFF });
+    const page = await fetchItemsNotForSale({ first: 3, skip, category: "wearable", rarities: ["epic"], isWearableSmart: true, creators: [CREATOR], search: "hat" }, { client, creatorSales: OFF });
     return { names: page.items.map((i) => i.name), total: page.total };
   };
 
@@ -398,13 +398,26 @@ describe("the items not for sale on either network", () => {
     for (const url of asked) {
       expect(Object.fromEntries(url.searchParams), url.pathname).toMatchObject({ isOnSale: "false", category: "wearable", rarity: "epic", isWearableSmart: "true", creator: CREATOR, search: "hat" });
     }
-    expect(asked.map((u) => u.searchParams.get("sortBy"))).toEqual(["relevance", "newest"]);
+    expect(asked.map((u) => u.searchParams.get("sortBy"))).toEqual(["newest", "newest"]);
   });
 
   it("asks nothing more of Ethereum when it has none", async () => {
     const client = both([]);
     expect(await read(client, 3)).toEqual({ names: ["p4", "p5"], total: 5 });
     expect(client.calls).toHaveLength(2);
+  });
+
+  it.each([
+    ["Polygon's index is", 4_000, 5, 4_000],
+    ["Ethereum's index is", 5, 4_000, 4_000],
+    ["neither is", 5, 6, 5],
+  ])("says how far behind its answers are when %s", async (_, polygon, ethereum, shown) => {
+    const age = (seconds: number) => ({ freshness: { asOf: "2026-01-01T00:00:00Z", lagSeconds: seconds, complete: true } });
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": { data: [], total: 0, ...age(polygon) },
+      "/v2/catalog": { data: [], total: 0, ...age(ethereum) },
+    });
+    expect((await fetchItemsNotForSale({}, { client, creatorSales: OFF })).meta?.freshness?.lagSeconds).toBe(shown);
   });
 
   it("fails when either couldn't be read, rather than leave items out", async () => {

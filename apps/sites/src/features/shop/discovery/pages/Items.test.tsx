@@ -346,7 +346,14 @@ describe("the collectibles grid", () => {
       expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
       expect(screen.getByTestId("browse-count")).toHaveTextContent("2");
       fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
-      expect(within(screen.getByTestId("sort-select")).queryByRole("option", { name: /name/i })).toBeNull();
+      expect(within(screen.getByTestId("sort-select")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
+    });
+
+    it.each(["", "&status=not_for_sale"])("reads what is resold on Ethereum for an email account that holds MANA (%s)", async (query) => {
+      const client = resold();
+      items(`/shop/items?network=ethereum${query}`, { client, marketplace: true, session: "web2", manaHeld: true });
+      await screen.findAllByTestId("card");
+      expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog");
     });
 
     it("keeps that list as it was for an account that doesn't see resales", async () => {

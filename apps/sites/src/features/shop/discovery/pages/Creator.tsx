@@ -10,7 +10,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { fetchCatalogItems, fetchCreatorCollections, fetchItemsNotForSale, type CollectionSummary } from "@shop/discovery/api";
 import AssetCard from "../components/AssetCard";
 import CollectionCard from "../components/CollectionCard";
-import { RESALE_SORTS, SORTS, STATUSES, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
+import { SORTS, STATUSES, UNSOLD_SORTS, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../catalogue-document";
@@ -61,8 +61,11 @@ export default function Creator() {
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
-  const unsold = useEthereumResaleAccess() !== "off" && !priced && category !== "emote";
-  const sortOptions = unsold ? RESALE_SORTS : SORTS;
+  const resales = useEthereumResaleAccess();
+  const unsold = resales !== "off" && !priced && category !== "emote";
+  // Which list it is waits to know who sees resales.
+  const waiting = unsold && resales === "pending";
+  const sortOptions = unsold ? UNSOLD_SORTS : SORTS;
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const narrowing = {
     rarities: rarities.length ? rarities : undefined,
@@ -77,8 +80,9 @@ export default function Creator() {
   const filters = { creator: address, category, ...narrowing, sortBy: sortOption.server };
   const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(address && !collectionsMode ? [unsold ? "creator-items-not-for-sale" : "creator-items", filters] : null, (skip, signal) =>
     (unsold ? fetchItemsNotForSale : fetchCatalogItems)({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
+    { enabled: !waiting },
   );
-  const gridSettled = !grid.isLoading && !grid.isPlaceholder;
+  const gridSettled = !waiting && !grid.isLoading && !grid.isPlaceholder;
   // How many items the creator has, for the message of a filter that leaves none. Without filters the grid's total says it.
   const countsAll = !!address && !collectionsMode && filtered && gridSettled && !grid.error && grid.items.length === 0;
   const baseline = useShopQuery(countsAll ? ["creator-item-count", address] : null, (signal) => fetchCatalogItems({ creator: address, first: 1 }, shopReads(signal)).then((r) => r.total));

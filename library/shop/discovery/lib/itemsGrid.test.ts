@@ -92,12 +92,14 @@ describe("itemsGrid", () => {
       expect(read("network=ethereum", {}, "hat").sortOption.key).toBe("newest");
     });
 
-    it("leaves what has a copy on sale out of Not for Sale on every network, in an order both networks' reads have", () => {
-      const grid = read("status=not_for_sale&sort=name");
-      expect(grid).toMatchObject({ unsold: true, resold: false, isUnified: false });
-      expect(grid.key).toEqual(["items-not-for-sale", expect.objectContaining({ isOnSale: false, network: undefined, sortBy: "newest" })]);
-      expect(grid.sortOptions.map((s) => s.key)).toEqual(["newest", "price-asc", "price-desc"]);
-      expect(read("status=not_for_sale", {}, "hat").sortOption.key).toBe("relevance");
+    it("leaves what has a copy on sale out of Not for Sale on every network, always the newest first", () => {
+      for (const [query, q] of [["", ""], ["&sort=name", ""], ["&sort=price-asc", ""], ["", "hat"], ["&sort=relevance", "hat"]] as const) {
+        const grid = read(`status=not_for_sale${query}`, {}, q);
+        expect(grid, query).toMatchObject({ unsold: true, resold: false, isUnified: false, sortOption: { key: "newest" } });
+        expect(grid.key, query).toEqual(["items-not-for-sale", expect.objectContaining({ isOnSale: false, network: undefined, sortBy: "newest" })]);
+        expect(grid.sortOptions.map((s) => s.key), query).toEqual(["newest"]);
+      }
+      expect(read("status=all", {}, "hat").sortOption.key).toBe("relevance");
       for (const [query, scope] of [["status=not_for_sale", { ethereumResales: false }], ["status=not_for_sale&network=polygon", {}], ["status=not_for_sale&network=ethereum", {}], ["status=all", {}], ["", {}]] as const) {
         expect(read(query, scope).unsold, query).toBe(false);
         expect(read(query, scope).key?.[0], query).not.toBe("items-not-for-sale");

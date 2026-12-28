@@ -11,12 +11,15 @@ import { shopCartDrawer } from "@shop/cart/drawer";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type SessionKind } from "../fixtures";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type HarnessProps, type SessionKind } from "../fixtures";
 import { toCatalogItem, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import AssetCard, { CardCreator } from "./AssetCard";
 import CategoryFlap from "./CategoryFlap";
+
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on }));
 
 const FACE = "https://profile-images.example/face.png";
 
@@ -79,10 +82,10 @@ describe("an item on Ethereum, which only its owners sell", () => {
   beforeEach(() => marketplaceOn());
 
   /** The cards on one page, with the reads of their copies. */
-  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false }: { session?: SessionKind; manaHeld?: boolean | null } = {}) {
+  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false, primed }: { session?: SessionKind; manaHeld?: boolean | null; primed?: HarnessProps["primed"] } = {}) {
     const client = catalogClient("ok", { "/v2/catalog": answer });
     render(
-      <ShopHarness path="*" entry="/shop/items" client={client} session={session}>
+      <ShopHarness path="*" entry="/shop/items" client={client} session={session} primed={primed}>
         <ShopManaHeldContext.Provider value={manaHeld}>{shown.map((it, n) => <AssetCard key={n} item={it} />)}</ShopManaHeldContext.Provider>
       </ShopHarness>,
     );
@@ -97,10 +100,22 @@ describe("an item on Ethereum, which only its owners sell", () => {
     expect(screen.getByTestId("card-price").closest("[data-price-align]")).toHaveAttribute("data-price-align", "bottom");
     expect(screen.getAllByTestId("card-nfs")).toHaveLength(1);
     expect(reads()).toHaveLength(1);
-    expect(reads()[0]!.searchParams.get("network")).toBe("ETHEREUM");
+    // Asked for what is on sale, it fails rather than leave out a listing it can't read.
+    expect([reads()[0]!.searchParams.get("network"), reads()[0]!.searchParams.get("isOnSale")]).toEqual(["ETHEREUM", "true"]);
     expect(reads()[0]!.searchParams.getAll("id")).toEqual([`${COLLECTION}-7`.toLowerCase(), `${COLLECTION}-8`.toLowerCase()]);
     expect(screen.queryByTestId("card-cart")).toBeNull();
     expect(screen.getAllByTestId("card-view")).toHaveLength(2);
+  });
+
+  it.each([
+    ["holds MANA", false, true],
+    ["can send the transaction from its own address", true, false],
+  ])("shows it to an email account that %s", async (_, sends, manaHeld) => {
+    capability.on = sends;
+    onTestFinished(() => void (capability.on = false));
+    const reads = cards([onEthereum({ itemId: "7" })], resold, { session: "web2", manaHeld });
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(reads()).toHaveLength(1);
   });
 
   it("takes the row's own answer, also when it says that no copy is on sale", async () => {
@@ -123,6 +138,20 @@ describe("an item on Ethereum, which only its owners sell", () => {
     expect(screen.getAllByTestId("card")).toHaveLength(2);
     expect(screen.queryByTestId("card-nfs")).toBeNull();
     expect(screen.queryByTestId("card-price")).toBeNull();
+  });
+
+  it.each([
+    ["no copy on sale", null, "card-nfs"],
+    ["80 MANA", `${80n * 10n ** 18n}`, "card-price"],
+  ])("says nothing of its price once reading it again fails, whatever it said a while ago: %s", async (_, before, said) => {
+    const primed: HarnessProps["primed"] = [[["ethereum-resale-price", `${COLLECTION}-7`.toLowerCase()], before, Date.now() - 31_000]];
+    let fail = () => {};
+    const reads = cards([onEthereum({ itemId: "7" })], () => new Promise((_, reject) => (fail = () => reject(new Error("down")))), { primed });
+    expect(await screen.findByTestId(said)).toBeInTheDocument();
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    fail();
+    await waitFor(() => expect(screen.queryByTestId(said)).toBeNull());
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
   });
 
   it("doesn't say Not for Sale before it knows whether the account sees resales, except of one with no copy on sale and of one on Polygon", async () => {
