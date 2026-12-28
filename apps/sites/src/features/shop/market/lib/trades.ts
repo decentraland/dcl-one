@@ -744,7 +744,7 @@ function tradeMarketplace(trade: Trade): ContractData {
 }
 
 /** The relay's transport, telling when it is handed something. */
-const postingWith =
+export const postingWith =
   (onPosted?: () => void): typeof fetch =>
   (...request) => {
     onPosted?.();

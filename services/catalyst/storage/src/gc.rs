@@ -1155,13 +1155,14 @@ pub async fn referenced_rows_among_on(
 }
 
 /// [`referenced_rows_among_on`] for `namespace`'s tree alone: its catalog's rows and its live
-/// handoff pins, without the fixed references.
+/// handoff pins, without the fixed references. Made for one hold's keys, in the lock's
+/// transaction: the published scenes' files are looked up by index.
 pub async fn referenced_rows_among_in(
     conn: &mut sqlx::PgConnection,
     namespace: Namespace,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    let mut found = rows_among(conn, catalog(namespace)?, keys, true, ALL_ROWS).await?;
+    let mut found = rows_among(conn, catalog(namespace)?, keys, true, SceneRows::Indexed).await?;
     found.extend(handoff::pinned_among(conn, &[namespace], keys).await?);
     Ok(found)
 }
@@ -1247,16 +1248,49 @@ fn pictures_sql() -> String {
         let live = reference_predicate(None, source);
         format!("SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1){live}")
     });
-    let scenes = SCENE_FILE_TABLES.iter().map(|table| {
-        format!(
-            "SELECT key FROM unnest($1::text[]) key WHERE EXISTS (SELECT 1 FROM {table} \
-             WHERE jsonb_path_query_array(entity, '$.content[*].hash') @> to_jsonb(ARRAY[key]))"
-        )
-    });
     columns
-        .chain(scenes)
+        .chain(scene_probes())
         .collect::<Vec<_>>()
         .join(" UNION ALL ")
+}
+
+/// A scene's file hashes, as the indexes on the [`SCENE_FILE_TABLES`] spell them.
+const SCENE_HASHES: &str = "jsonb_path_query_array(entity, '$.content[*].hash')";
+
+/// One lookup per key in each of the [`SCENE_FILE_TABLES`].
+fn scene_probes() -> impl Iterator<Item = String> {
+    SCENE_FILE_TABLES.iter().map(|table| {
+        format!(
+            "SELECT key FROM unnest($1::text[]) key WHERE EXISTS (SELECT 1 FROM {table} \
+             WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[key]))"
+        )
+    })
+}
+
+/// [`scene_probes`] with each scene read once: a key's scene answers for every key it names, and
+/// those are not looked up again in either table. The index only answers candidates, so a lookup
+/// reads the whole scene: 200 keys of one 5 MB scene took 1.6 s. `named` holds a key once, as
+/// every step stores it whole. `IS TRUE` keeps the keys left a hashed subplan: as a join, the
+/// planner may compare them with a scene's files pair by pair.
+fn scene_walk() -> String {
+    let scenes = SCENE_FILE_TABLES.map(|table| {
+        format!(
+            "(SELECT entity FROM {table} \
+              WHERE {SCENE_HASHES} @> to_jsonb(ARRAY[($1::text[])[n + 1]]) LIMIT 1)"
+        )
+    });
+    format!(
+        "(WITH RECURSIVE walk(n, named) AS (SELECT 0, '{{}}'::text[] UNION ALL \
+            SELECT n + 1, CASE WHEN ($1::text[])[n + 1] = ANY(named) THEN named ELSE named || ARRAY( \
+              SELECT unnest(ARRAY( \
+                SELECT DISTINCT e #>> '{{}}' FROM jsonb_array_elements({SCENE_HASHES}) e \
+                WHERE jsonb_typeof(e) = 'string' AND (e #>> '{{}}' IN ( \
+                  SELECT unnest($1::text[]) EXCEPT SELECT unnest(named))) IS TRUE)) \
+              FROM ({} LIMIT 1) scene) END \
+            FROM walk WHERE n < cardinality($1::text[])) \
+          SELECT unnest(named) FROM walk WHERE n = cardinality($1::text[]))",
+        scenes.join(" UNION ALL ")
+    )
 }
 
 async fn references_among(
@@ -1279,10 +1313,12 @@ async fn references_among(
     Ok(found)
 }
 
-/// Read lists at most this many transactions old, or reuse the collector's full scan.
+/// Read lists at most this many transactions old, reuse the collector's full scan, or look each
+/// key up ([`scene_rows_by_index`]).
 enum SceneRows<'a> {
     Read(i64),
     Scanned(&'a SceneScan),
+    Indexed,
 }
 
 const ALL_ROWS: SceneRows<'static> = SceneRows::Read(i32::MAX as i64);
@@ -1325,32 +1361,71 @@ async fn rows_among(
                         .cloned(),
                 );
             }
+            SceneRows::Indexed => {
+                found.extend(scene_rows_by_index(conn, keys, pending).await?);
+            }
         }
     }
     Ok(found)
 }
 
-/// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
-/// upload) row at most `max_age` transactions old, served by no index. The keys are unnested
+/// The files a scene (`s.entity`) lists, `e`, that are among the keys `$1`. The keys are unnested
 /// because a cached generic plan of `= ANY` compares every file with every key.
+const SCENE_FILES_AMONG: &str = "CROSS JOIN LATERAL jsonb_array_elements( \
+      CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
+    WHERE e ->> 'hash' IN (SELECT unnest($1))";
+
+/// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
+/// upload) row at most `max_age` transactions old, served by no index.
 async fn scene_rows_among(
     conn: &mut sqlx::PgConnection,
     keys: &[String],
     pending: bool,
     max_age: i64,
 ) -> Result<HashSet<String>, GcError> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT e ->> 'hash' FROM (SELECT entity FROM worlds.world_scenes WHERE age(xmin) <= $3 \
            UNION ALL SELECT entity FROM worlds.retired_world_scenes WHERE age(xmin) <= $3 \
-           UNION ALL SELECT entity FROM worlds.pending_scenes WHERE $2 AND age(xmin) <= $3) s \
-         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
-         WHERE e ->> 'hash' IN (SELECT unnest($1))",
-    )
+           UNION ALL SELECT entity FROM worlds.pending_scenes WHERE $2 AND age(xmin) <= $3) s {SCENE_FILES_AMONG}"
+    )))
     .bind(keys)
     .bind(pending)
     .bind(max_age)
     .fetch_all(&mut *conn)
     .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// [`scene_rows_among`] over every row, the published scenes by the indexes on their files'
+/// hashes. Unfinished uploads are few and have no such index: their lists are read. `conn` must
+/// be in a transaction for the setting to hold.
+async fn scene_rows_by_index(
+    conn: &mut sqlx::PgConnection,
+    keys: &[String],
+    pending: bool,
+) -> Result<HashSet<String>, GcError> {
+    let mut parts = vec![scene_walk()];
+    if pending {
+        parts.push(format!(
+            "SELECT e ->> 'hash' FROM worlds.pending_scenes s {SCENE_FILES_AMONG}"
+        ));
+    }
+    // The planner leaves out what reading a document costs: under some 1,500 scenes it reads
+    // every one again for each key.
+    let before: String = sqlx::query_scalar("SELECT current_setting('enable_seqscan')")
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *conn)
+        .await?;
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(parts.join(" UNION ALL ")))
+        .bind(keys)
+        .fetch_all(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('enable_seqscan', $1, true)")
+        .bind(before)
+        .execute(&mut *conn)
+        .await?;
     Ok(rows.into_iter().collect())
 }
 
@@ -2171,6 +2246,110 @@ mod tests {
             pictures_among_on(&mut conn, &keys).await.unwrap(),
             HashSet::from(["live".to_string(), "retired".to_string()])
         );
+        for (n, document) in (0..).zip(documents("pending")) {
+            sqlx::query(
+                "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at) \
+                 VALUES ($1, 'shapes.dcl.eth', '{\"0,0\"}', $2, '0x1', now())",
+            )
+            .bind(format!("pending-{n}"))
+            .bind(document)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        // A few small documents, which the planner would rather read whole for each key.
+        sqlx::query("ANALYZE worlds.world_scenes, worlds.retired_world_scenes")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let named = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+        let mut keys = keys.to_vec();
+        keys.push("pending".to_string());
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, false).await.unwrap(),
+            named(&["live", "retired"])
+        );
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, true).await.unwrap(),
+            named(&["live", "retired", "pending", "7"]),
+            "an upload's hash is read as text"
+        );
+        let whole_reads: i64 = sqlx::query_scalar(
+            "SELECT sum(seq_scan)::bigint FROM pg_stat_xact_user_tables \
+             WHERE schemaname = 'worlds' AND relname IN ('world_scenes', 'retired_world_scenes')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            whole_reads, 0,
+            "the published scenes are looked up by index"
+        );
+        let setting: String = sqlx::query_scalar("SELECT current_setting('enable_seqscan')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(setting, "on", "the caller's setting is put back");
+    }
+
+    /// The files of one scene cost one read of it, however many are asked for and even when it is
+    /// also retired, and each is answered once.
+    #[tokio::test]
+    async fn a_scene_is_read_once_for_all_the_files_it_names() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO worlds.worlds (name) VALUES ('large.dcl.eth');
+             INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+             SELECT 'large.dcl.eth', 's' || s, '[]', jsonb_build_object('content', (SELECT jsonb_agg(
+                 jsonb_build_object('file', f, 'hash', CASE WHEN f > 390 THEN 'both' ELSE 's' || s || 'f' || f END))
+                 FROM generate_series(1, 400) f)), '0x1', '{\"0,0\"}', 1 FROM generate_series(1, 4) s;
+             INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels)
+             SELECT world_name, entity_id, entity, parcels FROM worlds.world_scenes;
+             DELETE FROM worlds.world_scenes WHERE entity_id = 's4';",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let named: Vec<String> = (1..=97)
+            .map(|f| format!("s1f{f}"))
+            .chain((1..=98).map(|f| format!("s2f{f}")))
+            .chain(["s4f1", "s4f2", "both"].map(String::from))
+            .collect();
+        let keys = [&["absent".to_string()], &named[..]].concat();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            scene_rows_by_index(&mut tx, &keys, false).await.unwrap(),
+            named.iter().cloned().collect()
+        );
+        let reads: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT relname::text, idx_tup_fetch FROM pg_stat_xact_user_tables \
+             WHERE schemaname = 'worlds' AND relname IN ('world_scenes', 'retired_world_scenes') \
+             ORDER BY relname DESC",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            reads,
+            [
+                ("world_scenes".to_string(), 2),
+                ("retired_world_scenes".to_string(), 1)
+            ],
+            "one read of each scene that names a key"
+        );
+        let answers: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(scene_walk()))
+            .bind(&keys)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(answers.len(), named.len(), "each file is answered once");
     }
 
     /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the

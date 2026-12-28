@@ -16,11 +16,14 @@ import styles from './MyStore.module.css'
 /** Which currency the page's amounts are written in; read by every {@link StoreAmount} without threading it through. */
 export const StoreCurrencyContext = createContext<StoreCurrency>('mana')
 
-/** The MANA mark and figure, as every MANA amount on the page writes it. */
-export function StoreMana({ wei, size = 14 }: { wei: bigint; size?: number }) {
+/**
+ * The MANA mark and figure, as every MANA amount on the page writes it. The store's totals add up both networks, and take
+ * Ethereum's mark; an amount on one network takes that one's.
+ */
+export function StoreMana({ wei, size = 14, network = 'ethereum' }: { wei: bigint; size?: number; network?: 'ethereum' | 'polygon' }) {
   return (
     <>
-      <ShopManaMark network="polygon" size={size} />
+      <ShopManaMark network={network} size={size} />
       {mana(wei)}
     </>
   )
@@ -31,7 +34,7 @@ export function StoreMana({ wei, size = 14 }: { wei: bigint; size?: number }) {
  * has no rate for, or a total it does not price) it says so with a dash rather than showing MANA under a dollar
  * heading.
  */
-export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | undefined }) {
+export function StoreAmount({ wei, usd, network }: { wei: bigint; usd: number | null | undefined; network?: 'ethereum' | 'polygon' }) {
   const currency = useContext(StoreCurrencyContext)
   if (currency === 'usd') {
     return usd == null ? (
@@ -45,7 +48,7 @@ export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | un
       </>
     )
   }
-  return <StoreMana wei={wei} />
+  return <StoreMana wei={wei} network={network} />
 }
 
 /** Whether {@link StoreDelta} draws anything, so a tile's bottom row knows if it is already spoken for. */

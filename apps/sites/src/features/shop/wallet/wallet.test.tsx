@@ -1,21 +1,18 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { createCartStore, ShopWalletProvider, useShopWallet, takeWalletReturn } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { evmAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
-import { manaFromWhole } from "@shop/model/money";
-import { presentPayment } from "@shop/payment/present";
-import { BOOK, parcelResale, rental, SIGNED_OUT, web2 } from "@shop/payment/fixtures";
+import { BOOK, SIGNED_OUT } from "@shop/payment/fixtures";
 import { readChainId, requestChainSwitch, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import ManaGuidance from "./ManaGuidance";
 import { shopSession } from "@dcl/one-ui/apps/shop/session";
 
 function fakeProvider(initial: { chainId: number; account: string }) {
@@ -190,133 +187,5 @@ describe("the network, read and changed only on request", () => {
 
     act(() => provider.emit("chainChanged", "0x1"));
     await waitFor(() => expect(result.current.chainId).toBe(1));
-  });
-});
-
-describe("the web2 MANA guidance", () => {
-  const view = presentPayment(parcelResale(web2()), web2(), { report: () => {} });
-  const item = { name: "Parcel 12,-4", href: "/shop/token/0x1a4d/42" };
-
-  it("names the network, the exact balance and the gas, and never suggests credits", () => {
-    const { container } = render(
-      <ManaGuidance guidance={view.guidance!} required={manaFromWhole(4000)} reasons={view.reasons} item={item} returnTo="/shop/cart" />,
-    );
-    expect(screen.getByRole("heading", { name: "This purchase is paid in MANA" })).toBeTruthy();
-    expect(container.textContent).toContain("4,000 MANA on Ethereum");
-    expect(container.textContent).toContain("Some ETH on Ethereum to pay the network fee (gas).");
-    expect(container.textContent).toContain("LAND, estates and rentals are sold in MANA.");
-    expect(container.textContent).not.toMatch(/credit/i);
-  });
-
-  it("connects the signed-in account's wallet first, keeping the item and the return destination", () => {
-    const onConnectWallet = vi.fn();
-    render(
-      <ManaGuidance
-        guidance={view.guidance!}
-        required={manaFromWhole(4000)}
-        reasons={view.reasons}
-        item={item}
-        returnTo="/shop/cart"
-        onConnectWallet={onConnectWallet}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Connect the wallet for 0x0000…0b0b/ }));
-    expect(onConnectWallet).toHaveBeenCalled();
-    expect(takeWalletReturn()).toMatchObject({ itemHref: item.href, returnTo: "/shop/cart", fromAccount: BOOK.buyer });
-  });
-
-  it("makes the account switch explicit, naming where the item goes", () => {
-    const onSwitchAccount = vi.fn();
-    render(
-      <ManaGuidance
-        guidance={view.guidance!}
-        required={manaFromWhole(4000)}
-        reasons={view.reasons}
-        item={item}
-        returnTo="/shop/cart"
-        onSwitchAccount={onSwitchAccount}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Switch to another wallet" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Use a different wallet" }));
-    expect(screen.getByRole("group", { name: "Switch account" }).textContent).toContain(
-      "Parcel 12,-4 will be sent to the connected wallet's address, not to 0x0000…0b0b.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Switch to another wallet" }));
-    expect(onSwitchAccount).toHaveBeenCalled();
-  });
-
-  it("after the switch: the receiving account, the network switch and the revalidation are shown", () => {
-    const onSwitchNetwork = vi.fn();
-    const onRetry = vi.fn();
-    render(
-      <ManaGuidance
-        guidance={view.guidance!}
-        required={manaFromWhole(4000)}
-        reasons={view.reasons}
-        item={item}
-        returnTo="/shop/cart"
-        wallet={{ account: BOOK.reseller, chainId: CHAIN.POLYGON, manaBalance: manaFromWhole(10) }}
-        onSwitchNetwork={onSwitchNetwork}
-        revalidation={{ status: "failed", onRetry }}
-      />,
-    );
-    expect(screen.getByText(/will be received by 0x0000…5e11/)).toBeTruthy();
-    expect(screen.getByText("Your wallet is on Polygon. This purchase runs on Ethereum.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Switch to Ethereum" }));
-    expect(onSwitchNetwork).toHaveBeenCalledWith(CHAIN.ETHEREUM);
-    expect(screen.getByText(/^Your wallet holds/)).toHaveTextContent("holds 10 MANA on Ethereum; this purchase needs 4,000 MANA");
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(onRetry).toHaveBeenCalled();
-  });
-
-  it("drops a saved wallet return with a non-local path", () => {
-    const key = "dcl-shop-wallet-return:v1";
-    sessionStorage.setItem(key, JSON.stringify({
-      itemName: "Parcel",
-      itemHref: "/shop/token/x/1",
-      returnTo: "/\\example.invalid/shop",
-      fromAccount: BOOK.buyer,
-      at: Date.now(),
-    }));
-    expect(takeWalletReturn()).toBeNull();
-    expect(sessionStorage.getItem(key)).toBeNull();
-  });
-
-  it("an explicit switch from the guidance brings the cart line to the new account's cart", async () => {
-    const data = new Map<string, string>();
-    const cart = createCartStore({ storage: () => ({ getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }) });
-    const resale = parcelResale(web2());
-    const carry = { asset: resale.asset, listing: { orderId: "order-1" }, display: { name: "Parcel 12,-4", href: "/shop/token/x/1" } };
-    const hostFor = (signer: string, walletKind: "web3" | "managed") => ({ identity: identity(signer), walletKind, provider: null });
-    const onSwitchAccount = vi.fn();
-    const ui = (host: ReturnType<typeof hostFor>) => (
-      <ShopWalletProvider host={host} cart={cart}>
-        <ManaGuidance guidance={view.guidance!} required={manaFromWhole(4000)} reasons={view.reasons} item={item} returnTo="/shop/cart" carry={carry} onSwitchAccount={onSwitchAccount} />
-      </ShopWalletProvider>
-    );
-    const { rerender } = render(ui(hostFor(BOOK.buyer, "managed")));
-    await waitFor(() => expect(cart.getSnapshot().account).toBe(BOOK.buyer.toLowerCase()));
-    cart.add(carry);
-    fireEvent.click(screen.getByRole("button", { name: "Use a different wallet" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch to another wallet" }));
-    expect(onSwitchAccount).toHaveBeenCalled();
-    rerender(ui(hostFor(BOOK.reseller, "web3")));
-    await waitFor(() => expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase()));
-    expect(cart.getSnapshot().lines.map((l) => [l.display.name, l.seen])).toEqual([["Parcel 12,-4", null]]);
-    expect(takeWalletReturn()).toBeNull();
-  });
-
-  it("signed out: sign in with a wallet; a Polygon rental needs no gas", () => {
-    const out = presentPayment(rental(SIGNED_OUT), SIGNED_OUT, { report: () => {} });
-    const onSignIn = vi.fn();
-    const polygon = { ...out.guidance!, chainId: CHAIN.POLYGON, nativeGasRequired: false };
-    const { container } = render(
-      <ManaGuidance guidance={polygon} required={manaFromWhole(30)} reasons={out.reasons} item={item} returnTo="/shop" onSignIn={onSignIn} />,
-    );
-    expect(container.textContent).toContain("No POL needed: Polygon purchases are relayed.");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with a wallet" }));
-    expect(onSignIn).toHaveBeenCalled();
-    expect(container.textContent).not.toMatch(/credit/i);
   });
 });

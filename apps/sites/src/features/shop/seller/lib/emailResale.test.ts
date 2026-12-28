@@ -3,14 +3,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { latestOffChainMarketplace, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, orderMarketplaces } from "@shop/market/lib/contracts";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 
 import { createManaListing, signedBySigner, TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import type { SellerOrder } from "../../market/purchase/ownListing";
+import type { RecoveryOrder, SellerOrder } from "../../market/purchase/ownListing";
 import { createDollarListing, fakeChain, fakeWallet } from "../../market/testing";
-import { matchListing } from "./emailResale";
+import { matchListing, matchOrder } from "./emailResale";
 
 vi.mock("@/data/lib/shop/land-chain", () => ({ landChainId: () => 1 }));
 vi.mock("../../market/lib/trades", async (original) => {
@@ -34,6 +34,52 @@ async function listing(chainId: ChainId, contractAddress: string, fingerprint?: 
   const order = { id: "o-1", tradeId: "t-1", marketplaceAddress, contractAddress, tokenId: "7", chainId, owner: wallet.address, price: (5n * 10n ** 18n).toString(), expiresAt } as SellerOrder;
   return matchListing(trade, order, { contractAddress, tokenId: "7", chainId }, wallet.address);
 }
+
+describe("when matching an on-chain order of an email account", () => {
+  const SELLER = `0x${"a1".repeat(20)}`;
+  const ID = `0x${"C1".repeat(32)}`;
+  const SECONDS = BigInt(Date.UTC(2099, 0, 15) / 1000);
+  const TOKEN = { contractAddress: WEARABLES, tokenId: "7", chainId: CHAIN.POLYGON };
+  const [BOOK, FIRST] = orderMarketplaces(CHAIN.POLYGON) as [string, string];
+  const row = (over: Partial<SellerOrder> = {}) => ({ id: ID, tradeId: null, marketplaceAddress: BOOK, owner: SELLER, price: "5", expiresAt: Number(SECONDS) * 1000, ...TOKEN, ...over }) as SellerOrder;
+  let restoreChain: () => void;
+  let expiry: bigint;
+  beforeEach(() => {
+    expiry = SECONDS;
+    const answer = () => [ID.toLowerCase(), SELLER, WEARABLES, 5n, expiry];
+    restoreChain = fakeChain({ contracts: Object.fromEntries([...orderMarketplaces(CHAIN.POLYGON), ...orderMarketplaces(CHAIN.ETHEREUM)].map((book) => [book, { abi: LEGACY_MARKETPLACE_ABI, answer }])) });
+  });
+  afterEach(() => restoreChain());
+
+  it("should take the one its book holds as its row shows it, on either book of Polygon", async () => {
+    for (const marketplaceAddress of [BOOK, FIRST]) {
+      expect(await matchOrder(row({ marketplaceAddress }), TOKEN, SELLER)).toMatchObject({ id: ID.toLowerCase(), trade: null, reviewed: { venue: marketplaceAddress, order: ID.toLowerCase(), priceWei: 5n, usdPegged: false, expiration: SECONDS } });
+    }
+  });
+
+  it("should read a date the book holds in milliseconds as its row does, and keep the one read from the book for a row its list lacks", async () => {
+    expiry = SECONDS * 1000n;
+    expect(await matchOrder(row(), TOKEN, SELLER)).toMatchObject({ reviewed: { expiration: expiry } });
+    const found = { ...row(), expiresAt: null, rawExpiry: String(expiry) } as RecoveryOrder;
+    expect(await matchOrder(found, TOKEN, SELLER)).toMatchObject({ reviewed: { expiration: expiry } });
+    expect(await matchOrder({ ...found, rawExpiry: String(SECONDS) } as RecoveryOrder, TOKEN, SELLER)).toBeNull();
+  });
+
+  it.each<[string, Partial<SellerOrder>, { chainId?: number }?]>([
+    ["of a signed listing", { tradeId: "t-1" }],
+    ["on another contract", { marketplaceAddress: latestOffChainMarketplace(CHAIN.POLYGON).address }],
+    ["on Ethereum", { chainId: CHAIN.ETHEREUM, marketplaceAddress: orderMarketplaces(CHAIN.ETHEREUM)[0]! }, { chainId: CHAIN.ETHEREUM }],
+    ["of another token", { tokenId: "8" }],
+    ["of another account", { owner: WEARABLES }],
+    ["with another id", { id: `0x${"c2".repeat(32)}` }],
+    ["at another price", { price: "6" }],
+    ["with no price to read", { price: "a lot" }],
+    ["until another second", { expiresAt: (Number(SECONDS) + 1) * 1000 }],
+    ["with no date", { expiresAt: null }],
+  ])("should take no row %s", async (_, over, token) => {
+    expect(await matchOrder(row(over), { ...TOKEN, ...token }, SELLER)).toBeNull();
+  });
+});
 
 describe("when matching a listing an email account signed", () => {
   let restoreChain: () => void;

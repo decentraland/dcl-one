@@ -157,7 +157,14 @@ export function createDemo(s: DemoScenario) {
         };
 
   const resolvers: SettlementResolvers = {
-    trade: async (line) => (line.listing.tradeId === "trade-resale-1" ? resaleTrade() : line.listing.tradeId ? creatorTrade({ id: line.listing.tradeId }) : null),
+    trade: async (line) => {
+      const id = line.listing.tradeId;
+      if (!id) return null;
+      if (id === "trade-resale-1") return resaleTrade();
+      const trade = creatorTrade({ id });
+      // A bundle: one order that sends another item too.
+      return id === "trade-bundle-1" ? { ...trade, sent: [trade.sent[0]!, { ...trade.sent[0]!, itemId: "8" }] } : trade;
+    },
     // A store item re-priced (`bump`) asks its new price: settlement holds the mint to the MANA quote the buyer accepted.
     store: async () => ({ priceWei: ((offersMode === "repriced" ? 2_400n : 2_300n) * 10n ** 15n).toString(), available: 10 }),
     coupon: async () => undefined,

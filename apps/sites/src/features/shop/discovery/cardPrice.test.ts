@@ -60,9 +60,15 @@ describe("a MANA-only card", () => {
     expect(cardPrice(item, web2())).toEqual({ kind: "mana", mana: manaWei(2_000_000_000_000_000_000n), reasons: ["secondarySale"] });
   });
 
-  it("an Ethereum mint is MANA only: credits settle on Polygon", () => {
-    const price = cardPrice(unifiedListingToItem(L1_MINT, false), web3());
-    expect(price).toEqual({ kind: "mana", mana: manaWei(12_000_000_000_000_000_000n), reasons: ["creditsChainUnsupported"] });
+  it("an item on Ethereum is not for sale, whatever its row says: nothing sells it new there", () => {
+    const item = unifiedListingToItem(L1_MINT, false);
+    expect(item.manaWei).toBe("12000000000000000000");
+    for (const session of SESSIONS) {
+      expect(cardPrice(item, session)).toEqual({ kind: "notForSale" });
+      expect(cardPrice({ ...item, onSale: true, manaWei: null, tradeId: "trade-1" }, session)).toEqual({ kind: "notForSale" });
+    }
+    // A copy of it is, by its owner.
+    expect(cardPrice({ ...item, tokenId: "3", listingType: "secondary" }, web3())).toMatchObject({ kind: "mana", reasons: expect.arrayContaining(["secondarySale"]) });
   });
 
   it("LAND and anything not a Decentraland wearable or emote is MANA only", () => {
