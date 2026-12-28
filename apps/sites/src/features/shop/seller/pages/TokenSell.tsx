@@ -268,6 +268,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [recovering, setRecovering] = useState<RecoveryOrder>();
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
+  /** Whether an email account pressed: how it ended keeps its words, whoever is signed in by then. */
+  const [byEmail, setByEmail] = useState(relaysOnly);
   /** The earlier listing went down in an attempt that failed later: the next one has nothing to take down. */
   const [removal, setRemoval] = useState<"trade" | CancelledOrder>();
   const removed = removal !== undefined;
@@ -393,6 +395,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const confirmed = confirmIntent(intent);
       return resale ? forResale(confirmed, resale) : confirmed;
     };
+    setByEmail(relaysOnly);
     let step = "approve" as Step;
     let down = removed;
     /** This attempt read the token with the listing on screen: only then is that listing said to be on. */
@@ -602,7 +605,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const ended = end === "off" ? new EmailTradingOffError() : error;
       const stillUp = current !== null && !down;
       // The listing being replaced may reach its own date meanwhile: it is off sale then, with nothing taken down.
-      const open = !row?.expiresAt || dateAhead(row.expiresAt, now());
+      const until = (row ?? only)?.expiresAt;
+      const open = !until || dateAhead(until, now());
       if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
       const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp, stillUp && seen && open, authorized);
       if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
@@ -615,9 +619,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const sellLabel = shownAmount !== null && fitsManaAction(shownAmount) ? <ShopManaAction action="Sell for" amount={shownAmount} network={network} /> : "Put up for sale";
   const heading = current ? "Edit price" : "Sell item";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.
-  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
+  const viaRelay = byEmail || (phase.kind === "unknown" && !!phase.relayed);
   // A wallet's owner pressed Authorize; an email account, whose dialog has no such step, reads of a permission.
-  const asked = relaysOnly ? "the Marketplace's permission" : "the authorization";
+  const asked = byEmail ? "the Marketplace's permission" : "the authorization";
   const title: Record<Phase["kind"], string> = {
     form: heading,
     review: "Check the price",
@@ -873,7 +877,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             ) : replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is still on.
               <>
-                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once {relaysOnly ? "the permission is confirmed" : "it does"}.
+                {chainLabel(chainId)} hasn&apos;t confirmed {asked} yet, so the price of {named} wasn&apos;t changed. {phase.stillOn ? <>It&apos;s still for sale at its current price. </> : null}Set its new price once {byEmail ? "the permission is confirmed" : "it does"}.
               </>
             ) : (
               <>

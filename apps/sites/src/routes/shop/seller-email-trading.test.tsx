@@ -704,6 +704,16 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
 
+    it("should keep saying so when the page then takes the account for a wallet's", async () => {
+      const { wallet, host } = emailAccount();
+      const { setHost } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+      press(await review("3"));
+      const said = (await screen.findByTestId("shop-sell-unknown")).textContent;
+      act(() => setHost({ walletKind: "web3" }));
+      expect(screen.getByTestId("shop-sell-unknown").textContent).toBe(said);
+      expect(screen.getByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
+    });
+
     it("should say it wasn't listed yet on a first sale", async () => {
       const { wallet, host } = emailAccount();
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });

@@ -1085,6 +1085,33 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("listed");
     });
 
+    it.each<[string, "unknown" | "pending", string]>([
+      ["the relay's answer was lost", "unknown", "We couldn't tell whether the authorization went through, so the price of Neon Jacket wasn't changed. Wait a few minutes before you try again."],
+      ["the network hasn't confirmed it", "pending", "Polygon hasn't confirmed the authorization yet, so the price of Neon Jacket wasn't changed. Set its new price once it does."],
+    ])("doesn't say the item is still on sale once its listing's date passed, when %s", async (_, end, text) => {
+      const day = 24 * 60 * 60 * 1000;
+      const wallet = fakeWallet();
+      const row = jacket(wallet);
+      row.order!.expiresAt = Date.now() + 10 * day;
+      const signed = await trades(wallet);
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), book(row), signed, publish()] });
+      await sell("3");
+      await dialog().findByRole("group", { name: "Authorize the sale" });
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      onTestFinished(() => void clock.mockRestore());
+      const pass = () => void clock.mockReturnValue(now + 11 * day);
+      if (end === "pending") setChain({ pending: { has: () => (pass(), true) } as unknown as Set<string> });
+      const before = globalThis.fetch;
+      if (end === "unknown") globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        if (!String(url).endsWith("/transactions")) return before(url, init);
+        pass();
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch;
+      await authorize();
+      expect(await screen.findByTestId(`shop-sell-${end}`)).toHaveTextContent(text);
+    });
+
     it.each([true, false])("sends its owner to the wallet's activity when the wallet gave no answer, on Ethereum (with a price to change: %s)", async (listed) => {
       const chainId = CHAIN.ETHEREUM;
       const market = latestOffChainMarketplace(chainId).address;

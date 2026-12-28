@@ -443,6 +443,10 @@ describe("when an email account puts its LAND up for rent", () => {
     s.unread = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(alert).not.toBeInTheDocument());
+    // Read, the form goes on.
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
   });
 
   it("should keep the permission it read when reading it again fails on the review", async () => {
