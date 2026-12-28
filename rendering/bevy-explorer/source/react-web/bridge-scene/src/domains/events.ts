@@ -55,10 +55,34 @@ function listUrl(base: string, msg: GetEventsRequest): string {
   return `${base}/api/events?${params.join('&')}`
 }
 
+async function rows(url: string): Promise<EventData[]> {
+  const answer = await signed<EventRaw[]>(url)
+  if (!Array.isArray(answer)) throw new Error('events answer has no list')
+  return answer.map(mapEvent)
+}
+
+/** The next dates the service gives of a repeating event, unless asked for them all, which it serves 25 events a page. */
+const NEXT_DATES = 10
+const ALL_DATES_PAGE = 25
+
 async function list(msg: GetEventsRequest): Promise<EventData[]> {
-  const rows = await signed<EventRaw[]>(listUrl(await serviceBase('events'), msg))
-  if (!Array.isArray(rows)) throw new Error('events answer has no list')
-  return rows.map(mapEvent)
+  const base = await serviceBase('events')
+  const events = await rows(listUrl(base, msg))
+  if (msg.to == null) return events
+  // an event that repeats often has more dates before `to` than those that came with it
+  const to = Date.parse(msg.to)
+  const repeating = events.filter((e) => e.recurrent)
+  const cut = new Map(repeating.filter((e) => e.recurrent_dates.length >= NEXT_DATES && Date.parse(e.recurrent_dates[e.recurrent_dates.length - 1]) < to).map((e) => [e.id, e]))
+  for (let offset = 0; cut.size > 0 && offset < repeating.length; offset += ALL_DATES_PAGE) {
+    const page = await rows(`${base}/api/events?recurrent=true&with_recurrent_dates=true&limit=${ALL_DATES_PAGE}&offset=${offset}&to=${encodeURIComponent(msg.to)}`)
+    for (const { id, recurrent_dates } of page) {
+      const event = cut.get(id)
+      if (event == null) continue
+      event.recurrent_dates = recurrent_dates.filter((d) => Date.parse(d) < to)
+      cut.delete(id)
+    }
+  }
+  return events
 }
 
 async function setAttending(eventId: string, attending: boolean): Promise<void> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { addDays, startOfDay } from '../../features/events/eventFormat'
-import { calendarColumns, communityEvents, emptyEventsStore, eventsReducer, lobbyEvents, placeIds, type EventsStore } from '../../features/events/eventsStore'
+import { calendarColumns, communityEvents, dayEvents, emptyEventsStore, eventsReducer, lobbyEvents, placeIds, type EventsStore } from '../../features/events/eventsStore'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { eventAt } from './eventFixtures'
 
@@ -12,7 +12,7 @@ const loaded = (store: EventsStore, query: 'range' | 'live' | 'day' | 'highlight
 const ids = (columns: EventData[][]): string[][] => columns.map((c) => c.map((e) => e.id))
 
 describe('events store', () => {
-  it('puts each event under the local day it next starts on, and drops those before the first day', () => {
+  it('puts each event under the local day it starts on, and drops those before the first day', () => {
     const store = loaded(emptyEventsStore(), 'range', [eventAt('yesterday', at(-1, 23)), eventAt('a', at(0, 0)), eventAt('b', at(0, 23)), eventAt('c', at(2, 9)), eventAt('late', at(5, 1))])
     expect(ids(calendarColumns(store, today, 5, now))).toEqual([['a', 'b'], [], ['c'], [], []])
   })
@@ -22,6 +22,69 @@ describe('events store', () => {
     store = loaded(store, 'live', [eventAt('liveToday', at(0, 11), { live: true }), eventAt('liveSinceYesterday', at(-1, 9), { live: true })])
     expect(ids(calendarColumns(store, today, 2, now))).toEqual([['liveToday', 'liveSinceYesterday', 'later'], []])
     expect(ids(calendarColumns(store, addDays(today, 1), 2, now))).toEqual([[], []])
+  })
+
+  describe('an event that repeats', () => {
+    const HOUR = 60 * 60 * 1000
+    /** Repeats at each of `starts`, the first of them its next; `past` are dates the service still sends before it. */
+    const repeating = (id: string, starts: Date[], extra: Partial<EventData> = {}, past: Date[] = []): EventData =>
+      eventAt(id, starts[0], { recurrent: true, recurrent_dates: [...past, ...starts].map((d) => d.toISOString()), ...extra })
+    const daily = (from: number, count: number, hour: number): Date[] => Array.from({ length: count }, (_, i) => at(from + i, hour))
+    const starts = (column: EventData[]): Array<string | null> => column.map((e) => e.next_start_at)
+    const iso = (...dates: Date[]): string[] => dates.map((d) => d.toISOString())
+
+    it('is under each of its dates in the columns, at that date', () => {
+      const store = loaded(emptyEventsStore(), 'range', [repeating('daily', daily(0, 10, 18)), eventAt('once', at(1, 20)), repeating('weekly', [at(2, 9), at(9, 9)])])
+      const columns = calendarColumns(store, today, 5, now)
+      expect(ids(columns)).toEqual([['daily'], ['daily', 'once'], ['weekly', 'daily'], ['daily'], ['daily']])
+      expect(columns.map((c) => c.find((e) => e.id === 'daily')?.next_start_at)).toEqual(iso(...daily(0, 5, 18)))
+      expect(columns[3][0]).toMatchObject({ next_finish_at: at(3, 20).toISOString(), live: false })
+      expect(ids(calendarColumns(store, addDays(today, 5), 5, now))).toEqual([['daily'], ['daily'], ['daily'], ['daily'], ['weekly', 'daily']])
+    })
+
+    it('leaves out the dates before its next start, which the service sends its first of', () => {
+      const store = loaded(emptyEventsStore(), 'range', [repeating('w', [at(1, 9), at(8, 9)], {}, [at(-13, 9), at(0, 9)])])
+      expect(ids(calendarColumns(store, today, 3, now))).toEqual([[], ['w'], []])
+    })
+
+    it('is in a day once for each of its dates there', () => {
+      const store = loaded(emptyEventsStore(), 'day', [repeating('hourly', Array.from({ length: 40 }, (_, i) => new Date(at(0, 12).getTime() + i * HOUR)), { duration: HOUR / 2, live: true })])
+      const list = dayEvents(store, addDays(today, 1), now)
+      expect(starts(list)).toEqual(iso(...Array.from({ length: 24 }, (_, i) => at(1, i))))
+      expect(list.some((e) => e.live)).toBe(false)
+    })
+
+    it('is live on its next date only, and on a later one that already started', () => {
+      const store = loaded(emptyEventsStore(), 'range', [repeating('r', [at(0, 11), at(0, 12), at(0, 13)], { live: true, duration: 90 * 60 * 1000 })])
+      expect(calendarColumns(store, today, 1, now)[0].map((e) => e.live)).toEqual([true, true, false])
+    })
+
+    it('live since yesterday is in today for that date and for the one that starts tonight', () => {
+      const show = repeating('late', [at(-1, 23), at(0, 23), at(1, 23)], { live: true, duration: 14 * HOUR })
+      let store = loaded(emptyEventsStore(), 'range', [show, eventAt('noon', at(0, 12), { live: true }), eventAt('dinner', at(0, 20))])
+      store = loaded(store, 'live', [show, eventAt('noon', at(0, 12), { live: true })])
+      const columns = calendarColumns(store, today, 2, now)
+      expect(ids(columns)).toEqual([['noon', 'late', 'dinner', 'late'], ['late']])
+      expect(starts(columns[0]).filter((_, i) => columns[0][i].id === 'late')).toEqual(iso(at(-1, 23), at(0, 23)))
+      expect(columns[0].map((e) => e.live)).toEqual([true, true, false, false])
+      store = loaded(store, 'day', [show, eventAt('noon', at(0, 12), { live: true }), eventAt('dinner', at(0, 20))])
+      expect(dayEvents(store, today, now)).toEqual(columns[0])
+      expect(ids([dayEvents(store, addDays(today, 1), now)])).toEqual([['late']])
+    })
+
+    it('keeps the dates its own list read when another list knows fewer', () => {
+      let store = loaded(emptyEventsStore(), 'range', [repeating('daily', daily(0, 20, 18))])
+      store = loaded(store, 'highlighted', [repeating('daily', daily(0, 10, 18))])
+      expect(ids(calendarColumns(store, addDays(today, 12), 3, now))).toEqual([['daily'], ['daily'], ['daily']])
+    })
+
+    it('stays at its local hour over a change of the clocks', () => {
+      // two weeks around each change of 2026 and 2027 in New York, Santiago and Madrid
+      for (const from of [new Date(2026, 9, 20), new Date(2027, 2, 10), new Date(2026, 8, 1)]) {
+        const store = loaded(emptyEventsStore(), 'range', [repeating('daily', Array.from({ length: 21 }, (_, i) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + i, 0, 30)))])
+        for (const page of [0, 7, 14]) expect(ids(calendarColumns(store, addDays(from, page), 7, from))).toEqual(Array.from({ length: 7 }, () => ['daily']))
+      }
+    })
   })
 
   it('keeps one copy of an event for every list, so a reminder shows in each', () => {

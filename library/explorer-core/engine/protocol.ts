@@ -3320,8 +3320,9 @@ export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
+  /** The service compares both with an event's next start. UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
   from?: string
+  /** A repeating event then comes with each of its dates before `to`; else with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */

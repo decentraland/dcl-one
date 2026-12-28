@@ -1621,6 +1621,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: the calendar never steps before today.** unity-explorer steps back by the days
   shown and locks the arrow only on today itself, so after the highlighted events come or go,
   or past midnight, it reaches earlier days. Here a step back stops at today.
+- **Events page: a repeating event is on each of its dates.** Upstream shows it under its next
+  date only, in the calendar and in the day view. Here each date has its card, as on the website,
+  and the detail opens on the date pressed. The reminder is the event's, so it shows on
+  every one. A day view of today also lists the events live since an earlier day, as its column.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and
