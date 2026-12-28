@@ -10,7 +10,8 @@
 //! [`STALE_KEY_EXIT`], baking nothing, when the realm's scenes give the tile
 //! another key or it writes another version. That key rests for the realm
 //! retry interval (60 seconds) without counting a failure. Another key can
-//! queue immediately. A bake whose archive is already stored is not run. With
+//! queue immediately. A valid publication or local cache hit skips the bake.
+//! An unreadable publication defers it and a corrupt one allows repair. With
 //! `PUBLIC_URL` set the renderer downloads the tiles this node already holds
 //! from its `/bvimposters` (`--imposter-source`) and bakes only the missing
 //! ones; without it, it bakes every tile under the one asked for.
@@ -182,8 +183,7 @@ impl BakeTarget {
     }
 
     /// Before rendering, use the route's verification. A corrupt publication
-    /// needs repair, while one we cannot read may still be good. Immediately
-    /// after harvest the zips have just been verified, so a presence check suffices.
+    /// needs repair, while one we cannot read may still be good.
     pub(super) async fn needs_bake(&self, archive: &ImposterKey) -> bool {
         if self.published.is_none() {
             return !self.holds(archive).await;
@@ -1142,7 +1142,7 @@ pub async fn run_bake(
     let harvested = {
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
-            let harvested = harvest(&target, &staging.path, tile.level);
+            let harvested = harvest(&target, &staging.path, archive);
             staging.remove();
             harvested
         })
@@ -1191,7 +1191,9 @@ pub async fn run_bake(
         }
         return Err(anyhow!("bake produced no harvestable zips"));
     }
-    if !target.holds(&archive).await {
+    // An old, damaged publication can still exist after only the children
+    // were kept. Also check for eviction from a budgeted local store.
+    if !harvested.kept_requested_archive || !target.holds(&archive).await {
         return Err(Unfinished {
             unpublished: harvested.unpublished > 0,
             baked: harvested.into(),
@@ -1215,16 +1217,18 @@ fn file_fault(e: &anyhow::Error) -> bool {
 /// What [`harvest`] kept, how many verified zips it could not publish, and
 /// how many conflict with a healthy archive published under their key.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Harvested {
-    pub kept: usize,
+struct Harvested {
+    kept: usize,
+    /// The requested archive itself passed verification and was stored.
+    kept_requested_archive: bool,
     /// Those of `kept` that were not there before.
-    pub placed: usize,
-    pub unpublished: usize,
-    pub conflicted: usize,
+    placed: usize,
+    unpublished: usize,
+    conflicted: usize,
     /// Staged entries refused: a link, no regular file, too large.
-    pub refused: usize,
+    refused: usize,
     /// Those of `kept` whose spec says they hold a scene that failed.
-    pub degraded: usize,
+    degraded: usize,
 }
 
 /// Directory entries one harvest walks at most, across its version and level
@@ -1277,7 +1281,7 @@ fn refuse(harvested: &mut Harvested, path: &Path, why: &dyn std::fmt::Display) {
     }
 }
 
-/// Keeps every verified zip under `staging/imposters/v*/{0..=max_level}/`:
+/// Keeps every verified zip up to the requested level under `staging/imposters/v*/`:
 /// landed in the store, or with publications on published under its key.
 /// What the renderer left is not trusted: no link is followed (a directory
 /// on the way that is a link is skipped, an archive is opened with
@@ -1285,7 +1289,7 @@ fn refuse(harvested: &mut Harvested, path: &Path, why: &dyn std::fmt::Display) {
 /// [`super::MAX_ARCHIVE_BYTES`] is refused without blocking, and at most
 /// [`HARVEST_MAX_ENTRIES`] entries are walked. A refused entry is logged and
 /// counted ([`Harvested::refused`]); its siblings are still kept.
-pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<Harvested> {
+fn harvest(target: &BakeTarget, staging: &Path, requested: ImposterKey) -> Result<Harvested> {
     let mut harvested = Harvested::default();
     let mut walked = 0usize;
     let imposters = staging.join("imposters");
@@ -1314,7 +1318,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
             refuse(&mut harvested, &version.path(), &"not a directory");
             continue;
         }
-        for level in 0..=max_level {
+        for level in 0..=requested.tile.level {
             let level_dir = version.path().join(level.to_string());
             if std::fs::symlink_metadata(&level_dir).is_err() {
                 continue;
@@ -1350,7 +1354,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     }
                 };
                 let rel = key.rel();
-                if let Some(published) = &target.published {
+                let placed = if let Some(published) = &target.published {
                     // Harvest runs on a blocking thread of the runtime.
                     let body = bytes::Bytes::from(bytes);
                     let publish = || {
@@ -1370,15 +1374,16 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                         outcome => outcome,
                     };
                     match outcome {
-                        Ok(outcome @ (Outcome::Placed | Outcome::Kept)) => {
-                            harvested.kept += 1;
-                            harvested.placed += usize::from(outcome == Outcome::Placed);
-                            harvested.degraded += usize::from(degraded);
+                        Ok(Outcome::Placed) => true,
+                        Ok(Outcome::Kept) => false,
+                        Ok(Outcome::Conflict(_)) => {
+                            harvested.conflicted += 1;
+                            continue;
                         }
-                        Ok(Outcome::Conflict(_)) => harvested.conflicted += 1,
                         Err(e) => {
                             tracing::warn!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed");
                             harvested.unpublished += 1;
+                            continue;
                         }
                     }
                 } else if let Some(store) = &target.store {
@@ -1386,10 +1391,14 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     // which may lie on another filesystem.
                     let held = store.path(&rel).is_some_and(|path| path.is_file());
                     store.land_blocking(&rel, &bytes)?;
-                    harvested.kept += 1;
-                    harvested.placed += usize::from(!held);
-                    harvested.degraded += usize::from(degraded);
-                }
+                    !held
+                } else {
+                    continue;
+                };
+                harvested.kept_requested_archive |= key == requested;
+                harvested.kept += 1;
+                harvested.placed += usize::from(placed);
+                harvested.degraded += usize::from(degraded);
             }
         }
     }
@@ -1819,6 +1828,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_bake_without_the_archive_asked_for_is_no_success() {
+        for damaged in [false, true] {
+            check_missing_bake_output(damaged).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn check_missing_bake_output(damaged: bool) {
         let dir = tempdir("bake-worker-other");
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
@@ -1833,10 +1849,19 @@ mod tests {
         // The renderer makes 2,4 and 3,5 of level 0, not the tile above them.
         let above = asked(TileKey::new(1, 2, 4).unwrap());
         let made = asked(TileKey::new(0, 2, 4).unwrap());
+        // A previous publication was damaged. Merely finding its file after
+        // the children were kept must not turn the failed repair into success.
+        if damaged {
+            published
+                .publish(&above.rel(), bytes::Bytes::from_static(b"truncated"))
+                .await
+                .unwrap();
+        }
         let runs =
             bake_through_the_worker(&dir, published.clone(), rows.clone(), &realm, above).await;
         assert_eq!(runs, 1);
         assert_eq!(rows.row(&above), Some((1, 1)), "a failure");
+        assert_eq!(published.present(&above.rel()).await, damaged);
         assert!(published.present(&made.rel()).await, "kept all the same");
     }
 
@@ -2568,7 +2593,11 @@ exit 1"#,
         )
         .unwrap();
         let target = BakeTarget::shared(dir.0.join("bakes"), published);
-        assert_eq!(harvest(&target, &staging, 0).unwrap(), Harvested::default());
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        assert_eq!(
+            harvest(&target, &staging, archive).unwrap(),
+            Harvested::default()
+        );
     }
 
     /// With publications, a harvest publishes every version directory's
@@ -2601,11 +2630,14 @@ exit 1"#,
             stage(skipped, 1, 4);
         }
         let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
-        let harvested = tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        let harvested =
+            tokio::task::block_in_place(|| harvest(&target, &staging, archive)).unwrap();
         assert_eq!(
             harvested,
             Harvested {
                 kept: 2,
+                kept_requested_archive: true,
                 placed: 2,
                 unpublished: 0,
                 conflicted: 0,
@@ -2706,7 +2738,7 @@ exit 1"#,
             Duration::from_secs(10),
             tokio::task::spawn_blocking({
                 let staging = staging.clone();
-                move || harvest(&target, &staging, 1)
+                move || harvest(&target, &staging, asked(TileKey::new(1, 2, 4).unwrap()))
             }),
         )
         .await
@@ -2717,6 +2749,7 @@ exit 1"#,
             harvested,
             Harvested {
                 kept: 1,
+                kept_requested_archive: false,
                 placed: 1,
                 unpublished: 0,
                 conflicted: 0,
@@ -2760,11 +2793,14 @@ exit 1"#,
         )
         .unwrap();
         let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
-        let harvest = || tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        let harvest =
+            || tokio::task::block_in_place(|| harvest(&target, &staging, archive)).unwrap();
 
         published.faults().hash_read_fails.store(ATTEMPTS, SeqCst);
         let harvested = harvest();
         assert_eq!((harvested.kept, harvested.unpublished), (1, 0));
+        assert!(harvested.kept_requested_archive);
         assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
         published
             .faults()
@@ -2772,6 +2808,7 @@ exit 1"#,
             .store(2 * ATTEMPTS, SeqCst);
         let harvested = harvest();
         assert_eq!((harvested.kept, harvested.unpublished), (0, 1));
+        assert!(!harvested.kept_requested_archive);
         assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
     }
 
@@ -2854,7 +2891,10 @@ exit 1"#,
         )
         .unwrap();
         let target = BakeTarget::new(store.clone(), Some(dir.0.join("scratch")));
-        assert_eq!(harvest(&target, &staging, 0).unwrap().kept, 1);
+        let archive = ImposterKey::new(1, 0, 2, 4, k(888)).unwrap();
+        let harvested = harvest(&target, &staging, archive).unwrap();
+        assert_eq!(harvested.kept, 1);
+        assert!(harvested.kept_requested_archive);
         assert_eq!(
             std::fs::read(
                 store

@@ -1938,9 +1938,11 @@ Invariants:
   removed on every way out. A baker that dies leaves its row `baking` until
   the expiry; the publication ledger decides the bytes of a key whatever
   process writes them (see "File publication ledger workload").
-- **Outcomes.** A claimed archive already published (a bake of a tile above
-  made it) is not baked: the row rests with no rest and its `failures`
-  unchanged. If the renderer cannot load the realm or its scene pointers
+- **Outcomes.** If a claimed archive already has a valid publication or the
+  worker cannot read it, the worker skips the bake with no rest and leaves
+  `failures` unchanged. A corrupt archive can be baked again. Keeping only
+  the children does not count as a successful repair of the requested tile.
+  If the renderer cannot load the realm or its scene pointers
   (`impost` exit 41), the worker releases the row for another try in 60 seconds without
   counting a failure, just as when the realm readiness check fails.
   A renderer that finds the realm's scenes give the tile another

@@ -750,19 +750,19 @@ Transfer encryption keys only through deployment secret configuration.
 
 ### 6. Rebuild chain data and generated caches
 
-Imposters are generated scene images used for distant views. To copy an existing
-renderer imposter cache, choose the destination configured on the node.
-With `IMPOSTERS_DIR` set, supply the cache's realm from the node's realm table
-and the target `DATABASE_URL` for the publication ledger.
+Imposters are generated scene images used for distant views. Set
+`IMPOSTER_ZIP_OUTPUT` to the directory passed to `impost --zip-output`.
+It contains the `imposters/v<version>/<level>/` archive tree. With
+`IMPOSTERS_DIR` set, supply the target `DATABASE_URL` for the publication ledger.
 
 ```sh
-catalyst bvimposters seed "$IMPOSTER_REALM_CACHE" --realm "$IMPOSTER_REALM"
+catalyst bvimposters seed "$IMPOSTER_ZIP_OUTPUT"
 ```
 
 With `IMPOSTERS_DIR` unset, seed the evictable cache only.
 
 ```sh
-catalyst bvimposters seed "$IMPOSTER_REALM_CACHE" --store-root "$BVIMPOSTERS_STORE_ROOT"
+catalyst bvimposters seed "$IMPOSTER_ZIP_OUTPUT" --store-root "$BVIMPOSTERS_STORE_ROOT"
 ```
 
 Check the DCL NAME reader with a known registered World and its current
@@ -1367,7 +1367,7 @@ old service, while dropping all pending work could lose an outcome owed to a use
 | `catalyst content repair-profile-snapshots` | After content sync, fetch missing active-profile avatar renders from `SYNC_SOURCE` into referenced content storage. |
 | `catalyst explore import-likes` | Alternate likes-only JSONL import for settling mirrored vote totals; use the [Places procedure](../services/catalyst/docs/places.md), after the source stops taking votes and before target votes open. Each entity is settled once, so it is not a repeating catch-up tool. |
 | `catalyst camera-reel import` | Separate Camera ingestion route; historical SQL migration must precede it. It does not replace the source photo/filename/MIME migration. |
-| `catalyst bvimposters seed` | Import a renderer cache's existing imposter results; optional when those results are supplied another way. |
+| `catalyst bvimposters seed` | Import archives from an `impost --zip-output` directory. Optional when the node receives these archives another way. |
 | `catalyst shop notice-rewind` | Set where Shop resumes reading chain changes for notifications, using the stopped events-notifier's final SQL positions, after notification import and index catch-up, before enabling producers; follow [Shop notices](../services/catalyst/docs/shop-notices.md#cutover-from-events-notifier). |
 | Content sync, catalogue mirrors and chain indexers | Rebuild peer/chain-derived data; not PostgreSQL service imports. Configure and verify these separately. |
 
