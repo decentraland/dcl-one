@@ -147,6 +147,23 @@ describe('when the admin toolkit reads its lists', () => {
     });
   });
 
+  describe('and two reads of the admins answer out of order', () => {
+    it('should keep what the last one asked was told', async () => {
+      await start();
+      let answerFirst = (_: unknown) => {};
+      onAdmins
+        .mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)))
+        .mockResolvedValueOnce(admins(HOST, GUEST));
+
+      const first = toolkit.fetchSceneAdmins();
+      await toolkit.fetchSceneAdmins();
+      answerFirst(admins(HOST));
+      await first;
+
+      expect(listed()).toEqual([HOST, GUEST]);
+    });
+  });
+
   describe('and the scene runs in a preview', () => {
     beforeEach(async () => {
       host.isPreview = true;
@@ -183,6 +200,25 @@ describe('when the admin toolkit reads its lists', () => {
       expect(setError).toHaveBeenCalledWith(
         'Please try again with a valid NAME or wallet address.',
       );
+      expect(host.sent).toEqual(['admin:sync-admins']);
+    });
+
+    it('should tell them after a later read when the first has no answer either', async () => {
+      onAdmins.mockResolvedValueOnce(LOST).mockResolvedValue(admins(HOST, GUEST));
+
+      await add();
+      expect(host.sent).toEqual([]);
+      await wait(2);
+
+      expect(listed()).toEqual([HOST, GUEST]);
+      expect(host.sent).toContain('admin:sync-admins');
+    });
+
+    it('should tell them when another admin was removed meanwhile', async () => {
+      onAdmins.mockResolvedValue(admins(GUEST));
+
+      await add();
+
       expect(host.sent).toEqual(['admin:sync-admins']);
     });
 
@@ -236,6 +272,33 @@ describe('when the admin toolkit reads its lists', () => {
       await toolkit.fetchSceneBans();
 
       expect(toolkit.getSceneBansCache()).toEqual(bans.slice(0, PAGE));
+      expect(toolkit.getSceneBansTotal()).toBe(bans.length);
+    });
+  });
+
+  describe('and the bans were read before', () => {
+    const [first, second] = [HOST, GUEST].map(bannedAddress => ({ bannedAddress, name: '' }));
+
+    beforeEach(async () => {
+      onBans.mockResolvedValueOnce(answer({ results: [first, second], total: 2 }));
+      await toolkit.fetchSceneBans();
+      onBans.mockResolvedValue(LOST);
+    });
+
+    it('should keep them when a later read fails', async () => {
+      await toolkit.fetchSceneBans();
+
+      expect(toolkit.getSceneBansCache()).toEqual([first, second]);
+      expect(toolkit.getSceneBansTotal()).toBe(2);
+    });
+
+    it('should take off only the person who was unbanned when the read after it fails', async () => {
+      onBans.mockResolvedValueOnce(answer({}));
+
+      expect(await moderation.handleUnbanUser(HOST)).toBe(true);
+
+      expect(toolkit.getSceneBansCache()).toEqual([second]);
+      expect(toolkit.getSceneBansTotal()).toBe(1);
     });
   });
 
