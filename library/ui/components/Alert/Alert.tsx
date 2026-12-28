@@ -15,7 +15,7 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   role?: 'alert' | 'status' | 'note'
   /**
    * `lg` is the notice a purchase ends on (Figma "Purchase completed"): a 2px rim in the tone's colour, a 44px icon centred
-   * against the message and 20px text.
+   * against the message and 20px text. At 767px and narrower the icon is over the message, in 16px.
    */
   size?: 'lg'
   /** An icon in place of the tone's. Decorative: the message says what it means. */

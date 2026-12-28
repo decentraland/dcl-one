@@ -21,7 +21,7 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { AllowMarketplace } from "../../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
@@ -324,7 +324,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
           ) : null}
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Marketplace&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Marketplace is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -355,9 +355,9 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
-            <DialogNote>
+            <Alert tone="info" role="note">
               Buyers pay in <ShopManaText network={network} /> on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
-            </DialogNote>
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
                 Cancel

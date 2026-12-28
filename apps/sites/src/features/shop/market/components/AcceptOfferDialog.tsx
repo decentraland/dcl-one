@@ -144,13 +144,13 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof TokenMovedError) return { kind: "error", retry: false, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{permissionGiven ? ` ${staysAuthorized(token)}` : null}</> };
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
-  if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
+  if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Authorizing the Marketplace with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   if (isTxReverted(error))
     return failed(
       step === "approve" ? (
-        "The network rejected the Marketplace's permission."
+        "The network rejected the authorization."
       ) : (
         <>
           The network rejected it: the offer may have been cancelled, or its MANA spent. Check that <TokenNameText token={token} /> is still in your items before you try again.
@@ -232,6 +232,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   /** The permission was given in this dialog: it stays, also while a listing holds the offer back. */
   const [stays, setStays] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
+  /** Whether an email account pressed: how it ended keeps its words, whoever is signed in by then. */
+  const [byEmail, setByEmail] = useState(relaysOnly);
   const [typed, setTyped] = useState("");
   const { prepared, again } = usePreparedOffer(managed && !moved, bid, openedAs);
   const preparing = managed && (prepared.kind === "off" || prepared.kind === "reading");
@@ -283,6 +285,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
     if (managed && !reviewed) return;
     if (reviewed && !reviewed.signedIn()) return again();
+    setByEmail(relaysOnly);
     // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferAccept(tokenKey(token));
     if (!hold) {
@@ -412,13 +415,15 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             ? "Accepting the offer…"
             : "Confirm the sale in your wallet…";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.
-  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
+  const viaRelay = byEmail || (phase.kind === "unknown" && !!phase.relayed);
+  // A wallet's owner pressed Authorize; an email account, whose dialog has no such step, reads of a permission.
+  const asked = byEmail ? "the Marketplace's permission" : "the authorization";
   const title: Record<Phase["kind"], string> = {
     review: "Accept offer",
     steps: "Accept offer",
     working: "Accept offer",
     pending: "Still confirming",
-    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? "Permission not confirmed" : "Check My items",
+    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? (byEmail ? "Permission not confirmed" : "Authorization not confirmed") : "Check My items",
     error: "Oops! Something went wrong",
     gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
@@ -515,7 +520,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
               </>
             ) : (
               <>
-                {network} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so the offer wasn&apos;t accepted. Accept it once it does.
+                {network} hasn&apos;t confirmed {asked} yet, so the offer wasn&apos;t accepted. Accept it once it does.
               </>
             )
           }
@@ -536,12 +541,12 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
               phase.step === "accept" ? (
                 <>We couldn&apos;t tell whether the offer for {named} was accepted. Wait a few minutes and check whether it&apos;s still in My items before you try again.</>
               ) : (
-                <>We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so the offer wasn&apos;t accepted. Wait a few minutes before you try again.</>
+                <>We couldn&apos;t tell whether {asked} went out, so the offer wasn&apos;t accepted. Wait a few minutes before you try again.</>
               )
             ) : phase.step === "accept" ? (
               <>We couldn&apos;t tell whether the offer for {named} was accepted. Check your wallet&apos;s activity, and whether it&apos;s still in My items, before you try again.</>
             ) : (
-              <>We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so the offer wasn&apos;t accepted. Check your wallet&apos;s activity before you try again.</>
+              <>We couldn&apos;t tell whether the authorization went out, so the offer wasn&apos;t accepted. Check your wallet&apos;s activity before you try again.</>
             )
           }
         >
@@ -558,7 +563,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       ) : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {relaysOnly ? "account" : "wallet"}.</>}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {byEmail ? "account" : "wallet"}.</>}>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items

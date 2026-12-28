@@ -640,6 +640,32 @@ describe("old links naming a bid", () => {
     expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("9.75 MANA");
   });
 
+  it("My items finds the bid its link names past the first hundred", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const received = Array.from({ length: 130 }, (_, i) => ({ ...RECEIVED_BIDS[1]!, id: `b-${i}`, seller: wallet.address }));
+    const m = mountShop({
+      path: "/shop/my-items?section=bids&bid=b-120",
+      who: "web3",
+      wallet,
+      routes: [
+        importable(0),
+        nfts([nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address })]),
+        {
+          method: "GET",
+          path: /^\/v1\/bids$/,
+          reply: ({ url }) => {
+            const offset = Number(url.searchParams.get("offset"));
+            const rows = url.searchParams.get("bidder") ? [] : received;
+            return { body: { ok: true, data: { results: rows.slice(offset, offset + 100), total: rows.length } } };
+          },
+        },
+      ],
+    });
+    await waitFor(() => expect(m.router.state.location.search).toBe("?bid=b-120"));
+    expect(m.router.state.location.pathname).toBe(`/shop/token/${received[0]!.contractAddress.toLowerCase()}/${received[0]!.tokenId}/bids`);
+  });
+
   it("a bid that is no longer open says so on My items", async () => {
     const wallet = fakeWallet();
     mountShop({

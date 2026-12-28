@@ -8978,7 +8978,9 @@ the reservation first reads the live `authorized` pledge of this request's own
 signed request arriving again never moves a binding. Failing that, it reads
 the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
-its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
+its lines by `authorization_id`), taking it `FOR UPDATE`. A usage settlement
+(`settlement.rs`, `settle_usage`) locks in the same order: the wallet, then the
+authorization. A pledge that still
 holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
 this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
