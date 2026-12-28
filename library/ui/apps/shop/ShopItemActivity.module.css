@@ -40,6 +40,10 @@
   width: 100%;
 }
 
+.offerAction {
+  align-self: center;
+}
+
 /* table-header-cell: label/xs-caps in text/secondary, over the rows' columns. */
 .header,
 .row {

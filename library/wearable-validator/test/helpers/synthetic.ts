@@ -1,6 +1,7 @@
-import { Document, WebIO, type Material, type Node } from "@gltf-transform/core";
+import { Document, WebIO, type Material, type mat4, type Node } from "@gltf-transform/core";
 import { encode as encodePng } from "fast-png";
 import JSZip from "jszip";
+import { IDENTITY, multiply } from "../../src/logic/gltf.js";
 import { AVATAR_BONE_NAMES } from "../../src/manifest/index.js";
 
 const io = new WebIO();
@@ -87,8 +88,13 @@ export interface SyntheticOptions {
   nodeScale?: number;
   /** Bone translations that move named bones away from their bind position: a file saved in another pose (with `standing`). */
   pose?: Record<string, [number, number, number]>;
-  /** Store POSITION as normalized int16 (KHR_mesh_quantization); every coordinate must lie within ±1 m. */
-  quantizedPositions?: boolean;
+  /**
+   * Store the cube as a quantizer does (KHR_mesh_quantization): int16 positions that fill the type's range, with the
+   * cube's size and place in the inverse bind matrices, or on the node of an unskinned cube.
+   */
+  quantizedPositions?: "normalized" | "integers";
+  /** Uniform scale on named bones, which the inverse bind matrices do not have. */
+  boneScale?: Record<string, number>;
   /** Name of the primary material (default "Wearable_MAT"). */
   materialName?: string;
   /** Name of the cube mesh (default "cube"). */
@@ -145,8 +151,17 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
   const positions = cubePositions(scale, options.triangles ?? 12);
   if (options.offset) for (let i = 0; i < positions.length; i++) positions[i] += options.offset[i % 3];
   const position = doc.createAccessor("POSITION").setType("VEC3").setBuffer(buffer);
-  if (options.quantizedPositions) position.setArray(Int16Array.from(positions, (value) => Math.round(value * 32767))).setNormalized(true);
-  else position.setArray(positions);
+  position.setArray(positions);
+  let dequantize: readonly number[] = IDENTITY;
+  if (options.quantizedPositions) {
+    const [min, max] = [position.getMin([]), position.getMax([])];
+    const half = Math.max(...max.map((value, axis) => (value - min[axis]) / 2));
+    const centre = min.map((value, axis) => (value + max[axis]) / 2);
+    position.setArray(Int16Array.from(positions, (value, i) => Math.round(((value - centre[i % 3]) / half) * 32767)));
+    position.setNormalized(options.quantizedPositions === "normalized");
+    const step = position.getNormalized() ? half : half / 32767;
+    dequantize = [step, 0, 0, 0, 0, step, 0, 0, 0, 0, step, 0, ...centre, 1];
+  }
 
   const material = doc.createMaterial(options.materialName ?? "Wearable_MAT");
   if (options.texture) {
@@ -176,6 +191,7 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
   const meshNode = doc.createNode("cube_node").setMesh(mesh);
   if (options.rootRotation) meshNode.setRotation(options.rootRotation);
   if (options.nodeScale) meshNode.setScale([options.nodeScale, options.nodeScale, options.nodeScale]);
+  if (options.quantizedPositions && options.skinned === false) meshNode.setMatrix(multiply(meshNode.getMatrix(), dequantize) as mat4);
   scene.addChild(meshNode);
 
   for (let i = 0; i < (options.extraMaterials ?? 0); i++) {
@@ -224,6 +240,8 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
     for (const bone of boneNodes) {
       const moved = options.pose?.[bone.getName()];
       if (moved) bone.setTranslation(moved);
+      const scaled = options.boneScale?.[bone.getName()];
+      if (scaled) bone.setScale([scaled, scaled, scaled]);
     }
   }
   if (options.skinned !== false) {
@@ -232,12 +250,12 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
     const skin = doc.createSkin("skin");
     for (const b of jointNodes) skin.addJoint(b);
     meshNode.setSkin(skin);
-    if (options.standing) {
+    if (options.standing || options.quantizedPositions) {
       // bind = each joint's standing position, inverted
       const inverseBind = new Float32Array(jointNodes.length * 16);
       jointNodes.forEach((bone, i) => {
-        const t = standingAt(bone);
-        inverseBind.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -t[0], -t[1], -t[2], 1], i * 16);
+        const t = options.standing ? standingAt(bone) : [0, 0, 0];
+        inverseBind.set(multiply([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -t[0], -t[1], -t[2], 1], dequantize), i * 16);
       });
       skin.setInverseBindMatrices(doc.createAccessor("inverse_bind").setType("MAT4").setArray(inverseBind).setBuffer(buffer));
     }

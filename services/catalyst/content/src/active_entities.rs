@@ -79,6 +79,16 @@ async fn lookup_masked(
     values: &[String],
     fields: &[EntityField],
 ) -> AppResult<Vec<MaskedEntity>> {
+    let masked = |docs: &[EntityDoc]| {
+        docs.iter()
+            .filter_map(EntityDoc::to_value)
+            .map(|e| mask_entity(&e, Some(fields)))
+            .collect()
+    };
+    // Read-through fills in whole entities.
+    if state.read_through().is_some() {
+        return Ok(masked(&lookup(state, use_ids, values).await?));
+    }
     let columns = MaskedColumns {
         content: fields.contains(&EntityField::Content),
         metadata: fields.contains(&EntityField::Metadata),
@@ -89,11 +99,7 @@ async fn lookup_masked(
         queries::masked_entity_docs_by_pointers(&state.pool, values, columns).await?
     };
     retain_non_denylisted(&mut docs, &state.denylist);
-    Ok(docs
-        .iter()
-        .filter_map(EntityDoc::to_value)
-        .map(|e| mask_entity(&e, Some(fields)))
-        .collect())
+    Ok(masked(&docs))
 }
 
 /// POST /entities/active[?fields=content,pointers,metadata]: missing entities are silently

@@ -557,7 +557,7 @@ async fn inputs(
                 sale_input_epoch AS epoch,reorg_rewinds::bigint AS revision,$4::bigint AS required_from,$2::bigint AS required_to
                 FROM shop.chain_cursor WHERE indexer='collections' AND network='matic'
                   AND chain_id=137 AND full_history AND start_block<=$1 AND folded_block>=$2
-                  AND folded_at BETWEEN $3::timestamp - interval '30 minutes' AND $3 AND last_block_hash IS NOT NULL
+                  AND folded_at BETWEEN $3::timestamp - interval '30 minutes' AND $3::timestamp + interval '10 minutes' AND last_block_hash IS NOT NULL
                   AND quarantined_at IS NULL AND diverged_at IS NULL AND rebuild_requested_at IS NULL")
                 .bind(casts::to_i64(super::collections_index::START_BLOCK)?).bind(last).bind(now.naive_utc()).bind(first)
                 .fetch_optional(&mut *c).await?;
@@ -709,7 +709,7 @@ async fn admit(
     if !inputs.covers_through(&marker) {
         return Ok(Err("late_count"));
     }
-    if at > now.naive_utc() {
+    if at > (now + chain_walk::MAX_CLOCK_SKEW).naive_utc() {
         return Ok(Err("unpublished"));
     }
     let earliest = inputs

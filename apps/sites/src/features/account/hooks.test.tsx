@@ -15,17 +15,11 @@ const api = vi.hoisted(() => ({
   fetchSubscription: vi.fn(),
   putSubscription: vi.fn(),
   putEmail: vi.fn(),
-  fetchCreditsStatus: vi.fn(),
-  optOutOfCredits: vi.fn(),
 }));
 vi.mock("@/data/lib/account/notifications", () => ({
   fetchSubscription: api.fetchSubscription,
   putSubscription: api.putSubscription,
   putEmail: api.putEmail,
-}));
-vi.mock("@/data/lib/account/credits", () => ({
-  fetchCreditsStatus: api.fetchCreditsStatus,
-  optOutOfCredits: api.optOutOfCredits,
 }));
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -33,12 +27,9 @@ import type { SubscriptionDetails, SubscriptionResponse } from "@/data/lib/accou
 import {
   ACCOUNT_STALE_MS,
   accountKeys,
-  creditsStatusQuery,
   subscriptionQuery,
 } from "@/data/lib/account/queries";
 import {
-  useCreditsStatus,
-  useOptOutOfCredits,
   useSetEmail,
   useSubscription,
   useUpdateSubscription,
@@ -55,7 +46,6 @@ let subscription: SubscriptionResponse;
 let otherSubscription: SubscriptionResponse;
 let subscriptionKey: ReturnType<typeof accountKeys.subscription>;
 let otherSubscriptionKey: ReturnType<typeof accountKeys.subscription>;
-let creditsKey: ReturnType<typeof accountKeys.creditsStatus>;
 
 let client: QueryClient;
 function wrapper({ children }: { children: ReactNode }) {
@@ -93,7 +83,6 @@ beforeEach(() => {
   otherSubscription = { address: OTHER, email: "john.doe@example.com", details };
   subscriptionKey = accountKeys.subscription(SIGNER);
   otherSubscriptionKey = accountKeys.subscription(OTHER);
-  creditsKey = accountKeys.creditsStatus(SIGNER);
 });
 afterEach(() => {
   cleanup();
@@ -106,19 +95,11 @@ describe("account keys", () => {
     it("should keep the subscription under the lowercased account's private prefix", () => {
       expect(subscriptionKey).toEqual(["private", SIGNER.toLowerCase(), "account", "subscription"]);
     });
-
-    it("should keep the credits status under the lowercased account's private prefix", () => {
-      expect(creditsKey).toEqual(["private", SIGNER.toLowerCase(), "account", "credits-status"]);
-    });
   });
 
   describe("when their queries are built", () => {
     it("should declare the subscription's freshness, so loader data and the page agree on it", () => {
       expect(subscriptionQuery(identity).staleTime).toBe(ACCOUNT_STALE_MS);
-    });
-
-    it("should declare the credits status's freshness, so loader data and the page agree on it", () => {
-      expect(creditsStatusQuery(identity).staleTime).toBe(ACCOUNT_STALE_MS);
     });
   });
 });
@@ -127,9 +108,7 @@ describe("read hooks", () => {
   describe("when they read signed in and signed out", () => {
     beforeEach(() => {
       api.fetchSubscription.mockReturnValue(new Promise(() => {}));
-      api.fetchCreditsStatus.mockReturnValue(new Promise(() => {}));
       renderHook(() => useSubscription(identity), { wrapper });
-      renderHook(() => useCreditsStatus(identity), { wrapper });
       renderHook(() => useSubscription(null), { wrapper });
     });
 
@@ -138,7 +117,7 @@ describe("read hooks", () => {
         .getQueryCache()
         .getAll()
         .flatMap((query) => query.observers.map((observer) => observer.options.staleTime));
-      expect(staleTimes).toEqual([ACCOUNT_STALE_MS, ACCOUNT_STALE_MS, ACCOUNT_STALE_MS]);
+      expect(staleTimes).toEqual([ACCOUNT_STALE_MS, ACCOUNT_STALE_MS]);
     });
   });
 });
@@ -562,121 +541,6 @@ describe("useSetEmail", () => {
 
     it("should leave the other account's subscription untouched", () => {
       expect(client.getQueryData(otherSubscriptionKey)).toEqual(otherSubscription);
-    });
-  });
-});
-
-describe("credits", () => {
-  let enrolled: { status: string; optedOutAt: string | null };
-
-  beforeEach(() => {
-    enrolled = { status: "enrolled", optedOutAt: null };
-  });
-
-  describe("when signed out", () => {
-    let result: { current: ReturnType<typeof useCreditsStatus> };
-
-    beforeEach(() => {
-      api.fetchCreditsStatus.mockResolvedValue(enrolled);
-      ({ result } = renderHook(() => useCreditsStatus(null), { wrapper }));
-    });
-
-    it("should stay idle", () => {
-      expect(result.current.fetchStatus).toBe("idle");
-    });
-
-    it("should not read the status", () => {
-      expect(api.fetchCreditsStatus).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("when signed in", () => {
-    let result: { current: ReturnType<typeof useCreditsStatus> };
-
-    beforeEach(() => {
-      api.fetchCreditsStatus.mockResolvedValue(enrolled);
-      ({ result } = renderHook(() => useCreditsStatus(identity), { wrapper }));
-    });
-
-    it("should read the status once", async () => {
-      await waitFor(() => expect(result.current.data).toEqual({ status: "enrolled", optedOutAt: null }));
-      expect(api.fetchCreditsStatus).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe("when the member leaves while another account's status is shown", () => {
-    let mine: { result: { current: ReturnType<typeof useCreditsStatus> } };
-    let theirs: { result: { current: ReturnType<typeof useCreditsStatus> } };
-    let left: { status: string; optedOutAt: string | null };
-
-    beforeEach(async () => {
-      api.fetchCreditsStatus.mockImplementation(async (who: AuthIdentity) =>
-        who.signer === OTHER ? { status: "enrolled", optedOutAt: null } : { status: "enrolled", optedOutAt: null },
-      );
-      mine = renderHook(() => useCreditsStatus(identity), { wrapper });
-      theirs = renderHook(() => useCreditsStatus(other), { wrapper });
-      await waitFor(() => expect(api.fetchCreditsStatus).toHaveBeenCalledTimes(2));
-      left = { status: "opted_out", optedOutAt: "2026-11-10T00:00:00.000Z" };
-      api.fetchCreditsStatus.mockResolvedValue(left);
-      api.optOutOfCredits.mockResolvedValue(undefined);
-
-      const { result } = renderHook(() => useOptOutOfCredits(), { wrapper });
-      act(() => result.current.mutate({ identity }));
-      await waitFor(() => expect(mine.result.current.data).toEqual(left));
-    });
-
-    it("should show the status read again for the account that left", () => {
-      expect(mine.result.current.data).toEqual(left);
-    });
-
-    it("should opt that account out", () => {
-      expect(api.optOutOfCredits).toHaveBeenCalledWith(identity);
-    });
-
-    it("should read the status again only once", () => {
-      expect(api.fetchCreditsStatus).toHaveBeenCalledTimes(3);
-    });
-
-    it("should leave the other account's status alone", () => {
-      expect(theirs.result.current.data).toEqual({ status: "enrolled", optedOutAt: null });
-    });
-  });
-
-  describe("when an account switch removes the entry while leaving is pending", () => {
-    beforeEach(async () => {
-      client.setQueryData(creditsKey, enrolled);
-      const write = deferred();
-      api.optOutOfCredits.mockReturnValue(write.promise);
-
-      const { result } = renderHook(() => useOptOutOfCredits(), { wrapper });
-      act(() => result.current.mutate({ identity }));
-      await waitFor(() => expect(api.optOutOfCredits).toHaveBeenCalled());
-      client.removeQueries({ queryKey: ["private", SIGNER.toLowerCase()] });
-      await act(async () => write.resolve());
-      await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    });
-
-    it("should not bring back the removed entry", () => {
-      expect(client.getQueryData(creditsKey)).toBeUndefined();
-    });
-
-    it("should not read the status again", () => {
-      expect(api.fetchCreditsStatus).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("when leaving fails", () => {
-    beforeEach(async () => {
-      client.setQueryData(creditsKey, enrolled);
-      api.optOutOfCredits.mockRejectedValue(new Error("500"));
-
-      const { result } = renderHook(() => useOptOutOfCredits(), { wrapper });
-      act(() => result.current.mutate({ identity }));
-      await waitFor(() => expect(result.current.isError).toBe(true));
-    });
-
-    it("should keep the enrolled status", () => {
-      expect(client.getQueryData(creditsKey)).toEqual({ status: "enrolled", optedOutAt: null });
     });
   });
 });

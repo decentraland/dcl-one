@@ -16,7 +16,9 @@
 //! sent with another `Content-Encoding` is a failure too: stored bytes are
 //! served under the node's own headers. With `ABGEN_RESULT_CDN` set, a key the upstream answers gone
 //! for, or any key with no upstream, is asked there next (`first_source`):
-//! an entity converted only on this node is on no upstream. Those reads take
+//! an entity converted only on this node is on no upstream. So is a manifest
+//! the upstream has only as a failed conversion ([`failed_manifest`]): a
+//! successful one there is served instead. Those reads take
 //! [`RESULT_IN_FLIGHT`] slots of their own and wait a bounded time for an
 //! answer, so a results CDN that does not answer holds none of the
 //! upstream's; a key gone upstream whose results read fails is a 404 this
@@ -60,12 +62,13 @@
 //! explicit success (`exitCode` 0, or 12 when some assets failed and the
 //! bundles stand; a missing code is no success) has its listed files fetched
 //! and published under its version lane (`<version>/assets/<file>`, else
-//! `<version>/<entityId>/<file>`), then its row written
+//! `<version>/<entityId>/<file>`; `<version>/<file>` before v25), then its row written
 //! ([`refresh_manifest`], which the conversion job also runs on its own
 //! results), so a replica with the upstream disabled serves both. One pod
 //! runs at most [`MANIFEST_REFRESHES`] such refreshes at once; past that a
 //! manifest is served without one. A failure
-//! or malformed manifest is served, never stored. A manifest's row is
+//! or malformed manifest is never stored, and is served only when no source
+//! and no row has a successful one. A manifest's row is
 //! written with the generation read before its fetch, so a refresh that
 //! started before the row was retired or rewritten changes nothing. A
 //! manifest is served from the pod's memory copy, then from the sources, and
@@ -122,9 +125,11 @@ use bytes::Bytes;
 use super::Shared;
 use crate::filecache::{FileCache, Served, Source, Supply, valid_rel};
 use crate::publication::manifests::{
-    Assets, MAX_MANIFEST_BYTES, Manifests, Put, TOMBSTONE_RETENTION,
+    Assets, MAX_MANIFEST_BYTES, Manifests, Put, TOMBSTONE_RETENTION, both_stored_sql,
 };
 use crate::publication::{ASSET_BUNDLES, Ledger, Outcome, PublishedStore, Record, overlapping};
+
+pub(super) mod store_active;
 
 pub const DEFAULT_UPSTREAM: &str = "https://ab-cdn.decentraland.org";
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/ab-cdn";
@@ -408,7 +413,9 @@ impl Holdings for NodeHoldings {
 
 /// The holding rule as SQL over the entity id expression `$id`: not on the
 /// operator's denylist, and deployed in the content catalogue or in an
-/// unblocked world. The one place the rule is written.
+/// unblocked world. A deployment replaced in the last week stays held while
+/// its successor has not both manifests stored: the Registry serves it
+/// meanwhile (`registry::local`). The one place the rule is written.
 macro_rules! held_sql {
     ($id:literal) => {
         concat!(
@@ -417,6 +424,15 @@ macro_rules! held_sql {
             ") AND (EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = ",
             $id,
             " AND deleter_deployment IS NULL) \
+              OR EXISTS (SELECT 1 FROM content.deployments old \
+                         JOIN content.deployments new ON new.id = old.deleter_deployment \
+                         WHERE old.entity_id = ",
+            $id,
+            " AND new.entity_type IN ('scene', 'wearable', 'emote') \
+                           AND new.local_timestamp > timezone('UTC', now()) - interval '7 days' \
+                           AND NOT ",
+            both_stored_sql!("new.entity_id"),
+            ") \
               OR EXISTS (SELECT 1 FROM worlds.world_scenes s \
                          JOIN worlds.worlds w ON w.name = s.world_name \
                          WHERE s.entity_id = ",
@@ -485,7 +501,7 @@ macro_rules! undecided_sql {
 /// Whether this node holds `entity`, the rule of what its asset-bundle
 /// publications keep (ADR 2026-11-24 node volume layout): an entity deployed
 /// in its content catalogue (a `content.deployments` row with no
-/// `deleter_deployment`) or in its Worlds catalogue (a `worlds.world_scenes`
+/// `deleter_deployment`, or one just replaced by an unconverted one) or in its Worlds catalogue (a `worlds.world_scenes`
 /// row of a world with no operator block, `worlds.worlds.blocked_since`), and
 /// whose id is not on the operator's `content.denylist`. Narrowing what a
 /// node publishes changes [`held_sql`].
@@ -686,7 +702,8 @@ enum Kind<'a> {
     SceneBundle,
     /// `v<n>/<entityId>/<file>`: a wearable or emote bundle, or a scene source.
     EntityFile(&'a str),
-    /// Anything else the route admits (the flat `v<n>/<cid>_<platform>`).
+    /// Anything else the route admits: the flat `v<n>/<cid>_<platform>` of
+    /// the versions before [`ENTITY_LANE_VERSION`], which entities share.
     Other,
 }
 
@@ -1338,7 +1355,9 @@ impl Cache {
 
     /// One turn of a cold rewritten key: the sources first. Found is served
     /// (and a held manifest's completion runs on in the background, with its
-    /// row's generation read before the fetch). When no source has the key
+    /// row's generation read before the fetch), except a failed manifest
+    /// ([`failed_manifest`]), which gives way to the stored row and is not
+    /// kept in memory when the row could not be read. When no source has the key
     /// (gone, none configured, a failure), a manifest's stored row is
     /// served; a source's gone retires nothing. With no row, a failure or no
     /// source serves this pod's copy whatever its age, and gone is a miss
@@ -1378,13 +1397,16 @@ impl Cache {
             }
             _ => None,
         };
+        let mut failed = None;
         let gone = match fetch(key.to_string()).await {
+            Ok(Upstream::Found(bytes)) if failed_manifest(key, &bytes) => {
+                failed = Some(Bytes::from(bytes));
+                Ok(false)
+            }
             Ok(Upstream::Found(bytes)) => {
                 let bytes = Bytes::from(bytes);
                 self.rewritten.insert(key, bytes.clone());
-                if let (Some((published, manifests, _)), Some(read)) = (stored, read)
-                    && manifest_success(key, &bytes).is_ok()
-                {
+                if let (Some((published, manifests, _)), Some(read)) = (stored, read) {
                     self.spawn_refresh(
                         published.clone(),
                         manifests.clone(),
@@ -1417,6 +1439,12 @@ impl Cache {
                 Ok(None) => {}
                 Err(Unread) => absent = false,
             }
+        }
+        if let Some(bytes) = failed {
+            if absent {
+                self.rewritten.insert(key, bytes.clone());
+            }
+            return Ok(Served::Hit(bytes, Source::Upstream));
         }
         if let Some(bytes) = self.rewritten.within(key, Duration::MAX) {
             return Ok(Served::Hit(bytes, Source::Store));
@@ -1700,15 +1728,7 @@ impl Cache {
             let _permit = permit;
             let (mut bytes, mut read) = (bytes, read);
             let denied = |entity: &str| holdings.as_ref().is_some_and(|h| h.denied(entity));
-            // Asked anew, not from the request's kept answer, right before the write.
-            let held = || async {
-                let (Some(holdings), Some(entity)) = (&holdings, manifest_entity(&key)) else {
-                    return Ok(false);
-                };
-                tokio::time::timeout(STORE_READ_TIMEOUT, holdings.held(entity))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("the holding read timed out"))?
-            };
+            let held = || held_now(holdings.as_ref(), &key);
             loop {
                 let refreshed = refresh_manifest(
                     &published,
@@ -1740,6 +1760,17 @@ impl Cache {
             }
         });
     }
+}
+
+/// Whether the entity of the manifest `key` is held, asked anew and not from
+/// a request's kept answer: right before the manifest's write.
+async fn held_now(holdings: Option<&Arc<dyn Holdings>>, key: &str) -> anyhow::Result<bool> {
+    let (Some(holdings), Some(entity)) = (holdings, manifest_entity(key)) else {
+        return Ok(false);
+    };
+    tokio::time::timeout(STORE_READ_TIMEOUT, holdings.held(entity))
+        .await
+        .map_err(|_| anyhow::anyhow!("the holding read timed out"))?
 }
 
 /// The manifest table could not be read within [`STORE_READ_TIMEOUT`].
@@ -1866,7 +1897,7 @@ async fn retire_unlisted(
             if retired.len() >= limit {
                 return Ok(retired);
             }
-            if !matches!(Kind::of(&asset), Kind::SceneBundle)
+            if !matches!(Kind::of(&asset), Kind::SceneBundle | Kind::Other)
                 || (!published.present(&asset).await && !recorded_row(published, &asset).await)
             {
                 continue;
@@ -1893,7 +1924,7 @@ async fn retire_unlisted(
 /// published; an unreadable ledger is no.
 async fn recorded_row(published: &PublishedStore, key: &str) -> bool {
     let kind = Kind::of(key);
-    if kind.entity().is_none() && !matches!(kind, Kind::SceneBundle) {
+    if kind.entity().is_none() && !matches!(kind, Kind::SceneBundle | Kind::Other) {
         return false;
     }
     match published.recorded(key).await {
@@ -1981,6 +2012,14 @@ async fn publish_bundle(
     Ok(outcome)
 }
 
+/// The first converter version whose bundles name their entity in the path.
+/// The producer keeps an older one flat, `v<n>/<file>`, where clients ask for it.
+const ENTITY_LANE_VERSION: u64 = 25;
+
+/// A directory of the converter's output that its manifests list among the
+/// files: no object has this name.
+const LISTED_DIRECTORY: &str = "dcl";
+
 /// What a successful manifest names.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ManifestFiles {
@@ -1990,11 +2029,38 @@ pub struct ManifestFiles {
 }
 
 impl ManifestFiles {
-    /// The shared bundle key (`<version>/assets/<file>`) of every listed file: what its row lists.
+    /// The shared bundle key of `file`: `<version>/assets/<file>`, or
+    /// `<version>/<file>` before [`ENTITY_LANE_VERSION`].
+    fn shared_key(&self, file: &str) -> String {
+        if self.flat() {
+            format!("{}/{file}", self.version)
+        } else {
+            format!("{}/assets/{file}", self.version)
+        }
+    }
+
+    /// The keys `file` can be at, each with whether other entities share it:
+    /// the shared one first, then the entity's own, which a flat version has not.
+    fn candidates(&self, file: &str) -> Vec<(bool, String)> {
+        let mut candidates = vec![(true, self.shared_key(file))];
+        if !self.flat() {
+            candidates.push((false, format!("{}/{}/{file}", self.version, self.entity)));
+        }
+        candidates
+    }
+
+    fn flat(&self) -> bool {
+        self.version
+            .strip_prefix('v')
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n < ENTITY_LANE_VERSION)
+    }
+
+    /// The shared bundle key of every listed file: what its row lists.
     pub fn assets(&self) -> Vec<String> {
         self.files
             .iter()
-            .map(|file| format!("{}/assets/{file}", self.version))
+            .map(|file| self.shared_key(file))
             .collect()
     }
 }
@@ -2017,10 +2083,17 @@ fn manifest_entity(key: &str) -> Option<&str> {
     (PLATFORMS.contains(&platform) && content_id(entity)).then_some(entity)
 }
 
+/// Whether `bytes`, found at the manifest key `key`, are a failed
+/// conversion's or malformed: what [`manifest_success`] refuses.
+fn failed_manifest(key: &str, bytes: &[u8]) -> bool {
+    manifest_entity(key).is_some() && manifest_success(key, bytes).is_err()
+}
+
 /// The manifest at `key` (`manifest/<entityId>_<platform>.json`) when it
 /// reports explicit success (an `exitCode` in [`SUCCESS_EXIT_CODES`]) and
-/// names a version lane and a non-empty list of plain file names; the
-/// reason when not.
+/// names a version lane and a list of plain file names; the reason when not.
+/// The list is empty for an entity with nothing to convert, such as a scene
+/// without models. [`LISTED_DIRECTORY`] is left out of the files.
 pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'static str> {
     let entity = manifest_entity(key).ok_or("not a manifest key")?;
     let json: serde_json::Value =
@@ -2043,9 +2116,9 @@ pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'stat
     let files = json
         .get("files")
         .and_then(|f| f.as_array())
-        .filter(|f| !f.is_empty())
         .ok_or("no file list")?
         .iter()
+        .filter(|file| file.as_str() != Some(LISTED_DIRECTORY))
         .map(|file| {
             file.as_str()
                 .filter(|f| !f.is_empty() && !f.contains(['/', '\\']) && !f.starts_with('.'))
@@ -2168,20 +2241,19 @@ where
     // The shared bundles this publication found or placed: still published at the write.
     let mut relied = Vec::new();
     for file in &manifest.files {
-        // The shared lane first, then the entity's own.
-        let candidates = [
-            (true, format!("{}/assets/{file}", manifest.version)),
-            (
-                false,
-                format!("{}/{}/{file}", manifest.version, manifest.entity),
-            ),
-        ];
+        let candidates = manifest.candidates(file);
         // By open, not by path: a lookup may still report a file another pod retired.
-        if published.opens(&candidates[0].1).await {
-            relied.push(candidates[0].1.clone());
-            continue;
+        let mut present = None;
+        for (shared, rel) in &candidates {
+            if published.opens(rel).await {
+                present = Some((*shared, rel));
+                break;
+            }
         }
-        if published.opens(&candidates[1].1).await {
+        if let Some((shared, rel)) = present {
+            if shared {
+                relied.push(rel.clone());
+            }
             continue;
         }
         let mut found = false;
@@ -2318,6 +2390,7 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
     if state.ab_cdn.published.is_none() {
         return;
     }
+    store_active::spawn(state, jobs);
     let state = state.clone();
     jobs.register_file_sweep(
         HOLDING_SWEEP_JOB,
@@ -2441,12 +2514,15 @@ fn cache_control_for(key: &str) -> &'static str {
 
 /// The upstream's answer for `key`, else, when it answers gone or none is
 /// configured, the node's own conversion results' (`ABGEN_RESULT_CDN`, when
-/// set): an entity converted only here is on no upstream. Gone from both is
+/// set): an entity converted only here is on no upstream. The results are
+/// also asked about a failed manifest of the upstream ([`failed_manifest`]),
+/// and any answer of theirs but a successful one leaves it. Gone from both is
 /// gone; the results' gone with no upstream is no answer. An upstream
 /// failure is returned without asking the results. Gone upstream with the
 /// results failing is [`ResultsUnavailable`], a miss not remembered as one;
 /// with no upstream, the results' failure is the answer.
 async fn first_source<R, Fut>(
+    key: &str,
     upstream: impl std::future::Future<Output = anyhow::Result<Upstream>>,
     results: Option<R>,
 ) -> anyhow::Result<Upstream>
@@ -2455,9 +2531,20 @@ where
     Fut: std::future::Future<Output = anyhow::Result<Upstream>>,
 {
     let first = upstream.await?;
-    let Some(results) = results.filter(|_| !matches!(first, Upstream::Found(_))) else {
+    let failed = matches!(&first, Upstream::Found(bytes) if failed_manifest(key, bytes));
+    let Some(results) = results.filter(|_| failed || !matches!(first, Upstream::Found(_))) else {
         return Ok(first);
     };
+    if failed {
+        return Ok(match results().await {
+            Ok(Upstream::Found(bytes)) if !failed_manifest(key, &bytes) => Upstream::Found(bytes),
+            Ok(_) => first,
+            Err(e) => {
+                tracing::debug!(key, error = %format!("{e:#}"), "the conversion results could not be asked about a failed manifest");
+                first
+            }
+        });
+    }
     Ok(match results().await {
         Ok(Upstream::Gone) if first == Upstream::Unconfigured => Upstream::Unconfigured,
         Ok(Upstream::Unconfigured) => first,
@@ -2474,6 +2561,7 @@ async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Upstream> {
         return Err(ResultsUnavailable.into());
     }
     let answer = first_source(
+        key,
         fetch_from(state, &state.settings.sources.ab_cdn, key, Lane::Upstream),
         (!results.is_empty()).then_some(|| fetch_from(state, results, key, Lane::Results)),
     )
@@ -3326,8 +3414,8 @@ mod tests {
     /// A stored manifest is no frozen answer: past its lifetime the
     /// upstream's newer successful manifest replaces it once its files are
     /// published, a failure tombstone or a manifest without an exit code is
-    /// served but never stored, and one whose file cannot be had replaces
-    /// nothing.
+    /// neither stored nor served in its place, and one whose file cannot be
+    /// had replaces nothing.
     #[tokio::test]
     async fn a_stored_manifest_is_refreshed_only_by_a_verified_successor() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-refresh");
@@ -3372,7 +3460,7 @@ mod tests {
             origin.lock().insert(key.to_string(), downgrade.clone());
             expire(&cache, key);
             let (got, source) = bytes_of(cache.serve(key, origin_fetch(&origin)).await.unwrap());
-            assert_eq!((got, source), (downgrade.clone(), Source::Upstream));
+            assert_eq!((got, source), (second.clone(), Source::Published));
             assert_eq!(
                 refresh_manifest(
                     &published,
@@ -3564,10 +3652,15 @@ mod tests {
         let results = Arc::new(origin_fetch(results));
         move |key| {
             let results = results.clone();
-            Box::pin(first_source(
-                std::future::ready(upstream()),
-                Some(move || results(key)),
-            ))
+            Box::pin(async move {
+                let asked = key.clone();
+                first_source(
+                    &key,
+                    std::future::ready(upstream()),
+                    Some(move || results(asked)),
+                )
+                .await
+            })
         }
     }
 
@@ -3622,6 +3715,7 @@ mod tests {
         expire(&cache, key);
         let failing_results = |_| {
             Box::pin(first_source(
+                "",
                 std::future::ready(gone()),
                 Some(|| std::future::ready(failing())),
             )) as FoundOrGone
@@ -3882,17 +3976,25 @@ mod tests {
     #[tokio::test]
     async fn a_failed_results_read_after_gone_is_a_miss_and_without_upstream_a_failure() {
         let failed = || async { anyhow::Result::<Upstream>::Err(anyhow::anyhow!("results down")) };
-        let after_gone = first_source(async { Ok(Upstream::Gone) }, Some(failed))
-            .await
-            .unwrap_err();
+        let after_gone = first_source(
+            "v49/assets/a_mac",
+            async { Ok(Upstream::Gone) },
+            Some(failed),
+        )
+        .await
+        .unwrap_err();
         assert!(after_gone.is::<ResultsUnavailable>(), "{after_gone:#}");
         assert_eq!(
             answer("v49/assets/a_mac", Err(after_gone)).status(),
             StatusCode::NOT_FOUND
         );
-        let alone = first_source(async { Ok(Upstream::Unconfigured) }, Some(failed))
-            .await
-            .unwrap_err();
+        let alone = first_source(
+            "v49/assets/a_mac",
+            async { Ok(Upstream::Unconfigured) },
+            Some(failed),
+        )
+        .await
+        .unwrap_err();
         assert!(!alone.is::<ResultsUnavailable>());
         assert_eq!(
             answer("v49/assets/a_mac", Err(alone)).status(),
@@ -4589,21 +4691,27 @@ mod tests {
         let lod = format!("LOD/1/{entity}_1_mac");
         let file = format!("v49/{entity}/scene.json");
         let manifest = format!("manifest/{entity}_mac.json");
+        let old = format!("manifest/{entity}_windows.json");
+        let old_body =
+            serde_json::json!({ "version": "v24", "files": ["o_windows"], "exitCode": 0 });
+        let flat = "v24/o_windows".to_string();
         let origin: Origin = Default::default();
         for (key, body) in [
             (&lod, b"lod".to_vec()),
             (&file, b"scene".to_vec()),
             (&manifest, manifest_json(&["s_mac"], Some(0))),
             (&"v49/assets/s_mac".to_string(), b"s".to_vec()),
+            (&old, serde_json::to_vec(&old_body).unwrap()),
+            (&flat, b"o".to_vec()),
         ] {
             origin.lock().insert(key.clone(), body);
         }
-        for key in [&lod, &file, &manifest] {
+        for key in [&lod, &file, &manifest, &old] {
             bytes_of(a.serve(key, origin_fetch(&origin)).await.unwrap());
         }
         a.landed().await;
         a.refreshed().await;
-        for key in [&lod, &file] {
+        for key in [&lod, &file, &flat] {
             assert!(published.recorded(key).await.unwrap().is_some(), "{key}");
         }
         assert!(table.body(&manifest).await.unwrap().is_some());
@@ -4618,12 +4726,17 @@ mod tests {
                 .with_manifests(table.clone()),
         );
         holdings.denied.lock().insert(entity.clone());
-        for key in [&lod, &file, &manifest] {
+        for key in [&lod, &file, &manifest, &old] {
             assert!(matches!(
                 b.serve(key, answering(failing)).await.unwrap(),
                 Served::Miss
             ));
         }
+        // The shared bundles only the denied manifests list go in the background.
+        let retired = crate::shared::test_wait::until(async || {
+            ledger.read(ASSET_BUNDLES, &flat).await.unwrap().is_none()
+        });
+        assert!(retired.await, "the flat bundle stays");
         assert_eq!(ledger.read(ASSET_BUNDLES, &lod).await.unwrap(), None);
         assert_eq!(ledger.read(ASSET_BUNDLES, &file).await.unwrap(), None);
         assert_eq!(table.body(&manifest).await.unwrap(), None);
@@ -6448,7 +6561,9 @@ mod tests {
             br#"{"version":"v49","files":["a_windows"],"exitCode":"0"}"#,
             br#"{"files":["a_windows"],"exitCode":0}"#,
             br#"{"version":"49","files":["a_windows"],"exitCode":0}"#,
-            br#"{"version":"v49","files":[],"exitCode":0}"#,
+            br#"{"version":"v49","files":[],"exitCode":1}"#,
+            br#"{"version":"v49","files":null,"exitCode":0}"#,
+            br#"{"version":"v49","exitCode":0}"#,
             br#"{"version":"v49","files":["../a_windows"],"exitCode":0}"#,
             br#"{"version":"v49","files":[".hidden"],"exitCode":0}"#,
             br#"{"version":"v49","files":{"bafk":["bevy/t2/x"]},"exitCode":0}"#,
@@ -6462,6 +6577,31 @@ mod tests {
         }
         let ok = br#"{"version":"v49","files":["a_windows"],"exitCode":0}"#;
         assert!(manifest_success("v49/assets/a_windows", ok).is_err());
+        let nothing = br#"{"version":"v49","files":[],"exitCode":0}"#;
+        assert!(manifest_success(key, nothing).unwrap().files.is_empty());
+    }
+
+    /// The converter lists its `dcl` directory, which is no object, and the
+    /// versions before v25 keep their bundles flat.
+    #[test]
+    fn a_manifest_names_the_keys_its_version_keeps_its_bundles_at() {
+        const ENTITY: &str = "bafkentityqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+        let read = |version: &str| {
+            let body = format!(r#"{{"version":"{version}","files":["a_mac","dcl"],"exitCode":0}}"#);
+            manifest_success(&format!("manifest/{ENTITY}_mac.json"), body.as_bytes()).unwrap()
+        };
+        for (version, shared, own) in [
+            ("v24", "v24/a_mac", None),
+            ("v25", "v25/assets/a_mac", Some("v25")),
+            ("v3000", "v3000/assets/a_mac", Some("v3000")),
+        ] {
+            let manifest = read(version);
+            assert_eq!(manifest.files, ["a_mac"]);
+            assert_eq!(manifest.assets(), [shared]);
+            let mut keys = vec![(true, shared.to_string())];
+            keys.extend(own.map(|v| (false, format!("{v}/{ENTITY}/a_mac"))));
+            assert_eq!(manifest.candidates("a_mac"), keys);
+        }
     }
 
     #[test]
@@ -6530,6 +6670,14 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query(
+            "INSERT INTO ops.asset_bundle_manifests (key, entity_id, body, sha256, generation) \
+             SELECT 'manifest/bafklive_' || p || '.json', 'bafklive', '{}', sha256('{}'), 1 \
+             FROM unnest(ARRAY['mac', 'windows']) p",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for (entity, held) in [
             ("bafklive", true),
             ("bafkworld", true),
@@ -6540,6 +6688,33 @@ mod tests {
         ] {
             assert_eq!(entity_held(&pool, entity).await.unwrap(), held, "{entity}");
         }
+
+        // Replaced, and its successor not converted: the Registry still serves it.
+        let replaced_at = async |id: i32, ago: &str| {
+            sqlx::query(
+                "UPDATE content.deployments \
+                 SET local_timestamp = timezone('UTC', now()) - $2::interval WHERE id = $1",
+            )
+            .bind(id)
+            .bind(ago)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        sqlx::query("DELETE FROM ops.asset_bundle_manifests WHERE key LIKE '%_mac.json'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(entity_held(&pool, "bafkover").await.unwrap());
+        replaced_at(1, "8 days").await;
+        assert!(!entity_held(&pool, "bafkover").await.unwrap());
+        replaced_at(1, "1 day").await;
+        assert!(entity_held(&pool, "bafkover").await.unwrap());
+        sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ('bafkover', 'test')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!entity_held(&pool, "bafkover").await.unwrap());
     }
 
     #[test]

@@ -47,6 +47,21 @@ describe("a read made of pages", () => {
     expect(skips).toHaveLength(requests);
   });
 
+  it("reads the list again, once, when a row left it between two pages", async () => {
+    const { read, skips } = route(250);
+    // The first row ends after the first page, and another one after each later page.
+    const leaving = (each: boolean) => async (page: { first: number; skip: number }) => {
+      const gone = skips.length === 0 ? 0 : each ? skips.length : 1;
+      const { data, total } = await read({ ...page, skip: page.skip + gone });
+      return { data: data.slice(0, 250 - gone - page.skip), total: total - gone };
+    };
+    expect((await readPages(leaving(false), 1000, { sleep })).rows).toEqual(Array.from({ length: 249 }, (_, i) => i + 1));
+    expect(skips).toHaveLength(5);
+    skips.length = 0;
+    await readPages(leaving(true), 1000, { sleep });
+    expect(skips).toHaveLength(5);
+  });
+
   it("asks for nothing more once its read was left, between pages or while it waits", async () => {
     for (const fail of [() => null, () => refusal(503)]) {
       const left = new AbortController();

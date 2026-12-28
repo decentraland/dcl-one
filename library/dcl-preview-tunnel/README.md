@@ -49,6 +49,9 @@ under another site, so the first rule stands on its own.
 - These bounds count the bytes of a body that have arrived and whole websocket messages.
   A message still arriving is held by its own socket, up to the message limit for each
   open socket, of which a tunnel has at most `TUNNEL_MAX_CHANNELS`.
+- A response ends normally only once its agent has sent all of it. When the agent's local
+  read fails, the trunk is lost, or a visitor leaves 256 frames unread and takes none for
+  five seconds, the visitor's download fails instead of ending short.
 - An agent that takes no trunk write for three ping intervals is dropped like one that
   misses its pings, which frees what was queued for it.
 - A body crosses the trunk in frames of 64 KiB, and no trunk message is over 16 MiB,

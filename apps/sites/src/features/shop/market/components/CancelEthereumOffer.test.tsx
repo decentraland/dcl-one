@@ -97,7 +97,7 @@ describe("CancelEthereumOffer", () => {
     await mount({ ...BID, priceInUsd: true });
     const dialog = await screen.findByTestId("cancel-offer");
     expect(within(dialog).getByText("$120.00")).toBeInTheDocument();
-    expect(within(dialog).getByText("This offer is set in dollars. You pay that value in MANA.")).toBeVisible();
+    expect(within(dialog).getByText(/^This offer is set in dollars\./)).toHaveTextContent("This offer is set in dollars. You pay that value in MANA.");
     expect(dialog).not.toHaveTextContent("120 MANA");
     // Signed at another address than MANA's: what is cancelled is the trade as it was signed, and nothing can change it.
     const { trade } = s.seen.at(-1) as { trade: Trade };
@@ -121,16 +121,25 @@ describe("CancelEthereumOffer", () => {
   ])("should cancel nothing when the trade read has %s than its row", async (_what, served) => {
     fetchTrade.mockResolvedValue(await served());
     await mount();
-    expect(await screen.findByText("This offer changed since this page loaded. Refresh to see it as it is now.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn't confirm that this is the offer you signed. Refresh to check it again.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("cancel-offer")).not.toBeInTheDocument();
     expect(s.seen.every((purchase) => purchase === null)).toBe(true);
   });
 
+  it("should not say that nothing was sent when the offer can't be read, and read it again on another try", async () => {
+    fetchTrade.mockRejectedValue(new Error("down"));
+    await mount();
+    expect(await screen.findByText("This offer couldn't be read. Try again in a moment.")).toBeInTheDocument();
+    fetchTrade.mockResolvedValue(TRADE);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("cancel-offer")).toBeInTheDocument();
+  });
+
   it("should say that the offer isn't open any more when it is gone, and have the pages read it again", async () => {
     fetchTrade.mockRejectedValue(new TradeNotFoundError("trade-1"));
     const { onClose, invalidated } = await mount();
-    expect(await screen.findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    expect(await screen.findByText("This offer isn't open any more, so there's nothing left to cancel.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onClose).toHaveBeenCalledOnce();

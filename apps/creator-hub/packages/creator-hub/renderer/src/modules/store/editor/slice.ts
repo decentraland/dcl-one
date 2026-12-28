@@ -27,6 +27,7 @@ import { t } from '/@/modules/store/translation/utils';
 import { actions as deploymentActions } from '../deployment';
 import { registerDeployServer } from '../deployment/deploy-api';
 import { actions as workspaceActions } from '../workspace';
+import { hasOutdatedDependencies } from '../workspace/utils';
 
 // actions
 export const fetchVersion = createAsyncThunk('editor/fetchVersion', editor.getVersion);
@@ -519,6 +520,16 @@ export const slice = createSlice({
           event: 'install-dependencies',
         },
       });
+      state.isInstallingProject = false;
+    });
+    // An update reads the installed versions before it installs: the scene counts as installing from
+    // the start, so no second update begins meanwhile. The install itself clears the flag.
+    builder.addCase(workspaceActions.updatePackages.pending, (state, { meta }) => {
+      if (hasOutdatedDependencies(meta.arg.dependencyAvailableUpdates)) {
+        state.isInstallingProject = true;
+      }
+    });
+    builder.addCase(workspaceActions.updatePackages.rejected, state => {
       state.isInstallingProject = false;
     });
     builder.addCase(workspaceActions.saveAndGetThumbnail.fulfilled, (state, action) => {

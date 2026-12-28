@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
-import { act, stillChecked, whenChecked } from './act'
+import { act, parkMouse, stillChecked, whenChecked } from './act'
 import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
@@ -652,6 +652,7 @@ export async function capture(
                     viewport: viewport.name
                   })
                 doing = 'settling'
+                if (!touch) await parkMouse(opened)
                 await evaluate(opened, SETTLE)
               })(),
               VIEW_TIMEOUT,

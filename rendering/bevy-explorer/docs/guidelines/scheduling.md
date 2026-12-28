@@ -30,6 +30,8 @@ flowchart LR
   subgraph PostUpdate
     direction LR
     ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
+    SL[process_scene_lifecycle] --> TP
+    IPFS[change_realm and clean_cache] --> RC[process_realm_change] --> LA[load_active_entities] --> SL
     TP --> LS[LodSelect] --> VP[bevy VisibilityPropagate]
     CP[bevy CameraUpdateSystem] --> LS
   end
@@ -156,8 +158,9 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
    into a bevy component (`C: TryFrom<D>`) on the matching entity. Registration is
    `add_crdt_lww_component` or `add_crdt_go_component` in `update_world`; the registration adds
    the system. Only transforms and text shapes have hand-written loop systems in place of the
-   generated one. The Animator has one beside it, run before it: `settle_stale_animator_writes`
-   keeps a clip ended when the scene wrote before reading the clip's end.
+   generated one. The Animator and the AudioSource each have one beside theirs, run before it:
+   `settle_stale_animator_writes` and `settle_stale_audio_source_writes` keep a clip ended when
+   the scene wrote before reading the clip's end.
 
 The loop runs at least once per frame, then repeats while time remains and there are eligible
 scenes or replies outstanding. When no scene can be started (none is queued, or the next queued
@@ -226,6 +229,14 @@ the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
 | `LodSelect` | Bind changed renderer lists, select detail and write visibility and fade tags after world transforms and camera projections settle, before bevy propagates visibility. The material plugin configures this set so offline renderers also see a resize or zoom in the same frame. |
 | `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, the frame's silence probes, and the debug self replica's own sender |
+
+The chain ending in `process_scene_lifecycle` runs before `TransformPropagate`.
+It can replace a departing live hierarchy with static draws. These draws need
+their world transforms for visibility and rendering on that same frame.
+This also puts IPFS `change_realm` and `clean_cache`, which
+precede the chain, and the chain's `process_realm_change` and `load_active_entities`
+before propagation. A teleport written by `load_active_entities` therefore reaches
+the player's global transform and `Broadcast` in the frame it is applied.
 
 A system that needs a position in `PostUpdate` goes `.in_set(PostUpdateSets::X)` as a
 producer or `.after(PostUpdateSets::X)` as a consumer. If an ordering point is genuinely

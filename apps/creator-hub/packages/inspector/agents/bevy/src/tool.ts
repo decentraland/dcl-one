@@ -19,23 +19,21 @@ import { rayKey, segmentBoxes } from './tool-plan';
 const LINE_WIDTH = 0.06;
 
 let stream = false;
-let capture = false;
 let lastRay: string | null = null;
-/** Whether the host saw the camera button (right) held over the viewport. */
-let cameraHeld = false;
+/** Whether the engine may lock the mouse to turn the camera; the host decides. */
+let cameraLockAllowed = true;
 
 type Drawn = { entity: Entity; color: string };
 const overlays = new Map<string, Drawn[]>();
 
-export function setToolPointer(nextCapture: boolean, nextStream: boolean): void {
-  setToolCapturingPointer(nextCapture);
-  capture = nextCapture;
+export function setToolPointer(capture: boolean, nextStream: boolean): void {
+  setToolCapturingPointer(capture);
   stream = nextStream;
   lastRay = null;
 }
 
-export function setToolCameraHeld(held: boolean): void {
-  cameraHeld = held;
+export function setCameraLockAllowed(allowed: boolean): void {
+  cameraLockAllowed = allowed;
 }
 
 export function setToolOverlay(id: string, lines: ToolOverlayLine[]): void {
@@ -73,12 +71,12 @@ export function setToolOverlay(id: string, lines: ToolOverlayLine[]): void {
 }
 
 export function setupToolSurface(): void {
-  // While a tool works in the viewport the camera turns only while the right button is held.
-  // The engine also turns it after a quick right click (a click toggles mouse-look on, with
-  // the cursor hidden, until the next one), so any lock the host's held button does not
-  // explain is turned off. A scene write overrides the engine's lock for that frame.
+  // While the user edits, the camera turns only while the right button is held. The engine
+  // also turns it after a quick right click (a click toggles mouse-look on, with the cursor
+  // hidden, until the next one), so that lock is turned off. A scene write overrides the
+  // engine's lock for that frame.
   engine.addSystem(() => {
-    if ((!capture && !stream) || cameraHeld) return;
+    if (cameraLockAllowed) return;
     if (PointerLock.getOrNull(engine.CameraEntity)?.isPointerLocked) {
       PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: false });
     }
