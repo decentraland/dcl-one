@@ -185,7 +185,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn("run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.rust == 'false' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}\n", original)
+        self.assertIn("run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -470,7 +470,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('permissions: {}', source)
         self.assertNotIn('checkout', source.split('steps:', 1)[1].replace('checks out', ''))
         self.assertNotIn('uses:', source)
-        script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit('\n          PY', 1)[0])
+        script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit("\n          PY", 1)[0])
         self.assertNotIn('${{', script)
         pages = [{'actions_caches': [
             {'id': 1, 'ref': 'refs/heads/main'},
@@ -502,7 +502,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_scheduled_sweep_catches_late_uploads_and_bounds_dev_and_rust_caches(self):
         source = CLEANUP.read_text()
         self.assertIn("cron: '17 * * * *'", source)
-        script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit('\n          PY', 1)[0])
+        script = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit("\n          PY", 1)[0])
         prefix = 'foundation-dev-v2-smoke-decentraland/dcl-one-Linux-X64-'
         deps = 'v0-rust-dev-tests-'
         bevy = 'v0-rust-bevy-explorer-native-ci-test-test-Linux-x64-'
@@ -746,6 +746,40 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         local = runpy.run_path(str(WORKFLOW.parents[2] / 'tooling/ci-local.py'))['WORKFLOW_TESTS'].command
         self.assertEqual(local, command, msg="ci-local must run the Changes job's workflow tests")
 
+    def test_web_split_uses_the_current_attempt_queue_before_checkout(self):
+        changes = jobs()['changes']
+        step = next(s for s in re.split(r'^      - ', changes, flags=re.M) if 'id: web-queue' in s)
+        self.assertLess(changes.index(step), changes.index('uses: actions/checkout@'))
+        self.assertIn("if: github.event_name == 'pull_request'", step)
+        self.assertIn("split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}", changes)
+        source = textwrap.dedent(step.split("python3 - <<'PY'\n")[1].rsplit("\n          PY", 1)[0])
+        base = dict(name='Changes', created_at='2026-01-01T00:00:00Z')
+
+        def timed(second):
+            return dict(base, started_at=f'2026-01-01T00:00:{second:02}Z')
+
+        for data, quick in [
+            ([timed(0)], True), ([timed(30), dict(name='Smoke')], True), ([timed(31)], False),
+            ([dict(base, started_at='2025-12-31T23:59:59Z')], False),
+            ([dict(base, started_at=None)], False), ([timed(1), timed(5)], False),
+            ([], False), (None, False), ('unavailable', False), ('timeout', False),
+        ]:
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'output'
+                env = dict(GITHUB_REPOSITORY='org/project', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2',
+                           GITHUB_OUTPUT=str(output))
+                with patch.dict(os.environ, env, clear=True), patch('subprocess.check_output') as api:
+                    if data == 'timeout':
+                        api.side_effect = subprocess.TimeoutExpired('gh', 5)
+                    elif data == 'unavailable':
+                        api.side_effect = subprocess.CalledProcessError(1, 'gh')
+                    else:
+                        api.return_value = json.dumps(dict(jobs=data)).encode()
+                    exec(source, {})
+                    api.assert_called_once_with(['gh', 'api', 'repos/org/project/actions/runs/123/attempts/2/jobs'],
+                                                timeout=5, stderr=subprocess.DEVNULL)
+                    self.assertEqual(output.read_text().strip(), f'quick={str(quick).lower()}')
+
     def test_web_selection_combines_contracts_only_when_tests_are_disabled(self):
         web = jobs()['web']
         changes = jobs()['changes']
@@ -753,18 +787,18 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.rust == 'false' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}""", web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}""", web)
         self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
         for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', "sites test ${{ needs.changes.outputs.rust == 'false' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}"),
+                             ('sites', "sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
             if app == 'play-unit':
-                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.rust != 'false')\n", step)
+                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')\n", step)
             elif app == 'sites':
                 self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'\n", step)
             else:
