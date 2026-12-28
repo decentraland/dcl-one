@@ -260,7 +260,8 @@ Each run does what comes next for each collection, so it takes two with a curato
    publishes. The fee is 1 test MANA per item. The site asks for a little more, and the report says how much of that
    permission is left.
 2. A curator of the site approves both by hand. Until then a run says that it is blocked.
-   After a publication that failed, wait some minutes before another run: one that is still on its way would be paid twice.
+   After a publication that failed, wait some minutes before another run: while one is still on its way, another one fails, and the
+   relay pays its gas.
 3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there.
 
 A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run

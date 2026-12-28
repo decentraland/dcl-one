@@ -2,7 +2,7 @@
 // the screen promised, and throws when it is another one, or for another price, token or contract.
 import { parseEther } from "viem";
 import { assets, contractName, onAmoy, type Asked, type Asset } from "./asked.mts";
-import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./contracts.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_FORWARDER, AMOY_MANA } from "./contracts.mts";
 import type { Maybe, Stops } from "./evidence.mts";
 import type { Item, Token } from "./shop.mts";
 
@@ -150,7 +150,8 @@ export const either = (...options: Stops[]): Stops => (asked) => {
 /** Publishes a collection of `items` items, as `creator`'s. */
 export const publishes = (name: string, creator: string, items: number): Stops => (asked) => {
   must(called(asked, "createCollection", AMOY_COLLECTION_MANAGER) && paidBy(asked, false), asked, "to publish a collection, with a signature");
-  const { 3: named, 6: owner, 7: list } = asked.call!.args;
+  const { 0: forwarder, 1: factory, 3: named, 6: owner, 7: list } = asked.call!.args;
+  must(same(forwarder, AMOY_FORWARDER) && same(factory, AMOY_COLLECTION_FACTORY), asked, "to publish it at the site's own address, where a curator can approve it");
   must(named === name && (list as unknown[]).length === items, asked, `to publish “${name}”, with ${items}`);
   must(same(owner, creator), asked, "as the creator's own");
   must((list as { beneficiary: string }[]).every((i) => same(i.beneficiary, creator)), asked, "with nobody else paid for its items");

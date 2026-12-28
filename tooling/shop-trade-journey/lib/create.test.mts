@@ -45,6 +45,7 @@ describe("readsAnswers", () => {
     const path = `/collections/${ONE}`;
     const before = (await after({ path: `${path}/curation`, data: null }, { path: `${path}/tos`, method: "POST", ok: false }))(ONE);
     assert.deepEqual([before.review, before.terms], [undefined, undefined]);
+    assert.equal((await after({ path: `${path}/tos` }))(ONE).terms, undefined, "asking about them isn't taking them");
     const now = (await after({ path: `${path}/curation`, data: { status: "pending" }, method: "POST" }, { path: `${path}/tos`, method: "POST" }))(ONE);
     assert.deepEqual([now.review, now.terms, now.contract], ["pending", true, undefined]);
   });

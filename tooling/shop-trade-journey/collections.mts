@@ -17,7 +17,7 @@ import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
 import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, newFolder, runFolder, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
+import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
 import { amoyClient, amountFrom, fundsOf, planTopUps, readFees, relayBalance, topUp, type AmoyClient } from "./lib/funding.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { maskAddresses, outcome, plainError, spendOf, type Part, type RunRecord } from "./lib/report.mts";
@@ -59,6 +59,8 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
     // A call goes to the relay, which pays: the wallet never sends one itself.
     const creator: Actor = await openActor(browser, { name: CREATOR, key: o.keys.creator, allowedTo: [], sites: origin, videoDir: dir, initScript: `${COVER_ADDRESSES};${COVER_EMAIL}`, holds: !o.gas });
     const { page } = creator;
+    // A trace would hold the contact's address, as it is typed and as it is sent.
+    untraced.add(page);
     const factsOf = readsAnswers(page);
     const run: RunRecord = {
       scenario: "collections", uc: wanted.name, title: "A collection for the creator's use cases",
@@ -100,7 +102,7 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
         return () => creator.wallet.bound.slice(from).filter((a) => ["approve", "setMinters"].includes(a.call?.name ?? "")).forEach(() => s.permission());
       };
       if (found.status === "draft") {
-        // One that was sent, and that the site never got to know of, would be paid for again.
+        // Another one at that address would fail, and the relay would pay its gas.
         if (facts.contract && (await o.amoy.getCode({ address: facts.contract as Hex }))) throw new Error("the site calls it a draft, and its contract is on the chain already: run this again later");
         const needs = parseEther((wanted.items.length * MOST_FEE).toFixed(2));
         if (o.gas) await does(funds(o, address, needs));
