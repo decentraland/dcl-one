@@ -1,8 +1,13 @@
 // @vitest-environment node
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "@/features/test-utils/browser/harness";
 
-const page = browserPage("/src/routes/shop/frames/shopBars.browser.tsx", { aliases: true });
+const page = browserPage("/src/routes/shop/frames/shopBars.browser.tsx", {
+  aliases: true,
+  // Inter, which Sites serves at /fonts: without it the tabs take the machine's own font, and the rows with it.
+  publicDir: fileURLToPath(new URL("../../../../../../library/ui/apps/sites/assets/", import.meta.url)),
+});
 beforeAll(page.open, 120_000);
 afterAll(page.close);
 afterEach(async () => {
@@ -47,7 +52,7 @@ describe("the Shop's pinned bars", () => {
     [901, "4", 2],
     [768, "4", 3],
     [1100, "signed-out", 1],
-    [1024, "signed-out", 2],
+    [1000, "signed-out", 2],
     [901, "signed-out", 2],
   ])("at %ipx, #%s: its tabs show whole and take a click, in a bar of %i row(s)", async (width, tabs, rows) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -100,6 +105,26 @@ describe("the Shop's pinned bars", () => {
     expect(top).toBeGreaterThanOrEqual(bar);
     expect(top - bar).toBeLessThanOrEqual(2);
     expect(bottom).toBeLessThanOrEqual(800);
+  }, 60_000);
+
+  it.each([
+    [1440, 1],
+    [1100, 2],
+  ])("at %ipx, a bar of %i row(s) leaves the cart's summary whole while the page scrolls", async (width, rows) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.load("#cart");
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    await page.evaluate("window.scrollTo(0, 1000)");
+    await page.until("window.scrollY === 1000");
+    const { bar, height, top, bottom } = await page.evaluate<{ bar: number; height: number; top: number; bottom: number }>(`(() => {
+      const bar = document.querySelector(".cs__tools").getBoundingClientRect();
+      const summary = document.querySelector(".shop-cart__side").getBoundingClientRect();
+      return { bar: bar.bottom, height: bar.height, top: summary.top, bottom: summary.bottom };
+    })()`);
+    expect(height > 100).toBe(rows > 1);
+    expect(top - bar).toBeGreaterThanOrEqual(16);
+    expect(top - bar).toBeLessThanOrEqual(18);
+    expect(bottom).toBeLessThanOrEqual(800 - 16);
   }, 60_000);
 
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {

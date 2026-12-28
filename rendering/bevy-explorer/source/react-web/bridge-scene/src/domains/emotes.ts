@@ -18,7 +18,7 @@ import { currentLook, editLook } from './avatarDraft'
 import { identity } from '../identity'
 import { BASE_EMOTE_PREFIX, BASE_EMOTES, lookSlots } from './emoteSlots'
 import { previewBuilderCollections, previewEmoteUrns } from './selfPreview'
-import { builderDrafts, onDraftsChanged, type BuilderSession } from './builderPreview'
+import { builderDrafts, onDraftsChanged } from './builderPreview'
 
 // getPlayer().emotes stores base emotes by SHORT name ("handsair"), not the full off-chain urn:
 // the engine strips base emotes to their short form when it writes the profile (see the explorer's
@@ -163,12 +163,28 @@ export function registerEmotes(ctx: Ctx): void {
   const sendEmotes = async (): Promise<void> => {
     asked = true
     const run = ++lists
-    const send = (emotes: Emote[]): void => {
-      if (run === lists) ctx.send({ kind: 'emotes', emotes })
+    const send = (emotes: Emote[], failed = false): void => {
+      if (run === lists) ctx.send({ kind: 'emotes', emotes, ...(failed ? { failed: true } : {}) })
     }
     const player = getPlayer()
     const base = await catalystBase()
 
+    // An unanswered read or lookup still lists what there is, never the owned emotes a preview
+    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
+    const preview = await Promise.all([previewEmoteUrns(), previewBuilderCollections()]).then(
+      ([urns, builderCollections]) => ({ urns, builderCollections }),
+      (error: unknown) => ({ error })
+    )
+    // Owned custom emotes from the catalog (cached per address), outside a preview only.
+    const owned =
+      player != null && 'urns' in preview && preview.urns == null && preview.builderCollections == null
+        ? await getOwned(base, player.userId).catch((e: unknown) => {
+            console.error('[emotes] read failed', e)
+            return null
+          })
+        : null
+
+    // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
     // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
     const slotsNow = (): Map<string, number> => {
@@ -189,17 +205,11 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    // An unanswered read or lookup still lists what there is, never the owned emotes a preview
-    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
-    let previewUrns: string[] | null
-    let builderCollections: BuilderSession | null
-    try {
-      previewUrns = await previewEmoteUrns()
-      builderCollections = await previewBuilderCollections()
-    } catch (e) {
+    if ('error' in preview) {
       send(baseEmotes)
-      throw e
+      throw preview.error
     }
+    const { urns: previewUrns, builderCollections } = preview
     if (previewUrns != null || builderCollections != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
@@ -222,9 +232,7 @@ export function registerEmotes(ctx: Ctx): void {
       return
     }
 
-    // + owned custom emotes from the catalog (cached per address)
-    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-    const customEmotes: Emote[] = owned.map((el) => ({
+    const customEmotes: Emote[] = (owned ?? []).map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
       // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
@@ -244,7 +252,7 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    send(emotes)
+    send(emotes, owned == null)
   }
   ctx.on('getEmotes', sendEmotes)
   // a list already sent is sent again with late draft pictures

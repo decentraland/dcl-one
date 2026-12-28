@@ -11,7 +11,7 @@
 - Never commit working documents unless the user asks.
 - Tracked documentation must stand alone without local plans or private ledger exports.
 - For tracked documentation, ADRs, agent instructions, comments and PR prose, apply the [public-prose rule](rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose), including its pre-publication search.
-- Make focused edits; preserve other agents' work.
+- Make focused edits; preserve other agents' work. Leave `.github/workflows/` unchanged unless the request is about CI. If a change truly needs a workflow edit (for example a new build setting), put it in its own commit and name, in your summary and the PR description, each changed step and the request's need for it. When someone asks why a file outside the request changed, answer first: give that concrete need, or revert the file and say so.
 - Before sending a behaviour change for review, and again before pushing a fix for a review finding, open and follow [change-ready](.claude/skills/change-ready/SKILL.md).
 - When a change alters what a page, component or scene looks like, capture it yourself before you ask a question or finish: one pair of your branch and `main` at the same size for each view, look or window shape it changes, checked to show your change, attached to any question and included in the PR description. Build any mock data, fixtures or scripts needed only for those captures in a scratch worktree under `$TMPDIR`, and never commit them. If asked to remove capture-only files already added, remove them from the change and use scratch copies for the screenshots; complete that cleanup before unrelated investigation or scope questions. A preview link counts only when it serves your branch. If you cannot render it, say so and what you need; never promise captures later or leave them to someone else, and never ask someone to choose between visual options they cannot see.
 - Top-level tool versions (toolchains and system tools) are pinned in `tooling/versions.toml`, per the [Windows tool versions ADR](docs/adr/2026-12-01-windows-tool-versions.md); library dependencies stay in each workspace's own manifest and lockfile. Consumers still repeat some of these versions; a version change updates those copies in the same change.
@@ -176,7 +176,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
   (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one page: behind
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
-  transactions from its own address, takes its offers on it, and lets it transfer the token when it holds it
+  transactions from its own address, takes its offers on it, lets it transfer the token when it holds it, and on the
+  rent page of a LAND listed for rent rents it to that account
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
   item on Ethereum, takes down there a listing it signed, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
@@ -204,7 +205,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental), it is asked for a
   web3 wallet, except for a token on sale on Ethereum, on its own page behind `dapps-shop-ethereum-by-email`, as
   above. A resale is bought from its own page: the web cart takes none, and one saved before waits there unpriced until
-  removed. For an item minted on Ethereum the cart asks for a web3 wallet. The in-world Shop sells neither.
+  removed or bought on its page. No contract sells an item new on Ethereum: its page says it is not for sale, no card or
+  outfit adds it to the cart, and one saved before waits there like a resale. The in-world Shop sells neither.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 

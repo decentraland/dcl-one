@@ -1427,6 +1427,16 @@ pub(super) async fn used_credit_index(
     pledge: &str,
     used: u128,
 ) -> super::usage::UsageIndex {
+    used_credits_index(pool, wallet, &[pledge], used).await
+}
+
+/// [`used_credit_index`] of several pledges, used one after the other.
+async fn used_credits_index(
+    pool: &PgPool,
+    wallet: &str,
+    pledges: &[&str],
+    used: u128,
+) -> super::usage::UsageIndex {
     let chain_id: i64 = 137;
     let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
     let chain: SharedChain = Arc::new(std::sync::Mutex::new(ChainStub {
@@ -1435,15 +1445,12 @@ pub(super) async fn used_credit_index(
         finalized: 1_990,
         limit: 1_000,
         t_base: chrono::Utc::now().timestamp() - 20_000,
-        logs: vec![credit_used_log(
-            &contract,
-            1_500,
-            0,
-            wallet,
-            pledge,
-            10u128.pow(19),
-            used,
-        )],
+        logs: (0..)
+            .zip(pledges)
+            .map(|(log, pledge)| {
+                credit_used_log(&contract, 1_500, log, wallet, pledge, 10u128.pow(19), used)
+            })
+            .collect(),
         get_logs: 0,
         last_filter: None,
     }));
@@ -1629,44 +1636,99 @@ async fn a_stale_usage_pass_commits_no_window() {
     db.drop().await;
 }
 
-/// Another live pledge still counts against the debit: with 50 credits held
-/// by a second `authorized` pledge, a 60-credit used credit on a 100-credit
-/// wallet is refused, and its authorization stays `authorized`.
+/// Another live pledge counts against the debit of a credit whose hold had
+/// ended: with 50 credits held by a second pledge, its 60 credits are refused
+/// on a 100-credit wallet, and its authorization stays as it was. A credit
+/// that still held its 60 is debited, and the other keeps its hold.
 #[tokio::test]
-async fn a_used_credit_another_pledge_leaves_uncovered_keeps_its_authorization() {
-    let Some(db) = OwnDatabase::create("usage_other_pledge").await else {
+async fn another_pledge_holds_back_only_a_debit_without_a_hold_of_its_own() {
+    for (status, debited) in [("expired", false), ("authorized", true), ("retired", true)] {
+        let Some(db) = OwnDatabase::create("usage_other_pledge").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let wallet = scratch_wallet();
+        seed_wallet(&pool, &wallet.address, "0", "100").await;
+        let (pledge, other) = (salt(), salt());
+        let later = super::store::now() + chrono::Duration::minutes(10);
+        authorization(&pool, &pledge, &wallet.address, 600, status, later).await;
+        authorization(&pool, &other, &wallet.address, 500, "authorized", later).await;
+        let index = one_used_credit_index(&pool, &wallet.address, &pledge).await;
+
+        let out = index.run_pass(None, true).await.unwrap();
+        assert!(
+            out.published && (out.consumed, out.failed) == if debited { (1, 0) } else { (0, 1) },
+            "{status}: {out:?}"
+        );
+        assert_eq!(
+            auth_status(&pool, &pledge).await,
+            if debited { "consumed" } else { status },
+            "a refused debit rolls the early flip back"
+        );
+        assert_eq!(auth_status(&pool, &other).await, "authorized");
+        let left = if debited { "40" } else { "100" };
+        assert!(balance_is(&pool, &wallet.address, left).await, "{status}");
+        assert_eq!(
+            credit_used_spends(&pool, &pledge).await,
+            i64::from(debited),
+            "{status}"
+        );
+        let settlements: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.usage_settlements WHERE authorization_id = $1",
+        )
+        .bind(&pledge)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(settlements, i64::from(debited), "{status}");
+        db.drop().await;
+    }
+}
+
+/// Two used credits of 25 on a wallet with 40: the first is
+/// debited, the second is unpaid, a later full pass moves nothing more, and
+/// the 25 still held refuse a new credit of 1 on the 15 left.
+#[tokio::test]
+async fn used_credits_are_debited_as_far_as_the_balance_goes() {
+    let Some(db) = OwnDatabase::create("usage_as_far_as").await else {
         return;
     };
     let pool = db.pool.clone();
     let wallet = scratch_wallet();
-    seed_wallet(&pool, &wallet.address, "0", "100").await;
-    let (pledge, other) = (salt(), salt());
+    seed_wallet(&pool, &wallet.address, "0", "40").await;
+    let (first, second) = (salt(), salt());
     let later = super::store::now() + chrono::Duration::minutes(10);
-    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
-    authorization(&pool, &other, &wallet.address, 500, "authorized", later).await;
-    let index = one_used_credit_index(&pool, &wallet.address, &pledge).await;
-
+    for pledge in [&first, &second] {
+        authorization(&pool, pledge, &wallet.address, 250, "authorized", later).await;
+    }
+    let index =
+        used_credits_index(&pool, &wallet.address, &[&first, &second], 10u128.pow(19)).await;
     let out = index.run_pass(None, true).await.unwrap();
-    assert!(
-        out.published && out.consumed == 0 && out.failed == 1,
-        "{out:?}"
-    );
-    assert_eq!(
-        auth_status(&pool, &pledge).await,
-        "authorized",
-        "the refused debit rolls the early flip back"
-    );
-    assert_eq!(auth_status(&pool, &other).await, "authorized");
-    assert!(balance_is(&pool, &wallet.address, "100").await);
-    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
-    let settlements: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM credits.usage_settlements WHERE authorization_id = $1",
-    )
-    .bind(&pledge)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(settlements, 0);
+    assert_eq!((out.consumed, out.failed), (1, 1), "{out:?}");
+    let manager = index.settings.contract.as_deref().unwrap();
+    let again = super::usage::fold(&index.credits, 137, manager, -1, 2_000)
+        .await
+        .unwrap();
+    let unpaid: Vec<&String> = again
+        .iter()
+        .filter(|d| !d.consumed)
+        .map(|d| &d.credit_id)
+        .collect();
+    assert_eq!(unpaid, [&second]);
+    assert!(balance_is(&pool, &wallet.address, "15").await);
+    assert_eq!(auth_status(&pool, &first).await, "consumed");
+    assert_eq!(auth_status(&pool, &second).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &first).await, 1);
+    assert_eq!(credit_used_spends(&pool, &second).await, 0);
+    let (new, key) = (salt(), salt());
+    let refused = Credits::new(pool.clone())
+        .reserve_authorization(
+            &super::fixtures::pledge(&new, &wallet.address, 10, later),
+            &key,
+        )
+        .await
+        .expect_err("the hold is above the balance");
+    assert_eq!(refused.status(), StatusCode::PAYMENT_REQUIRED);
     db.drop().await;
 }
 

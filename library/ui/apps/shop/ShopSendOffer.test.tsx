@@ -340,6 +340,11 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
     expect(step.onNext).toHaveBeenCalledOnce()
   })
 
+  it("should mark the offer's MANA with Ethereum's icon on Ethereum", () => {
+    render(<ShopSendOffer item={ITEM} step={sign({ network: 'ethereum' })} onClose={() => {}} />)
+    expect(screen.getByRole('group', { name: 'Sign your offer' }).querySelector('[data-network]')).toHaveAttribute('data-network', 'ethereum')
+  })
+
   it('should show what went wrong in the step, and hand the focus to the form when it comes back', () => {
     const { rerender } = render(<ShopSendOffer item={ITEM} step={sign({ status: <p role="alert">You declined.</p> })} onClose={() => {}} />)
     expect(screen.getByRole('alert')).toHaveTextContent('You declined.')

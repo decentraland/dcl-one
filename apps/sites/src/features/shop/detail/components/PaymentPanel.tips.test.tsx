@@ -8,7 +8,7 @@ import { CurrencyTips } from "@dcl/one-ui";
 import { BOOK, storeMint, web3 } from "@shop/payment/fixtures";
 import PaymentPanel, { type WalletView } from "./PaymentPanel";
 
-const WALLET: WalletView = { account: BOOK.buyer, walletAccount: BOOK.buyer, chainId: 137, pendingChainId: null, accountMismatch: false };
+const WALLET: WalletView = { account: BOOK.buyer, walletAccount: BOOK.buyer, accountMismatch: false };
 
 afterEach(cleanup);
 
