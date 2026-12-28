@@ -26,10 +26,11 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
   async function step(seconds = dt, edges: PointerEventType[] = [], target = engine.RootEntity) {
     frame++
     totalRuntime += seconds
-    EngineInfo.createOrReplace(engine.RootEntity, { frameNumber: frame, tickNumber: frame, totalRuntime, sceneHidden: false })
+    EngineInfo.createOrReplace(engine.RootEntity, { frameNumber: frame, tickNumber: frame, totalRuntime,
+      totalRuntimeF64: totalRuntime, sceneHidden: false })
     AvatarMovementInfo.createOrReplace(player, { stepTime: seconds, previousStepTime,
       requestedVelocity: requested, actualVelocity: actual, externalVelocity: zero,
-      activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined })
+      activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined, controlled: true })
     // The test world has a flat floor at y = 0.
     for (const [entity, ray, transform] of engine.getEntitiesWith(Raycast, Transform)) {
       if (ray.direction?.$case !== 'globalDirection' || ray.direction.globalDirection.y !== -1) continue
