@@ -418,6 +418,19 @@ describe("the settings page of an email account", () => {
     expect(screen.queryByText(/still on/)).toBeNull();
   });
 
+  it("asks the chain after the relay didn't take what was signed, and drops the row of one that is off by then", async () => {
+    const demo = settings({
+      relay: "down",
+      before: ({ chain }) => {
+        duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
+      },
+    });
+    await press();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
+  });
+
   it("drops the row of a permission the chain said is off, says nothing, and doesn't ask a second time", async () => {
     const IS_APPROVED_FOR_ALL = "0xe985e9c5";
     let reads = 0;
