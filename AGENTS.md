@@ -176,7 +176,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
   web2 account holding Polygon MANA it can spend through the relay) and `web3`
   (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND), save one page: behind
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
-  transactions from its own address, and takes its offers on it
+  transactions from its own address, takes its offers on it, and lets it transfer the token when it holds it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
   item on Ethereum, takes down there a listing it signed, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
@@ -207,8 +207,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental, a price under the
   relay's minimum), it is asked for a web3 wallet, except for a token on sale on Ethereum, on its own page behind
   `dapps-shop-ethereum-by-email`, as above. A resale is bought from its own page: the web cart takes none, and one saved
-  before waits there unpriced until removed. For an item minted on Ethereum the cart asks for a web3 wallet. The in-world
-  Shop sells neither.
+  before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its page
+  says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
+  in-world Shop sells neither.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 

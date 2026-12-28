@@ -586,6 +586,32 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
   })
 
+  it('should offer Check again in place of the new fee when the ETH was short and the balance couldn\'t be read since', () => {
+    const onCheckAgain = vi.fn()
+    const onConfirmFee = vi.fn()
+    const short = {
+      kind: 'fee-moved',
+      steps: [{ step: 'buy', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(4000)
+    } as const
+    const { rerender } = render(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} onClose={noop} />)
+    const warning = screen.getByText(/You need more ETH for the new fee\. We couldn't read your balance again, so if you just got some, check again\./).closest('[data-tone]') as HTMLElement
+    expect(within(warning).getByRole('button', { name: 'View status' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    expect(onConfirmFee).not.toHaveBeenCalled()
+    // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
+    rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).not.toHaveAttribute('aria-disabled')
+    // A token reported meanwhile can't go: no Check again either.
+    rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} reported onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+  })
+
   it('should show the exact price on the purchase complete, as the confirmation does', () => {
     render(
       <ShopEthereumSend

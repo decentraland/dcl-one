@@ -3,7 +3,7 @@
 // with its own fee and its own confirmation. The offer is read, matched to its row and held against the chain before either
 // is asked for, so an offer that can't be accepted never costs the permission. A token on sale is taken off sale first: its
 // listings are read again as each is confirmed (`useOwnListing`).
-import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -321,7 +321,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   if (done)
     return (
       <DialogShell title="Offer accepted!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-accept" busy={false} onClose={onClose} phase="done" status={`Offer accepted. ${name} is on its way to its new owner.`}>
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your account.`}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold <TokenNameText token={token} />{price === null ? null : <> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} /></>}. Any fees and royalties came out of that amount before it reached your account.</>}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
@@ -383,7 +383,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
           settingsHref={null}
           at="action"
           title="Accept the offer"
-          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA. This action can&apos;t be undone.</>}
+          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} />. This action can&apos;t be undone.</>}
           unless="accept this offer"
         />
       ) : null}
