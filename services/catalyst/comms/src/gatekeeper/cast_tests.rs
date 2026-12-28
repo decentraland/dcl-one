@@ -1190,6 +1190,7 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
 }
 
 /// A World whose name the node refuses is unknown to it: its link names the scene's place.
+/// So does the link of a World whose admission can't be read.
 #[tokio::test]
 async fn a_stream_link_shows_the_title_of_a_world_unless_the_node_refuses_it() {
     use crate::access::{AccessType, WorldAdmission};
@@ -1212,13 +1213,27 @@ async fn a_stream_link_shows_the_title_of_a_world_unless_the_node_refuses_it() {
         "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
     });
     let scene_place = place_of(&room);
-    for (admission, shown) in [
-        (WorldAdmission::Open(AccessType::AllowList), "Cast Harbour"),
-        (WorldAdmission::Unknown, scene_place.as_str()),
+    let unread = crate::AuthorityNotEstablished::store_unavailable(
+        "worlds.worlds",
+        &sqlx::Error::PoolTimedOut,
+    );
+    for (admission, access_type, shown) in [
+        (
+            Some(WorldAdmission::Open(AccessType::AllowList)),
+            Ok(None),
+            "Cast Harbour",
+        ),
+        (
+            Some(WorldAdmission::Unknown),
+            Ok(None),
+            scene_place.as_str(),
+        ),
+        (None, Err(unread), scene_place.as_str()),
     ] {
         let policy = StubPolicy {
             admin: PermissionDecision::Allowed,
-            admission: Some(admission),
+            admission,
+            access_type,
             ..projection_policy()
         };
         let h = harness_with(pool.clone(), Some(room.clone()), policy, None).await;
@@ -1228,6 +1243,8 @@ async fn a_stream_link_shows_the_title_of_a_world_unless_the_node_refuses_it() {
         assert_eq!(status, StatusCode::OK, "{admission:?}: {body}");
         assert_eq!(body["placeName"], shown, "{admission:?}");
         assert_eq!(body["placeId"], scene_place.as_str());
+        let key = body["streamingKey"].as_str().unwrap();
+        assert!(body["streamLink"].as_str().unwrap().ends_with(key));
     }
 }
 
