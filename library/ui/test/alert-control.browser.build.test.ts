@@ -44,7 +44,24 @@ function measure(name: string) {
   })()`)
 }
 
+type Buttons = { root: Box; icon: Box; text: Box; buttons: Box[]; padding: number }
+
+function measureActions(name: string) {
+  return b.evaluate<Buttons>(`(() => {
+    const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } }
+    const root = document.querySelector('[data-case="${name}"] [data-tone]')
+    return {
+      root: box(root),
+      icon: box(root.querySelector('[aria-hidden="true"]')),
+      text: box(root.querySelector('p:last-of-type')),
+      buttons: [...root.querySelectorAll('button')].map(box),
+      padding: parseFloat(getComputedStyle(root).paddingRight)
+    }
+  })()`)
+}
+
 const middle = (box: Box) => (box.top + box.bottom) / 2
+const width = (box: Box) => box.right - box.left
 
 let caseErrorStart = 0
 beforeEach(() => {
@@ -102,4 +119,49 @@ describe('when an Alert has a button at its end', () => {
       }
     }
   )
+})
+
+describe('when an Alert has buttons', () => {
+  it('should keep them at its end, in one row with the message, while the message has room', async () => {
+    await at(1440)
+    for (const name of ['actions', 'actions-one-line']) {
+      const { root, icon, text, buttons, padding } = await measureActions(name)
+      const last = buttons[buttons.length - 1]!
+      expect(Math.abs(root.right - last.right - padding), name).toBeLessThanOrEqual(1)
+      for (const button of buttons) {
+        expect(button.left, name).toBeGreaterThanOrEqual(text.right)
+        expect(Math.abs(middle(button) - middle(text)), name).toBeLessThanOrEqual(1)
+      }
+      expect(width(text), name).toBeGreaterThanOrEqual(240)
+      expect(icon.right, name).toBeLessThan(text.left)
+    }
+    const { icon, text } = await measureActions('actions-one-line')
+    expect(Math.abs(middle(icon) - middle(text))).toBeLessThanOrEqual(1)
+  })
+
+  it.each([1440, 390])(
+    'should drop them under the message, sharing its width, in a narrow dialog at %ipx',
+    async (viewport) => {
+      await at(viewport)
+      const { root, icon, text, buttons, padding } = await measureActions('actions-narrow')
+      const [first, second] = buttons as [Box, Box]
+      expect(first.top).toBeGreaterThan(text.bottom)
+      expect(second.top).toBeCloseTo(first.top, 0)
+      // Edge to edge, inside the alert's padding.
+      expect(first.left).toBeCloseTo(root.left + padding, 0)
+      expect(second.right).toBeCloseTo(root.right - padding, 0)
+      expect(icon.top).toBeLessThanOrEqual(text.top + 1)
+    }
+  )
+
+  it('should never let them past its edges on the narrowest phone', async () => {
+    await at(320)
+    for (const name of ['actions', 'actions-one-line', 'actions-narrow']) {
+      const { root, text, buttons, padding } = await measureActions(name)
+      for (const box of [text, ...buttons]) {
+        expect(box.left, name).toBeGreaterThanOrEqual(root.left + padding - 0.5)
+        expect(box.right, name).toBeLessThanOrEqual(root.right - padding + 0.5)
+      }
+    }
+  })
 })

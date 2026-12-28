@@ -43,6 +43,34 @@
     flex: none;
   }
 
+  /* The message and its buttons: side by side while the message keeps 240px, and one above the other otherwise. */
+  .root[data-actions] {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .message {
+    display: flex;
+    /* Its 240px, after the icon and the gap. The message takes what the row has left before the buttons grow. */
+    flex: 999 1 calc(240px + 20px + var(--dcl-space-8));
+    gap: var(--dcl-space-8);
+    align-items: flex-start;
+    min-width: 0;
+  }
+
+  .actions {
+    display: flex;
+    flex: 1 0 auto;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-8);
+    max-width: 100%;
+  }
+
+  .actions > * {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+
   .icon {
     flex: none;
     width: 20px;

@@ -4,7 +4,7 @@ import styles from './Alert.module.css'
 
 export type AlertTone = 'warning' | 'error' | 'info' | 'success'
 
-export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' | 'children'> & {
+type AlertBase = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' | 'children'> & {
   /** The message's colour and role: an `error` interrupts (role `alert`), the other tones wait their turn (`status`). */
   tone?: AlertTone
   /**
@@ -26,13 +26,31 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role' |
   children: ReactNode
   /** A link or button that ends the message, on its line, such as "Learn more". */
   action?: ReactNode
-  /**
-   * A button at the alert's end, such as "Buy ETH": the icon and the message centre against it. For a link that ends
-   * the message, use `action`. Like `action`, it is inside the alert's live region, so its label can be announced with
-   * the message.
-   */
-  control?: ReactNode
 }
+
+export type AlertProps = AlertBase &
+  (
+    | {
+        /**
+         * One short button at the alert's end, such as "Buy ETH", which stays beside the message at every width: the icon
+         * and the message centre against it. For two buttons, or a label that would leave the message no room on a phone,
+         * use `actions`; for a link that ends the message, `action`. Like `action`, it is inside the alert's live region,
+         * so its label can be announced with the message.
+         */
+        control?: ReactNode
+        actions?: undefined
+      }
+    | {
+        /**
+         * One or more buttons of the alert, such as "Back to cart" and "Try again": at its end while the message keeps
+         * 240px beside them, and otherwise under the message, sharing its width. It goes by the alert's own width, so a
+         * narrow dialog on a wide screen has them under it too. For one short button that never drops, use `control`. They
+         * are inside the alert's live region, as `control` is.
+         */
+        actions?: ReactNode
+        control?: undefined
+      }
+  )
 
 /** Each tone's icon in Figma's `alert`. A warning's `general/alert` is drawn as a mask, in the tone's colour. */
 const ICONS = { error: GeneralWarningError, info: GeneralInfoButton, success: GeneralCheck, warning: null }
@@ -50,19 +68,13 @@ export function Alert({
   children,
   action,
   control,
+  actions,
   className,
   ...rest
 }: AlertProps) {
   const Icon = tone === 'success' && size === 'lg' ? GeneralCheckCircle : ICONS[tone]
-  return (
-    <div
-      {...rest}
-      className={[styles.root, className].filter(Boolean).join(' ')}
-      data-tone={tone}
-      data-size={size}
-      data-control={control != null ? '' : undefined}
-      role={role ?? (tone === 'error' ? 'alert' : 'status')}
-    >
+  const message = (
+    <>
       {icon != null ? (
         <span className={styles.custom} aria-hidden="true">{icon}</span>
       ) : Icon ? (
@@ -77,6 +89,26 @@ export function Alert({
           {action != null ? <> {action}</> : null}
         </p>
       </div>
+    </>
+  )
+  return (
+    <div
+      {...rest}
+      className={[styles.root, className].filter(Boolean).join(' ')}
+      data-tone={tone}
+      data-size={size}
+      data-control={control != null ? '' : undefined}
+      data-actions={actions != null ? '' : undefined}
+      role={role ?? (tone === 'error' ? 'alert' : 'status')}
+    >
+      {actions != null ? (
+        <>
+          <div className={styles.message}>{message}</div>
+          <div className={styles.actions}>{actions}</div>
+        </>
+      ) : (
+        message
+      )}
       {control != null ? <div className={styles.control}>{control}</div> : null}
     </div>
   )
