@@ -8,7 +8,7 @@ Read this when working on the 2D toolbar, the canvas direct-manipulation, or the
 
 Two **inspector config query params** (`InspectorConfig`, read once per session via `getConfig`) decide whether 2D mode is reachable — the same mechanism as `renderer`, not the feature-flag channel. Creator Hub appends them to the iframe URL in `EditorPage` (`buildInspectorUrl`, `renderer/src/components/EditorPage/inspectorUrl.ts`), so a change that rebuilds the URL reloads the iframe with the new value. Its user-facing name is **UI Editor**; the internal code keeps the older `uiDesigner` name.
 
-- **Embedder gate** (`uiEditorEnabled`). Creator Hub always passes `true` — the UI Editor is stable and has no setting. The param exists for *other* hosts: `@dcl/inspector` is published to npm with documented iframe and WebSocket embedding, and `getConfig` defaults it to `INSPECTOR_DEV_PARSER` — true in dev builds, false in production — because code-as-source needs a parser a production standalone build does not ship. The `@oxc-parser/wasm` fallback is compiled out under `--production`, and only Creator Hub's RPC bridge reaches main's native `oxc-parser`. `ModeSwitcher` renders nothing when the param is false, so the 2D/3D tablist — the only entry into 2D — is absent, and `useRestorePersistedMode` never restores a persisted 2D mode.
+- **Embedder gate** (`uiEditorEnabled`). Creator Hub always passes `true` — the UI Editor is stable and has no setting. The param exists for _other_ hosts: `@dcl/inspector` is published to npm with documented iframe and WebSocket embedding, and `getConfig` defaults it to `INSPECTOR_DEV_PARSER` — true in dev builds, false in production — because code-as-source needs a parser a production standalone build does not ship. The `@oxc-parser/wasm` fallback is compiled out under `--production`, and only Creator Hub's RPC bridge reaches main's native `oxc-parser`. `ModeSwitcher` renders nothing when the param is false, so the 2D/3D tablist — the only entry into 2D — is absent, and `useRestorePersistedMode` never restores a persisted 2D mode.
 
 - **SDK compatibility** (`uiEditorSupported`). The editor emits `ScreenInsetArea` / `InteractableArea` wrappers and relies on react-ecs' per-device default virtual screen, both of which exist only in `@dcl/sdk` 7.26.0+ (react-ecs 7.26.0). Below that, a generated `src/ui/index.tsx` fails to compile. Creator Hub derives `supportsUiDesigner` from the scene's installed SDK version (`shared/flags.ts`, `editor` slice) and passes it as the `uiEditorSupported` query param. When the scene's SDK is too old, the 2D tab stays available and entering it renders `SdkUpgradeNotice` (a full-cover dropout) instead of the canvas. **Update SDK** calls the `update_sdk` scene RPC, which runs the SAME canonical update as the "New dependencies version detected" toast (`updatePackages`, guarded by `editor.isInstallingProject` so the two can't double-install) then `fetchSdkCommandsVersion`; on success the inspector reloads itself (`window.location.reload()`) so the scene picks up the new dependency. **Maybe later** switches back to 3D (`togglePanel` off + `uiDesignerOpen: false`).
 
@@ -19,8 +19,8 @@ Two **inspector config query params** (`InspectorConfig`, read once per session 
 The transport and asset params `buildInspectorUrl` (`creator-hub/renderer/src/components/EditorPage/inspectorUrl.ts`) appends. Several look redundant and are load-bearing — check this list before changing or dropping one. The analytics params (`segmentKey`, `segmentAppId`, `segmentUserId`), `projectId` and `uiDesignerOpen` are not listed here; `uiDesignerOpen` is covered under Mode persistence below.
 
 - **`renderer`** is always sent. Without it the inspector offers an independent, un-plumbed renderer picker in its own toolbar, and choosing Bevy there mounts the engine with no realm and boots the default world. The host owns renderer selection and supplies each renderer's config.
-- **`dataLayerRpcParentUrl`** is always sent, for *both* renderers. It carries the parent-window scene-RPC control channel — host-to-inspector feature flags, notifications, file/dir open. Babylon additionally uses it as its data-layer transport.
-- **`dataLayerRpcWsUrl`** and **`bevyRealm`** are sent only on the Bevy path, and the WS takes precedence over `dataLayerRpcParentUrl` *for the data layer*: sharing the realm's websocket keeps entity ids aligned with the engine so forwarded edits land on the right entities. It does not supersede the control channel, which is why `dataLayerRpcParentUrl` is still sent alongside it — drop it and host feature flags (`SceneMinimap`, for one) never arrive.
+- **`dataLayerRpcParentUrl`** is always sent, for _both_ renderers. It carries the parent-window scene-RPC control channel — host-to-inspector feature flags, notifications, file/dir open. Babylon additionally uses it as its data-layer transport.
+- **`dataLayerRpcWsUrl`** and **`bevyRealm`** are sent only on the Bevy path, and the WS takes precedence over `dataLayerRpcParentUrl` _for the data layer_: sharing the realm's websocket keeps entity ids aligned with the engine so forwarded edits land on the right entities. It does not supersede the control channel, which is why `dataLayerRpcParentUrl` is still sent alongside it — drop it and host feature flags (`SceneMinimap`, for one) never arrive.
 - **`bevyPosition`** is the scene's real parcel base coord (`project.scene.base`), where the engine loads the scene.
 - **`bevySystemScene`** points at the super-user editor-agent portable experience (viewport pick and gizmo), a static realm at `inspector/public/bevy-agent` served same-origin by the inspector's static server (`main/src/modules/static-server.ts`). The engine GETs `<systemScene>/about` and the realm export nests `<realmName>/about`, which is why the path segment is doubled (`/bevy-agent/bevy-agent`). `VITE_BEVY_SYSTEM_SCENE` overrides it to point at a dev server.
 - **`binIndexJsUrl`** and **`contentUrl`** exist for local `@dcl/asset-packs` development, or for pointing the inspector at another environment such as `.zone`. `binIndexJsUrl` defaults to the inspector's own `bin/index.js`; setting both `VITE_ASSET_PACKS_JS_PORT` and `VITE_ASSET_PACKS_JS_PATH` redirects it at a local content server, and `contentUrl` is always sent, because the inspector of a pull request's build would otherwise pick the development CDN by itself: it is `.zone` with **Use development asset CDN** on, else `VITE_ASSET_PACKS_CONTENT_URL` when the build sets it, else production.
@@ -113,6 +113,37 @@ Never add a member to an already-released `inspector::UIState` version in `versi
 - **react-resizable-panels layout quirks (`App.tsx`).** The top `<Panel>` omits `defaultSize` — pinning it wouldn't sum to 100 once the bottom panel asks for its 2D height, and the library rescales any layout that doesn't total 100. The bottom panel's `id` switches between `palette` (2D) and `assets` (3D) because the library keys saved layout by `id` and only re-reads it on (un)register, so a shared id would leak one mode's height into the other.
 - **`isReady` doubles as the e2e readiness gate**, so it must include `modeResolved` — otherwise tests race the mode restore.
 
+## UI files outside `src/ui/`
+
+The GUIs list shows two kinds of entry (`LeftPanel/CodeRootsList.tsx`):
+
+- **Roots**: `src/ui/<Name>.tsx`, a component-named file directly in `src/ui/`. The editor owns their lifecycle: create, rename, delete, top-level toggle, and the generated `src/ui/index.tsx` that wires them (`refreshRoots`, `code/store-core.ts`).
+- **UI files**: every other `src/**/*.tsx` that imports `@dcl/sdk/react-ecs` or `@dcl/react-ecs`, such as `src/ui.tsx`, `src/client/ui/Hud.tsx` or `src/ui/widgets/card.tsx` (`refreshUiFiles`, `code/ui-files.ts`). They are listed by their path below `src/` and kept in `CodeState.uiFiles`, apart from `roots`, so nothing that treats a root as a nestable, aggregator-wired component sees them.
+
+A UI file opens like a root and is spliced in place, but the editor never wires, renames or deletes it, and it has no top-level toggle or Scene Inset: the scene's own code calls `setUiRenderer` for it. The canvas shows the first top-level function that returns JSX, the parser's rule when it is given no component name.
+
+An edit that adds an import writes it relative to the open file (`relativeImport`, `code/imports.ts`): the generated helpers stay in `src/ui/` (`interaction.tsx`, `platform.tsx`) and a root dropped on the canvas stays `src/ui/<Name>.tsx`, so `src/client/ui/Hud.tsx` imports `../../ui/interaction` and `src/ui.tsx` imports `./ui/interaction`. Every scene file under `src/` is in the scene's `tsconfig.json` `include`, so a relative path between two of them always resolves. A widget's import goes under the react-ecs specifier the file already uses, `@dcl/sdk/react-ecs` or `@dcl/react-ecs` (`ensureReactEcsImport`), so no name is imported twice. A type-only import or an alias (`Label as Text`) doesn't count as having the name. When the file uses the name for something else, such as a `Button` of its own, the edit is refused with a message (`guardImportName`).
+
+In a UI file the bindings act on the component the canvas shows (`activeComponentName` falls back to `findComponentName`), declared as a function or as `const Name = () => …`: adding an event declares `UiAction` and the `props` parameter there too. The parameter is added as `props: {} = {}`, since `setUiRenderer` takes only a component it can call with no arguments. Events and inputs reach the component through `props`, so where its parameter is destructured or has another name, adding either is refused with a message (`guardProps`), and its inputs are not listed. `UiAction` types `state` as `State` when the object is declared with that type, and as `typeof state` otherwise. Binding a handler the file already has declares a missing `state`, uses one the file imports, and passes nothing to a handler that takes nothing. A variable or an event needs the file's own `state` object: where `state` or `State` already means something else, such as `import { state } from '../state'`, adding one is refused too (`guardStateNames`). Adding, removing or retyping a variable is also refused when `state` has a type that is not an interface of the file (`guardStateType`). A UI file that imports a root counts as using it (`findReferrers` reads `uiFiles` as well, by the import that resolves to the root's file), so deleting that root is refused and renaming it updates the file. A file that uses the root outside JSX (`setUiRenderer(Hud)`), or has something of its own by the new name, keeps its name for it: `import { Status as Hud }`. Dropping a root into any file is refused when the root may render that file (`rendersFile`). The check follows the component imports and re-exports of every scene file on the way, roots or not; importing only a lowercase name, such as another file's `state`, doesn't count. The widget palette is on whenever a file is open.
+
+A UI file is listed grayed out, with the reason in its row title and in the row's text for screen readers, when the editor can't open it: it has a syntax error, or no top-level function in it returns a JSX element directly (a file that only calls `setUiRenderer`, or whose component returns a variable). When the file on disk stops being one the editor can open while it is open, the canvas empties and shows why; nothing of the source before it is kept, so no edit can write it back.
+
+Discovery leaves out the roots, the generated helpers (`interaction.tsx`, `platform.tsx`), and `src/ui/index.tsx` while the editor owns it: when there is at least one root, or when the file is an aggregator the editor generated (`isGeneratedUiIndex`, which rebuilds the aggregator from the file's own imports and compares the text, leaving out what a formatter changes). A hand-written `src/ui/index.tsx` in a scene with no root is listed.
+
+The aggregator needs the `src/ui/index.tsx` path as soon as the scene has a root. Before `regenerateAggregator` writes over a file it did not generate, it copies it to `src/ui/index.tsx.bak`, or `.bak2` and so on when that holds something else, and logs a warning. When the copy can't be written, the file is left as it is. The scene then renders the aggregator, not that file; its code is in the backup.
+
+A new, renamed or duplicated root never takes the name of another file in `src/ui/`, compared without case (`uniqueFileName`), since `hud.tsx` and `Hud.tsx` are one file on a case-insensitive disk.
+
+A scan lists `src/` recursively and reads every `.tsx` over the storage bridge, so it runs at bootstrap and on every fifth disk poll (`UI_FILES_SCAN_EVERY`), up to `MAX_DEPTH` folders deep, and judges a file again only when its content changed; an answer the parser failed to give is not kept. A scan reads the first `MAX_FILES` `.tsx` files by sorted path; when the scene has more, `CodeState.uiFilesTruncated` is set and the list says some files may be missing. Each scan reads those files in full: the storage bridge gives a size but no modification time, so content is the only change check. With no root, bootstrap opens the first UI file the editor can open, unless a GUI was made or picked while the scan ran.
+
+### Roots beside a scene's own `src/ui.tsx`
+
+`src/ui.tsx` and the generated `src/ui/index.tsx` both resolve as `./ui`, and a scene's `src/ui.tsx` usually holds the main renderer (`setUiRenderer`). The editor never moves or deletes a `src/ui.tsx` that has content. While one exists (`hasSceneUiModule`), the aggregator takes its other form (`generateUiIndex(roots, { besideSceneUi: true })`): it exports `setupGuis()` instead of `setupUi()` and calls `ReactEcsRenderer.addUiRenderer(engine.addEntity(), …)`, which renders beside the main renderer and exists in every react-ecs the editor supports (7.20.0+). `ensureMainWired` then imports `setupGuis` from `./ui/index` in `src/index.ts` and calls it after the scene's own `setupUi()` call, or first thing in `main` when there is none; it leaves the scene's `./ui` import and calls alone and never enables a commented `// setupUi()`. `main` may be a function declaration or an arrow function (`export const main = () => {`), with or without a return type; with neither, the entry is left alone and a warning says to call `setupGuis()` by hand. A `main` written on one line gets the call on a line of its own. The edits are placed by the position of the parsed statements (`code/entry-wiring.ts`), so a comment that mentions a call or an import is not taken for one, and code on the same line stays. An entry with a syntax error is left alone.
+
+One case does change the scene's `./ui` import. When the editor had wired `setupUi` to its own aggregator and a `src/ui.tsx` that exports no `setupUi` appears, that import no longer resolves, so `wireSetupGuis` drops `setupUi` from it and turns its uses into `setupGuis`. A `src/ui.tsx` with any `export *`, or one that can't be read or parsed, may export `setupUi` after all, so the scene's import is then left alone.
+
+When `src/ui.tsx` goes away, or appears, the aggregator is regenerated in the other form, on the disk poll's next scan or on any root change before it, and `regenerateAggregator` itself rewires `src/index.ts` whenever the form changed: `setupGuis()` becomes `setupUi()`, or is dropped when the scene already calls `setupUi()`. A blank `src/ui.tsx` is still removed (`removeBlankSceneUiModule`), since it would shadow the aggregator as `./ui`. A `src/ui.tsx` or `src/ui/index.tsx` that exists and can't be read is never taken for blank or generated: it is left as it is. The change of form stays due, and the next scan tries it again, until both `src/ui/index.tsx` and `src/index.ts` are in the new form. The same goes for a first wiring that fails, such as with a syntax error in `src/index.ts`. `restoreOrphanedUiImport` still restores a `src/ui.tsx.bak` that an earlier version of the editor left when `./ui` resolves to nothing.
+
 ## Scene Inset (screenInset)
 
 Each top-level root is placed in a screen area via react-ecs' `UiScreenInset` (`'device'` | `'interactable'` | `'none'`), chosen with the **Scene Inset** dropdown in the property panel. The control shows only for top-level roots (`isGuiRoot && activeRoot.topLevel`) — that is "only for Parents". Default: `'device'`.
@@ -134,105 +165,32 @@ The mobile preview mirrors two react-ecs areas. **In-world these are runtime val
 Numbers are normalized `[0,1]`, derived as `native_inset / native_dimension` (scale-invariant) from the real client presets:
 
 - **`screenInsetArea`** (react-ecs `'device'`) — hardware insets. Mobile = iPhone 14 Pro landscape from [`godot-explorer safe_area_presets.gd@696ad8a`](https://github.com/decentraland/godot-explorer/blob/696ad8a3379ed7ca4cd98901e9f5679137cb131c/godot/assets/no-export/safe_area_presets.gd#L4): L=R=177/2556=0.069 → `x:[0.069,0.931]`, **86% wide** (matches the mobile-team reference). Vertically the preview uses a **6% top and bottom margin** (`y:[0.06,0.94]`) — a deliberate divergence from the preset (whose landscape `top` is 0, since the notch is a side inset), matching the ~5–8% top/bottom margin in the design guidelines. `interactableArea` carries the same `y` so it stays nested. Desktop = full screen. (Android/Motorola landscape there is L=128/2712=0.047 only — not currently wired.)
-- **`interactableArea`** (react-ecs `'interactable'`) — HUD-safe zone = the device area minus the **left** HUD column (chat/joystick/emotes); it **shares the right edge** with `screenInsetArea`, so the right action-button cluster sits *inside* it (the client draws those buttons over the interactable area by design). Mobile `x:[0.28,0.931] y:[0.06,0.94]`, **~65% wide** (matches the annotated 65% reference). Desktop `x:[0.25,1]` (client reserves ~left quarter).
+- **`interactableArea`** (react-ecs `'interactable'`) — HUD-safe zone = the device area minus the **left** HUD column (chat/joystick/emotes); it **shares the right edge** with `screenInsetArea`, so the right action-button cluster sits _inside_ it (the client draws those buttons over the interactable area by design). Mobile `x:[0.28,0.931] y:[0.06,0.94]`, **~65% wide** (matches the annotated 65% reference). Desktop `x:[0.25,1]` (client reserves ~left quarter).
 - **`hud: HudGuide[]`** — reference client controls (joystick, jump, F/E keys, emote, profile, chat, compass, counter, pointer) as non-interactive filled-disc guides positioned per the docs (left column + bottom-right cluster). Icons in `Canvas/SafeAreaOverlay/hud-icons.tsx`; drawn by `SafeAreaOverlay.tsx`. The `variant` prop chooses the outline (`'device'` → screen-inset, `'hud'` → interactable); separate **`showOutline`** and **`showHud`** props draw the outline and the guides independently. Guides scale with the previewed screen (they stand in for real on-screen elements). `Canvas.tsx` derives `hudVisible` from a tri-state `hudOverride` (`null` = mode default: visible in device/gameplay, hidden in full screen; an explicit toggle then wins), surfaced by the game-controller button in the canvas zoom pill (mobile only). So the HUD shows by default in the safe-area modes and on demand in full screen.
 
 Accepted approximation: the mobile frame stays `1600×720` (Android window size) while the insets are the iPhone reference — the preview was always a single-device approximation, and 86%/65% is what the mobile team specced.
 
 **Phone chrome + no letterbox.** The mobile design canvas is `MOBILE_CANVAS_WIDTH/HEIGHT` = `1600×720` (`shared/tree-model.ts`), matching react-ecs' `DEFAULT_MOBILE_VIRTUAL_SIZE`; desktop keeps `1920×1080`. Because the mobile canvas equals the default mobile screen, `fitScale` is 1 and the UI fills the phone with **no side letterbox** (the old `1920×1080` canvas letterboxed ~160 px each side — wider than the real 110 px inset, which made the safe-area line look like it sat in the bezel). The mobile frame is styled as a phone in `Canvas.css` `.ui-designer-device-frame`: a dark body with a small (12px) corner radius and a `::before` landscape **notch** pill seated in the left inset (where the physical notch sits). The body colour shows through wherever the screen is inset (device / gameplay), so the notch reads against it. The radius is kept small on purpose: the screen content fills the frame edge-to-edge (measured 0-delta on all sides in full-screen), so a large radius read as a phantom top/bottom margin.
 
-**Screen backdrop (three tones).** The clipped root (`.ui-designer-canvas-root`) is the *usable* area — under gameplay inset it fills only the ~64% interactable region. Without a backdrop the reserved HUD area would fall back to the phone-body colour and the screen looked shrunk. So `Canvas.tsx` paints a `.ui-designer-canvas-screenfill` div at the **full fitted screen** (`fsLeft…fsBottom`, i.e. the whole physical display — the notch is a cutout in the glass, not a border) *behind* the root, in a dimmer gray. The device-frame's `overflow: hidden` + radius clip it to the phone shape, so the display reads as almost-100% of the body. Result is three tones: phone **bezel** (thin rounded edge + notch) → **screen** (dim, reserved HUD area) → **usable** root (brightest, on top). The root stays clipped (accurate to how `<InteractableArea>` confines content in-world); only the perceived screen size is fixed.
+**Screen backdrop (three tones).** The clipped root (`.ui-designer-canvas-root`) is the _usable_ area — under gameplay inset it fills only the ~64% interactable region. Without a backdrop the reserved HUD area would fall back to the phone-body colour and the screen looked shrunk. So `Canvas.tsx` paints a `.ui-designer-canvas-screenfill` div at the **full fitted screen** (`fsLeft…fsBottom`, i.e. the whole physical display — the notch is a cutout in the glass, not a border) _behind_ the root, in a dimmer gray. The device-frame's `overflow: hidden` + radius clip it to the phone shape, so the display reads as almost-100% of the body. Result is three tones: phone **bezel** (thin rounded edge + notch) → **screen** (dim, reserved HUD area) → **usable** root (brightest, on top). The root stays clipped (accurate to how `<InteractableArea>` confines content in-world); only the perceived screen size is fixed.
 
 **Overflow is not clipped to the inset.** react-ecs `ScreenInsetArea` / `InteractableArea` are absolute containers at the inset margins with no `overflow: hidden` (Yoga defaults to visible), so an absolute node placed beyond the inset overflows into the reserved zone **in-world**. The editor matches this — content renders past the safe-area outline (clipped only to the phone body) as a placement warning, not hidden. **Don't** add `overflow: hidden` to the inset root; the overflow is the signal that a node would collide with the game HUD.
 
 ## MobileHUD (mobile touch controls)
 
-**MobileHUD** lets creators customize the on-screen mobile gamepad
-(`TouchScreenControls`) without writing code. It appears as a fixed first row
-above the authored GUIs in the left rail once the scene has at least one GUI,
-and selecting it enters a read-only mode: the canvas shows the touch buttons +
-a center crosshair, the device-variant switch and node-adding are disabled, and
-the right rail becomes the MobileHUD editor.
+**MobileHUD** lets creators customize the on-screen mobile gamepad (`TouchScreenControls`) without writing code. It appears as a fixed first row above the authored GUIs in the left rail once the scene has at least one GUI, and selecting it enters a read-only mode: the canvas shows the touch buttons + a center crosshair, the device-variant switch and node-adding are disabled, and the right rail becomes the MobileHUD editor.
 
-- **MobileHUD is not a react-ecs UI root.** It is a
-  `TouchScreenControls.createOrReplace(engine.RootEntity, { … })` setup call,
-  written to `src/mobile-hud.ts` (**outside `src/ui/`** so `refreshRoots` never
-  treats it as a GUI and imports it into the aggregator) and wired into
-  `src/index.ts` next to `setupUi()`. It therefore has its own selection flag
-  (`mobileHudSelected` in `redux/ui-designer`), its own RightPanel branch, and
-  its own store — it can't ride the parsed-`CodeUINode` path the GUI nodes use.
-- **Lazy write + auto-clean.** `MobileHud/mobile-hud-store.ts` writes the module
-  and the `src/index.ts` wiring only when the config leaves SDK defaults
-  (`isDefaultMobileHudConfig`); resetting every field deletes the module and
-  strips the wiring, so untouched scenes carry no no-op call. Code is the source
-  of truth — the store reads the config back from `src/mobile-hud.ts` on select
-  (`MobileHud/mobile-hud-emit.ts` parses its own generated format).
-- **Emit every required PB field, even at its default.** `TouchScreenControls` is a
-  raw protobuf component and `createOrReplace` takes the full `PBTouchScreenControls`,
-  not a `Partial` — so `hideJoystick`, `hideCrosshair`, `touchInputs`, and each
-  touch-input's `hide` must always be written (zero value included), or the scene's
-  `tsc` fails with `TS2741: Property … is missing`. This is the opposite of react-ecs
-  authoring props, where omitting a default is correct; don't carry the "only emit
-  non-defaults" habit into `mobile-hud-emit.ts`.
-- **Config model.** `MobileHud/mobile-hud-config.ts` holds the eight
-  configurable actions (`IA_JUMP`, `IA_POINTER`, `IA_PRIMARY`/E,
-  `IA_SECONDARY`/F, `IA_ACTION_3..6`/1-4), each with a `hide` flag and an
-  optional scene-image `icon`, plus `hideJoystick`, `hideCrosshair`, and
-  `mainAction`. "Hide Input Actions" is **derived** (every action hidden), not
-  stored — the SDK's `PBTouchScreenControls` has no such field, so a stored
-  boolean would not round-trip.
-- **No drag-reorder (v1).** The explorer renders the buttons in a fixed priority
-  order and only `mainAction` promotes one to the central slot, so the editor
-  exposes Main selection, per-button visibility, and custom icons only.
-- **Read-only preview, positioned inside a safe-area box.** `Canvas/MobileHudPreview/`
-  renders a container div at the mobile **device safe area**
-  (`SAFE_AREAS.mobile.screenInsetArea`) and places each button at a `HOME` slot in
-  **box coordinates** (0..1 of the box, not the screen) — derived from the HUD
-  Revamp Figma. Box-relative is deliberate: a button at box-x near 0 sits at the
-  left margin by construction, so the margins do the work and nothing is
-  re-verified against the screen. Layout: the 1-4 column + a static `+` at the
-  right edge, the F→E→pointer diagonal, the big central button bottom-right, and
-  the joystick bottom-left. Only `TouchScreenControls`'s own buttons are drawn —
-  no emote/profile/chat client chrome. It stays flat (the 1-4 are always shown,
-  not behind the `+`).
-- **The Main action drives the canvas (stack model, not a swap).** The visible
-  actions fill fixed slots in priority order (`MOBILE_ACTIONS`) with the Main
-  action pulled to the big central slot: `visible = [main, …rest].filter(!hide)`
-  then slot `i` = `HOME[MOBILE_ACTIONS[i]]` (`slotFor`). So making `IA_PRIMARY`
-  Main puts **E** in the big slot and **Jump lands in the first cluster slot**
-  (bottom-left, s1), not in E's old spot; and hiding buttons re-packs the rest
-  with no gaps (hide E/F/"2" → Pointer, 1, 3, 4 around Main). The `+` overflow
-  shows only when more than five buttons are visible (`showPlus`). The Main
-  button gets an accent ring; glyphs follow the action (`HOME[action].kind`), the
-  slot follows the packing. Custom icons resolve through `useAssetUrl`; hovering a
-  RightPanel row highlights its button via `mobileHudHighlightedAction`. The canvas forces the
-  mobile frame while MobileHUD is selected (preview shows even on an empty scene)
-  and draws the device safe-area outline, which shares the box's rect so the
-  buttons read as inside it.
-- **One preview component, two modes.** Both HUDs are `MobileHudPreview` (same
-  box-relative layout inside the Device Safe Area, so positions never differ). In
-  MobileHUD mode it renders the editable `TouchScreenControls` buttons alone; while
-  editing a GUI it renders with `reference` — the same buttons **plus** the
-  non-configurable client chrome (`CHROME`: profile + chat top-left, emote
-  bottom-left) so creators design around the real on-screen HUD. `SafeAreaOverlay`
-  is now only the safe-area outline (`showHud` is always false); its
-  `MOBILE_SAFE_AREA.hud` guide set is dormant.
-- **The editing canvas layers the reference HUD between the surface and the nodes.**
-  The usable-area fill moved out of `.ui-designer-canvas-root` into a separate
-  `.ui-designer-canvas-rootbg` backdrop; the reference `MobileHudPreview` sits at
-  `z-index: 890` and the now-transparent `canvas-root` at `z-index: 901` **above**
-  it — so the reference HUD reads over the empty canvas while authored nodes
-  occlude it (a single `z-index` on `canvas-root` couldn't do this: its fill and
-  its child nodes are one stacking box).
-- **Icons are scene images only.** The Custom Icon picker reuses
-  `FileUploadField` over `useAssetOptions(ACCEPTED_FILE_TYPES.image)` — the SDK
-  icon field is a scene-content texture `src`, so no external URL, avatar, or
-  video is offered.
-- **Custom icons re-resolve on catalog change.** A synchronously-published config
-  (unlike a react-ecs source round-trip, which re-mounts the node after the import
-  finishes) can reference a just-imported image before its bytes exist, so
-  `useAssetUrl` re-resolves when the asset lands in `selectAssetCatalog` —
-  otherwise the icon only appears after a hide/show remount.
+- **MobileHUD is not a react-ecs UI root.** It is a `TouchScreenControls.createOrReplace(engine.RootEntity, { … })` setup call, written to `src/mobile-hud.ts` (**outside `src/ui/`** so `refreshRoots` never treats it as a GUI and imports it into the aggregator) and wired into `src/index.ts` next to `setupUi()`. It therefore has its own selection flag (`mobileHudSelected` in `redux/ui-designer`), its own RightPanel branch, and its own store — it can't ride the parsed-`CodeUINode` path the GUI nodes use.
+- **Lazy write + auto-clean.** `MobileHud/mobile-hud-store.ts` writes the module and the `src/index.ts` wiring only when the config leaves SDK defaults (`isDefaultMobileHudConfig`); resetting every field deletes the module and strips the wiring, so untouched scenes carry no no-op call. Code is the source of truth — the store reads the config back from `src/mobile-hud.ts` on select (`MobileHud/mobile-hud-emit.ts` parses its own generated format).
+- **Emit every required PB field, even at its default.** `TouchScreenControls` is a raw protobuf component and `createOrReplace` takes the full `PBTouchScreenControls`, not a `Partial` — so `hideJoystick`, `hideCrosshair`, `touchInputs`, and each touch-input's `hide` must always be written (zero value included), or the scene's `tsc` fails with `TS2741: Property … is missing`. This is the opposite of react-ecs authoring props, where omitting a default is correct; don't carry the "only emit non-defaults" habit into `mobile-hud-emit.ts`.
+- **Config model.** `MobileHud/mobile-hud-config.ts` holds the eight configurable actions (`IA_JUMP`, `IA_POINTER`, `IA_PRIMARY`/E, `IA_SECONDARY`/F, `IA_ACTION_3..6`/1-4), each with a `hide` flag and an optional scene-image `icon`, plus `hideJoystick`, `hideCrosshair`, and `mainAction`. "Hide Input Actions" is **derived** (every action hidden), not stored — the SDK's `PBTouchScreenControls` has no such field, so a stored boolean would not round-trip.
+- **No drag-reorder (v1).** The explorer renders the buttons in a fixed priority order and only `mainAction` promotes one to the central slot, so the editor exposes Main selection, per-button visibility, and custom icons only.
+- **Read-only preview, positioned inside a safe-area box.** `Canvas/MobileHudPreview/` renders a container div at the mobile **device safe area** (`SAFE_AREAS.mobile.screenInsetArea`) and places each button at a `HOME` slot in **box coordinates** (0..1 of the box, not the screen) — derived from the HUD Revamp Figma. Box-relative is deliberate: a button at box-x near 0 sits at the left margin by construction, so the margins do the work and nothing is re-verified against the screen. Layout: the 1-4 column + a static `+` at the right edge, the F→E→pointer diagonal, the big central button bottom-right, and the joystick bottom-left. Only `TouchScreenControls`'s own buttons are drawn — no emote/profile/chat client chrome. It stays flat (the 1-4 are always shown, not behind the `+`).
+- **The Main action drives the canvas (stack model, not a swap).** The visible actions fill fixed slots in priority order (`MOBILE_ACTIONS`) with the Main action pulled to the big central slot: `visible = [main, …rest].filter(!hide)` then slot `i` = `HOME[MOBILE_ACTIONS[i]]` (`slotFor`). So making `IA_PRIMARY` Main puts **E** in the big slot and **Jump lands in the first cluster slot** (bottom-left, s1), not in E's old spot; and hiding buttons re-packs the rest with no gaps (hide E/F/"2" → Pointer, 1, 3, 4 around Main). The `+` overflow shows only when more than five buttons are visible (`showPlus`). The Main button gets an accent ring; glyphs follow the action (`HOME[action].kind`), the slot follows the packing. Custom icons resolve through `useAssetUrl`; hovering a RightPanel row highlights its button via `mobileHudHighlightedAction`. The canvas forces the mobile frame while MobileHUD is selected (preview shows even on an empty scene) and draws the device safe-area outline, which shares the box's rect so the buttons read as inside it.
+- **One preview component, two modes.** Both HUDs are `MobileHudPreview` (same box-relative layout inside the Device Safe Area, so positions never differ). In MobileHUD mode it renders the editable `TouchScreenControls` buttons alone; while editing a GUI it renders with `reference` — the same buttons **plus** the non-configurable client chrome (`CHROME`: profile + chat top-left, emote bottom-left) so creators design around the real on-screen HUD. `SafeAreaOverlay` is now only the safe-area outline (`showHud` is always false); its `MOBILE_SAFE_AREA.hud` guide set is dormant.
+- **The editing canvas layers the reference HUD between the surface and the nodes.** The usable-area fill moved out of `.ui-designer-canvas-root` into a separate `.ui-designer-canvas-rootbg` backdrop; the reference `MobileHudPreview` sits at `z-index: 890` and the now-transparent `canvas-root` at `z-index: 901` **above** it — so the reference HUD reads over the empty canvas while authored nodes occlude it (a single `z-index` on `canvas-root` couldn't do this: its fill and its child nodes are one stacking box).
+- **Icons are scene images only.** The Custom Icon picker reuses `FileUploadField` over `useAssetOptions(ACCEPTED_FILE_TYPES.image)` — the SDK icon field is a scene-content texture `src`, so no external URL, avatar, or video is offered.
+- **Custom icons re-resolve on catalog change.** A synchronously-published config (unlike a react-ecs source round-trip, which re-mounts the node after the import finishes) can reference a just-imported image before its bytes exist, so `useAssetUrl` re-resolves when the asset lands in `selectAssetCatalog` — otherwise the icon only appears after a hide/show remount.
 
 ## Canvas framing (artboard vs screen) and overflow
 
@@ -261,12 +219,7 @@ Rules, all keyed on the parent's `flexDirection` (never its `positionType`):
 
 ## Codegen & runtime gotchas
 
-- **An intermediate splice inside a relocating op must not reformat.** An op that finds a
-  moved/new node by byte offset (`expectedStart` over `state.parsed.spans`) breaks if an earlier
-  write reformats the file — offsets shift, the re-find returns nothing, and the trailing
-  `selectNode` is skipped (a reparent silently deselecting). Apply intermediate edits with
-  `applySourceEdits(edits, { format: false })` (or `pinEdits`) and call `formatActiveFile()` once
-  at the end. `writeUiTransformFields` formats by default, so don't reach for it mid-op.
+- **An intermediate splice inside a relocating op must not reformat.** An op that finds a moved/new node by byte offset (`expectedStart` over `state.parsed.spans`) breaks if an earlier write reformats the file — offsets shift, the re-find returns nothing, and the trailing `selectNode` is skipped (a reparent silently deselecting). Apply intermediate edits with `applySourceEdits(edits, { format: false })` (or `pinEdits`) and call `formatActiveFile()` once at the end. `writeUiTransformFields` formats by default, so don't reach for it mid-op.
 
 - **Hotkeys are not built on the shared `useHotkey` hook** (`shared/useUINodeHotkeys.ts`). `useHotkey`'s cleanup unbinds keys _globally_, which would clobber the 3D Renderer's Ctrl+C/V/D/Delete. Undo/redo are also deliberately not handled here — the Toolbar owns Ctrl+Z/Y, and a second document-level listener would double-fire.
 - **Scene files arrive as a plain `Uint8Array`, not a Node `Buffer`, over the iframe↔CH RPC** (`code/store.ts` disk read/write). The `Buffer` prototype is lost across the bridge, so `.toString('utf8')` yields a comma-joined byte string (`"47,42,…"`) instead of text. Decode/encode via `TextDecoder`/`TextEncoder` (matching `fs-composite-provider`).

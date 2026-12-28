@@ -705,9 +705,8 @@ fn build_item_winners_query(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
-    keys: Option<&[super::trending_sales::ItemKey]>,
+    of: OffersOf<'_>,
 ) -> (String, sqlx::postgres::PgArguments) {
-    let of = keys.map_or(OffersOf::All, OffersOf::Keys);
     build_ordered_offers_query(now, since, of, |b| {
         catalog_offer_order(&b.bind_string(rate.to_owned()))
     })
@@ -715,9 +714,14 @@ fn build_item_winners_query(
 
 /// The items whose open orders a statement reads.
 #[derive(Clone, Copy)]
-enum OffersOf<'a> {
+pub(crate) enum OffersOf<'a> {
     All,
     Contracts(&'a [String]),
+    /// The items these wallets created, lowercase.
+    Creators(&'a [String]),
+    /// The items of the wallets that created an item of these contracts. Read
+    /// by contract, every resale of a contract is read and dropped.
+    CreatorsOf(&'a [String]),
     Keys(&'a [super::trending_sales::ItemKey]),
 }
 
@@ -734,16 +738,32 @@ fn build_ordered_offers_query(
     let order = order(&mut b);
     let contracts_p = match of {
         OffersOf::Contracts(contracts) => Some(b.bind_strings(contracts)),
-        OffersOf::All | OffersOf::Keys(_) => None,
+        _ => None,
     };
+    let creators = match of {
+        OffersOf::Creators(creators) => Some(b.bind_strings(creators)),
+        OffersOf::CreatorsOf(contracts) => Some(format!(
+            "(SELECT array_agg(DISTINCT lower(ci.creator)) FROM shop.items ci WHERE ci.contract_address = ANY({}))",
+            b.bind_strings(contracts)
+        )),
+        _ => None,
+    };
+    let primary = Some(super::shop::ShopListingType::Primary);
     let trades = match of {
         OffersOf::All | OffersOf::Contracts(_) => super::catalog::unified_trades_cte_for_listing(
             &now_p,
             &since_p,
             contracts_p.as_deref(),
-            Some(super::shop::ShopListingType::Primary),
+            primary,
             None,
         ),
+        OffersOf::Creators(_) | OffersOf::CreatorsOf(_) => {
+            let scope = super::catalog::TradeScope {
+                creators: creators.as_deref(),
+                ..Default::default()
+            };
+            super::catalog::unified_trades_cte_scoped(&now_p, &since_p, scope, primary, None)
+        }
         OffersOf::Keys(keys) => {
             let bound = bind_keys(&mut b, keys);
             winners_trades_for_keys(&mut b, &now_p, &since_p, keys, &bound)
@@ -883,7 +903,8 @@ fn build_item_winners_offers_query(
 /// snapshot, and whether they came from the stored item offers: from the
 /// offers ([`build_item_winners_offers_query`]) when `ITEM_OFFER_READS`
 /// serves and the gate (`item_offer::gate`) passes on this snapshot, else
-/// live ([`build_item_winners_query`]). A read with a MANA price filter
+/// live ([`build_item_winners_query`]), for the creators of the items `f` can
+/// reach when it names creators or contracts. A read with a MANA price filter
 /// (`minPrice`, `maxPrice`) is read live: those keep an item by its open
 /// order with no `available > 0`, and the offers hold no sold-out item's
 /// order. Every other consumer of the winners requires `available > 0`, so
@@ -898,6 +919,15 @@ async fn winners_from_offers(
     since: Option<chrono::NaiveDateTime>,
 ) -> Result<(ItemWinners, bool), sqlx::Error> {
     use super::item_offer::{self, WinnersPath};
+    let lower = |values: &[String]| values.iter().map(|v| v.to_lowercase()).collect::<Vec<_>>();
+    let (contracts, creators) = (lower(&f.contract_addresses), lower(&f.creator));
+    let of = if !creators.is_empty() {
+        OffersOf::Creators(&creators)
+    } else if !contracts.is_empty() {
+        OffersOf::CreatorsOf(&contracts)
+    } else {
+        OffersOf::All
+    };
     let live = if !item_offer::reads_served() {
         Some(WinnersPath::Off)
     } else if f.min_price.is_some() || f.max_price.is_some() {
@@ -908,13 +938,13 @@ async fn winners_from_offers(
     let (path, winners, stored) = match live {
         Some(path) => (
             path,
-            read_item_winners(conn, rate, now, since).await?,
+            read_item_winners(conn, rate, now, since, of).await?,
             false,
         ),
         None => match item_offer::gate(&mut *conn, now).await? {
             item_offer::Gate::Live(reason) => (
                 WinnersPath::Live(reason),
-                read_item_winners(conn, rate, now, since).await?,
+                read_item_winners(conn, rate, now, since, of).await?,
                 false,
             ),
             item_offer::Gate::Serve { live } => {
@@ -949,8 +979,9 @@ pub(crate) async fn read_item_winners(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
+    of: OffersOf<'_>,
 ) -> Result<ItemWinners, sqlx::Error> {
-    let (sql, args) = build_item_winners_query(rate, now, since, None);
+    let (sql, args) = build_item_winners_query(rate, now, since, of);
     winners_of(conn, sql, args).await
 }
 
@@ -1078,14 +1109,14 @@ fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
 
 /// Whether `/v3/catalog/items`' statement for `f` reads the open item
 /// orders of more items than its page: where the order decides membership
-/// (and the total), the price sorts, or the search relevance, which no index
-/// gives. Each filtered item's order is then read before the LIMIT, and
-/// [`ItemOffers::Winners`] reads them all once. The other pages stop at their
-/// LIMIT on an index after one lateral per row, and keep it. So does a
-/// key-fixed filter, which reaches at most [`key_fixed_rows`] items. A `/v1`
-/// read whose members or order depend on the orders, or that names
-/// contracts, takes them once too ([`read_newest_offers`]), unless it reaches
-/// few items ([`FEW_ITEMS`]).
+/// (and the total), or a price sort. Each filtered item's order is then read
+/// before the LIMIT, and [`ItemOffers::Winners`] reads them all once. The
+/// other pages read an order per row they answer: they stop at their LIMIT on
+/// an index, or choose the page of a search first. So does a key-fixed
+/// filter, which reaches at most [`key_fixed_rows`] items. A `/v1` read whose
+/// members or order depend on the orders, or that names contracts, takes them
+/// once too ([`read_newest_offers`]), unless it reaches few items
+/// ([`FEW_ITEMS`]).
 pub(crate) fn reads_winners(
     f: &ItemFilters,
     rate: Option<&str>,
@@ -1107,9 +1138,6 @@ pub(crate) fn reads_winners(
         matches!(
             catalog.sort_by,
             Some(ShopSortBy::Cheapest | ShopSortBy::MostExpensive)
-        ) || ranks_by_relevance(
-            catalog.sort_by.map(|s| s == ShopSortBy::Relevance),
-            f.search.as_deref(),
         )
     };
     f.ids.is_empty()
@@ -1400,7 +1428,7 @@ pub(crate) fn build_items_query_over(
     );
     let order_by = match (catalog, credits_expr.as_deref()) {
         _ if relevance.is_some() => {
-            format!("ORDER BY {}, items.created_at DESC, items.contract_address ASC, items.item_id ASC", relevance.unwrap_or_default())
+            format!("ORDER BY {}, items.created_at DESC, items.contract_address ASC, items.item_id ASC", relevance.as_deref().unwrap_or_default())
         }
         (Some(catalog), Some(expr)) => match catalog.sort_by {
             Some(ShopSortBy::Cheapest) => format!("ORDER BY NULLIF({expr}, 0) ASC NULLS LAST, items.contract_address ASC, items.item_id ASC"),
@@ -1457,6 +1485,11 @@ pub(crate) fn build_items_query_over(
     let limit_p = b.bind_i64(clamp_first(f.first, DEFAULT_LIMIT));
     let offset_p = b.bind_i64(clamp_skip(f.skip));
     let (from, tail, hydrate_offer) = if keyed
+        || (catalog.is_some()
+            && rate.is_some()
+            && f.search.is_some()
+            && !reads_trade
+            && matches!(offers, ItemOffers::PerItem))
         || (catalog.is_none()
             && rate.is_none()
             && !reads_trade
@@ -1705,6 +1738,20 @@ pub(crate) async fn items_rows(
         }
         _ => ItemOffers::PerItem,
     };
+    let ranks = ranks_by_relevance(
+        catalog
+            .and_then(|c| c.sort_by)
+            .map(|s| s == ShopSortBy::Relevance),
+        f.search.as_deref(),
+    );
+    if catalog.is_some() && ranks && matches!(offers(false), ItemOffers::PerItem) {
+        // The planner prices the rank of every name found high enough to
+        // compile the statement, which takes longer than the read. It stays
+        // off for the rest of the transaction, which doesn't need it either.
+        sqlx::query("SET LOCAL jit = off")
+            .execute(&mut *conn)
+            .await?;
+    }
     let statement = build_items_query_over(
         page,
         served,
@@ -1794,7 +1841,7 @@ async fn sold_out_rows_read_live(
     if sold_out.is_empty() {
         return Ok(rows);
     }
-    let (sql, args) = build_item_winners_query(rate, now, since, Some(&sold_out));
+    let (sql, args) = build_item_winners_query(rate, now, since, OffersOf::Keys(&sold_out));
     let winners = winners_of(&mut *conn, sql, args).await?;
     let with_winner: Vec<Key> = sold_out
         .into_iter()
@@ -3154,7 +3201,7 @@ mod tests {
             "first=48&sortBy=newest&minPriceCredits=1&maxPriceCredits=500",
             "first=48&sortBy=newest&maxPrice=5000000000000000000",
             "first=48&sortBy=newest&minPriceCredits=100000",
-            "first=48&search=hat",
+            "first=48&search=hat&isOnSale=true",
             "first=48&creator=0x0000000000000000000000000000000000000001&sortBy=cheapest",
         ] {
             let raw: Vec<(String, String)> = query
