@@ -6755,7 +6755,11 @@ This is a configured logical payload budget, not measured PostgreSQL disk or
 memory consumption: tuple/index/WAL overhead and retained watermarks are
 additional. A full budget refuses new intake before its transaction commits;
 admitted obligations consume reserved space without competing for new capacity.
-Completed receipt cleanup releases the reservation. Long-running provider or
+A participant receipt that completes keeps the bytes it holds and returns the
+rest of its reservation in the same transaction; cleanup releases what each
+receipt kept. The budget's bytes are always the sum of `storage_bytes`, and its
+row is the last one a transaction locks, but for the lease fence that a fenced
+cleanup reads after it. Long-running provider or
 consumer failure can fill that budget and cause visible unavailability.
 
 On scrape, each replica samples the budget and backlog in one statement at
@@ -6772,7 +6776,8 @@ deadline; pending work never does. The cleanup batch and workload must sustain
 terminal event arrival at deployment scale. For example, a five-minute receipt
 window at 20 events/second holds about 6,000 ordinary terminal receipts before
 cleanup lag and pending work (an estimate, not measured production traffic).
-If all are participant receipts, they reserve approximately 123 MB for deferred
+Those keep only what they stored. Unfinished, or completed by a release that kept
+the whole reservation, 6,000 participant receipts reserve approximately 123 MB for deferred
 payloads alone, plus their exact initial payloads; the event-count ceiling is not the effective limit
 for every payload mix.
 Room/identity/ingress watermarks persist independently of that window: one row
@@ -18890,8 +18895,8 @@ malformed packets have no authority query or scene-ID effect. No positive
 permission cache postpones demotion. Optional admin promotion captures its edit
 fence before deferred authority lookup, within a 250 ms inline budget; a failed
 capture skips that best-effort promotion rather than waiting through the
-five-second background lookup budget. The provider is never awaited under the
-SQL room lock.
+five-second background lookup budget, and the wallet's next join tries again.
+The provider is never awaited under the SQL room lock.
 
 The new relations are additive schema objects and are not imported from an
 external source. Coordinated writer drain precedes first adoption; see

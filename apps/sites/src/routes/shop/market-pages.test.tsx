@@ -2914,7 +2914,9 @@ describe("Accept a bid", () => {
     it("keeps the bids read so far when a page fails, asks for it once, and goes on to the linked bid on a retry", async () => {
       let down = true;
       const asked = visit("?bid=b100", () => down);
-      const retry = await screen.findByRole("button", { name: /try again|retry/i });
+      // Looked for beside the bids: to look for it by its role among a hundred of them takes long.
+      const more = (await screen.findByTestId("load-more")).parentElement!;
+      const retry = await within(more).findByRole("button", { name: /try again|retry/i });
       expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(100);
       expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
       expect(asked).toEqual(["100@0", "100@100"]);

@@ -16,6 +16,8 @@ import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
+import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
 import { rentalListing } from "../../land/fixtures";
@@ -88,9 +90,14 @@ beforeEach(() => {
   replaced = false;
   report = null;
   SOLD.contract = null;
+  // The buyer's wallet holds enough MANA for the price, on Ethereum.
+  const chain = createFakeChain();
+  chain.manaBalances.set(`1:${fakeWallet().address}`, 10n ** 24n);
+  setShopChainReader(chain);
 });
 
 afterEach(() => {
+  setShopChainReader(null);
   vi.unstubAllGlobals();
 });
 

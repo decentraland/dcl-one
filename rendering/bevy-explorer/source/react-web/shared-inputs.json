@@ -5318,6 +5318,10 @@
           "kind": "regular"
         },
         {
+          "name": "FailedList.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "MapPanel.module.css",
           "kind": "regular"
         },
@@ -15401,7 +15405,7 @@
     },
     {
       "path": "library/explorer-core/features/map/navmap.ts",
-      "sha256": "95d9b480bf27875fdb3e28c6e2dd91f450a24a08974b377f37e9d73fabc32858"
+      "sha256": "4a1ec97961c1b9a42b29df6a56c3b3cf88096afb6d11d44dbc949f7a24466f85"
     },
     {
       "path": "library/explorer-core/features/map/parcelsCenter.ts",
@@ -15841,7 +15845,7 @@
     },
     {
       "path": "library/explorer-core/test/navmap.test.ts",
-      "sha256": "97dbc7a325f7eae063b79cc0a0de4e4581f4746e567b586d9519ede8c8d41c96"
+      "sha256": "88fd9521811f04680d0e8f49276c4dceb688dcc73ac7c6f608e7446fef5dcd0c"
     },
     {
       "path": "library/explorer-core/test/outfitDeletion.test.ts",
@@ -18569,7 +18573,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "25bc92720974f5f0671422f8d52aa92dbab24594f5f5ff75e69b1c26600d1660"
+      "sha256": "15f69a8cfd24450cf2ed0e63202283960d6c713ce95a1d7e0e5dce12d10d7d66"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -18596,12 +18600,16 @@
       "sha256": "efb18644cf3495960121eb4f83b926a6b84cb456d09fab75b5b09187aa07b0d9"
     },
     {
+      "path": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "sha256": "02129b3296a382bb15f7b654327231aa6477fa8cf43038b1a8f838cf159e91cb"
+    },
+    {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
-      "sha256": "66cfedc6b817c98a9023b6a6e0e54e25604d3301123b7dd47392c1b40c50cad0"
+      "sha256": "3f6fbfbcbb4391687e2c908c1d524d0ec7f31db5d145d3eaacfd8e7d73ddd1a5"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "fd74d13bf33f8135f8b012a8a3f67eaae6a416c032f0dce1da1dbbed6c40f933"
+      "sha256": "b989dfc11670f0eaab4fcf47f996c9749a2abe6f4b6f5cd399e4e3a60ab17bdd"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -18613,7 +18621,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
-      "sha256": "c2c67c5b81a17acab2fab54a481e54144cdc161d2ca95b50ee333a178b1f9dd0"
+      "sha256": "c0be87b60828cf56480b4a30acb2bc570f0e8b712ea246985f7297678b428516"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
@@ -19873,7 +19881,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "d5ecdf36ef62027aab16e8d6d2994f3e7d8a54630e0d60e6e7660357c95eb1ab"
+      "sha256": "6004c6a89dabb21500d88564ee538a4391066854760c481d51613155d0b02ef0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -45766,6 +45774,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "to": "library/explorer-core/features/donate/place.ts",
       "kind": "native:runtime"
@@ -45868,6 +45906,21 @@
     {
       "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "to": "library/ui/apps/hud/features/map/mapArt.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
       "kind": "test:runtime"
     },
     {
@@ -46108,6 +46161,21 @@
     {
       "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
       "to": "library/ui/apps/hud/features/map/mapArt.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
       "kind": "test:runtime"
     },
     {
@@ -101093,6 +101161,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
       "kind": "type"
     },
     {
