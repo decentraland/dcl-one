@@ -27,6 +27,8 @@ vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   attributeInvitedSignIn: attribute,
 }));
 
+import { beginInAppReturn } from "@/features/auth/login/in-app-return";
+
 import AuthCallbackRoute from "./auth.callback";
 
 function at(search: string) {
@@ -47,6 +49,7 @@ function at(search: string) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  sessionStorage.clear();
 });
 
 describe("the sign-in callback", () => {
@@ -74,9 +77,43 @@ describe("the sign-in callback", () => {
     completeInAppSession.mockResolvedValueOnce(identity);
     const authResult = encodeURIComponent(JSON.stringify({ token: "tok-1" }));
     const next = encodeURIComponent(`/download?referrer=${inviter}`);
-    at(`?authResult=${authResult}&next=${next}`);
+    at(`?authResult=${authResult}&next=${next}&state=${beginInAppReturn()}`);
     await waitFor(() => expect(screen.getByText(isNew ? "setup" : "downloaded")).toBeTruthy());
     if (isNew) expect(readProfile).not.toHaveBeenCalled();
     expect(attribute).toHaveBeenCalledWith(identity, inviter, { signal: undefined });
+  });
+
+  describe("when an in-app return carries a result", () => {
+    const authResult = encodeURIComponent(JSON.stringify({ token: "tok-1" }));
+    const refused = "This sign-in wasn't started in this tab. Please sign in again.";
+
+    it.each([
+      ["no state", () => ""],
+      ["a state this tab did not start", () => "&state=0123456789abcdef0123456789abcdef"],
+      ["another state than the one this tab started", () => (beginInAppReturn(), "&state=0123456789abcdef0123456789abcdef")],
+    ])("signs nobody in with %s", async (_, state) => {
+      at(`?authResult=${authResult}&next=%2Fshop${state()}`);
+      expect(await screen.findByText(refused)).toBeTruthy();
+      expect(getWalletForToken).not.toHaveBeenCalled();
+      expect(completeInAppSession).not.toHaveBeenCalled();
+      expect(postAuthCallback).not.toHaveBeenCalled();
+    });
+
+    it("finishes the return of the sign-in this tab started only once", async () => {
+      const state = beginInAppReturn();
+      at(`?authResult=${authResult}&next=%2Fshop&state=${state}`);
+      await waitFor(() => expect(getWalletForToken).toHaveBeenCalledWith("tok-1"));
+      cleanup();
+      getWalletForToken.mockClear();
+      at(`?authResult=${authResult}&next=%2Fshop&state=${state}`);
+      expect(await screen.findByText(refused)).toBeTruthy();
+      expect(getWalletForToken).not.toHaveBeenCalled();
+    });
+
+    it("reads no token from a result that is not one", async () => {
+      at(`?authResult=${encodeURIComponent(JSON.stringify({ token: { a: 1 } }))}&state=${beginInAppReturn()}`);
+      expect(await screen.findByText("Couldn't read the sign-in result. Please try again.")).toBeTruthy();
+      expect(getWalletForToken).not.toHaveBeenCalled();
+    });
   });
 });

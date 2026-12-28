@@ -11,6 +11,7 @@ import { useAuth } from "@/data/lib/auth/context";
 import { postAuthCallback } from "@/data/lib/auth/session-change";
 import { thirdwebSecretKey } from "@/data/lib/auth/thirdweb/config";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
+import { claimInAppReturn, tokenFromAuthResult } from "@/features/auth/login/in-app-return";
 import MagicCallback from "@/features/auth/login/MagicCallback";
 import { safeRedirectTarget } from "@/features/auth/login/redirect";
 import { mobilePath } from "@/features/auth/mobile/mobile-flow";
@@ -83,29 +84,11 @@ export async function action({ request }: Route.ActionArgs) {
   );
 }
 
-function extractToken(authResultRaw: string): string | null {
-  try {
-    const parsed = JSON.parse(authResultRaw) as {
-      storedToken?: { cookieString?: string; jwtToken?: string };
-      token?: string;
-      cookieString?: string;
-    };
-    return (
-      parsed.storedToken?.cookieString ??
-      parsed.storedToken?.jwtToken ??
-      parsed.token ??
-      parsed.cookieString ??
-      null
-    );
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Two sign-ins return here: Magic's (Google, Apple, Discord, X), which carries its target in `state`, and the in-app
- * wallet's, whose links carry `next` (and `authResult` once it succeeded). A return with either of the in-app ones is
- * the in-app wallet's, so a cancelled one keeps its own message and page.
+ * wallet's, whose links carry `next` (and `authResult` once it succeeded, with the `state` of the sign-in this tab
+ * started: `beginInAppReturn`). A return with either of the in-app ones is the in-app wallet's, so a cancelled one keeps
+ * its own message and page.
  */
 export default function AuthCallbackRoute() {
   const { magicApiKey, authApiUrl } = useLoaderData<typeof loader>();
@@ -142,12 +125,19 @@ function InAppCallback() {
 
     // Only a path on this site: a crafted `next` must not carry the new session away, nor read as another host.
     const next = safeRedirectTarget(params.get("next"), new URL(window.location.href));
+    // Only the return of a sign-in this tab started finishes, once. A link from anywhere else (a bookmark, the history,
+    // another site) must not sign this browser in to the account its result names.
+    const claimed = claimInAppReturn(params.get("state"));
     const authResultRaw = params.get("authResult");
     if (!authResultRaw) {
       setError("Sign-in didn't return a result. Please try again.");
       return;
     }
-    const token = extractToken(authResultRaw);
+    if (!claimed) {
+      setError("This sign-in wasn't started in this tab. Please sign in again.");
+      return;
+    }
+    const token = tokenFromAuthResult(authResultRaw);
     if (!token) {
       setError("Couldn't read the sign-in result. Please try again.");
       return;
