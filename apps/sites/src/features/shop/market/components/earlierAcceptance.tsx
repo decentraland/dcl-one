@@ -1,7 +1,7 @@
 // What became of the acceptances of offers for a token on Ethereum that this browser keeps (market/ethereum/records.ts). The
 // acceptance's dialog says it when the offer it was opened on can't be told apart from them, and the page of the token's
 // offers when none of its rows can: an offer leaves that list once it expires, and nothing else is left of it after a reload.
-import { Alert, Button } from "@dcl/one-ui";
+import { Alert, ShopContractLink } from "@dcl/one-ui";
 import { useQuery } from "@tanstack/react-query";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -20,7 +20,7 @@ export type Earlier = { kind: "out" | "sold" | "over"; txUrl: string | null };
 
 export const EARLIER_TEXT = {
   out: "You accepted an offer for this item, and it may still go through. Check the transaction to see how it ends.",
-  sold: "You already accepted an offer for this item, and it went through.",
+  sold: "You accepted an offer for this item, and it went through.",
 };
 
 /** How often the page looks again at one that may still go through. */
@@ -69,7 +69,7 @@ async function shownOf(token: TokenRecord, account: string): Promise<Earlier | n
   }
 }
 
-/** On the page of the token's offers: an acceptance `account` sent from this browser, with its transaction. */
+/** On the page of the token's offers: an acceptance `account` sent from this browser, with its transaction, for as long as its record is kept. */
 export function EarlierAcceptance({ token, account, className }: { token: TokenRecord; account: string; className?: string }) {
   const { data } = useQuery({
     queryKey: ["earlier-acceptance", tokenKey(token), account.toLowerCase()],
@@ -85,13 +85,7 @@ export function EarlierAcceptance({ token, account, className }: { token: TokenR
       <Alert
         tone={data.kind === "out" ? "warning" : "info"}
         data-testid="shop-earlier-acceptance"
-        control={
-          data.txUrl ? (
-            <Button size="sm" variant="secondary" href={data.txUrl} target="_blank" rel="noreferrer">
-              View transaction
-            </Button>
-          ) : undefined
-        }
+        action={data.txUrl ? <ShopContractLink name="View transaction" href={data.txUrl} /> : undefined}
       >
         {EARLIER_TEXT[data.kind]}
       </Alert>

@@ -170,7 +170,7 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
     const mined = (outcome: "success" | "reverted", over: Partial<SendRecord> = {}): Partial<SendRecord> => ({ outcome, block: "90", settledAt: Date.now(), ...over });
     const ownedBy = (owner: () => string) => onTestFinished(fakeChain({ contracts: { [LAND]: { abi: ERC721_ABI, answer: owner } } }));
     const notice = () => screen.findByTestId("shop-earlier-acceptance");
-    const link = (box: HTMLElement) => within(box).getByRole("link", { name: "View transaction" });
+    const link = (box: HTMLElement) => within(box).getByRole("link", { name: "View transaction (opens in a new tab)" });
     /** Every read of the page has answered. */
     const settle = async () => {
       await screen.findByText(listed ? "8" : "There are no offers yet");
@@ -196,7 +196,7 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
       ownedBy(() => OTHER);
       mount(() => OTHER, () => OTHER);
       const box = await notice();
-      expect(box).toHaveTextContent("You already accepted an offer for this item, and it went through.");
+      expect(box).toHaveTextContent("You accepted an offer for this item, and it went through.");
       expect(box).toHaveAttribute("data-tone", "info");
       expect(link(box)).toHaveAttribute("href", expect.stringContaining(HASH));
     });

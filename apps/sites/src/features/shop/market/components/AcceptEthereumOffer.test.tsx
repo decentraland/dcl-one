@@ -36,7 +36,7 @@ import { MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, type Trade } from "../lib/trades";
 import { READ_TIMEOUT_MS } from "../lib/tx";
-import { OfferMismatchError, prepareAcceptance } from "../purchase/bids";
+import { EFFECTIVE_SKEW_MS, OfferMismatchError, prepareAcceptance } from "../purchase/bids";
 import { isOfferAcceptLocked, reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, listingRow, openListings } from "../testing";
 import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
@@ -239,6 +239,15 @@ describe("when an email account accepts an offer on Ethereum", () => {
       expect(await next()).toBeInTheDocument();
       expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
       expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, () => Promise<Bid>]>([
+      ["is on sale", () => ((s.listed = () => [signed]), offer())],
+      ["has an offer not in effect yet", () => offer((trade) => ({ ...trade, checks: { ...trade.checks, effective: Date.now() + EFFECTIVE_SKEW_MS / 2 } }))],
+    ])("should say whose it is before anything else when a token that left the account %s", async (_, read) => {
+      open(await read(), undefined, { owner: `0x${"b0".repeat(20)}` });
+      await waitFor(() => expect(screen.getByTestId("shop-accept-blocked")).toHaveTextContent("This account isn't the one that was accepting the offer"));
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 
     it("should ask for no permission once it was listed with the dialog open", async () => {

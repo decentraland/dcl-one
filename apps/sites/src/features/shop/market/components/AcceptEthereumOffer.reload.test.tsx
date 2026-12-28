@@ -156,7 +156,7 @@ describe("when the page is reloaded after an acceptance was sent and the node ha
     keep(key, "outcome" in over ? ({ ...over, settledAt: Date.now() } as Partial<SendRecord>) : {});
     chain(BUYER);
     reopen(bid, BUYER);
-    expect(await blocked()).toHaveTextContent("You already accepted an offer for this item, and it went through.");
+    expect(await blocked()).toHaveTextContent("You accepted an offer for this item, and it went through.");
     expect(tone()).toBe("info");
     expect(screen.queryByText(/Nothing was sent|This account isn't/)).toBeNull();
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
