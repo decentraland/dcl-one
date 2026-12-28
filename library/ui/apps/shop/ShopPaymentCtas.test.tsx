@@ -70,16 +70,20 @@ describe('ShopPaymentCtas', () => {
   it('should show MANA that cannot pay on a disabled button described by its reason', () => {
     const onPay = vi.fn()
     render(
-      <ShopPaymentCtas
-        {...base}
-        rails={[]}
-        manaShortfall={{ manaWei: MANA, chainId: 1 }}
-        onPay={onPay}
-      />
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[]}
+          manaShortfall={{ manaWei: MANA, chainId: 1 }}
+          manaShortfallReasonId="why"
+          onPay={onPay}
+        />
+        <p id="why">It isn't enough.</p>
+      </>
     )
     const button = screen.getByTestId('pay-with-mana-disabled')
     expect(button).toBeDisabled()
-    expect(button).toHaveAccessibleDescription('Not enough MANA')
+    expect(button).toHaveAccessibleDescription("It isn't enough.")
     fireEvent.click(button)
     expect(onPay).not.toHaveBeenCalled()
   })

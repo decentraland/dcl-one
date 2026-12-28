@@ -4,7 +4,7 @@
 //       sites (marketplace.cart.tsx, marketplace.checkout.tsx)
 import accessibility from "../ShopAccessibility.module.css";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
 import { Alert, Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
@@ -93,6 +93,7 @@ function CartCrumbs({ onBack }: { onBack: () => void }) {
 
 function CartScreen() {
   const navigate = useNavigate();
+  const manaReasonId = useId();
   const location = useLocation();
   // Back as upstream's, except a cart opened first (a link, a new tab, the Explorer's memory router) goes to the
   // Shop rather than nowhere. The "default" key marks a router's first entry in both browser and memory routers.
@@ -240,8 +241,12 @@ function CartScreen() {
     ...(allUnavailable && (signedOut || co.offMarket.length === 0) ? ["None of these items are available anymore. Remove them to keep shopping."] : []),
     ...held.map((b) => b.text),
   ];
+  // Why the MANA the account holds can't pay: it explains that button alone, and holds no other.
+  const manaShortfall = signedOut ? null : summaryRails.manaShortfall;
+  const manaReason = manaShortfall ? (held.find((b) => b.kind === "manaHeld")?.text ?? "Your MANA balance doesn't cover this cart.") : null;
+  if (manaReason && !reasons.includes(manaReason)) reasons.push(manaReason);
   // All there is to do is wait for a payment that was sent, and whose answer isn't lost.
-  const onlyWaits = !lost && !rails.notice && reasons.length > 0 && held.length === reasons.length && held.every((b) => b.kind === "inFlight");
+  const onlyWaits = !lost && reasons.length > 0 && held.length === reasons.length && held.every((b) => b.kind === "inFlight");
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
@@ -402,7 +407,8 @@ function CartScreen() {
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
                   // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}
-                  manaShortfall={signedOut ? null : summaryRails.manaShortfall}
+                  manaShortfall={manaShortfall}
+                  manaShortfallReasonId={manaReasonId}
                   // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
                   // another account holds every rail. A short balance does not: its button opens the top-up.
                   busy={working || allUnavailable || (!signedOut && (railBlockers.length > 0 || manaOnlyHeld))}
@@ -416,7 +422,7 @@ function CartScreen() {
                       // The Alert's message is a paragraph, which takes no list element.
                       <span className="shop-cart__reasons" role="list" aria-label="Why you can't confirm yet">
                         {reasons.map((reason) => (
-                          <span key={reason} role="listitem">
+                          <span key={reason} role="listitem" id={reason === manaReason ? manaReasonId : undefined}>
                             {reason}
                           </span>
                         ))}

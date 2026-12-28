@@ -1412,9 +1412,17 @@ describe("the cart page", () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n));
     const disabled = await screen.findByTestId("pay-with-mana-disabled");
     expect(disabled).toBeDisabled();
-    const note = screen.getByTestId("mana-shortfall-note");
-    expect(note.textContent).toBe("Not enough MANA");
-    expect(disabled.getAttribute("aria-describedby")).toBe(note.id);
+    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay.
+    expect(disabled).toHaveAccessibleDescription("Your MANA balance doesn't cover this cart.");
+    expect(drawn("Your MANA balance doesn't cover this cart.")).toEqual(["warning", "status"]);
+    expect(screen.getByTestId("pay-with-credits")).toBeEnabled();
+  });
+
+  it("gives one reason when the MANA the wallet holds covers neither the cart nor its items paid in MANA", async () => {
+    renderCart({ session: "web2", lines: [HAT_LINE, BUNDLE_LINE] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n));
+    const reason = "Your MANA balance doesn't cover the items paid in MANA.";
+    await waitFor(() => expect(screen.getByTestId("pay-with-mana-disabled")).toHaveAccessibleDescription(reason));
+    expect(within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([reason]);
   });
 
   it("a balance that cannot be read says so and offers no credits fallback to guess with", async () => {
