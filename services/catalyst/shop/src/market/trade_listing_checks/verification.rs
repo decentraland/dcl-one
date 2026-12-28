@@ -707,7 +707,7 @@ async fn random_token_and_trade_writes_match_the_frozen_query() {
     const OTHER: &str = "0x00000000000000000000000000000000000000c1";
     let long = "9".repeat(78);
     let tokens = ["1", "2", "007", "7", long.as_str(), "x"];
-    // Trade ids are random, so one seed alone may meet no trade without a leg.
+    // Trade ids are random, so one seed alone may owe no token whose trade has no leg.
     let (mut listed, mut legless) = (0, 0);
     for seed_value in [11u64, 4_099, 90_001] {
         let Some(pool) = seed().await else { return };

@@ -119,6 +119,11 @@ read, stay in the grid, with `Couldn't load your other emotes` and Retry in the 
 `backpackLists.test.tsx` there has the
 reads, and `src/test/bridgeCatalog.test.ts` and `src/test/bridgeOutfits.test.ts` the bridge's answers.
 
+Not yet baselined: the map panel's failed reads (`features/map/panel/FailedList.tsx`: `Couldn't load
+the results`, `the events` or `the photos`, with Retry, in place of the lists' own empty states).
+Their contract is tier-1: `library/explorer-core/test/navmap.test.ts` and
+`library/ui/apps/hud/test/hosted/map.page.test.tsx`.
+
 Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
 baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:
 `library/ui/apps/hud/test/credits.test.tsx` and `shopPanel.test.tsx`.
@@ -1384,6 +1389,9 @@ Expectations:
   The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
+- **The notifications poll runs every 30 s, from a random point after world entry**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_INTERVAL_S`), so a toast or a reward popup may come that much
+  after its notification; opening the panel reads the list at once.
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
   (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
   carries its block's time and is stored minutes later, after newer ones may have arrived

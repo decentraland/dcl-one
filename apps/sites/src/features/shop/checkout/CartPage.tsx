@@ -25,6 +25,7 @@ import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import AuthorizeStep from "./components/AuthorizeStep";
 import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
 import CartLineRow from "./components/CartLineRow";
+import { LeaveHoldReleased } from "./components/CheckoutDialog";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import CheckoutGroups from "./components/CheckoutGroups";
 import { unanswered, UNANSWERED_TEXT } from "./unanswered";
@@ -207,7 +208,7 @@ function CartScreen() {
     }
   }
 
-  if (leaving) return leaving;
+  if (leaving) return <LeaveHoldReleased.Provider value>{leaving}</LeaveHoldReleased.Provider>;
   if (co.lines.length === 0 && !inFlight) {
     return (
       <main className="shop-cart" aria-labelledby="shop-cart-title">
@@ -485,7 +486,8 @@ function CartScreen() {
       ) : null}
     </main>
   );
-  return drawn.current;
+  // Under the same parent as the kept one, which React then leaves mounted.
+  return <LeaveHoldReleased.Provider value={false}>{drawn.current}</LeaveHoldReleased.Provider>;
 }
 
 export default function CartPage() {
