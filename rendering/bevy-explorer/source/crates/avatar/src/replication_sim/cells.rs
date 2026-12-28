@@ -1020,7 +1020,7 @@ cells! {
     jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Latency(210.0), LagPeak(218.6)];
     jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Latency(205.0), ClipOffset(66.7)];
     jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency(215.0), Extrapolating(60.0), GravityLow(-0.859)];
-    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(220.0), PosP95(26.3), Extrapolating(48.3), GravityLow(-0.393)];
+    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(220.0), PosP95(26.3), Extrapolating(48.3), TakeOffLag(30.0), GravityLow(-0.478)];
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Latency(180.0)];
 
     jump_running_clean: Scenario::jump_running(false), Net::N0 => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.59), WeightsP95(0.514), ClipOffset(284.7), DvEvents(0.469), DvStart(1.09), PerceivedDv(0.558)];
@@ -1037,7 +1037,7 @@ cells! {
 
     jump_running_scene_pulse_clean: Scenario::jump_running(true).over_pulse(), Net::N0 => [Latency(180.0), LagPeak(236.3), DvEvents(0.472), DvStart(1.09), PerceivedDv(0.558)];
     jump_running_scene_pulse_n1: Scenario::jump_running(true).over_pulse(), Net::N1 => [Latency(160.0), LagPeak(237.8), VelocityJumps(1.30), DvSmooth(0.461), DvEvents(0.476), DvStart(1.60), DvStrictRate(3.16), DvSeenRate(1.55), PerceivedDv(0.890), GhostMove(1.0), TempoHigh(1.09)];
-    jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [LagPeak(284.4), VelocityJumps(6.07), WeightsP95(0.625), DvSmooth(0.603), DvEvents(1.76), DvStart(6.42), DvStrictRate(4.70), DvSeenRate(1.50), PerceivedDv(1.00), GhostMove(1.0), RestDrift(0.580), TempoHigh(1.09)];
+    jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [LagPeak(284.4), VelocityJumps(6.07), WeightsP95(0.625), DvSmooth(0.603), DvEvents(1.76), DvStart(6.42), DvStrictRate(4.70), DvSeenRate(1.50), PerceivedDv(1.00), GravityLow(-0.872), GhostMove(1.0), RestDrift(0.580), TempoHigh(1.09)];
     jump_running_scene_pulse_n5_livekit_late: Scenario::jump_running(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), LagPeak(237.8), VelocityJumps(1.30), DvSmooth(0.461), DvEvents(0.476), DvStart(1.60), DvStrictRate(3.16), DvSeenRate(1.55), PerceivedDv(0.890), TempoHigh(1.09)];
     jump_running_scene_pulse_n5_pulse_late: Scenario::jump_running(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(170.0), LagPeak(239.0), VelocityJumps(1.33), DvSmooth(0.460), DvEvents(0.503), DvStart(1.60), DvStrictRate(3.13), DvSeenRate(1.57), PerceivedDv(0.630), TempoHigh(1.08)];
 
@@ -1049,14 +1049,14 @@ cells! {
 
     double_jump_clean: Scenario::double_jump(), Net::N0 => [Latency(170.0), LagPeak(212.8), Peak(15.3), WeightsP95(0.694), ClipOffset(145.8), TakeOffLag(1.85), GravityLow(-0.506)];
     double_jump_n1: Scenario::double_jump(), Net::N1 => [Latency(155.0), Peak(5.05), WeightsP95(0.667), ClipOffset(116.7), GravityLow(-0.670)];
-    double_jump_n2: Scenario::double_jump(), Net::N2 => [ClipMismatch(7.10), WeightsP95(1.00), ClipOffset(133.3), MissedChanges(2.0), GravityLow(-0.782)];
+    double_jump_n2: Scenario::double_jump(), Net::N2 => [ClipMismatch(7.10), WeightsP95(1.00), ClipOffset(133.3), MissedChanges(2.0), TakeOffLag(30.0), GravityLow(-0.782)];
     double_jump_n3: Scenario::double_jump(), Net::N3 => [Latency(200.0), Peak(15.6), WeightsP95(0.667), ClipOffset(166.7), TakeOffLag(2.67), GravityLow(-0.397), GravityHigh(2.88)];
 
     glide_clean: Scenario::glide(), Net::N0 => [Latency(165.0), LagPeak(211.6), Peak(15.3), VelocityJumps(1.18), WeightsP95(0.556), ClipOffset(145.8), DvEvents(2.03), PerceivedDv(0.650), TakeOffLag(1.85), GravityLow(-0.502), TempoHigh(1.07)];
     glide_n1: Scenario::glide(), Net::N1 => [Latency(170.0), WeightsP95(0.667), ClipOffset(116.7), DvEvents(1.27), PerceivedDv(0.727), GravityLow(-0.419)];
-    glide_n2: Scenario::glide(), Net::N2 => [VelocityJumps(5.39), WeightsP95(1.00), ClipOffset(150.0), MissedChanges(1.0), DvEvents(5.69), DvStart(2.15), DvStrictRate(1.46), PerceivedDv(2.82), GravityLow(-0.675), GhostMove(1.0), RestDrift(0.879), TempoHigh(1.07)];
+    glide_n2: Scenario::glide(), Net::N2 => [VelocityJumps(5.39), WeightsP95(1.00), ClipOffset(150.0), MissedChanges(1.0), DvEvents(5.69), DvStart(2.15), DvStrictRate(1.46), PerceivedDv(2.82), TakeOffLag(30.0), GravityLow(-0.676), GhostMove(1.0), RestDrift(0.879), TempoHigh(1.07)];
     glide_n3: Scenario::glide(), Net::N3 => [Latency(195.0), Peak(15.6), VelocityJumps(5.54), WeightsP95(0.667), ClipOffset(166.7), DvSmooth(1.23), DvEvents(5.72), DvStart(0.725), DvStrictRate(1.53), DvSeenRate(1.02), PerceivedDv(2.95), GravityLow(-0.636), GravityHigh(2.88), TempoHigh(1.10)];
-    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(170.9), VelocityJumps(8.36), WeightsP95(0.667), ClipOffset(116.7), DvSmooth(2.12), DvEvents(9.97), DvStrictRate(2.37), DvSeenRate(0.796), SpeedModulation(67.0), SpeedModulationMax(67.0), PerceivedDv(5.91), GravityLow(-0.419), GravityHigh(1.51)];
+    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(170.7), VelocityJumps(8.36), WeightsP95(0.667), ClipOffset(116.7), DvSmooth(2.12), DvEvents(9.97), DvStrictRate(2.37), DvSeenRate(0.796), SpeedModulation(67.0), SpeedModulationMax(67.0), PerceivedDv(5.91), GravityLow(-0.423), GravityHigh(1.78)];
 
     platform_ride_clean: Scenario::platform_ride(false), Net::N0 => [Latency(180.0), LagPeak(210.2), DvEvents(0.701), TempoHigh(1.07)];
     platform_ride_n1: Scenario::platform_ride(false), Net::N1 => [Latency(155.0), DvEvents(0.703), PerceivedDv(0.438), TempoHigh(1.07)];
