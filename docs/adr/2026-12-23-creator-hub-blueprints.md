@@ -84,9 +84,10 @@ entity inside it, and an **override** is a value changed on one copy.
     Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
     of its card in `<id>.jpg` beside it. The editor page may write files with exactly these names;
     the rest of `.editor` stays Creator Hub's.
-13. **The picture is taken by the viewport itself,** when a blueprint is created or saved and when
-    a change is applied to it. The blueprint is shown alone for some frames, as in its tab but
-    without grid, gizmo and selection, while the last picture of the scene covers the viewport.
+13. **The picture is taken by the viewport itself,** when a blueprint is created or saved, when a
+    change is applied to it, and when one without a picture is first opened, such as after a git
+    pull. The blueprint is shown alone for some frames, as in its tab but without grid, gizmo and
+    selection, while the last picture of the scene covers the viewport.
 14. **Renaming changes the name in the file only.** The folder, the id and the names of placed
     copies stay. A duplicate gets an id and a folder of its own. Deleting turns the copies into
     ordinary entities, in the same undo step as the file, and is refused while another blueprint

@@ -538,6 +538,32 @@ describe('what is done with a blueprint', () => {
     }
   });
 
+  it('should change nothing when the file can’t be written or deleted', async () => {
+    const editor = await openEditor();
+    const { id, first } = await addGates(editor);
+    await editor.documents.open(id);
+    await moveWheel(editor, 3);
+    await settle(250);
+    await editor.documents.activate(null);
+    vi.spyOn(editor.dataLayer, 'importAsset').mockRejectedValue(new Error('disk full'));
+    const removal = vi.spyOn(editor.dataLayer, 'removeAssets');
+    removal.mockRejectedValue(new Error('in use'));
+
+    await expect(editor.documents.rename(id, 'Portal')).rejects.toThrow();
+    await expect(editor.documents.duplicate(id)).rejects.toThrow();
+    await expect(editor.documents.remove(id)).rejects.toThrow('Gate was not deleted');
+
+    expect(namesOf(editor)).toEqual(['Gate']);
+    expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Gate', isDirty: true }]);
+    expect(editor.session.getStatus(findCopy(editor.engine, first)!)).toBe('ok');
+
+    removal.mockRestore();
+    await editor.documents.remove(id);
+    expect(namesOf(editor)).toEqual([]);
+    expect(editor.documents.getState().tabs).toEqual([]);
+    expect(await editor.storage.exists(`.editor/blueprints/${id}.json`)).toBe(false);
+  });
+
   it('should not delete one that is inside another', async () => {
     const editor = await openEditor();
     const { id, first } = await addGates(editor);

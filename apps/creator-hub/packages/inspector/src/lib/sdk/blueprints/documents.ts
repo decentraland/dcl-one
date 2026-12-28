@@ -383,10 +383,11 @@ export function createDocuments(options: Options) {
     const { name } = session.getState().blueprints.get(id) ?? { name: '' };
     if (user !== null)
       throw new Error(`${name} is used inside ${user}. Take it out of there first`);
-    if (entries.has(id)) await close(id);
     // Its copies are there, so that is where undo brings all of it back.
     await activate(null);
     const copies = await session.remove(id);
+    // Only now: its edits that are not saved are needed while the file can still turn out to stay.
+    if (entries.has(id)) await close(id);
     await followAll();
     return copies;
   };
