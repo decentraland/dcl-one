@@ -1406,9 +1406,28 @@ pub async fn generate_stream_link(
     )
     .await?;
     let row = key_place(&state.pool, &place_id, Some(&target.room)).await?;
+    // Places leaves out a World whose name the node refuses, so its title is not shown either.
+    // The key exists by now: an admission that can't be read leaves out the title, not the link.
+    let refused = match &world_base {
+        Some((world, _)) => {
+            let now = chrono::Utc::now().naive_utc();
+            match state.policy.world_admission(world, now).await {
+                Ok(admission) => admission == crate::access::WorldAdmission::Unknown,
+                Err(error) => {
+                    tracing::warn!(
+                        place_id,
+                        ?error,
+                        "world admission not read; stream link without its title"
+                    );
+                    true
+                }
+            }
+        }
+        None => false,
+    };
     let (title, location) = match &row {
         Some(row) => (
-            row.title.clone().filter(|t| !t.is_empty()),
+            row.title.clone().filter(|t| !refused && !t.is_empty()),
             row.world_name
                 .clone()
                 .filter(|w| !w.is_empty())

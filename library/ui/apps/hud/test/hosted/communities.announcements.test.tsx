@@ -108,13 +108,84 @@ describe('announcements session', () => {
     act(() => h.session().communities.loadPosts('c1'))
     act(() => h.session().communities.createPost('c1', 'Hello'))
     act(() => h.session().communities.createPost('c1', 'Hello'))
-    expect(h.driver.sentOf('createCommunityPost')).toEqual([{ kind: 'createCommunityPost', id: 'c1', content: 'Hello' }])
-    act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok: true }))
+    expect(h.driver.sentOf('createCommunityPost')).toEqual([{ kind: 'createCommunityPost', id: 'c1', content: 'Hello', idempotencyKey: expect.any(String) }])
+    act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok: true, idempotencyKey: h.driver.last('createCommunityPost')?.idempotencyKey }))
     expect(h.session().communities.posts).toMatchObject({ posting: false, posted: 1 })
     act(() => h.session().communities.createPost('c1', 'Again'))
     act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok: false }))
     expect(h.session().communities.posts).toMatchObject({ posting: false, posted: 1 })
     expect(await screen.findByText('There was an error creating the community announcement. Please try again.')).toBeInTheDocument()
+  })
+
+  /** A session with c1's card open: sends an announcement and returns its key, and answers the one sent last or `key`. */
+  const composing = async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.driver.emit({ kind: 'profile', profile: { address: ME, name: 'Me', hasClaimedName: false, isGuest: true } }))
+    act(() => h.session().communities.loadPosts('c1'))
+    const send = (content: string, id = 'c1'): string | undefined => {
+      act(() => h.session().communities.createPost(id, content))
+      return h.driver.last('createCommunityPost')?.idempotencyKey
+    }
+    const answer = (ok: boolean, key = h.driver.last('createCommunityPost')?.idempotencyKey): void =>
+      act(() => h.driver.emit({ kind: 'communityPostCreated', id: 'c1', ok, idempotencyKey: key }))
+    const read = (list: CommunityPost[], page = 1): void => act(() => h.driver.emit({ kind: 'communityPosts', id: 'c1', page, posts: list, total: 20 }))
+    return { h, send, answer, read }
+  }
+
+  it('sends an announcement again under the same key until it went through', async () => {
+    const { h, send, answer } = await composing()
+    const first = send('Hello')
+    answer(false)
+    expect(send('Hello')).toBe(first)
+    answer(false)
+    // the card closed and opened again: the same text is still the same announcement
+    act(() => h.session().communities.loadPosts('c1'))
+    expect(send('Hello')).toBe(first)
+    answer(true)
+    // it went through, so the same text again is another announcement
+    const second = send('Hello')
+    expect(second).not.toBe(first)
+    answer(false)
+    const edited = send('Hello all')
+    expect(edited).not.toBe(second)
+    answer(false)
+    act(() => h.session().communities.loadPosts('c2'))
+    expect(send('Hello all', 'c2')).not.toBe(edited)
+    expect(h.driver.sentOf('createCommunityPost')).toHaveLength(6)
+  })
+
+  it("keeps an announcement's key when a late answer is for the one sent before it", async () => {
+    const { h, send, answer } = await composing()
+    const first = send('Hello')
+    // the card opened again while the first is on its way: another can be sent
+    act(() => h.session().communities.loadPosts('c1'))
+    const second = send('Goodbye')
+    answer(true, first)
+    answer(false, second)
+    expect(send('Goodbye')).toBe(second)
+  })
+
+  it('gives the same text a new key once the list shows it was posted', async () => {
+    const { send, answer, read } = await composing()
+    read([post(1), post(2, { text: 'Hello', authorAddress: ME })])
+    const first = send('Hello')
+    answer(false)
+    // neither the user's older one, nor another member's, nor the user's other texts are it
+    read([post(3, { text: 'Hello' }), post(4, { authorAddress: ME }), post(1), post(2, { text: 'Hello', authorAddress: ME })])
+    expect(send('Hello')).toBe(first)
+    answer(false)
+    read([post(5, { text: 'Hello', authorAddress: ME.toUpperCase().replace('0X', '0x') }), post(1)])
+    expect(send('Hello')).not.toBe(first)
+  })
+
+  it('keeps the key when a further page shows an older announcement with the same text', async () => {
+    const { send, answer, read } = await composing()
+    read(Array.from({ length: 10 }, (_, i) => post(i)))
+    const first = send('Hello')
+    answer(false)
+    read([post(10, { text: 'Hello', authorAddress: ME })], 2)
+    expect(send('Hello')).toBe(first)
   })
 
   it('likes one request at a time, and counts the like when it went through', async () => {

@@ -57,15 +57,16 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // An Estate goes only with the parcels its page shows: they are read again with its fingerprint, which the review needs.
   const isEstate = landCategoryOf(token.contractAddress)?.category === "estate";
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, isEstate, "transfer");
-  const [estateRead, setEstateRead] = useState<{ fingerprint: Hex } | { why: string } | null>(null);
+  // `later`: the parcels couldn't be read yet, so reading them again may work (EstateCheckError's own word).
+  const [estateRead, setEstateRead] = useState<{ fingerprint: Hex } | { why: string; later: boolean } | null>(null);
   // One read at a time: a new one only once the last has answered and was put aside (Try again).
   const reading = useRef(false);
   useEffect(() => {
     if (!isEstate || !estate.ready || estateRead !== null || reading.current) return;
     reading.current = true;
     estate.fingerprint().then(
-      (fingerprint) => setEstateRead(fingerprint ? { fingerprint } : { why: "We couldn't read this Estate's parcels." }),
-      (error: unknown) => setEstateRead({ why: error instanceof EstateCheckError ? error.why : "We couldn't read this Estate's parcels." }),
+      (fingerprint) => setEstateRead(fingerprint ? { fingerprint } : { why: "We couldn't read this Estate's parcels.", later: true }),
+      (error: unknown) => setEstateRead(error instanceof EstateCheckError ? { why: error.why, later: error.later } : { why: "We couldn't read this Estate's parcels.", later: true }),
     ).finally(() => {
       reading.current = false;
     });
@@ -180,6 +181,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
       </DialogShell>
     );
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forTransfer={name} onRetry={() => void view.refresh()} onClose={onClose} />;
+  // A card purchase of ETH or MANA keeps its screen, and its result, over the wait notice below: closing it reads the transfer again.
+  if (funding.dialog) return funding.dialog;
   // A try whose fee moved before anything of it went is behind the other send too (read again as an order of ETH ends):
   // the notice says so, with that send's link and Check again, in place of a fee it couldn't send.
   if (view.waitsForAnother && nothingWent)
@@ -192,11 +195,15 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         onClose={onClose}
       />
     );
-  if (funding.dialog) return funding.dialog;
   // Why the Estate can't go yet, once: its parcels' read and its fingerprint's can both fail.
   const estateWhy = !isEstate || fingerprint
     ? null
     : (estate.empty ?? (estateRead && "why" in estateRead ? estateRead.why : estate.retry ? "We couldn't read this Estate's parcels." : null));
+  // Its parcels or its fingerprint still being read, with no answer yet: a lost transfer's Try again waits for them.
+  const estateReading = isEstate && !fingerprint && estateWhy === null;
+  // Whether that reason can pass by reading again (unread parcels, not an empty or changed Estate): the screen of a transfer
+  // that can be tried again, failed or lost, then says to try again.
+  const estateLater = estateWhy !== null && estate.empty === null && (estateRead && "why" in estateRead ? estateRead.later : true);
   // A failed transfer that a new try can send, or a lost one tried again: it reads the transfer again and lands on its review, as
   // opening the dialog again does. An Estate whose fingerprint couldn't be read is read again first, and its transfer once it
   // is (`readOnFingerprint`): without it there is no review to land on.
@@ -217,9 +224,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
   // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
   const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
-  // Refused because another transaction goes first: the link is that one's, or none while its hash isn't known. Not this
-  // try's, a NAME's record, which went.
-  const behindAnother = failed?.reason === "rejected" && failed.cause === "another-pending";
+  // Refused because another transaction goes first, or a new fee behind one: the link is that one's, or none while its hash
+  // isn't known. Not this try's, a NAME's record, which went.
+  const behindAnother = (failed?.reason === "rejected" && failed.cause === "another-pending") || (view.send?.kind === "fee-moved" && waiting);
   if (view.send && !feeHeld)
     return (
       <ShopEthereumSend
@@ -227,7 +234,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         state={view.send}
         txUrl={behindAnother ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
-        busy={view.busy}
+        busy={view.busy || (view.send.kind === "unconfirmed" && estateReading)}
         wentTo={view.wentTo}
         stillOut={view.stillOut}
         stillHeld={view.stillHeld}
@@ -239,8 +246,8 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ? retry : undefined}
         onRetry={retryable ? retry : undefined}
-        retryNote={retryable && estateWhy ? estateWhy : undefined}
-        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) || feeUnread ? () => void view.refresh() : undefined}
+        retryNote={estateWhy && (retryable || (view.send.kind === "unconfirmed" && view.tryAgain)) ? (estateLater ? `${estateWhy} Try again.` : estateWhy) : undefined}
+        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || ((failed !== null || view.send.kind === "fee-moved") && waiting) || feeUnread ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );
