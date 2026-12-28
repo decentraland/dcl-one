@@ -151,6 +151,114 @@ credits purchases are bounded only by the per-address quota, and
 addresses cost nothing to make. So the stack refuses to start with a relayer key behind
 `FOUNDATION_DEV_PUBLIC_ORIGIN`: keep it on loopback, as for the credits signer, or remove the key.
 
+## Scenarios on a deployed testnet site
+
+`scenario.mts` runs scenarios against a deployed site on the testnets, with two real wallets in two windows, and leaves
+evidence a person can review. **It sends nothing unless it is told to:**
+
+```sh
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --preflight       # site, sign-ins and balances
+E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # every use case, and one page that links their reports
+E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a whole use case, or one variant of it
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys below, which send for real
+```
+
+### Without sending
+
+The use cases are in `lib/cases-*.mts`, numbered, each with its variants. Each goes through the real site up to the moment
+the wallet would send a transaction, or sign something that leaves a listing, an offer or a permission behind. There the
+wallet checks that it is asked for what the step expects (`lib/stops.mts`: the contract, the item and the price), the screen is
+pictured, and the wallet declines. The report says of each step that it was done, that it stopped before sending, or that
+it wasn't reached.
+
+- Signing in, moving around, wrong inputs, rejected requests and reading notifications leave nothing to clean up, so they run whole.
+- The balances of A, B, the treasury and the relay are read before the run and after its windows close. A run fails if any of
+  them moved, if a wallet signed anything for the site but a sign-in, or if a page tried to send something. What other
+  people pay the relay's account, or it pays for them, doesn't count.
+- A request that the step doesn't expect is declined too, and fails the step.
+- What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
+  hour, and shown only in the run's own windows (`lib/staged.mts`).
+- The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
+  the calls for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+- Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
+  every case that stages something.
+- One that waits for something the site or the tests don't have says what, and goes as far as it can.
+
+They leave nothing behind, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+
+### Sending
+
+With `--spend-gas`, the journeys send for real, one at a time. The use cases don't run with it.
+
+| Journey | |
+| --- | --- |
+| `resale-mana` | A buys an item from its creator with MANA and puts that token up for sale; B buys it from the token's page. Neither has given the Shop a permission yet, so it asks for one each time. |
+| `resale-mana-again` | The same, with the permissions of the scenario before it still on: the Shop may ask for none. Run it right after `resale-mana`. |
+| `credits-purchase` | A gets test Credits from the site's mock card and buys an item from its creator with them. Pending while the site has the mock card off (`CREDITS_MOCK_CARD`) or can't settle Credits. |
+| `offer-accepted` | B makes an offer on a token of A's; A finds it in My items and accepts it. |
+| `offer-cancelled` | B makes an offer on a token of A's and cancels it from My items. The Shop has no way to reject an offer, so this stands in for it. |
+| `listing-changed` | A puts a token up for sale, changes its price and takes it down; B can no longer buy it. |
+| `cart` | A puts three items of the collection in the cart and pays for them in one transaction, with no permission given yet. |
+
+Each checks its result on chain and in the Shop, and that A and B get the notifications it should cause, and no other up to
+half a minute after its last step: read from the site's API, with how long each took, and shown in the bell's panel. A
+missing notification fails its own step and the run carries on.
+
+Two side checks are shown in the report and leave the scenario's result as it is:
+
+- After a purchase in MANA, the top bar shows the wallet's new balance within 30 seconds, without a reload. The report also
+  says when the page read that balance after the purchase's receipt, and what it was told.
+- After the last scenario, and before one that starts with no permission given, A and B turn off in the Shop's Settings every
+  permission they gave.
+
+One that needs a token uses one of the collection that A holds and has not put up for sale, or buys one. A run that stops
+halfway can leave a listing or an offer open, and permissions on: the listing comes down from the token's page, the offer
+from My items, and the next run turns the permissions off.
+
+The scenarios use the settings above for `E2E_SELLER_KEY` (A), `E2E_BUYER_KEY` (B), `E2E_PRICE`, `E2E_TOPUP` and
+`E2E_RPC_AMOY` (the runner's own reads and the treasury; A and B send through the default RPC), and these:
+
+| Variable | |
+| --- | --- |
+| `E2E_REMOTE_ORIGIN` | The only site the wallets may sign in to, as an https origin. The run stops unless the site itself says it runs on Sepolia (`/about`) and settles on Amoy (`/v1/payments/config`), and never takes decentraland.org. |
+| `E2E_TREASURY_KEY` | A third testnet-only wallet with test POL and MANA. At the start of a journey it tops up A or B with the token it holds under half its target of, or too little of for that journey. |
+| `E2E_TARGET_POL`, `E2E_TARGET_MANA` | Those targets. The defaults are 0.15 and 3. |
+| `E2E_MAX_POL` | The gas a scenario may use, the relay's included. Past it no further step starts. The default is 0.2. |
+| `E2E_ITEM` | `<collection>:<itemId>`, an Amoy item on sale from its creator for `E2E_PRICE`, cheap and with plenty of stock. The cart takes three items of that collection at that price. |
+| `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
+
+Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, the screenshots, and a video and a
+Playwright trace of each window. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
+named, with every scenario as a use case. A report has, in this order:
+
+- the use case: what must be so first, what A and B do and what must follow, each line with its result;
+- both windows' videos, with each step's place in them;
+- every step with each screen the acting window went through, its waits, and its transactions with who paid each. The other
+  window is pictured at the step's end, behind a button unless the step checks it too;
+- the run's gas by payer.
+
+A click on a picture opens it large. The left and right arrow keys walk through every picture of the run, `B` shows both
+windows side by side, and Esc goes back to the report at the picture that was open.
+
+The report masks wallet addresses, and its pictures and videos cover the ones a page writes whole or that are typed in it.
+The private keys never reach a page. Do not share the traces: they record the page's requests, which carry the test wallets'
+session signatures.
+
+`node history.mts <folder of runs> <folder to make>` makes one page of every batch, to host as that folder: the latest in
+full, and the earlier ones folded under it. It keeps smaller copies of the pictures of the last ten batches, in one file
+for each run, and the videos of the latest and of the runs that failed. An older batch keeps its results. No trace goes
+in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
+full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
+folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs.
+
+A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
+wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
+what it was asked. The time spent on pictures doesn't count in the step's.
+
+Never run two that send at once with the same wallets.
+
+The first sign-in of a wallet offers to create a profile. The run skips it, since that asks to accept terms.
+
 ## The wallet
 
 It signs in the way a MetaMask user does: the Shop's Sign in opens the login page, and the provider reports
@@ -158,7 +266,7 @@ It signs in the way a MetaMask user does: the Shop's Sign in opens the login pag
 
 `lib/wallet.mts` is the EIP-1193 provider the page sees, as an extension and as `window.ethereum`. The key
 stays in Node: the page forwards each request over a Playwright binding, and signing and sending happen
-there with viem. Only the Shop's own top-level page can reach it. It refuses:
+there with viem. It names its account only to a page that asked to connect. Only the Shop's own top-level page can reach it. It refuses:
 
 - any chain but Amoy and Sepolia;
 - typed data whose domain names another chain, in `chainId` or in `salt` (where Decentraland's trade and

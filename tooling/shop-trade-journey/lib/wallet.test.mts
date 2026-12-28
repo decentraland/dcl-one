@@ -2,8 +2,9 @@
 // chain RPC is a recorded fake.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { custom, keccak256, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, type Hex } from "viem";
+import { custom, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
+import type { Asked } from "./asked.mts";
 import { answer, keyFrom, testnetWallet, WalletRefusal } from "./wallet.mts";
 
 // A fresh key per run that only ever signs here.
@@ -87,6 +88,33 @@ describe("testnetWallet", () => {
     assert.equal(await recoverTypedDataAddress({ ...data, types, signature: tsig }), w.address);
   });
 
+  it("names its account only once connected, whichever way it is asked, and asks a person once", async () => {
+    for (const method of ["eth_requestAccounts", "wallet_requestPermissions"]) {
+      const w = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+      const asked: string[] = [];
+      w.onAsked = async (what) => void asked.push(what);
+      assert.deepEqual([await w.request({ method: "eth_accounts" }), await w.request({ method: "wallet_getPermissions" })], [[], []]);
+      await w.request({ method });
+      await w.request({ method: "eth_requestAccounts" });
+      assert.deepEqual(await w.request({ method: "eth_accounts" }), [w.address]);
+      assert.deepEqual(asked, ["to connect to the site"]);
+    }
+  });
+
+  it("says what it is asked before it answers, and nothing of what it refuses", async () => {
+    const w = testnetWallet({ key: KEY, transport: fakeRpc().transport, allowedTo: [] });
+    const asked: string[] = [];
+    let answered = false;
+    w.onAsked = async (what) => void asked.push(`${what}${answered ? ", late" : ""}`);
+    const login = stringToHex("Decentraland Login\nEphemeral address: 0x01");
+    await w.request({ method: "personal_sign", params: [login, w.address] }).then(() => (answered = true));
+    answered = false;
+    await w.request({ method: "eth_signTypedData_v4", params: [w.address, typed({ salt: 80002 })] });
+    await assert.rejects(w.request({ method: "eth_signTypedData_v4", params: [w.address, typed({ salt: 137 })] }), WalletRefusal);
+    await assert.rejects(w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to: `0x${"ab".repeat(20)}` }] }), WalletRefusal);
+    assert.deepEqual(asked, ["to sign “Decentraland Login”", "to sign a Trade for DecentralandMarketplace"]);
+  });
+
   it("signs a testnet salt domain, the shape of the Shop's trades and meta transactions", async () => {
     const { transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
@@ -123,6 +151,14 @@ describe("testnetWallet", () => {
     assert.equal(calls.filter((c) => c.method === "eth_sendRawTransaction").length, 1);
   });
 
+  it("offers at least the tip Amoy takes", async () => {
+    const { calls, transport } = fakeRpc();
+    const w = testnetWallet({ key: KEY, transport });
+    await w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to: "0x00000000000000000000000000000000000000aa", data: "0x" }] });
+    const [raw] = calls.find((c) => c.method === "eth_sendRawTransaction")!.params as [Hex];
+    assert.ok(parseTransaction(raw).maxPriorityFeePerGas! >= parseGwei("30"));
+  });
+
   it("refuses typed data for a mainnet domain, and acting for another address", async () => {
     const { transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
@@ -146,6 +182,48 @@ describe("testnetWallet", () => {
     assert.equal(calls.filter((c) => c.method === "eth_sendRawTransaction").length, 1);
   });
 
+  const meta = JSON.stringify({ domain: { name: "Any", version: "1", verifyingContract: "0x0000000000000000000000000000000000000001", salt: salt(80002) }, types: { EIP712Domain: [{ name: "name", type: "string" }], MetaTransaction: [{ name: "nonce", type: "uint256" }] }, primaryType: "MetaTransaction", message: { nonce: "0" } });
+  const login = stringToHex("Decentraland Login\nEphemeral address: any");
+  it("holds back whatever could cost gas, and still signs in", async () => {
+    const { calls, transport } = fakeRpc();
+    const wallet = testnetWallet({ key: KEY, transport, holds: true });
+    await wallet.request({ method: "personal_sign", params: [login, wallet.address] });
+    assert.equal(wallet.held, undefined);
+    for (const req of [
+      { method: "eth_signTypedData_v4", params: [wallet.address, typed(80002)] },
+      { method: "eth_signTypedData_v4", params: [wallet.address, meta] },
+      { method: "eth_sendTransaction", params: [{ from: wallet.address, to: "0x0000000000000000000000000000000000000001" }] },
+      { method: "personal_sign", params: [stringToHex("Anything else"), wallet.address] },
+    ]) await assert.rejects(wallet.request(req), (e: WalletRefusal) => e.code === 4001 && e.message === "User rejected the request.", req.method);
+    assert.deepEqual([wallet.sent, wallet.bound, calls], [[], [], []]);
+    assert.equal((wallet.held as Asked | undefined)?.what, "to sign a Trade for DecentralandMarketplace");
+    assert.equal(wallet.asked.length, 5);
+  });
+  it("signs a call for the relay while the relay is a stand-in, and nothing else", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds: true });
+    wallet.relayFaked = true;
+    assert.match((await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, meta] })) as string, /^0x[0-9a-f]{130}$/);
+    const sends = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    await sends.request({ method: "eth_signTypedData_v4", params: [sends.address, meta] });
+    assert.deepEqual([wallet.bound.length, sends.bound.length], [0, 1]);
+    await assert.rejects(wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, typed(80002)] }), WalletRefusal);
+    await assert.rejects(wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: "0x0000000000000000000000000000000000000001" }] }), WalletRefusal);
+  });
+  it("says no when the person does, which is not holding back", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds: true });
+    wallet.refuses = true;
+    await assert.rejects(wallet.request({ method: "eth_requestAccounts" }), WalletRefusal);
+    await assert.rejects(wallet.request({ method: "personal_sign", params: [login, wallet.address] }), WalletRefusal);
+    assert.equal(wallet.held, undefined);
+  });
+  it("names the account it was switched to, and signs nothing for it or for its own", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    await wallet.request({ method: "eth_requestAccounts" });
+    const other = `0x${"bb".repeat(20)}` as Hex;
+    wallet.switchedTo = other;
+    assert.deepEqual(await wallet.request({ method: "eth_accounts" }), [other]);
+    for (const from of [other, wallet.address]) await assert.rejects(wallet.request({ method: "personal_sign", params: [login, from] }), WalletRefusal);
+  });
   it("passes reads through to the testnet RPC", async () => {
     const { calls, transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
