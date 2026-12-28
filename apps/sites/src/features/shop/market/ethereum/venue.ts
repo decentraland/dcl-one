@@ -100,6 +100,12 @@ export function leavingToken(key: string): string | null {
   return found && `${found[1]}:${found[2]}`;
 }
 
+/** The account's acceptances of any offer for one token in its records, the newest first: a record doesn't say whose offer it was. */
+export function acceptancesOf(records: readonly SendRecord[], chainId: number, contract: string, tokenId: string): SendRecord[] {
+  const token = `${chainId}:${tokenOf(contract, tokenId)}`;
+  return records.filter((r) => /^\d+:action:acceptOffer:/.test(r.purchase) && leavingToken(r.purchase) === token).sort((a, b) => b.sentAt - a.sentAt);
+}
+
 /** Whether two purchases both take the same token out of the account: once one is mined, the other reverts. */
 export const rivals = (one: string, other: string): boolean => one !== other && leavingToken(one) !== null && leavingToken(one) === leavingToken(other);
 

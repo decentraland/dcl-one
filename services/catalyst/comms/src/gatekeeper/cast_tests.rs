@@ -7468,16 +7468,12 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
     .await;
     let proof = receipt.session.unwrap();
     let event_id = proof.event_id.clone();
+    let publisher = receipt.event.participant().unwrap().clone();
     let gate = Arc::new(tokio::sync::Notify::new());
     *h.livekit.participants_gate.lock() = Some(gate.clone());
     let state = h.state.clone();
-    let target = room.clone();
-    let publisher = identity.clone();
     let joined = tokio::spawn(async move {
-        streaming::cast::on_publisher_joined(
-            &state, &target, &publisher, None, &proof, attempt, true,
-        )
-        .await
+        streaming::cast::on_publisher_joined(&state, &publisher, &proof, attempt, true).await
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(2),

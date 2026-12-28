@@ -260,6 +260,8 @@ pub struct RawSettings {
     pub usage_chain_id: i64,
     /// `CREDITS_USAGE_START_BLOCK`: unset, the chain's known start (`usage::Settings::default_start_block`).
     pub usage_start_block: Option<u64>,
+    /// Operator acknowledgement of exclusive custody of the Polygon manager.
+    pub manager_handover_block: Option<u64>,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub usage_interval_secs: u64,
     /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
@@ -343,6 +345,7 @@ impl Default for RawSettings {
             usage_rpc_url: None,
             usage_chain_id: usage::CHAIN_POLYGON,
             usage_start_block: None,
+            manager_handover_block: None,
             usage_interval_secs: 30,
             usage_requests_per_pass: 50,
             usage_replay_from_block: None,
@@ -531,7 +534,31 @@ impl Settings {
                 "CREDITS_USAGE_INDEX_ENABLED is true but RPC_ENDPOINT_POLYGON or CREDITS_MANAGER_CONTRACT is unset: the CreditUsed index stays off and POST /credits/authorize answers 503"
             );
         }
+        let handover_block = if let Some(block) = raw.manager_handover_block {
+            anyhow::ensure!(
+                raw.usage_chain_id == usage::CHAIN_POLYGON
+                    && credits_manager_contract
+                        .as_deref()
+                        .is_some_and(settlement::handover_manager)
+                    && !raw.trial_mode,
+                "CREDITS_MANAGER_HANDOVER_BLOCK requires the Polygon CreditsManager outside trial mode"
+            );
+            anyhow::ensure!(
+                block > 0
+                    && Some(block) == raw.usage_start_block
+                    && raw.usage_replay_from_block.is_none_or(|from| from >= block),
+                "CREDITS_MANAGER_HANDOVER_BLOCK requires a matching positive CREDITS_USAGE_START_BLOCK and no earlier replay"
+            );
+            Some(
+                i64::try_from(block).map_err(|_| {
+                    anyhow::anyhow!("CREDITS_MANAGER_HANDOVER_BLOCK is out of range")
+                })?,
+            )
+        } else {
+            None
+        };
         let usage = usage::Settings {
+            handover_block,
             enabled: raw.usage_index_enabled,
             rpc_url: usage_rpc_url,
             chain_id: raw.usage_chain_id,
@@ -943,9 +970,10 @@ impl State {
             });
         let gate: Arc<dyn settlement::IssuanceGate> =
             match (&chain, u64::try_from(settings.usage.chain_id)) {
-                (Some(chain), Ok(chain_id)) => {
-                    Arc::new(settlement::ChainGate::new(chain.clone(), chain_id))
-                }
+                (Some(chain), Ok(chain_id)) => Arc::new(
+                    settlement::ChainGate::new(chain.clone(), chain_id)
+                        .with_handover(settings.usage.handover_block),
+                ),
                 _ => Arc::new(settlement::ClosedGate),
             };
         let feed: Arc<dyn feed::MarketplaceFeed> = match &chain {
@@ -962,7 +990,10 @@ impl State {
                 key,
                 settings.usage.chain_id,
             ) {
-                Ok(revoker) => Some(Arc::new(revoker)),
+                Ok(mut revoker) => {
+                    revoker.handover_block = settings.usage.handover_block;
+                    Some(Arc::new(revoker))
+                }
                 Err(e) => {
                     tracing::error!("{e}: revocations queue and are never sent");
                     None

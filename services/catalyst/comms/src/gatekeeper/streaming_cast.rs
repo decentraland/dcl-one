@@ -69,8 +69,9 @@
 //! (it only skips `/get-scene-adapter`'s deployment check); upstream's Cast
 //! skips the place permission check for them when that setting is on.
 
+use crate::gatekeeper::moderation::store::holds_grant;
 use crate::gatekeeper::room_metadata::{self, Editor};
-use crate::gatekeeper::{moderation::store::holds_grant, webhook::durable::WebhookSession};
+use crate::gatekeeper::webhook::{ParticipantEvent, durable::WebhookSession};
 use parking_lot::Mutex;
 use std::time::Duration;
 
@@ -1880,16 +1881,15 @@ pub(crate) async fn evict_revoked_publishers(
 /// publisher is removed (`refuse_revoked_publisher`); a streamer of the live
 /// credential is (again) a presenter, which a full reconnect's leave of the
 /// old session may have removed. That write waits for the room's metadata.
-pub async fn on_publisher_joined(
+pub(in crate::gatekeeper) async fn on_publisher_joined(
     state: &CommsState,
-    room: &str,
-    identity: &str,
-    watcher: Option<&Address>,
+    joined: &ParticipantEvent,
     proof: &WebhookSession,
     attempt: Uuid,
     metadata_written: bool,
 ) -> Result<(), ApiError> {
-    if refuse_on_join(state, room, identity, watcher).await? || !identity.starts_with("stream:") {
+    let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
+    if refuse_on_join(state, joined).await? || !identity.starts_with("stream:") {
         return Ok(());
     }
     if !state.livekit.configured {
@@ -1920,24 +1920,23 @@ pub async fn on_publisher_joined(
 /// or banned from the room's scene. The removal of a banned wallet reads each room once, and
 /// the token lives five minutes more. Audience joins recheck public visibility.
 /// Returns whether it removed the participant.
-pub async fn refuse_on_join(
+pub(in crate::gatekeeper) async fn refuse_on_join(
     state: &CommsState,
-    room: &str,
-    identity: &str,
-    watcher: Option<&Address>,
+    joined: &ParticipantEvent,
 ) -> Result<bool, ApiError> {
+    let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
     let audience = room.starts_with("cast-view:");
     if !state.livekit.configured || (audience && identity == relay::PUBLISHER) {
         return Ok(false);
     }
     if !audience && !identity.starts_with("watch:") {
-        return Ok(refuse_player(state, room, identity).await?
+        return Ok(refuse_player(state, joined).await?
             || refuse_revoked_publisher(state, room, identity).await?);
     }
     let banned = if !audience && crate::rooms::parse_room(room).is_some() {
         // During rollout, do not let previously issued watcher tokens rejoin a scene.
         true
-    } else if let Some(wallet) = watcher {
+    } else if let Some(wallet) = &joined.watcher {
         if super::barred(state, wallet, None).await?.is_some() {
             true
         } else if let Some(scene) = relay::audience_scene(state, room).await? {
@@ -1966,9 +1965,11 @@ pub async fn refuse_on_join(
 }
 
 /// Removes a wallet that `/get-scene-adapter` would refuse now in a Genesis
-/// scene room, or one without a seat in its community voice room.
+/// scene room, or one without a seat in its community voice room. One whose
+/// role changed since its token gets the stored role there.
 /// `revocation::sweep` covers the rooms of a World.
-async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result<bool, ApiError> {
+async fn refuse_player(state: &CommsState, joined: &ParticipantEvent) -> Result<bool, ApiError> {
+    let (room, identity) = (joined.room.as_str(), joined.identity.as_str());
     let Some(wallet) = crate::shared::livekit::address_from_identity(identity)
         .and_then(|wallet| Address::parse(&wallet).ok())
     else {
@@ -1992,10 +1993,14 @@ async fn refuse_player(state: &CommsState, room: &str, identity: &str) -> Result
         _ => match crate::rooms::community_room_parts(room) {
             // Credentials are answered only once the seat is stored.
             Some((community, generation)) => {
-                !state
+                let seat = state
                     .voice_db
-                    .has_community_seat(community, generation, &wallet)
-                    .await?
+                    .community_seat(community, generation, &wallet);
+                let seat = seat.await?;
+                if seat.is_some_and(|now| joined.moderates.is_some_and(|then| then != now)) {
+                    crate::gatekeeper::voice::follow_stored_role(state, community, &wallet).await?;
+                }
+                seat.is_none()
             }
             None => false,
         },

@@ -46,7 +46,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tracing::Instrument as _;
 
 use super::api::AdminEnvelope;
 use super::auth::AdminSession;
@@ -185,14 +184,8 @@ pub(crate) async fn finish(state: &SharedState, call: Call<'_>, answer: Response
 /// waits for the task once the page has gone, so a process that stops then can
 /// still cut it short.
 pub(super) async fn finish_in_task(request: axum::extract::Request, next: Next) -> Response {
-    let call = next.run(request).in_current_span();
-    match crate::shared::task::spawn_with(call).await {
-        Ok(answer) => answer,
-        Err(e) => match e.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
-    }
+    let answer = crate::shared::task::finish(next.run(request)).await;
+    answer.unwrap_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
 /// A write the domain's switch refuses: the domain's own 503, enveloped,

@@ -86,7 +86,7 @@ describe("the open offers a purchase leaves without their authorization", () => 
     await act(async () => {});
     toReview();
     await act(async () => {});
-    expect(screen.queryAllByText(/the MANA you authorized for your open offers \(180 MANA\)/)).toHaveLength(told ? 1 : 0);
+    expect(screen.queryAllByText(/the MANA you authorized for your open offers/).map((said) => said.textContent)).toEqual(told ? [expect.stringContaining("for your open offers (180 MANA)")] : []);
     expect(readOpenOffers).toHaveBeenCalledTimes(allowanceLeft === null ? 0 : 1);
   });
 

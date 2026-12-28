@@ -20045,8 +20045,9 @@ CREATE INDEX trade_listing_legs_received_asset ON shop.trade_listing_legs (netwo
 -- write journals its trade (old and new) on every network. `asset` names a
 -- leg's id (old and new), journaled by its detail rows on every network.
 -- `nft` names a token key of `shop.nft`. The drain and the readers map
--- assets and keys to trades on their own snapshot, through current parentage
--- and the legs projected earlier. `rebuild` names a whole network (a
+-- entries to trades on their own snapshot: assets through their current parent
+-- and the legs projected earlier, keys through those legs alone, as a trade
+-- without legs has an entry of its own. `rebuild` names a whole network (a
 -- TRUNCATE, or a statement past 10,000 keys). `network` is lower-case.
 -- Consumed only by the drain that recomputes what it removed; while an entry
 -- is visible its trade is read live, and a `rebuild` (or more than 10,000

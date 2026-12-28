@@ -19,7 +19,8 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
-import { dateInputValue } from "../pages/tokenActionUi";
+import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { formatDate } from "./kit";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -479,7 +480,7 @@ describe("EthereumOffer", () => {
     expect(sendButton()).toBeDisabled();
     const last = (date as HTMLInputElement).max;
     fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
-    expect(screen.getByText("Choose a date less than a year from today.")).toBeInTheDocument();
+    expect(screen.getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
     fireEvent.change(date, { target: { value: last } });
     expect(sendButton()).toBeEnabled();
@@ -558,7 +559,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(450n * MANA);
     await mount();
     await type();
-    expect(await screen.findByText(/Your open offers add up to 530 MANA and you have 500/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("Your open offers add up to 530 MANA and you have 500");
     await send();
     expect(api.post).toHaveBeenCalledOnce();
   });
@@ -568,13 +569,13 @@ describe("EthereumOffer", () => {
     await mount({}, { restMs: 100 });
     const said = () => screen.queryByText("With this offer, your open offers add up to more than your MANA.");
     fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "80" } });
-    expect(await screen.findByText(/Your open offers add up to 530 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 530 MANA");
     const first = said();
     expect(first).toHaveAttribute("role", "status");
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "90" } });
     expect(screen.queryByText(/Your open offers add up to/)).not.toBeInTheDocument();
     expect(said()).toBe(first);
-    expect(await screen.findByText(/Your open offers add up to 540 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 540 MANA");
     expect(said()).toBe(first);
     // One that every offer fits in takes it back.
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "10" } });
@@ -593,9 +594,9 @@ describe("EthereumOffer", () => {
     expect(await screen.findByLabelText("Offer amount")).toBeInTheDocument();
   });
 
-  it.each([
+  it.each<[string, string | RegExp]>([
     ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
-    ["the trade must expire within 365 days", "Choose a date less than a year from today. The offer wasn't sent."],
+    ["the trade must expire within 730 days", /^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/],
   ])("should say why the node refused it: %s", async (message, said) => {
     api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();

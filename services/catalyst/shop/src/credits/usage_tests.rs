@@ -181,6 +181,179 @@ pub(super) async fn auth_status(pool: &PgPool, id: &str) -> String {
         .unwrap()
 }
 
+#[test]
+fn manager_handover_requires_an_explicit_matching_block_and_manager() {
+    use super::settlement::{HANDOVER_MANAGER, SHARED_MANAGERS, shared_manager};
+    use crate::policy_entry::DCL_ONE_POLYGON_MANAGER;
+
+    let raw = RawSettings {
+        usage_chain_id: 137,
+        credits_manager_contract: Some(format!("{HANDOVER_MANAGER:#x}")),
+        usage_start_block: Some(1000),
+        manager_handover_block: Some(1000),
+        ..Default::default()
+    };
+    let settings = Settings::parse(raw.clone()).unwrap();
+    assert!(!settings.writes_enabled && !settings.credits_onchain_authorize_enabled);
+    assert_eq!(settings.usage.handover_block, Some(1000));
+    let trial = Settings::parse(RawSettings {
+        trial_mode: true,
+        ..raw.clone()
+    });
+    assert!(trial.is_err_and(|e| e.to_string().contains("outside trial mode")));
+    assert!(shared_manager(HANDOVER_MANAGER, settings.usage.handover_block).is_none());
+    assert!(shared_manager(HANDOVER_MANAGER, None).is_some());
+    assert!(shared_manager(DCL_ONE_POLYGON_MANAGER, None).is_none());
+    for manager in SHARED_MANAGERS {
+        assert!(shared_manager(manager, Some(1000)).is_some());
+    }
+    for bad in [
+        RawSettings {
+            usage_start_block: None,
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(1001),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(0),
+            manager_handover_block: Some(0),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_start_block: Some(u64::MAX),
+            manager_handover_block: Some(u64::MAX),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_replay_from_block: Some(999),
+            ..raw.clone()
+        },
+        RawSettings {
+            usage_chain_id: 80002,
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: None,
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: Some(format!("{DCL_ONE_POLYGON_MANAGER:#x}")),
+            ..raw.clone()
+        },
+        RawSettings {
+            credits_manager_contract: Some(format!("{:#x}", SHARED_MANAGERS[0])),
+            ..raw
+        },
+    ] {
+        assert!(Settings::parse(bad).is_err());
+    }
+}
+
+#[tokio::test]
+async fn manager_handover_binds_the_first_cursor_and_only_a_full_matching_fold_is_ready() {
+    use super::usage::{UsageIndex, begin_replay, cursor, ensure_cursor};
+    let Some(db) = OwnDatabase::create("handover").await else {
+        return;
+    };
+    let pool = &db.pool;
+    // Local cursor tests only. No chain call or signing key.
+    let manager = format!("{:#x}", super::settlement::HANDOVER_MANAGER);
+    let at = |first: u64| super::usage::Settings {
+        handover_block: Some(first as i64),
+        start_block: first,
+        ..usage_settings("http://127.0.0.1:9", 137, &manager, 1)
+    };
+    let first = at(1000);
+    let second = at(1001);
+    let other = format!("{:#x}", crate::policy_entry::DCL_ONE_POLYGON_MANAGER);
+    let wrong = super::usage::Settings {
+        contract: Some(other.clone()),
+        ..first.clone()
+    };
+    assert!(ensure_cursor(pool, &first, &other).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &manager).await.is_err());
+    assert!(ensure_cursor(pool, &wrong, &other).await.is_err());
+    assert!(cursor(pool, 137).await.unwrap().is_none());
+    let (a, b) = tokio::join!(
+        ensure_cursor(pool, &first, &manager),
+        ensure_cursor(pool, &second, &manager)
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let (win, lose) = if a.is_ok() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let index = |s| UsageIndex::new(Credits::new(pool.clone()), Outbound::for_tests(), s);
+    let winning = index(win.clone());
+    let losing = index(lose.clone());
+    let row = cursor(pool, 137).await.unwrap().unwrap();
+    assert_eq!(row.handover_block, win.handover_block);
+    assert_eq!(row.last_block, win.start_block as i64 - 1);
+    assert!(winning.ready_at(chrono::Utc::now()).await.is_none());
+    assert!(
+        !begin_replay(pool, &lose, &manager, lose.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !begin_replay(pool, &win, &manager, win.start_block - 1)
+            .await
+            .unwrap()
+    );
+    let old = super::usage::Settings {
+        handover_block: None,
+        ..win.clone()
+    };
+    assert!(ensure_cursor(pool, &old, &manager).await.is_err());
+    assert!(
+        !begin_replay(pool, &old, &manager, old.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !begin_replay(pool, &old, &other, old.start_block)
+            .await
+            .unwrap()
+    );
+    assert_eq!(cursor(pool, 137).await.unwrap().unwrap(), row);
+    let now = chrono::Utc::now();
+    // A pass can read past its last published fold. The published fold
+    // itself must have reached the first block under this issuer.
+    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1500, folded_block = handover_block - 1, folded_at = $1 WHERE chain_id = 137")
+        .bind(now.naive_utc()).execute(pool).await.unwrap();
+    assert!(winning.ready_at(now).await.is_none());
+    sqlx::query(
+        "UPDATE credits.usage_index_cursor SET folded_block = handover_block WHERE chain_id = 137",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(winning.ready_at(now).await.is_some());
+    assert!(losing.ready_at(now).await.is_none());
+    assert!(index(old.clone()).ready_at(now).await.is_none());
+    assert!(
+        begin_replay(pool, &win, &manager, win.start_block)
+            .await
+            .unwrap()
+    );
+    assert!(winning.ready_at(now).await.is_none());
+    // Simulate a database upgraded with an older cursor, even for the same manager.
+    sqlx::query("UPDATE credits.usage_index_cursor SET handover_block = NULL WHERE chain_id = 137")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(ensure_cursor(pool, &win, &manager).await.is_err());
+    assert!(
+        !begin_replay(pool, &win, &manager, win.start_block)
+            .await
+            .unwrap()
+    );
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_the_authorize_lane()
 {

@@ -154,7 +154,9 @@ describe('when the offer dialog shows its form', () => {
     expect(said).toEqual([words, '', words])
     watch.disconnect()
     // The warning itself, with its figures, isn't a live region.
-    expect(status).not.toContainElement(screen.getByText(/Your open offers add up to 16 MANA/))
+    const warning = screen.getByText(/Your open offers add up to/)
+    expect(warning).toHaveTextContent('Your open offers add up to 16 MANA')
+    expect(status).not.toContainElement(warning)
   })
 
   it('should not say it again when the warning only left while the new amount was checked', () => {
@@ -350,6 +352,19 @@ describe('when the buyer cannot offer', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('You own Dance Bug.')
     expect(screen.queryByLabelText('Price')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send offer' })).toBeNull()
+  })
+
+  it('should ask for no amount or date beside a message', () => {
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'message', message: <p>You own Dance Bug.</p> }} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('Set your offer amount')
+  })
+
+  it('should draw what the message needs as its one button', () => {
+    const onClick = vi.fn()
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'message', message: <p>Offers need a wallet.</p>, action: { label: 'Connect a wallet', onClick } }} onClose={() => {}} />)
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Close', 'Connect a wallet'])
+    fireEvent.click(screen.getByRole('button', { name: 'Connect a wallet' }))
+    expect(onClick).toHaveBeenCalledOnce()
   })
 })
 

@@ -68,7 +68,15 @@ export function browserPage(
       return session!.runtimeErrors;
     },
     send: (method: string, params?: Record<string, unknown>) => session!.send(method, params),
-    load: () => session!.navigate(server!.resolvedUrls!.local[0]!),
+    /**
+     * Loads the page anew, at `hash` (`#closed`) when given, and waits for it. A reload from inside the page can start
+     * after its command was answered, and then ends the next command.
+     */
+    async load(hash = "") {
+      // From the page itself, a URL that differs only in its hash loads nothing.
+      if (hash) await session!.navigate("about:blank");
+      await session!.navigate(server!.resolvedUrls!.local[0]! + hash);
+    },
     /** Waits until the expression is true in the page, then for two more frames. */
     until: (expression: string) => evaluate(
       `(async()=>{for(let n=0;n<100&&!(${expression});n++)await new Promise(r=>setTimeout(r,50));if(!(${expression}))throw new Error(${JSON.stringify(expression)});` +

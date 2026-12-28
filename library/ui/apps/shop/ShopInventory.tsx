@@ -10,6 +10,7 @@ import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
+import { ShopManaText } from './ShopManaText'
 import { ShopPagedGrid } from './ShopPagedGrid'
 import styles from './ShopMyItemsView.module.css'
 
@@ -185,7 +186,7 @@ export function ShopInventoryBids({
         )}
       </div>
       <p className={styles.bidHint}>
-        Bids are paid in MANA. Accepting one sends your item to the bidder and the MANA to you.
+        Bids are paid in <ShopManaText network="polygon" />. Accepting one sends your item to the bidder and the MANA to you.
       </p>
       {missingBid && (
         <p role="status" data-testid="shop-bid-from-link">

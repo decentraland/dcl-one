@@ -9,6 +9,10 @@ account can now sell a wearable or emote it holds on Polygon, change the price
 of its own listing, take that listing down and accept an offer on what it holds,
 from the web Shop's pages.
 
+Its own listing is either one it signed for an off-chain Marketplace or an order
+on one of the two older Marketplace contracts on Polygon, the kind the Shop no
+longer creates.
+
 ## What it can do
 
 | Operation | Screen | What it signs, each relayed with no fee |
@@ -20,16 +24,16 @@ from the web Shop's pages.
 
 Only for a wearable or emote on Polygon (`emailTradingToken` in
 [`access-rule.ts`](../../library/shop/market/access-rule.ts)), of a collection a
-Decentraland factory deployed, and only over a listing the account signed on an
-off-chain Marketplace, in MANA. A listing priced in dollars can also be removed,
+Decentraland factory deployed, and only over a listing of the account, in MANA.
+A listing priced in dollars can also be removed,
 but its price can't be changed. An offer is one signed on the chain's current
 Marketplace, for one use and with no conditions; an offer made on an older
 contract, or by a wallet whose signature can't be recovered (a contract wallet),
 stays with web3 wallets. A step the relay doesn't take is a failure,
 never a fee to pay.
 
-Everything else stays with web3 wallets: an older kind of listing (an
-on-chain order), Ethereum, LAND, Estates, NAMEs, rentals and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
+Everything else stays with web3 wallets: Ethereum, LAND, Estates, NAMEs, rentals
+and the cart. So do the in-world Shop, the desktop app and `/play`, which don't
 show these pages. What an email account does on Ethereum, behind a switch of its
 own, is in [its own decision](2026-12-16-email-accounts-pay-on-ethereum.md).
 
@@ -61,6 +65,8 @@ token's listing, the acceptance of an offer on a token) only when all of these h
   showed what the permission covers;
 - a cancellation is, byte for byte, that of the listing reviewed, and an
   acceptance that of the offer reviewed;
+- an on-chain order being taken down is still the one its contract holds for the
+  token, with the id, the price and the date reviewed;
 - the new listing's date, or the offer's, is still ahead, in whole seconds. A
   removal has none;
 - the switch is on, as this page last read it;
@@ -74,6 +80,8 @@ The screens also hide the buttons, but the signer is the gate.
    the signed listing and matches it to the account's list: the id, the
    Marketplace, the token, the price, who is paid, the date to the second, and
    the signature. The whole signed trade is kept. A new sign-in reads it again.
+   For an on-chain order it reads the contract instead, which must hold the
+   account's order for the token with the id, price and date of the list.
 2. **On the press**, the operation is fixed: that trade, the new price and the
    new date.
 3. **Before the permission is asked for, and again after its wait**, the screen
@@ -88,6 +96,14 @@ The screens also hide the buttons, but the signer is the gate.
 
 A step already handed over isn't taken back by any of these. Its outcome is
 reported as it is, unknown included.
+
+The call that takes an on-chain order down names the token, not the order: the
+contract removes whichever order it holds for that token. So the order counts as
+removed only when the transaction's `OrderCancelled` event names it. When the
+event names another one, the screen says that another listing of the item was
+removed, and the item is read again. A cancellation that lands late can do that
+only if the account itself put the token on sale again there in the meantime,
+which the Shop and its relay don't offer.
 
 An offer goes through the same five moments: it is read and matched to its row
 (the bidder, the token, the MANA and the second it ends) as the dialog opens, and
@@ -156,9 +172,7 @@ take-down, another try only lists.
 - An item on sale comes off sale before an offer for it is accepted. The screen
   offers to remove the listing, and the account's listings are read again before
   each step of the acceptance: found, or unread, nothing more is signed. They are
-  the listings the node's index has: one it lacks isn't seen here. An older
-  kind of listing, which this account can't remove, keeps offers from being
-  accepted here until it ends.
+  the listings the node's index has: one it lacks isn't seen here.
 - The relay refuses an acceptance below the node's minimum sale value. The page
   learns it only from that refusal, and says so.
 - The switch is off by default, and an unread switch counts as off.

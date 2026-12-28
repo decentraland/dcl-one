@@ -18,7 +18,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { createDollarListing, fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptablePrice, acceptBid, approveBid, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, TokenListedError, type AcceptStep } from "./bids";
+import { acceptablePrice, acceptBid, approveBid, authorizeAcceptance, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, TokenListedError, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { accountWallet } from "../lib/accountWallet";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
@@ -961,6 +961,17 @@ describe("bids are MANA only", () => {
     restore = fakeChain({ contracts: held ? legacyBidStub(LEGACY_BID_ROW, held) : {} });
     await expect(acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toThrow(error as string);
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+  });
+
+  it("sends nothing of a legacy bid when only its permission is asked for: accepting it is its one request", async () => {
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: legacyBidStub(LEGACY_BID_ROW) });
+    const offer = { review: reviewAttempt(), checkToken: offSale, provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: { ...LEGACY_BID_ROW, tokenId: LEGACY_BID_ROW.tokenId! }, wait: noWait };
+    await expect(authorizeAcceptance(offer)).rejects.toBeInstanceOf(OfferMismatchError);
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+    // The same offer goes through once it is accepted.
+    await acceptBid({ ...offer, approvalShown: true });
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("refuses a legacy bid on a chain with no Bid contract, saying so", async () => {

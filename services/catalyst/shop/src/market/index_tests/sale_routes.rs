@@ -4183,6 +4183,38 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
     db.drop().await;
 }
 
+/// More visitors than slots opening item pages at once: a page waits for one that ends.
+#[tokio::test]
+async fn a_sales_page_waits_briefly_for_a_free_slot() {
+    use sale_fold::test_support::publish;
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let state = state_over(db.pool.clone(), "http://127.0.0.1", settings, false);
+    for net in ChainNet::ALL {
+        publish(&db.pool, net, 100).await;
+    }
+    let app = market_router(state.clone());
+    let page = || get_json(&app, "/v1/sales?network=ETHEREUM&first=1");
+
+    let held = state.sales_pages_slots.acquire_many(4).await.unwrap();
+    let (code, refused) = page().await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["message"], "sales pages are busy");
+
+    let ends = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(held);
+    };
+    let ((code, body), ()) = tokio::join!(page(), ends);
+    assert_eq!(code, StatusCode::OK, "{body}");
+    drop((app, state));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn activity_reports_busy_and_failed_sales_and_keeps_the_other_role() {
     use crate::market::activity::{UNAVAILABLE_SOURCES_HEADER, get_activity};

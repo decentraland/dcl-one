@@ -629,6 +629,16 @@ describe("approvals", () => {
     expect([posts.length, wallet.signed.length, asked]).toEqual([0, 0, 0]);
   });
 
+  it.each<[string, () => Promise<void>, abstract new (...args: never[]) => Error]>([
+    ["what rules the sale out, when something does", () => Promise.reject(new RangeError("reported")), RangeError],
+    ["that it wasn't told of it, when nothing does", () => Promise.resolve(), ApprovalNotShownError],
+  ])("tells an owner whose permission is missing %s", async (_what, beforeAsk, error) => {
+    const wallet = fakeWallet();
+    const posts = missing();
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: wallet.address, shown: false, beforeAsk })).rejects.toBeInstanceOf(error);
+    expect([posts.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("says that the wallet is about to be asked only when one is missing", async () => {
     const wallet = fakeWallet();
     let approved = true;
@@ -667,7 +677,7 @@ describe("a permission still confirming", () => {
    * A collection whose permission is missing until `state.granted`, whose relayed permission (`RELAYED`) has no receipt while
    * `state.pending`, and whose meta-transaction nonce for the owner is `state.nonce`.
    */
-  function confirming(chainId: ChainId = CHAIN.POLYGON) {
+  function confirming(chainId: ChainId = CHAIN.POLYGON, over: Partial<Parameters<typeof fakeChain>[0]> = {}) {
     const state = { granted: false, pending: true, reverted: false, nonce: 0n, posts: 0, counts: { latest: 0, pending: 0 } };
     const wallet = fakeWallet({ chainId });
     const pending = new Set<string>();
@@ -686,6 +696,7 @@ describe("a permission still confirming", () => {
       pending,
       reverted,
       counts: state.counts,
+      ...over,
     });
     const original = globalThis.fetch;
     globalThis.fetch = (async () => {
@@ -714,6 +725,23 @@ describe("a permission still confirming", () => {
     const { state, wallet, ask } = confirming();
     await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
     state.granted = true;
+    expect(await ask()).toBeNull();
+    expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+  });
+
+  it.each<[string, number | undefined, (state: { pending: boolean; nonce: bigint }) => void]>([
+    ["its receipt", 100, (s) => void (s.pending = false)],
+    ["the owner's nonce", undefined, (s) => void (s.nonce = 1n)],
+  ])("asks for no second one once %s says it ran, while a node behind it still answers that it is missing", async (_, minedIn, end) => {
+    // The newest block of the node that answers never shows it; the block it ran in does.
+    let nonce = () => 0n;
+    const { state, wallet, ask } = confirming(CHAIN.POLYGON, {
+      minedIn,
+      contracts: { [COLLECTION]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn, _args, block) => (fn === "getNonce" ? nonce() : block !== null && block >= 100) } },
+    });
+    nonce = () => state.nonce;
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    end(state);
     expect(await ask()).toBeNull();
     expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
   });
