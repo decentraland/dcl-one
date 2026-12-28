@@ -75,12 +75,6 @@ pub struct RendererSceneContext {
     /// The most ticks a second the scene loop sends this scene (`scene_tick_rate`), refreshed
     /// each frame; `None` at the full rate.
     pub(crate) tick_rate_cap: Option<f32>,
-    /// The crdt context the scene subscribed to at spawn.
-    pub(crate) crdt_context: Option<Entity>,
-    /// `GlobalCrdtState::sent` of the scene's crdt context at its last dispatch.
-    pub(crate) global_updates_read: u64,
-    /// The scene's `SceneMessagesDelivered` at its last dispatch.
-    pub(crate) scene_messages_read: u64,
     /// This scene's `featureToggles.portableExperiences`, applied to portables while the
     /// player stands in it.
     pub portable_experiences: PortableExperiencesToggle,
@@ -313,9 +307,6 @@ impl RendererSceneContext {
             state: SceneState::Init,
             priority,
             tick_rate_cap: None,
-            crdt_context: None,
-            global_updates_read: 0,
-            scene_messages_read: 0,
             crdt_store: Default::default(),
             initial_crdt: None,
             blocked: Default::default(),

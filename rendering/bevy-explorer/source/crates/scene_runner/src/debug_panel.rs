@@ -222,10 +222,6 @@ impl Plugin for SceneDebugPanelPlugin {
                     (capped_label.as_str(), "capped"),
                     ("Anything behind the camera at its pitch", "behindCap"),
                     ("Scene-frames skipped by the cap", "skipped"),
-                    (
-                        "Ticks sent before their band allowed, on unread global updates or peer messages",
-                        "released",
-                    ),
                 ],
                 actions: &[],
                 inputs: &[DebugInput {
@@ -692,8 +688,8 @@ fn permissions_in_force_state(
 #[command(name = "/scene_tick_rate_state")]
 struct TickRateState;
 
-/// Whether the caps are switched on, the scene-frames the cap has skipped and the ticks it released
-/// since startup, and, while the caps apply, the scenes the scene loop schedules at the full rate
+/// Whether the caps are switched on, the scene-frames the cap has skipped since startup,
+/// and, while the caps apply, the scenes the scene loop schedules at the full rate
 /// and at each distance band's tick rate cap (`scene_tick_rate`) and whether the behind-camera cap
 /// applies at the camera's pitch. While no scene is capped, those readings name the reason
 /// (`tick_rate_caps_lifted`).
@@ -711,7 +707,6 @@ fn tick_rate_state(
     let totals = json!({
         "capsOn": !updates.tick_rate_caps_off,
         "skipped": updates.skipped_rate_capped,
-        "released": updates.released_by_backlog,
     });
     if let Some(reason) = caps_lifted {
         let reason = format!("{reason}: every scene ticks at the full rate.");

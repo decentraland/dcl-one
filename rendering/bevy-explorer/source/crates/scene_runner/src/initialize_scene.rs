@@ -19,17 +19,16 @@ use common::{
     runtime_analytics::RuntimeAnalytics,
     sets::{PostUpdateSets, RealmLifecycle},
     structs::{
-        server_mode, AppConfig, AppError, CurrentRealm, EditorMode, IVec2Arg, NearbyVoiceDisabled,
-        PlayerParcelChanged, PreviewMode, PrimaryCamera, ReadsMapPins, SceneJsFile,
-        SceneLoadDistance, SceneMeta, SceneTime, ServerConfiguration, StartupScenes, TimeOfDay,
-        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
+        server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
+        IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
+        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, ServerConfiguration,
+        StartupScenes, WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
 };
 use comms::{
     global_crdt::{CrdtContexts, GlobalCrdtState},
-    scene_messages::SceneMessagesDelivered,
     SceneBanGate,
 };
 use dcl_component::{
@@ -160,11 +159,10 @@ pub enum SceneLoading {
         crdt: Option<Handle<SerializedCrdtStore>>,
     },
     Javascript {
-        /// The entities of the global state the scene's initial store was seeded with.
-        global_entities: HashSet<SceneEntityId>,
+        global_updates: Option<tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>>,
         scene_origin: Vec3,
-        // the context the initial store was seeded from and the scene subscribes to at spawn,
-        // so the ipc stream tag can never disagree with the stream it labels
+        // the context the receiver was subscribed to, so the ipc stream tag can never
+        // disagree with the stream it labels
         crdt_context: Entity,
     },
     Failed,
@@ -592,8 +590,7 @@ pub(crate) fn load_scene_javascript(
             debug!("{root:?} waiting for crdt context");
             continue;
         };
-        let mut initial_crdt = global_scene.snapshot(scene_origin);
-        let global_entities = initial_crdt.entities().collect::<HashSet<_>>();
+        let (mut initial_crdt, global_updates) = global_scene.subscribe(scene_origin);
 
         // set initial realm info
         let base_url = realm
@@ -630,7 +627,7 @@ pub(crate) fn load_scene_javascript(
         if let Some(serialized_crdt) = maybe_serialized_crdt {
             // Read main.crdt once into its own store (custom components included). `initial_crdt`
             // is seeded with global state (other avatars, etc.) from
-            // `global_scene.snapshot`, so we keep main.crdt separate to get a clean baseline.
+            // `global_scene.subscribe`, so we keep main.crdt separate to get a clean baseline.
             let mut context = CrdtContext::new(
                 scene_id,
                 renderer_context.hash.to_string(),
@@ -707,7 +704,6 @@ pub(crate) fn load_scene_javascript(
             }),
             Visibility::default(),
             renderer_context,
-            SceneMessagesDelivered::default(),
             ComponentTracker::default(),
             DeletedSceneEntities::default(),
             SceneEntity {
@@ -725,7 +721,7 @@ pub(crate) fn load_scene_javascript(
         commands.entity(root).try_insert((
             SceneInitialData { js: h_code },
             SceneLoading::Javascript {
-                global_entities,
+                global_updates: Some(global_updates),
                 scene_origin,
                 crdt_context,
             },
@@ -798,23 +794,6 @@ pub struct TestingData {
 #[derive(Component)]
 pub struct SuperUserScene;
 
-/// Bring the global part of a scene's initial `store`, seeded with the entities
-/// `seeded_entities`, to `global_state`: the entities `global_state` no longer holds are removed,
-/// and its newer components replace the seeded ones.
-fn refresh_global_state(
-    store: &mut CrdtStore,
-    seeded_entities: &HashSet<SceneEntityId>,
-    global_state: CrdtStore,
-) {
-    let current = global_state.entities().collect::<HashSet<_>>();
-    let removed = seeded_entities
-        .difference(&current)
-        .copied()
-        .collect::<HashSet<_>>();
-    store.clean_up(&removed);
-    store.merge_newer(global_state);
-}
-
 pub(crate) fn initialize_scene(
     mut commands: Commands,
     scene_updates: Res<SceneUpdates>,
@@ -835,14 +814,7 @@ pub(crate) fn initialize_scene(
     editor_mode: Res<EditorMode>,
     portable_scenes: Res<PortableScenes>,
     mobile_ui: Res<MobileUiEmulation>,
-    mut crdt_contexts: Query<&mut GlobalCrdtState>,
-    (time_of_day, camera): (Res<TimeOfDay>, Query<&Projection, With<PrimaryCamera>>),
 ) {
-    let camera_fov = match camera.single() {
-        Ok(Projection::Perspective(perspective)) => Some(perspective.fov),
-        _ => None,
-    };
-    let mut subscribed_contexts = HashSet::new();
     for (root, mut state, initial_data, mut context, super_user) in loading_scenes.iter_mut() {
         if !matches!(state.as_mut(), SceneLoading::Javascript { .. })
             || context.tick_number != SCENE_JS_SPAWN_TICK
@@ -875,28 +847,14 @@ pub(crate) fn initialize_scene(
 
         let thread_sx = SceneResponseSender::new(context.scene_id, scene_updates.sender.clone());
 
-        let (global_entities, scene_origin, crdt_context) = match *state {
+        let (global_updates, scene_origin, crdt_context) = match *state {
             SceneLoading::Javascript {
-                ref mut global_entities,
+                ref mut global_updates,
                 scene_origin,
                 crdt_context,
-            } => (std::mem::take(global_entities), scene_origin, crdt_context),
+            } => (global_updates.take().unwrap(), scene_origin, crdt_context),
             _ => panic!("bad state"),
         };
-
-        // subscribed at spawn, the receiver holds only the updates sent from here on, starting
-        // with the time of day and camera fov sent once after this loop. The context entity was
-        // found at load start, so its absence here means it was despawned, and a retry would
-        // wait forever; the load-start lookup retries because it can miss a context spawned that
-        // frame and not yet flushed.
-        let Ok(global_scene) = crdt_contexts.get(crdt_context) else {
-            fail("the scene's crdt context is gone");
-            continue;
-        };
-        let (global_state, global_updates) = global_scene.subscribe(scene_origin);
-        subscribed_contexts.insert(crdt_context);
-        refresh_global_state(&mut context.crdt_store, &global_entities, global_state);
-        context.crdt_context = Some(crdt_context);
 
         let crdt_component_interfaces = CrdtComponentInterfaces(HashMap::from_iter(
             crdt_component_interfaces
@@ -982,14 +940,6 @@ pub(crate) fn initialize_scene(
         }
 
         commands.entity(root).remove::<SceneLoading>();
-    }
-
-    // once per context, however many of its scenes spawned this frame: the native forwarder
-    // forwards what each replaced receiver holds to every scene of the context
-    for crdt_context in subscribed_contexts {
-        if let Ok(mut global_scene) = crdt_contexts.get_mut(crdt_context) {
-            global_scene.send_time_and_fov(*time_of_day, camera_fov);
-        }
     }
 }
 

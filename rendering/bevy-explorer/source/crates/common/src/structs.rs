@@ -3751,10 +3751,6 @@ pub struct DebugInfo {
     pub info: HashMap<&'static str, String>,
 }
 
-/// The global updates a crdt context's broadcast holds per receiver (tokio rounds it up to 1,024);
-/// past it a receiver loses the oldest.
-pub const SCENE_GLOBAL_UPDATE_CAPACITY: usize = 1000;
-
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GlobalCrdtStateUpdate {
     Crdt(
