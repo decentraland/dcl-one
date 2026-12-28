@@ -8,6 +8,7 @@ const VERSION = '1.2.0';
 const mocks = vi.hoisted(() => ({
   userData: '',
   track: vi.fn(),
+  logError: vi.fn(),
   openWindow: vi.fn(),
   handleAppArguments: vi.fn(),
   flushPendingDeeplink: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('@sentry/electron/main', () => ({
   setUser: vi.fn(),
 }));
 vi.mock('electron-log/main', () => ({
-  default: { initialize: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  default: { initialize: vi.fn(), info: vi.fn(), warn: vi.fn(), error: mocks.logError },
 }));
 vi.mock('electron-log', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -98,11 +99,14 @@ async function launch() {
   vi.resetModules();
   mocks.track.mockClear();
   mocks.flushPendingDeeplink.mockReset();
-  const started = new Promise<void>(resolve => {
+  const started = new Promise<void>((resolve, reject) => {
     mocks.flushPendingDeeplink.mockImplementation(async () => resolve());
+    // The entry point only logs a failed startup, so without this the test would just time out.
+    mocks.logError.mockReset().mockImplementation((message, error) => {
+      if (message === 'Failed create window:') reject(error);
+    });
   });
-  await import('../src/index');
-  await started;
+  await Promise.all([import('../src/index'), started]);
   return mocks.track.mock.calls.map(([params]) => params);
 }
 
@@ -153,15 +157,18 @@ describe('when the app starts', () => {
   });
 
   describe('and a deeplink in the launch arguments opens the window first', () => {
-    it('should still track the install', async () => {
+    it('should track the install before the window can open', async () => {
       let opened: Promise<void> | undefined;
+      let trackedBeforeOpening: number | undefined;
       mocks.handleAppArguments.mockImplementation(() => {
+        trackedBeforeOpening = mocks.track.mock.calls.length;
         opened = rendererAsksForAnonymousId();
       });
       mocks.openWindow.mockImplementation(() => opened);
 
       const events = await launch();
 
+      expect(trackedBeforeOpening).toBe(1);
       expect(events.map(({ event }) => event)).toEqual(['Install Creator Hub', 'Open Editor']);
     });
   });
