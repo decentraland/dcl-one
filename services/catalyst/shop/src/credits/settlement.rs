@@ -1029,6 +1029,9 @@ impl Credits {
         } else {
             paid_as
         };
+        // A credit's first use pays with the price it held; a remainder, or a
+        // use after the hold ended, holds nothing.
+        let was_held = settled == 0 && newly_consumed && !recovered;
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
         // the one being paid, not a hold against it. A refused debit rolls
@@ -1039,7 +1042,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let spent = match self
-            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key))
+            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key), was_held)
             .await
         {
             Ok(spent) => spent,

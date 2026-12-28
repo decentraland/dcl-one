@@ -441,7 +441,7 @@ describe("the success page (receipt)", () => {
     saveReceipt({
       ...RECEIPT,
       items: [
-        { name: "Asian Fox", quantity: 1, method: "credits", credits: 50, category: "wearable", wearableCategory: "mask", rarity: "epic", href: "/shop/item/0xabc/1" },
+        { name: "Asian Fox", quantity: 1, method: "credits", credits: 50, category: "wearable", wearableCategory: "mask", rarity: "epic", href: "/shop/item/0xabc/1", creator: BOOK.reseller },
         { name: "Old Receipt", quantity: 1, method: "credits", credits: 24 },
       ],
     });
@@ -451,6 +451,8 @@ describe("the success page (receipt)", () => {
     expect(credits).toHaveTextContent("100 Credits Added to your account");
     expect(within(fox!).getByRole("link", { name: "Asian Fox" })).toHaveAttribute("href", "/shop/item/0xabc/1");
     expect(fox!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
+    expect(fox!.querySelector('[data-size="lg"]')).not.toBeNull();
+    await waitFor(() => expect(fox!.querySelector(`a[href="/shop/items/creator/${BOOK.reseller}"]`)?.parentElement).toHaveTextContent(/^by \S/));
     expect(fox).toHaveTextContent("50");
     // A receipt stored before the page kept the rarity and category still shows.
     expect(old).toHaveTextContent("Old Receipt");
