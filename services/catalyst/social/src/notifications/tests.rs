@@ -1048,20 +1048,25 @@ async fn a_confirmation_counts_for_the_network_that_asks() {
     };
     // No mailer is configured: a request within its budgets fails there, and is given back.
     let admitted = StatusCode::INTERNAL_SERVER_ERROR;
-    for (network, same, others) in [
+    // An internal address is no client's: its share, used up too, refuses nobody.
+    for (network, internal, same, others) in [
         (
             "203.0.113.9",
+            "10.0.0.5",
             ["203.0.113.9", "::ffff:203.0.113.9"],
             [Some("203.0.113.10"), Some("10.0.0.5"), None],
         ),
         (
             "2001:db8:1::/48",
+            "fd00::/48",
             ["2001:db8:1::5", "2001:db8:1:2::5"],
             [Some("2001:db8:2::5"), Some("fd00::5"), None],
         ),
     ] {
         let email = format!("new-{}@example.com", Uuid::new_v4().simple());
-        super::store::test_support::use_up_share(state.store.pool(), &email, network).await;
+        for asker in [network, internal] {
+            super::store::test_support::use_up_share(state.store.pool(), &email, asker).await;
+        }
         for ip in same {
             let status = ask(&email, Some(ip)).await;
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{ip}");

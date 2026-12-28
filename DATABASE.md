@@ -984,7 +984,7 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.translate_source_chars` (source address) | 100,000 characters an hour | the texts of a `POST /translate` the cache lacks, before they go to the engine, each as its characters plus 100 (an empty text included); refunded when the node's spend is refused |
 | `social.translate_node_chars` (node) | 5,000,000 characters a day | same, after the address's spend |
 | `social.email_confirmations_wallet` (wallet) | 5 an hour | each `PUT /notifications/set-email` that sends a confirmation mail; refunded, with every spend below, when a later one is refused or the mail was not sent |
-| `social.email_confirmations_share` (SHA-256 of the lower-cased email, with the wallet; and with the client network, IPv6 by its /48, when it is known) | 5 a day each | the same mail, after the wallet's spend, so that a refusal takes nothing from the address |
+| `social.email_confirmations_share` (SHA-256 of the lower-cased email, with the wallet; and with the client network, IPv6 by its /48, when it is known) | 4 a day each | the same mail, after the wallet's spend, so that a refusal takes nothing from the address |
 | `social.email_confirmations_email` (SHA-256 of the lower-cased email) | 3 an hour | the same mail, after the shares; every wallet that names the address spends here |
 | `social.email_confirmations_email_daily` (same) | 10 a day | the same mail, last |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |

@@ -211,11 +211,12 @@ static CONFIRMATIONS_TO_EMAIL: LazyLock<FleetLimiter> =
     LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email", 3, HOUR));
 static CONFIRMATIONS_TO_EMAIL_DAILY: LazyLock<FleetLimiter> =
     LazyLock::new(|| FleetLimiter::new("social.email_confirmations_email_daily", 10, 24 * HOUR));
-/// The part of an email address's day that one wallet, and one client network, may ask for. A
+/// The part of an email address's day that one wallet, and one client network, may ask for: a
+/// person on two networks still leaves mails for the others. A
 /// mail keeps two keys here for twice as long as its one key in the daily budget, so this holds
 /// four times as many before keys share a bucket (about 12 MB when full).
 static CONFIRMATIONS_TO_EMAIL_FROM_ONE: LazyLock<FleetLimiter> = LazyLock::new(|| {
-    FleetLimiter::new("social.email_confirmations_share", 5, 24 * HOUR)
+    FleetLimiter::new("social.email_confirmations_share", 4, 24 * HOUR)
         .with_max_buckets(4 * DEFAULT_MAX_BUCKETS)
 });
 const HOUR: Duration = Duration::from_secs(3600);
@@ -918,7 +919,7 @@ pub(crate) mod test_support {
     /// Leaves `asker`, a wallet or a network, no confirmation mail to `email` today.
     pub async fn use_up_share(pool: &PgPool, email: &str, asker: &str) {
         let key = share_key(&hex::encode(Sha256::digest(email)), asker);
-        let all = CONFIRMATIONS_TO_EMAIL_FROM_ONE.reserve(pool, &key, 5).await;
+        let all = CONFIRMATIONS_TO_EMAIL_FROM_ONE.reserve(pool, &key, 4).await;
         drop(all.expect("an unused share"));
     }
 
@@ -1308,7 +1309,7 @@ mod pg_tests {
     }
 
     #[tokio::test]
-    async fn one_wallet_or_network_asks_for_half_of_the_daily_mails_of_an_address() {
+    async fn one_wallet_or_network_asks_for_a_part_of_the_daily_mails_of_an_address() {
         let Some(c) = store().await else { return };
         let pool = c.pool();
         let email = || format!("{}@example.com", Uuid::new_v4().simple());
@@ -1319,7 +1320,7 @@ mod pg_tests {
         );
 
         let (to, person) = (email(), fresh_address());
-        for _ in 0..5 {
+        for _ in 0..4 {
             assert!(ask_another_hour(pool, &person, home, &to).await);
         }
         assert!(!ask_another_hour(pool, &person, office, &to).await);
@@ -1328,10 +1329,17 @@ mod pg_tests {
             ask_another_hour(pool, &person, home, &email()).await,
             "another address has its own shares"
         );
-        for _ in 0..5 {
+        for _ in 0..4 {
             assert!(
                 ask_another_hour(pool, &fresh_address(), office, &to).await,
                 "the refused requests took nothing from the address"
+            );
+        }
+        assert!(!ask_another_hour(pool, &fresh_address(), office, &to).await);
+        for _ in 0..2 {
+            assert!(
+                ask_another_hour(pool, &fresh_address(), other, &to).await,
+                "two networks leave some"
             );
         }
         assert!(
@@ -1340,7 +1348,7 @@ mod pg_tests {
         );
 
         let to = email();
-        for _ in 0..6 {
+        for _ in 0..5 {
             assert!(
                 ask_another_hour(pool, &fresh_address(), None, &to).await,
                 "requests without a known network share none"
