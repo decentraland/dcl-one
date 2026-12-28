@@ -1654,7 +1654,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   and the detail opens on the date pressed. The reminder is the event's, so it shows on
   every one. A day view of today also lists the events live since an earlier day, as its column.
   The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
-  weekly rule; an event with another rule keeps its ten.
+  weekly rule; an event with another rule keeps its ten. The read has only an end, and this node's
+  service answers it with at most 500 events, by their next start: with more before that end, the
+  ones that start last are missing.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and
