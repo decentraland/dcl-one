@@ -253,13 +253,13 @@ const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price:
  * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
  * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
  */
-function open({ display, walletChainId, quoted = null, mana }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint } = {}) {
+function open({ display, walletChainId, quoted = null, mana, chainId = ORDER.chainId }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint; chainId?: number } = {}) {
   const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={quoted as ManaWei | null} onClose={() => {}} />
+      <LegacyOrderBuy name="Vintage Jacket" display={display} contractAddress={BOOK.collection} tokenId="42" order={{ ...ORDER, chainId }} quoted={quoted as ManaWei | null} onClose={() => {}} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" });
@@ -423,6 +423,15 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
     expect(screen.queryByTestId("mana-short")).toBeNull();
+  });
+
+  it.each([
+    [1, "Ethereum", "ethereum"],
+    [137, "Polygon", "polygon"],
+  ])("says how it is paid with its own network's mark (chain %i)", async (chainId, network, mark) => {
+    const dialog = open({ chainId, walletChainId: chainId, mana: PRICE });
+    await vi.waitFor(() => expect(dialog).toHaveTextContent(`Paid with MANA from your wallet on ${network}.`));
+    expect(within(dialog).getByText(/^Paid with/).querySelector("[data-network]")).toHaveAttribute("data-network", mark);
   });
 
   it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {

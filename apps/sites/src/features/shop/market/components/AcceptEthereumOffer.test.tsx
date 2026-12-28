@@ -131,6 +131,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 2 · Accept")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Accept the offer" })).toHaveTextContent(/Authorized\. Confirm to sell .+ for [\d,.]+ MANA\. This action can't be undone\.It stays authorized even if you don't accept this offer\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Accept the offer" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(did.confirm).toHaveBeenCalledOnce();
   });
 
@@ -419,6 +420,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
     s.views.acceptOffer = view({ review: null, done: { kind: "sold", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
     open(await offer());
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("for 8 MANA. Any fees and royalties came out of that amount before it reached your account.");
+    expect(screen.getByTestId("shop-accept-done").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
     expect(isOfferAcceptLocked(KEY)).toBe(true);
   });

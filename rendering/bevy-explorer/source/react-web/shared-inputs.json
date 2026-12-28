@@ -20275,7 +20275,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
-      "sha256": "43f876caa7ce2b6a46467ec7d66139622c6c17e7d0a3487bae6cb904f0d3067f"
+      "sha256": "a5dd47809cfa037f9ab8b10153b7691bfc89c4d39d70c633f0d11b310fda7c92"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
@@ -20499,7 +20499,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "58cb96ea289e3768f1a019eb2bf43c7b35e7c2c3a3dfd567510bdc94ebe83857"
+      "sha256": "f44c117d17709b7f477532a843beb79401b14582fc80cac1b9a739d202bb0e90"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
@@ -20695,7 +20695,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "689e526ddacd55de5c8e45aee26537d3a0dc7afc50c264b03a8bceef43d6c503"
+      "sha256": "831577a5b015b1d5a7c617333e863b4d6e62375d38cc112db71a62a6e2179111"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -70484,6 +70484,21 @@
     {
       "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
       "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopManaText.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopManaText.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopAuthorizeSteps.tsx",
+      "to": "library/ui/apps/shop/ShopManaText.tsx",
       "kind": "test:runtime"
     },
     {
