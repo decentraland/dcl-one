@@ -981,7 +981,13 @@ async fn a_lookup_of_one_profile_fails_while_the_source_cannot_tell() {
 
     node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
     let outfits = format!("{}:outfits", fx.pointer);
-    node.assert_unknown(json!({"pointers": [outfits]})).await;
+    let store = format!(
+        "urn:decentraland:off-chain:marketplace-stores:{}",
+        fx.pointer
+    );
+    for own in [outfits, store] {
+        node.assert_unknown(json!({"pointers": [own]})).await;
+    }
     let by_pointer = format!("/content/entities/profile?pointer={}", fx.pointer);
     assert_eq!(
         node.get(&by_pointer).await.0,

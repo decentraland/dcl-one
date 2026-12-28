@@ -19,6 +19,7 @@ use super::validation::{
     BodyRefusal, ENTITIES_SELECTOR_MESSAGE, MAX_IDS_OR_POINTERS, active_entities_body,
     ordered_refusal_json, too_many_ids_or_pointers,
 };
+use super::validator::checker::STORE_POINTER_PREFIX;
 use super::validator::urn::{self, UrnType};
 use crate::auth::is_eth_address;
 
@@ -48,10 +49,14 @@ fn with_cache_control(state: &SharedState, mut response: Response) -> Response {
     response
 }
 
-/// Whether `pointer` is of an account: its profile or its saved outfits (`<address>:outfits`).
-/// The account's client writes both back whole, so it must not take a failed lookup for "none".
+/// Whether `pointer` is of an account: its profile, its saved outfits (`<address>:outfits`) or its
+/// store. The account's client writes each back whole, so it must not take a failed lookup for
+/// "none".
 fn of_an_account(pointer: &str) -> bool {
-    pointer.split(':').next().is_some_and(is_eth_address)
+    let owned = pointer
+        .strip_prefix(STORE_POINTER_PREFIX)
+        .unwrap_or(pointer);
+    owned.split(':').next().is_some_and(is_eth_address)
 }
 
 /// Only a lookup of one account's document is refused while the sources can't tell. The Explorer
@@ -119,8 +124,8 @@ async fn lookup_masked(
 
 /// POST /entities/active[?fields=content,pointers,metadata]: missing entities are silently
 /// filtered, so an unknown id or pointer is `200 []`, never a 404. With read-through, a request
-/// for the profile or the outfits of one account is a 503 with `Retry-After` while the sources
-/// can't tell whether they exist. The body is read as JSON whatever its `Content-Type`.
+/// for the profile, the outfits or the store of one account is a 503 with `Retry-After` while the
+/// sources can't tell whether it exists. The body is read as JSON whatever its `Content-Type`.
 pub async fn get_active_entities(
     State(state): State<SharedState>,
     RawQuery(query): RawQuery,

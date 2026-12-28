@@ -133,8 +133,8 @@ Success example (both trees; values fake):
 from peers by the sync worker for the types in `SYNC_ENTITY_TYPES`; with `READ_THROUGH_ENABLED` a
 miss is filled from `SYNC_SOURCE` (`services/catalyst/content/src/read_through.rs:466-506`). A node
 that does not sync a type answers `[]` for it (upstream full nodes hold every type). A request for
-one pointer of an account, its profile or its outfits, is a 503 with `Retry-After` when its fill
-failed, has not ended or found no free slot. Any other request leaves out what could not be filled.
+one pointer of an account, its profile, its outfits or its store, is a 503 with `Retry-After` when its
+fill failed, has not ended or found no free slot. Any other request leaves out what could not be filled.
 
 ---
 
