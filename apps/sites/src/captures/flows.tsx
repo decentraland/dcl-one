@@ -2,14 +2,15 @@
 // through real input by library/ui's capture runner. Their `shows` are the texts the page renders, as drawn (CSS case).
 import type { CaptureAnswer, CaptureFlowInfo } from "../../../../library/ui/captures/flow.ts";
 import { BOOK, serverOffer, storeMint, TOKEN } from "@shop/payment/fixtures";
-import { itemAsset, tokenAsset } from "@shop/model/asset";
+import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { withCreditsOutage } from "@/features/shop/detail/fixtures";
-import { batchAuthorization, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
-import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, RESELLER, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
+import { batchAuthorization, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { ASSET_TYPE } from "@shop/checkout/lib/trade";
+import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, RESALE_WEARABLE, RESELLER, TOKEN_ID, tokenNft, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
 import type { OfferSource } from "@shop/checkout/offer-source";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
@@ -58,20 +59,22 @@ const MANA = 10n ** 18n;
 /** The same order as the chain answers it. */
 const ETHEREUM_ORDER_BOOK = { seller: RESELLER, price: 12n * MANA };
 
+/** The node's offer for token 42's resale on Polygon: 12 MANA alone, at the marketplace, as resales are priced now. */
+function polygonResale(session: Session): PurchaseOffer {
+  return serverOffer({ asset: tokenAsset(CHAIN.POLYGON, BOOK.collection, TOKEN), kind: "wearable", sale: "secondary", price: { manaWei: manaFromWhole(12) }, venues: { mana: BOOK.marketplace }, call: { kind: "accept" } }, session);
+}
+/** Its seller's signed trade, which settles it. */
+const RESALE_TRADE = resaleTrade({
+  id: RESALE_WEARABLE.tradeId!,
+  received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: (12n * MANA).toString(), extra: "0x", beneficiary: BOOK.reseller }],
+});
+
 const L1_ITEM_PAGE = `/shop/item/${COLLECTION}/${L1_MINT.itemId}`;
 /** The Ethereum mint's item as the catalogue's metadata names it: on Ethereum, where the listing is. */
 const ETHEREUM_ITEM: CatalogAnswers = {
   "/v1/sales": { data: [], total: 0 },
   "/v1/items": { data: [{ ...ITEM_META, name: L1_MINT.name, urn: undefined, chainId: 1, network: "ETHEREUM" }], total: 1 },
 };
-
-/** The node's offer for the Ethereum mint: MANA alone, at a store on Ethereum (the fixtures' L1 mint, for its item). */
-function ethereumMint(session: Session): PurchaseOffer {
-  const asset = itemAsset(CHAIN.ETHEREUM, BOOK.collection, L1_MINT.itemId!);
-  return serverOffer({ asset, kind: "wearable", sale: "primaryMint", price: { manaWei: manaFromWhole(12) }, venues: { mana: { chainId: CHAIN.ETHEREUM, contract: L1_STORE } }, call: { kind: "storeBuy" } }, session);
-}
-/** The store the fixtures' L1 mint names on Ethereum: no store of the Shop's, so the checkout sends nothing to it. */
-const L1_STORE = evmAddress("0x0000000000000000000000000000000000005701");
 
 /** The server's offer for the asking buyer, for every line asked. */
 function offering(build: (session: Session) => PurchaseOffer | null): OfferSource {
@@ -119,6 +122,8 @@ const relayed = (to: string, call: object) => ({ chain: 137, to, call: { fn: "ex
 const sent = (to: string, call: object) => ({ send: { chain: 1, to, call } });
 const ETHEREUM_APPROVE = sent(ETHEREUM_MANA, approve(ETHEREUM_MARKETPLACE, "12000000000000000000"));
 const ETHEREUM_ORDER = sent(ETHEREUM_MARKETPLACE, { fn: "executeOrder", nft: NACHO, asset: "42", price: "12000000000000000000" });
+/** A token nobody bought before. */
+const NO_SALES: CatalogAnswers = { "/v1/sales": { data: [], total: 0 } };
 /** Nothing signed, sent, relayed or written. */
 const NOTHING = { node: [], receipts: [], relayed: [], wallet: [] };
 
@@ -128,6 +133,13 @@ const MANA_SALE = {
   receipts: ["success", "success"],
   relayed: [relayed(POLYGON_MANA, approve(STORE, ALL_MANA)), relayed(STORE, STORE_BUY)],
   wallet: [signed(POLYGON_MANA, approve(STORE, ALL_MANA)), signed(STORE, STORE_BUY)],
+};
+/** A resale's purchase: the marketplace approved to take the MANA, then the seller's trade accepted, both relayed on Polygon. */
+const RESALE_SALE = {
+  node: [],
+  receipts: ["success", "success"],
+  relayed: [relayed(POLYGON_MANA, approve(BOOK.marketplace.contract, ALL_MANA)), relayed(BOOK.marketplace.contract, { fn: "accept", trades: 1 })],
+  wallet: [signed(POLYGON_MANA, approve(BOOK.marketplace.contract, ALL_MANA)), signed(BOOK.marketplace.contract, { fn: "accept", trades: 1 })],
 };
 /** A Credits purchase of the store item: authorized by the node, signed on Polygon, relayed as the Credits paying the store. */
 const CREDITS_SALE = {
@@ -147,6 +159,9 @@ const MANA_ROW = { pattern: "^polygon mana", flags: "i" };
  */
 const BUY_NOW = { click: { role: "button", name: { pattern: "^buy", flags: "i" }, within: { desktop: '[data-testid="payment-panel"]', mobile: '[data-testid="buy-bar"]' } } } as const;
 
+/** The page's Add to cart, in the same two places. */
+const ADD_TO_CART = { click: { role: "button", name: { pattern: "^add to cart$", flags: "i" }, within: BUY_NOW.click.within } } as const;
+
 export const FLOWS: BuyFlow[] = [
   {
     id: "shop/buy/polygon-web2-credits",
@@ -159,6 +174,20 @@ export const FLOWS: BuyFlow[] = [
       { id: "dialog", title: "Buy opens the dialog", act: BUY_NOW, shows: ["Buy Item"], within: DIALOG },
       { id: "processing", title: "Buy sends it", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Completing transaction..."], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
+    ],
+  },
+  {
+    id: "shop/buy/polygon-cart",
+    title: "An email account buys a Polygon item from the cart with Credits",
+    answers: READS,
+    effects: CREDITS_SALE,
+    scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), holds: ["relay"] }),
+    steps: [
+      OPEN,
+      { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Nacho Hat"] },
+      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"] },
+      { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Nacho Hat"], release: "relay" },
+      { id: "complete", title: "The purchase completes", shows: ["Your purchase was successful! You can find your item in the My Items tab.", "Nacho Hat"] },
     ],
   },
   {
@@ -222,6 +251,21 @@ export const FLOWS: BuyFlow[] = [
       { id: "method", title: "Buy asks how to pay", act: BUY_NOW, shows: ["Buy Item", "Credits Balance:", "Polygon MANA"], within: DIALOG },
       { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
       { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Collection Store"], within: DIALOG },
+      { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
+      { id: "signing", title: "The wallet signs the sale", shows: ["Completing transaction..."], within: DIALOG, release: "wallet" },
+      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
+    ],
+  },
+  {
+    id: "shop/buy/polygon-resale-web3",
+    title: "A wallet buys a resale with MANA, over the token's page",
+    answers: READS,
+    effects: RESALE_SALE,
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(polygonResale), catalog: NO_SALES, mana: { 137: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { resolvers: { trade: async () => RESALE_TRADE } }, holds: ["wallet"] }),
+    steps: [
+      TOKEN_OPEN,
+      { id: "review", title: "Buy opens the dialog with the price in MANA", act: BUY_NOW, shows: ["Buy Item", "Paid with MANA on Polygon."], within: DIALOG },
+      { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Marketplace"], within: DIALOG },
       { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
       { id: "signing", title: "The wallet signs the sale", shows: ["Completing transaction..."], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
@@ -372,21 +416,11 @@ export const FLOWS: BuyFlow[] = [
   },
   {
     id: "shop/buy/ethereum-item",
-    title: "A wallet on Ethereum buys an item minted on Ethereum: the cart takes it and its checkout sends nothing",
+    title: "An item on Ethereum, which nothing sells new: its page offers no purchase, whatever a listing says",
     answers: READS,
-    // The press reached the cart (its repricing notice is gone), and the cart stays open with its line.
-    effects: { ...NOTHING, cart: { lines: ["Genesis Boots"], repriced: false } },
-    scenario: () => ({ session: "web3", entry: L1_ITEM_PAGE, offers: offering(ethereumMint), catalog: ETHEREUM_ITEM, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM }, endsOnCart: true }),
-    steps: [
-      { id: "item", title: "The item page", shows: ["Genesis Boots"] },
-      { id: "cart", title: "Buy puts it in the cart", act: BUY_NOW, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
-      { id: "priced", title: "Checkout prices the cart for MANA on Ethereum", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Your cart is now priced for this payment. Check the total, then pay."] },
-      // A known gap, kept as the Shop behaves today: on an Ethereum mint, this second Checkout sends nothing and the cart
-      // gives no reason. The effects prove the press landed (it clears the repricing notice step 3 showed) and that
-      // nothing was sent. When the cart gives a reason or completes the purchase, revisit this flow's expected effects
-      // and the shop/control/dead-checkout control (CONTROLS) together: both are built on this silence.
-      { id: "refused", title: "Checkout again: the cart stays open and nothing is sent", act: { click: { role: "button", name: { pattern: "^checkout$", flags: "i" } } }, shows: ["Genesis Boots", "Paid in MANA on Ethereum"] },
-    ],
+    effects: NOTHING,
+    scenario: () => ({ session: "web3", entry: L1_ITEM_PAGE, offers: offering(() => null), catalog: ETHEREUM_ITEM, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.ETHEREUM } }),
+    steps: [{ id: "item", title: "The item page says it is not for sale", shows: ["Genesis Boots", "Not for Sale"] }],
   },
   {
     id: "shop/buy/ethereum-web2",
@@ -413,9 +447,8 @@ function control(id: string, title: string, of: string, change: Pick<BuyScenario
 
 /**
  * The negative controls (buy.browser.test.ts, with `?controls`): each one of the flows above with one thing changed, so
- * its run must fail. Sending one thing elsewhere, or losing a press the effects tell, fails on the flow's own effects (the
- * addresses keep the first and last digits of the ones they stand in for); losing the press that picks the Polygon MANA
- * row fails at the step that picks it.
+ * its run must fail. Sending one thing elsewhere fails on the flow's own effects (the addresses keep the first and last
+ * digits of the ones they stand in for); losing the press that picks the Polygon MANA row fails at the step that picks it.
  */
 export const CONTROLS: BuyFlow[] = [
   control("shop/control/destination", "The Ethereum order sent to another contract", "shop/buy/ethereum-web3", {
@@ -424,9 +457,6 @@ export const CONTROLS: BuyFlow[] = [
   control("shop/control/relay-chain", "The Credits purchase signed for Ethereum", "shop/buy/polygon-web2-credits", { tamper: { chain: 1 } }),
   control("shop/control/collection", "The Credits purchase of another collection", "shop/buy/polygon-web2-credits", {
     tamper: { relayed: [NACHO, "0x0000ffffffffffffffffffffffffffffffffc011"] },
-  }),
-  control("shop/control/dead-checkout", "The cart's second Checkout press never reaching the cart", "shop/buy/ethereum-item", {
-    swallow: { button: /^checkout$/i, press: 2 },
   }),
   control("shop/control/unpicked-mana-web2", "The email account's MANA row never picked", "shop/buy/polygon-web2-mana", {
     swallow: { button: /^polygon mana/i, press: 1 },

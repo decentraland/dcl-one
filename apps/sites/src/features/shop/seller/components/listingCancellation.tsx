@@ -3,15 +3,20 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { orderMarketplaces } from "@shop/market/lib/contracts";
 import { isPolygon, type ChainId } from "@shop/model/chain";
+import type { ReviewToken } from "@shop/model/review";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { pageLocks } from "@web-core/web-lock";
 import { DialogButton, DialogLinkButton } from "../../checkout/components/CheckoutDialog";
 import type { Block } from "../../market/components/tokenDialog";
-import { lookAtReceipt, useTxWatch } from "../../market/components/useTxWatch";
+import { useRelaysOnly } from "../../market/components/kit";
+import { endOf, readReceipt, useTxWatch } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
 import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
-import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS } from "../../market/lib/tx";
-import { verifyOwnTrade, orderGone, type ListingRef } from "../../market/purchase/ownListing";
+import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, type WaitOptions } from "../../market/lib/tx";
+import { relayCancelOrder } from "../../market/purchase/executeOrder";
+import { guardStep } from "../../market/purchase/outcome";
+import { verifyOwnTrade, orderGone, type ListingRef, removedOrder, type SellerOrder } from "../../market/purchase/ownListing";
 import {
   canRetryCancellation, type CancellationAttempt, cancellationAttempt, CancellationBusy, CancellationUnavailable, endedCancellation, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
@@ -57,6 +62,25 @@ export function removeOnce(target: Target, send: (onSubmitted: (hash: string) =>
   }, target.lock, retry);
 }
 
+/** The order the account confirmed was gone already, and its cancellation took down another one of the same token. */
+export class OtherOrderRemovedError extends Error {
+  override name = "OtherOrderRemovedError";
+}
+
+/**
+ * Takes an email account's on-chain order down through the relay, once (`removeOnce`). The call names only the token, so it
+ * counts as the order's removal only when the receipt names that order. `provider`: the in-app wallet, bound to this
+ * cancellation as confirmed. `onAnswered`: it signed it.
+ */
+export function removeOrderOnce(target: Target, provider: Eip1193Provider, step: { order: SellerOrder; review: ReviewToken; wait?: WaitOptions }, retry?: CancellationAttempt, onAnswered?: () => void): Promise<string> {
+  return removeOnce(target, async (onSubmitted, reserveNonce) => {
+    const { hash, removed } = await guardStep(provider, (to) => relayCancelOrder({ ...to, ...step, reserveNonce, onSubmitted }), onAnswered);
+    if (removed === null) throw new OutcomeUnknownError(undefined, true);
+    if (removed !== step.order.id.toLowerCase()) throw new OtherOrderRemovedError();
+    return hash;
+  }, retry);
+}
+
 export const inactiveListing = "This listing is no longer active. Check My items to see if you still have the item.";
 
 export class RemovalCheckFailed extends Error {}
@@ -83,12 +107,17 @@ async function ended(token: Token, { listing, market }: Target) {
 /** Recheck the exact attempt both when polling and before a manual retry. A missing order
  * proves only that the listing ended, not that the seller's transaction removed it. */
 export async function checkRemoval(token: Token, target: Target, attempt: CancellationAttempt) {
-  const receipt = attempt.hash ? await lookAtReceipt(token.chainId as ChainId, attempt.hash).catch(() => "waiting" as const) : "waiting";
+  const receipt = attempt.hash ? await readReceipt(token.chainId as ChainId, attempt.hash).catch(() => null) : null;
+  const end = endOf(receipt);
+  const { listing, market } = target;
+  // An order's cancellation names only its token: the receipt says which order it took down.
+  const removed = end === "confirmed" && (listing.kind === "trade" || (!!market && removedOrder(receipt?.logs ?? [], market, token.owner, token) === listing.id.toLowerCase()));
   let outcome: "confirmed" | "inactive" | "reverted";
-  if (receipt === "confirmed" || receipt === "reverted") outcome = receipt;
+  if (removed) outcome = "confirmed";
+  else if (end === "reverted") outcome = "reverted";
   else {
     if (!await bounded(ended(token, target), READ_TIMEOUT_MS)) return "waiting";
-    outcome = target.listing.kind === "order" ? "inactive" : "confirmed";
+    outcome = listing.kind === "order" ? "inactive" : "confirmed";
   }
   // Even if recording the result fails, a known end must never fall through to a send.
   if (!await settleCancellation(target.key, attempt, outcome, target.lock)) throw new CancellationBusy();
@@ -100,6 +129,7 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
   removed?: boolean; retry?: CancellationAttempt;
 }) | null {
   const attempt = useCancellationAttempt(target?.key);
+  const relaysOnly = useRelaysOnly();
   const watching = attempt?.status === "pending" || attempt?.status === "unknown";
   const lock = watching && !manage ? target?.lock : undefined;
   const [available, setAvailable] = useState<string>();
@@ -138,7 +168,7 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
       text: retry ? <>{retry.hash
         ? "The network hasn't confirmed the earlier request to remove this listing."
         : "We couldn't tell if an earlier request to remove this listing was sent."} Check My items first. If the item is still for sale, you can try again.
-        {target.listing.kind === "order" || !isPolygon(token.chainId) ? " If the earlier request also goes through, you may pay the network fee twice." : null}</> : inProgress,
+        {(target.listing.kind === "order" && !relaysOnly) || !isPolygon(token.chainId) ? " If the earlier request also goes through, you may pay the network fee twice." : null}</> : inProgress,
       action: <>
         {url ? <DialogLinkButton variant="secondary" href={url} target="_blank" rel="noreferrer">View transaction</DialogLinkButton> : null}
         {manage ? <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton> : null}

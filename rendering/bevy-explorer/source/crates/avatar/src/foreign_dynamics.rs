@@ -10,14 +10,15 @@
 //!    colliders.
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
-//! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
-//!    movement state to the animation state.
+//! 5. [`write_remote_poses`] writes the pose to the transform, and the velocity it is drawn at and
+//!    the movement state to the animation state.
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
-//! Where the state carries none, it comes from the path's velocity: its derivative at the
-//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
+//! Where the state carries none, it comes from the speed the body is drawn moving at. The clip's
+//! pace always follows that speed: a clip the engine picks by its own, one the sender's scene
+//! plays by its share of the speed sent ([`RemotePace`]). In the air both play as sent.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.
@@ -101,6 +102,8 @@ const BLEND_IDLE: f32 = 0.05;
 /// interval, so a new lean blends in instead of snapping.
 const TILT_BLEND_SECS: f32 = 0.1;
 
+pub(crate) mod pace;
+pub(crate) use pace::RemotePace;
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::PlaybackProbe;
 pub(crate) mod remote_playback;
@@ -948,6 +951,7 @@ fn ingest_remote_samples(
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
+            RemotePace::default(),
             RemoteStance::default(),
             pending,
         ));
@@ -1182,7 +1186,7 @@ fn write_remote_poses(
         &RemoteTimeline,
         &mut Transform,
         &mut AvatarDynamicState,
-        (&mut RemoteGait, &mut RemoteStance),
+        (&mut RemoteGait, &mut RemotePace, &mut RemoteStance),
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
@@ -1193,7 +1197,7 @@ fn write_remote_poses(
         timeline,
         mut actual,
         mut dynamic_state,
-        (mut gait, mut stance),
+        (mut gait, mut pace, mut stance),
         mut maybe_pending,
     ) in avatars.iter_mut()
     {
@@ -1203,9 +1207,14 @@ fn write_remote_poses(
         // No lower than the world's floor, as the local player is held: a run-on down with no
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
-        // The path's own velocity, without the correction offset's motion: the gait follows the
-        // movement played, not the corrections.
-        dynamic_state.velocity = pose.velocity;
+        // On the ground the legs follow the motion drawn, corrections included. In the air the
+        // velocity stays the path's own.
+        dynamic_state.velocity = if locomotion.grounded {
+            pose.drawn_velocity.with_y(pose.velocity.y)
+        } else {
+            pose.velocity
+        };
+        *pace = timeline.pace();
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
         stance.0 = locomotion.stance();

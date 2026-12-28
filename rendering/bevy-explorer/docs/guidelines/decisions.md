@@ -549,6 +549,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. A stereo sound is mixed to
+  one channel first, so that what only one side holds is heard wherever the player is. Without
+  `spatial` the sound is the same everywhere in the scene and keeps its two channels. Where the two
+  clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - As every positioned sound here does, it rises on the side it is on, up to √2 when fully to that
+    side, and fades to the centre inside half a metre.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays. The scene's audio events report that load.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
   scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
   audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
@@ -740,11 +768,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -771,7 +800,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off

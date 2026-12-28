@@ -193,8 +193,8 @@ fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
 
 /// An on-sale page the projection serves that the exact reader answered:
 /// counted by reason and page in `catalyst_account_listing_exact_reads_total`
-/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1
-/// catalogue page fetch that read the legacy book: once per fetch, not per
+/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1 or
+/// v2 catalogue page fetch that read the legacy book: once per fetch, not per
 /// request, and a page the cache answers counts nothing), logged at debug
 /// only, since every such page takes it while the rows are not served.
 pub(super) struct Fallback(pub &'static str, pub &'static str, pub Instant);

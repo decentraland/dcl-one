@@ -176,6 +176,14 @@ describe("the card's price row", () => {
     expect(screen.queryByText(/left at this price/i)).toBeNull();
   });
 
+  it.each(["web3", "web2", "signedOut"] as const)("a resale leads to its page, where it is bought: no cart button (%s)", async (session) => {
+    card(item({ listingType: "secondary", tokenId: "7", manaWei: "4020000000000000000" }), session);
+    await settle();
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.queryByTestId("card-add-round")).toBeNull();
+    expectViewLinks();
+  });
+
   it("a resale never shows the sale: no badge over its Resale tag and no struck price", async () => {
     card(item({ ...sale, listingType: "secondary", tokenId: "7", manaWei: "4020000000000000000" }), "web3");
     await settle();
@@ -242,6 +250,18 @@ describe("the card's price row", () => {
     card(unlisted);
     await settle();
     expect(screen.getByTestId("card-price")).toHaveTextContent("14");
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.queryByTestId("card-add-round")).toBeNull();
+    expectViewLinks();
+  });
+
+  it("an item on Ethereum shows VIEW: nothing sells it new there, so the cart never takes it", async () => {
+    card(item({ available: 5, chainId: 1, network: "ETHEREUM", priceCredits: 0, manaWei: "12000000000000000000" }), "web3");
+    await settle();
+    // Nor a price, which its page doesn't offer either.
+    const article = screen.getByTestId("card-link").closest("article") ?? document.body;
+    expect(article).toHaveTextContent(/not for sale/i);
+    expect(article).not.toHaveTextContent("12");
     expect(screen.queryByTestId("card-cart")).toBeNull();
     expect(screen.queryByTestId("card-add-round")).toBeNull();
     expectViewLinks();

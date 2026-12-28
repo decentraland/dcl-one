@@ -313,6 +313,10 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
     definedIn: `${SHOP}/market/lib/trades.ts`,
     users: [`${SHOP}/market/purchase/bids.ts`, `${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/lib/import.ts`, `${SHOP}/seller/pages/TokenSell.tsx`],
   },
+  // An on-chain order's cancellation through the relay (`orderCancel`): only as a step of the removal or the price change
+  // its screen reviewed.
+  { name: "relayCancelOrder", definedIn: `${SHOP}/market/purchase/executeOrder.ts`, users: [`${SHOP}/seller/components/listingCancellation.tsx`] },
+  { name: "removeOrderOnce", definedIn: `${SHOP}/seller/components/listingCancellation.tsx`, users: [`${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/pages/TokenSell.tsx`] },
   // The marketplace's permission over a whole collection, asked with the listing or acceptance it is for: only the screens
   // that confirm one (`operatorGrant`) may ask it.
   { name: "ensureApproval", definedIn: `${SHOP}/market/lib/trades.ts`, users: [`${SHOP}/seller/pages/TokenSell.tsx`, `${SHOP}/market/purchase/bids.ts`] },
@@ -327,14 +331,17 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   { name: "guardedGiftProvider", definedIn: "apps/bevy-explorer/src/play/shell/gift/guard.ts", users: ["apps/bevy-explorer/src/play/shell/gift/gifting.ts"] },
   // Its `confirm` and `confirmFee` send from an email account with no wallet window: only the dialog that shows what is sent
   // and its fee may call them. They are a purchase's, an offer's (its approval), an offer's cancel, the approval of the
-  // open offers again, and an action's, whose screens share one hook.
+  // open offers again, an action's, whose screens share one hook, a transfer's (its review, after the transfer dialog's
+  // address step), and a rent's (its review, after the rent page's period).
   {
     name: "useEthereumPurchase",
     definedIn: `${SHOP}/market/ethereum/useEthereumPurchase.ts`,
     users: [
       `${SHOP}/detail/components/EthereumPay.tsx`,
+      `${SHOP}/land/EthereumRent.tsx`,
       `${SHOP}/market/components/CancelEthereumOffer.tsx`,
       `${SHOP}/market/components/EthereumOffer.tsx`,
+      `${SHOP}/market/components/EthereumTransfer.tsx`,
       `${SHOP}/market/components/OffersApproval.tsx`,
       `${SHOP}/market/components/useEthereumAction.tsx`,
     ],

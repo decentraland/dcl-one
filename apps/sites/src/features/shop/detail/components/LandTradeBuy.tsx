@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { removeSentToken } from "@shop/cart/sentToken";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -32,7 +33,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
-import { useManaBalance } from "../../credits/hooks";
+import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
@@ -40,6 +41,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 
 type LandTradeBuyProps = {
@@ -86,6 +88,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
@@ -134,7 +137,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
   // The MANA that pays, on the trade's network: the head's balance.
-  const mana = useManaBalance(provider ? wallet.account : null, chainId);
+  const mana = useManaPayment(provider ? wallet.account : null, chainId, shown);
   const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
   const close = () => {
     if (!busy) onClose();
@@ -149,7 +152,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   }
 
   async function buy() {
-    if (!ready || !provider || busy || !current || !wallet.account || price === null) return;
+    if (!ready || !mana.covers || !provider || busy || !current || !wallet.account || price === null) return;
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
@@ -163,6 +166,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
           sent = h;
+          if (land) removeSentToken(cart, asked.buyer, { ...land, chainId });
         },
       });
       bought(hash);
@@ -179,7 +183,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
   const item: CartLineDisplay = display ?? { name };
   const frame = phase.kind === "working" ? purchaseFrame(phase) : null;
-  const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
+  const balance: DialogBalance = { mana: mana.held, network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
   useTxWatch(
     confirming && `${confirming.kind}:${confirming.txHash}`,
@@ -204,7 +208,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
             ? `Purchase complete. ${name} is on its way to your wallet.`
             : phase.kind === "review" && phase.note
               ? phase.note
-              : "";
+              : phase.kind === "review" && ready && mana.reading
+                ? CHECKING_MANA
+                : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
@@ -242,9 +248,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
-          <DialogNote>
-            Paid with <ShopManaText network={manaNetwork} /> from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
-          </DialogNote>
+          <ManaPaymentNote payment={mana} chainId={chainId} />
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
@@ -265,7 +269,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers} loading={ready && mana.reading} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}

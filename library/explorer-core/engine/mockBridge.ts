@@ -1240,6 +1240,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       for (let done = 0; done <= total; done++) setTimeout(() => reply(at(done, 'running')), 3000 + done * 500)
       setTimeout(() => reply(at(total, 'ready')), 3000 + (total + 1) * 500)
     }
+    // ?perfissue=1 → the engine detects a freeze: the performance issue report offer (the toast).
+    if (new URLSearchParams(location.search).get('perfissue') === '1') {
+      setTimeout(() => reply({ kind: 'performanceIssue', issue: { type: 'freeze', seconds: 2.5 } }), 3000)
+    }
     // ?mockpins=1 → two quest pins on both maps.
     if (new URLSearchParams(location.search).get('mockpins') === '1') reply({ kind: 'mapPins', pins: MOCK_MAP_PINS })
     // ?mockportables=1 → the portables list, so the rail button and its popover are exercisable.
@@ -2000,7 +2004,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const all = postsOf(msg.id)
       all.unshift({ id: `${msg.id}-new${all.length}`, author: 'Mojito', authorAddress: o.userId, hasClaimedName: true, official: false, text: msg.content, timestamp: Date.now(), likes: 0, likedByMe: false })
       setTimeout(() => {
-        reply({ kind: 'communityPostCreated', id: msg.id, ok: true })
+        reply({ kind: 'communityPostCreated', id: msg.id, ok: true, idempotencyKey: msg.idempotencyKey })
         reply({ kind: 'communityPosts', id: msg.id, page: 1, posts: all.slice(0, MOCK_POSTS_PAGE), total: all.length })
       }, 400)
       return
