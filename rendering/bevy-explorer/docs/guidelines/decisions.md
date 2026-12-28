@@ -2759,7 +2759,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The engine signs the builder grant, not the HUD.** The engine builds and renews it with the
   session's ephemeral key, so no grant crosses into the bridge, the page or a scene, and
   thumbnails reach the HUD as data URLs.
-  It signs only for Decentraland's builders, `<page origin>/builder-api` on the web and loopback on
+  It signs only for the builder of the session's own Decentraland deployment, `<page origin>/builder-api` on the web and loopback on
   the desktop ([ADR](../../../../docs/adr/2026-12-08-builder-preview-read-grants.md)).
 - **Self-preview wearables are listed once.** A wearable named by `--self-preview-wearables` is
   one entry, whatever body shapes it fits, and the grid's category and search filter the preview

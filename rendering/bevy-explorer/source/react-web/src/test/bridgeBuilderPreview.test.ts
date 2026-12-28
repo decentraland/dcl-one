@@ -179,6 +179,13 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
+/** Ends the listing deadlines and reload waits so far, and lets what they started run. */
+async function endWaits(): Promise<void> {
+  for (const end of clock.deadlines.splice(0)) end()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 describe('mapping builder items', () => {
   it('fills the wearable fields the engine requires and lowercases the item id', async () => {
     const { builder } = await load(NONE)
@@ -402,11 +409,15 @@ describe('after registration', () => {
     expect(http.getJson).toHaveBeenCalled()
   })
 
-  it('loads an unavailable collection again on the next call', async () => {
+  it('loads an unavailable collection again once its wait ends', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: [err(503), listing(wearable(ITEM_A, 'Hat'))] })
     await builder.loadBuilderCollections(on(C1))
     expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+    // a query during the wait lists nothing
+    expect(await builder.builderDrafts(on(C1), 'wearable')).toEqual([])
+    expect(http.signedBody).toHaveBeenCalledTimes(1)
+    await endWaits()
     expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
     expect(builder.builderFailures()).toEqual([])
   })
@@ -423,6 +434,7 @@ describe('after registration', () => {
     await builder.loadBuilderCollections(on(C1, C2))
     expect(builder.builderFailures()).toEqual([{ collectionId: C2, reason: 'unavailable' }])
     expect(changes).toBe(0)
+    await endWaits()
     expect((await builder.builderDrafts(on(C1, C2), 'wearable')).map((d) => d.name)).toEqual(['Hat', 'Shirt'])
     expect(builder.builderFailures()).toEqual([])
     expect(changes).toBe(1)
@@ -430,7 +442,8 @@ describe('after registration', () => {
 
   it('loads a collection the engine failed as unavailable again only after a wait, a few times', async () => {
     const { builder } = await load(NONE)
-    builder.registerBuilderPreview(() => {})
+    let changes = 0
+    builder.registerBuilderPreview(() => changes++)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
     await builder.loadBuilderCollections(on(C1))
     clock.deadlines.length = 0
@@ -444,6 +457,8 @@ describe('after registration', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
       expect(listings()).toBe(tries + 1)
+      // the failure and the recovery each tell the page
+      expect(changes).toBe(2 * tries)
       // the listing's own deadline, which it beat
       clock.deadlines.length = 0
     }
@@ -461,6 +476,38 @@ describe('after registration', () => {
     for (const end of clock.deadlines.splice(0)) end()
     expect(await drafts).toEqual([])
     expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+  })
+
+  it('keeps the reload limit of a collection the engine fails while another is unavailable', async () => {
+    const { builder } = await load(NONE)
+    builder.registerBuilderPreview(() => {})
+    builderAnswers({
+      [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')),
+      [`/v1/collections/${C2}/items`]: err(503)
+    })
+    // the engine refuses C1's grants every time
+    answers.byCollection.set(C1, { status: 'failed', reason: 'unavailable' })
+    const registrations = () => registered.filter((r) => r.collectionId === C1).length
+    for (let round = 0; round < 6; round++) {
+      await builder.builderDrafts(on(C1, C2), 'wearable')
+      await builder.builderDrafts(on(C1, C2), 'wearable')
+      await endWaits()
+    }
+    await builder.builderDrafts(on(C1, C2), 'wearable')
+    expect(registrations()).toBe(4)
+  })
+
+  it('answers a query while the builder is stalled without waiting for it again', async () => {
+    const { builder } = await load(NONE)
+    http.signedBody.mockImplementation(async () => await new Promise(() => {}))
+    const first = builder.builderDrafts(on(C1, C2), 'wearable')
+    // one deadline for each listing, which run together
+    await vi.waitFor(() => expect(clock.deadlines).toHaveLength(2))
+    for (const end of clock.deadlines.splice(0, 2)) end()
+    expect(await first).toEqual([])
+    const asked = http.signedBody.mock.calls.length
+    expect(await builder.builderDrafts(on(C1, C2), 'wearable')).toEqual([])
+    expect(http.signedBody.mock.calls.length).toBe(asked)
   })
 
   it('keeps a draft emote with no rarity out of the base emotes', async () => {

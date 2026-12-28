@@ -24,6 +24,7 @@ import {
   commitBackpack,
   emoteCards,
   equipCard,
+  hoverCard,
   openBackpack,
   sameUrn,
   startLook,
@@ -56,7 +57,9 @@ function session(collections: string[]) {
       launch: { selfPreviewBuilderCollections: collections.join(','), forceOpenBackpack: true as const }
     },
     noEscape: true,
-    timeoutMs: 240_000
+    timeoutMs: 240_000,
+    // each scenario starts from a fresh client with the Backpack open and nothing of its drafts on
+    closeSession: true
   }
 }
 
@@ -145,9 +148,11 @@ scenario(
     stub.refuseGrants('invalid')
     const [card] = await waitForCards(explorer, wearableCards)
     assert.equal(card?.name, HAT_NAME)
-    const start = await startLook(explorer)
-    await equipCard(explorer, card)
-    await commitBackpack(explorer, start, `equipping the draft "${HAT_NAME}"`)
+    // equipping reads the file at once, and the failed collection's card may leave before it flips,
+    // so the notice is awaited with the Backpack still open, where it shows
+    const { action } = await hoverCard(explorer, card)
+    assert.equal(action?.label, 'EQUIP')
+    await explorer.hud.click(action.selector)
     // the bridge loads the collection again only 30 s later, so the failure holds meanwhile
     await until(
       () => explorer.hud.text(PREVIEW_NOTICE),

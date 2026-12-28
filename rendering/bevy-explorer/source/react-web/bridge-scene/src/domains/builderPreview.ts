@@ -164,11 +164,14 @@ const primed = new Set<string>()
 // the scene's fetch has no deadline of its own, and a listing that never answers would hold every
 // Backpack and emote query
 const LISTING_TIMEOUT_MS = 10_000
-// a collection the engine fails as unavailable is loaded again this long after, a few times: each
-// load costs grants and probes, and rebuilds whoever wears its drafts
+const TIMED_OUT = Symbol('timed out')
+// an unavailable collection is loaded again this long after; one the engine failed, a few times
+// only: each load costs grants and probes, and rebuilds whoever wears its drafts
 const RELOAD_WAIT_MS = 30_000
 const RELOAD_TRIES = 3
 const reloads = new Map<string, number>()
+// unavailable collections no load lists until their wait ends, with the failure they keep meanwhile
+const holding = new Map<string, SelfPreviewFailure>()
 
 // whether the session named builder collections, known before the first player signs in
 let asked = false
@@ -184,6 +187,7 @@ function reset(): void {
   landing = null
   lastOutcome = null
   reloads.clear()
+  holding.clear()
   thumbnails.clear()
   fetchingThumbnails.clear()
   thumbnailFailures.clear()
@@ -222,6 +226,7 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): boolean {
       drop(inLoad)
       landing.next = landing.next.filter((c) => c !== inLoad)
       landing.failed.push(failure)
+      if (reason === 'unavailable') hold(failure, true)
       return false
     }
   }
@@ -230,26 +235,47 @@ function fail(id: string, reason: SelfPreviewFailure['reason']): boolean {
   drop(gone)
   loaded = loaded.filter((c) => c !== gone)
   failures = [...failures.filter((f) => f.collectionId !== id), failure]
-  if (reason === 'unavailable') reloadLater(id)
+  // the reload that brings it back then differs, and tells the page
+  lastOutcome = JSON.stringify([loaded.map((c) => c.id), failures])
+  if (reason === 'unavailable') hold(failure, true)
   return true
 }
 
-/** The builder may answer again: after a wait, and once the load under way ends, the next query
- *  loads `id` again, and the lists are sent again so that one comes. */
-function reloadLater(id: string): void {
+/** The builder may answer again: `failure`'s collection is left out of every load for a while,
+ *  then the lists are sent again so that a query loads it. One the engine failed comes back only a
+ *  few times; a listing that failed always does. */
+function hold(failure: SelfPreviewFailure, engine: boolean): void {
+  const id = failure.collectionId
+  if (holding.has(id)) return
+  holding.set(id, failure)
   const tries = reloads.get(id) ?? 0
-  if (tries >= RELOAD_TRIES) return
-  reloads.set(id, tries + 1)
+  if (engine) {
+    if (tries >= RELOAD_TRIES) return
+    reloads.set(id, tries + 1)
+  }
   const started = generation
   void waitMs(RELOAD_WAIT_MS).then(async () => {
     await loading
-    if (started !== generation || loaded.some((c) => c.id === id)) return
+    if (started !== generation) return
+    holding.delete(id)
     loading = null
     draftsChanged()
   })
 }
 
-const TIMED_OUT = Symbol('timed out')
+type Listing = { items: BuilderItem[] } | { error: unknown } | typeof TIMED_OUT
+
+/** `id`'s listing within the deadline, settled either way so it can wait for its turn. */
+async function listWithin(builder: string, id: string): Promise<Listing> {
+  return await Promise.race([
+    listItems(builder, id).then(
+      (items) => ({ items }),
+      (error: unknown) => ({ error })
+    ),
+    waitMs(LISTING_TIMEOUT_MS).then((): typeof TIMED_OUT => TIMED_OUT)
+  ])
+}
+
 
 function prime(collection: Loaded): void {
   for (const m of collection.mapped) primed.add(m.draft.urn)
@@ -258,27 +284,31 @@ function prime(collection: Loaded): void {
 }
 
 /** Null when the account changed meanwhile, so nothing of the old account's reaches the engine. */
-async function loadOne(builder: string, id: string, started: number): Promise<Loaded | SelfPreviewFailure | null> {
-  let listed: BuilderItem[]
-  try {
-    const answer = await Promise.race([listItems(builder, id), waitMs(LISTING_TIMEOUT_MS).then((): typeof TIMED_OUT => TIMED_OUT)])
-    if (answer === TIMED_OUT) return { collectionId: id, reason: 'unavailable' }
-    listed = answer
-  } catch (e) {
+async function loadOne(id: string, listing: Listing, started: number): Promise<Loaded | SelfPreviewFailure | null> {
+  if (listing === TIMED_OUT) return { collectionId: id, reason: 'unavailable' }
+  if ('error' in listing) {
+    const e = listing.error
     return { collectionId: id, reason: listingFailure(statusOf(e), e instanceof HttpError ? e.body : '') }
   }
+  const listed = listing.items
   const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
   if (started !== generation) return null
   let urns: Partial<Record<string, string>>
   let smart: Set<string>
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
-    if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
+    if (result?.status === 'failed') {
+      const failure = { collectionId: id, reason: result.reason }
+      if (result.reason === 'unavailable') hold(failure, true)
+      return failure
+    }
     urns = result?.urns ?? {}
     smart = new Set(result?.smart ?? [])
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
-    return { collectionId: id, reason: 'unavailable' }
+    const failure = { collectionId: id, reason: 'unavailable' as const }
+    hold(failure, true)
+    return failure
   }
   // the engine names each item it kept; one it left out has no urn
   const kept = mapped.flatMap((m): Kept[] => {
@@ -290,9 +320,10 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   return { id, mapped: kept }
 }
 
-/** Loads the session's builder collections once per account, one after another in launch order;
- *  nothing while no player is signed in. A load with an unavailable collection runs again on the
- *  next call, for the collections not loaded yet, and tells the page when that changes them. */
+/** Loads the session's builder collections once per account: their listings at once, then each
+ *  registered in launch order; nothing while no player is signed in. An unavailable collection is
+ *  listed again 30 s later, by the next query, with the collections not loaded yet, and the page is
+ *  told when that changes them. */
 export async function loadBuilderCollections(session: BuilderSession): Promise<void> {
   const ids = session.builderCollections
   if (ids.length === 0) return
@@ -308,16 +339,26 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     const builder = await serviceBase('builderApi').catch(() => null)
     const load = { next: [] as Loaded[], failed: [] as SelfPreviewFailure[] }
     landing = load
+    const listings = new Map(
+      ids
+        .filter((id) => !loaded.some((c) => c.id === id) && !holding.has(id))
+        .map((id) => [id, builder == null ? Promise.resolve<Listing>(TIMED_OUT) : listWithin(builder, id)])
+    )
     for (const id of ids) {
       const kept = loaded.find((c) => c.id === id)
-      if (kept != null) {
-        load.next.push(kept)
+      const held = holding.get(id)
+      const listing = listings.get(id)
+      if (kept != null || held != null || listing == null) {
+        if (kept != null) load.next.push(kept)
+        else if (held != null) load.failed.push(held)
         continue
       }
-      const result = builder == null ? { collectionId: id, reason: 'unavailable' as const } : await loadOne(builder, id, started)
+      const result = await loadOne(id, await listing, started)
       if (result == null || started !== generation) return
-      if ('reason' in result) load.failed.push(result)
-      else {
+      if ('reason' in result) {
+        load.failed.push(result)
+        if (result.reason === 'unavailable') hold(result, false)
+      } else {
         prime(result)
         load.next.push(result)
       }
@@ -326,7 +367,6 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     for (const old of loaded) if (!load.next.some((c) => c.id === old.id)) drop(old)
     loaded = load.next
     failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])
-    if (failures.some((f) => f.reason === 'unavailable')) loading = null
     const outcome = JSON.stringify([loaded.map((c) => c.id), failures])
     const news = lastOutcome != null && outcome !== lastOutcome
     lastOutcome = outcome

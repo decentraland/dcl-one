@@ -27,7 +27,6 @@ social = { workspace = true }
 bevy = { workspace = true }
 bimap = { workspace = true }
 bitflags = { workspace = true }
-chrono = { workspace = true }
 emojis = { workspace = true }
 alloy-core = { workspace = true }
 alloy-signer-local = { workspace = true }
@@ -76,4 +75,5 @@ once_cell = { workspace = true }
 gloo-timers = { version = "0.4", features = ["futures"] }
 
 [dev-dependencies]
+chrono = { workspace = true }
 tungstenite = { workspace = true }

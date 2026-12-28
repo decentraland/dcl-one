@@ -100,7 +100,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   from any other builder a 404 means the collection is not found.
 - A collection that cannot be listed or read is left out and the Backpack's notice adds a line
   saying so: no access, not found, the Builder could not be reached, the device's clock is off,
-  or the wallet type cannot preview. The others still load.
+  the login has expired, or the wallet type cannot preview. The others still load. One the
+  Builder could not be reached for is listed again 30 s later; one the engine failed that way
+  comes back at most three times, since each load signs grants and rebuilds the avatars wearing
+  its drafts.
 - In builder mode the wearables grid lists the drafts first, then the launch wearable list or, when
   there is none, the owned items; one entry per URN. The Emotes tab lists the base emotes, the
   drafts and the launch emote list.
@@ -174,8 +177,9 @@ A session that fails to resolve an item shows fewer items; it never saves.
 
 Builder collections need the builder service's access check
 (`GET /v1/collections/{id}/preview-access`) and its granted file route. On a node whose builder
-does not serve them, every builder collection fails as unavailable; Decentraland's own builder is
-read through its unsigned contents route, with no renewal. The
+does not serve them, a builder collection fails as not found (the access check answers 404) or
+unavailable; the builder of the session's own Decentraland deployment is read through its unsigned
+contents route, with no renewal. The
 builder exposes `Date` to the page, which the engine on the web follows; where a proxy or an older
 node hides it the engine uses the device's clock.
 

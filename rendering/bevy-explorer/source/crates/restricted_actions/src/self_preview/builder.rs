@@ -394,12 +394,12 @@ fn unregister_item<T: CollectibleType>(
     else {
         return;
     };
-    // an item moved to another collection keeps the urn under that collection's registration
-    if hash.is_none_or(|hash| {
-        collectibles
-            .inline_hash(&urn)
-            .is_none_or(|current| current == hash)
-    }) {
+    // an item moved to another collection keeps the urn under that collection's registration, and
+    // one this collection never registered is another's
+    if collectibles
+        .inline_hash(&urn)
+        .is_none_or(|current| Some(current) == hash)
+    {
         collectibles.remove_inline(urn);
     }
 }
