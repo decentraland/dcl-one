@@ -1373,6 +1373,79 @@ mod tests {
         assert_eq!(scene_frame(&mut world, scene, &[]), SceneEdges::default());
     }
 
+    /// A mouse or pad button held from before that comes up and goes down again in one frame is
+    /// still held: scenes get the release, then the press, and the last release when it comes.
+    #[test]
+    fn a_held_button_released_and_pressed_in_one_frame_stays_held() {
+        use bevy::input::{
+            gamepad::{
+                gamepad_event_processing_system, GamepadAxisChangedEvent,
+                GamepadButtonChangedEvent, GamepadButtonStateChangedEvent, GamepadEvent,
+                RawGamepadButtonChangedEvent, RawGamepadEvent,
+            },
+            mouse::{mouse_button_input_system, MouseButtonInput},
+        };
+        use ButtonState::{Pressed, Released};
+
+        for (input, action) in [
+            (
+                InputIdentifier::Mouse(MouseButton::Left),
+                CommonInputAction::IaPointer,
+            ),
+            (
+                InputIdentifier::Gamepad(GamepadButton::South),
+                CommonInputAction::IaPrimary,
+            ),
+        ] {
+            let (mut world, _receiver) = world();
+            world.init_resource::<Events<MouseButtonInput>>();
+            world.init_resource::<Events<RawGamepadEvent>>();
+            world.init_resource::<Events<GamepadEvent>>();
+            world.init_resource::<Events<GamepadAxisChangedEvent>>();
+            world.init_resource::<Events<GamepadButtonStateChangedEvent>>();
+            world.init_resource::<Events<GamepadButtonChangedEvent>>();
+            let scene = world.register_system(scene_edges_system);
+            let pad = world.spawn(Gamepad::default()).id();
+
+            let mut button_frame = |states: &[ButtonState]| {
+                for &state in states {
+                    match input {
+                        InputIdentifier::Mouse(button) => {
+                            world.send_event(MouseButtonInput {
+                                button,
+                                state,
+                                window: Entity::PLACEHOLDER,
+                            });
+                        }
+                        InputIdentifier::Gamepad(button) => {
+                            let value = if state == Pressed { 1.0 } else { 0.0 };
+                            world.send_event(RawGamepadEvent::Button(
+                                RawGamepadButtonChangedEvent::new(pad, button, value),
+                            ));
+                        }
+                        _ => unreachable!("the table holds buttons only"),
+                    }
+                }
+                world.run_system_once(mouse_button_input_system).unwrap();
+                world
+                    .run_system_once(gamepad_event_processing_system)
+                    .unwrap();
+                world.resource_mut::<Events<MouseButtonInput>>().clear();
+                world.resource_mut::<Events<RawGamepadEvent>>().clear();
+                scene_frame(&mut world, scene, &[])
+            };
+
+            assert_eq!(button_frame(&[Pressed]), pressed(action), "{input:?}");
+            assert_eq!(
+                button_frame(&[Released, Pressed]),
+                [(action, Released), (action, Pressed)],
+                "{input:?}"
+            );
+            assert!(button_frame(&[]).is_empty(), "{input:?}");
+            assert_eq!(button_frame(&[Released]), released(action), "{input:?}");
+        }
+    }
+
     /// Focus leaving the canvas releases a key the player still holds, and the page forwards its
     /// repeats: the first one presses the action again.
     #[test]
