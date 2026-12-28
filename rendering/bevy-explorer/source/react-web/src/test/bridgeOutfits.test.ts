@@ -10,9 +10,16 @@ const PICTURE = 'data:image/png;base64,AAAA'
 let player: { userId: string; isGuest: boolean } | null = null
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
 
+const active = vi.fn<() => Promise<unknown>>()
 const deployOutfits = vi.fn<(address: string, outfits: OutfitsData) => Promise<void>>()
 vi.mock('../../bridge-scene/src/bevy-api', () => ({
   BevyApi: {
+    kernelFetch: async ({ url, init }: { url: string; init: { method: string; body: string } }) => {
+      expect(url).toBe('https://catalyst.example/content/entities/active')
+      expect(init.method).toBe('POST')
+      expect(JSON.parse(init.body)).toEqual({ pointers: [player!.userId.toLowerCase() + ':outfits'] })
+      return { ok: true, body: JSON.stringify(await active()) }
+    },
     deployOutfits: (address: string, outfits: OutfitsData) => deployOutfits(address, outfits)
   }
 }))
@@ -132,7 +139,10 @@ describe('the bridge outfits domain', () => {
     stored = { outfits: [{ slot: 0, outfit: outfit(['urn:old']) }], namesForExtraSlots: [] }
     getJson.mockResolvedValue({ metadata: stored })
     vi.stubGlobal('localStorage', localStorage)
-    deployOutfits.mockResolvedValue(undefined)
+    active.mockImplementation(async () => [{ id: 'latest', metadata: stored }])
+    deployOutfits.mockImplementation(async (_address, metadata) => {
+      stored = metadata
+    })
     readOwnedNames.mockResolvedValue([])
     captureAvatarThumbnail.mockResolvedValue(PICTURE)
     renderOutfitPicture.mockResolvedValue(PICTURE)
@@ -149,6 +159,74 @@ describe('the bridge outfits domain', () => {
     storage.clear()
     pictureWrites.length = 0
     player = null
+  })
+
+  describe('when another session changed the saved outfits', () => {
+    beforeEach(() => {
+      player = { userId: '0xA', isGuest: false }
+    })
+
+    it.each(['save', 'delete'])('keeps all unrelated slots on a later %s', async (action) => {
+      const older = await bridge()
+      const newer = await bridge()
+      await older.request({ kind: 'getOutfits' })
+      await newer.request({ kind: 'getOutfits' })
+      getJson.mockImplementation(async () => ({ id: 'latest', metadata: stored }))
+      const added = action === 'save' ? [1, 2, 3] : [1, 2, 3, 4]
+      for (const slot of added) {
+        await newer.request({ kind: 'saveOutfit', slot })
+      }
+      expect(newer.failures()).toEqual([])
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, ...added])
+
+      if (action === 'save') await older.request({ kind: 'saveOutfit', slot: 4 })
+      else await older.request({ kind: 'deleteOutfit', slot: 0 })
+      const slots = action === 'save' ? [0, ...added, 4] : added
+      expect(older.failures()).toEqual([])
+      expect(stored.outfits.map((o) => o.slot)).toEqual(slots)
+      expect(older.lastOutfits()?.outfits.map((o) => o.slot)).toEqual(slots)
+    })
+
+    it('refuses to delete a replacement in the same slot and shows it', async () => {
+      const { request, failures, lastOutfits } = await bridge()
+      await request({ kind: 'getOutfits' })
+      stored = { outfits: [{ slot: 0, outfit: deployed(['urn:new']) }], namesForExtraSlots: [] }
+      getJson.mockResolvedValue({ id: 'latest', metadata: stored })
+      await request({ kind: 'deleteOutfit', slot: 0 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+      expect(lastOutfits()?.outfits[0]?.outfit.wearables).toEqual(['urn:new'])
+    })
+
+    it('keeps a new extra outfit outside an earlier row confirmation', async () => {
+      stored = { outfits: [6, 7].map((slot) => ({ slot, outfit: deployed(['urn:old']) })), namesForExtraSlots: ['sold'] }
+      getJson.mockImplementation(async () => ({ id: 'latest', metadata: stored }))
+      const { request, failures, lastOutfits } = await bridge()
+      await request({ kind: 'getOutfits' })
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 8, outfit: deployed(['urn:new']) }] }
+      await request({ kind: 'deleteOutfit', slot: 6, clearExtraSlots: true })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([6, 7, 8])
+    })
+
+    it('refuses the edit while the outfits list still serves the older entity', async () => {
+      const { request, failures } = await bridge()
+      await request({ kind: 'getOutfits' })
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 1, outfit: deployed(['urn:new']) }] }
+      await request({ kind: 'saveOutfit', slot: 2 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+    })
+
+    it('refuses the edit if the active entity cannot be checked', async () => {
+      const { request, failures } = await bridge()
+      await request({ kind: 'getOutfits' })
+      active.mockRejectedValueOnce(new Error('unavailable'))
+      await request({ kind: 'deleteOutfit', slot: 0 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toHaveLength(1)
+    })
   })
 
   describe('when a signed-in player saves the current look', () => {
@@ -274,6 +352,7 @@ describe('the bridge outfits domain', () => {
     beforeEach(async () => {
       player = { userId: '0xA', isGuest: false }
       const { HttpError } = await import('../../bridge-scene/src/http')
+      active.mockResolvedValue([])
       getJson.mockRejectedValue(new HttpError(404, '{"error":"Not Found","message":"Outfits not found"}'))
     })
 
@@ -350,6 +429,7 @@ describe('the bridge outfits domain', () => {
       player = { userId: '0xA', isGuest: false }
       const { HttpError } = await import('../../bridge-scene/src/http')
       getJson.mockImplementationOnce(() => new Promise((_resolve, reject) => (failRead = reject)))
+      active.mockResolvedValue([])
       getJson.mockRejectedValue(new HttpError(404, 'Outfits not found'))
     })
 
@@ -397,12 +477,12 @@ describe('the bridge outfits domain', () => {
   describe('when a save is refused after an earlier one was deployed', () => {
     beforeEach(() => {
       player = { userId: '0xA', isGuest: false }
-      deployOutfits.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('failed to deploy'))
     })
 
     it('should build the next save on the earlier one, not on a lagging catalyst read', async () => {
       const { request } = await bridge()
       await request({ kind: 'saveOutfit', slot: 1 })
+      deployOutfits.mockRejectedValueOnce(new Error('failed to deploy'))
       await request({ kind: 'saveOutfit', slot: 2 })
       await request({ kind: 'saveOutfit', slot: 3 })
       expect(getJson).toHaveBeenCalledTimes(1)
@@ -604,6 +684,7 @@ describe('the bridge outfits domain', () => {
     const { request, lastOutfits } = await bridge()
     await request({ kind: 'saveOutfit', slot: 6 })
     await request({ kind: 'saveOutfit', slot: 8 })
+    expect(active).not.toHaveBeenCalled()
     await request({ kind: 'deleteOutfit', slot: 6, clearExtraSlots: true })
     expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([8])
     expect(readOwnedNames).not.toHaveBeenCalled()
