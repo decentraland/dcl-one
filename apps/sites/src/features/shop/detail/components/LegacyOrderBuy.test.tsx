@@ -16,6 +16,7 @@ import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
+import { tokenAsset } from "@shop/model/asset";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
@@ -48,6 +49,8 @@ let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
  */
 const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
+/** The selector of ERC-20's `balanceOf`. */
+const BALANCE_OF = "0x70a08231";
 /** The order's price. */
 const PRICE = 10n ** 18n;
 
@@ -117,14 +120,17 @@ describe("LegacyOrderBuy", () => {
     };
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
-    it("a sale that confirms is a purchase completed", async () => {
+    it("a sale that confirms is a purchase completed, and the token leaves the cart it was saved in", async () => {
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
-      await buy();
+      const { cart } = await buy();
+      act(() => void cart.add({ asset: tokenAsset(137, BOOK.collection, "42"), listing: { orderId: "order-1" }, display: { name: "Vintage Jacket" } }));
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
       // Confirmed only now, so that the wait is still on screen above however slow the machine is.
       vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
+      expect(cart.getSnapshot().lines).toEqual([]);
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
@@ -253,8 +259,11 @@ const ORDER = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price:
  * The dialog over a page that has a control of its own, which Tab must never reach while the dialog is open. `display` is
  * what the dialog shows (a parcel's, say); `walletChainId` the network the wallet is on.
  */
-function open({ display, walletChainId, quoted = null, mana }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint } = {}) {
-  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana);
+function open({ display, walletChainId, quoted = null, mana }: { display?: { name: string; category?: string }; walletChainId?: number; quoted?: bigint | null; mana?: bigint | "unread" } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, mana === "unread" ? undefined : mana);
+  const { chain } = demo;
+  const call = chain.call.bind(chain);
+  if (mana === "unread") chain.call = async (chainId, to, data) => (data.startsWith(BALANCE_OF) ? Promise.reject(new Error("The network is busy.")) : call(chainId, to, data));
   render(
     <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`} routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
@@ -416,6 +425,13 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
     expect(dialog).not.toHaveTextContent("Paid with");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("a balance that can't be read is never told as too little", async () => {
+    const dialog = open({ mana: "unread" });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    expect(screen.queryByTestId("mana-short")).toBeNull();
   });
 
   it("just enough MANA buys it", async () => {

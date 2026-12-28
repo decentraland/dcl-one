@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { removeBoughtToken } from "@shop/cart/bought";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -33,6 +34,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
+import { useShopServices } from "../../checkout/services";
 import { useManaBalance } from "../../credits/hooks";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
@@ -87,6 +89,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
@@ -147,6 +150,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase({ kind: "success", txHash: hash });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
+    if (land) removeBoughtToken(cart, { ...land, chainId });
     onDone?.(hash);
   }
 

@@ -66,6 +66,19 @@ describe("the overview's Buy the Look row", () => {
     await waitFor(() => expect(within(section).getAllByTestId("outfit-card")).toHaveLength(1));
     expect(within(section).getByTestId("outfit-card")).toHaveTextContent("Named Look");
   });
+
+  it("leaves out a look with an item on Ethereum, which the cart doesn't take", async () => {
+    const hat = { contractAddress: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId! };
+    const items = defaultAnswers()["/v3/catalog/items"]!(new URL("http://shop.test/v3/catalog/items")) as { data: unknown[] };
+    const twin = catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin" });
+    row({
+      "/v1/outfits": { outfits: [look("o1", "Ethereum Look", [{ ...hat, network: "ETHEREUM" }]), look("o2", "Polygon Look", [{ ...hat, network: "MATIC" }])] },
+      "/v3/catalog/items": { data: [...items.data, twin], total: items.data.length + 1 },
+    });
+    const section = await screen.findByTestId("outfits-row");
+    await waitFor(() => expect(within(section).getAllByTestId("outfit-card")).toHaveLength(1));
+    expect(within(section).getByTestId("outfit-card")).toHaveTextContent("Polygon Look");
+  });
 });
 
 describe("orderOutfitsByRecency", () => {

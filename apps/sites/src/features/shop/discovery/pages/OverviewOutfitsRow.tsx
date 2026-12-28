@@ -15,6 +15,7 @@ import { cartInputFor } from "../components/AssetCard";
 import { formatCredits, formatCreditsFull } from "@shop/checkout/lib/currency";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { isEthereumItem } from "@shop/discovery/lib/pricing";
 import { railGeometry, railPageFromGeometry, scrollRailToPage } from "@web-core/pagedRail";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import "../components/rail.css";
@@ -78,9 +79,9 @@ function rgba(hex: string, a: number) {
   return `rgba(${(v >> 16) & 0xff}, ${(v >> 8) & 0xff}, ${v & 0xff}, ${a})`;
 }
 
-// A live mint with supply left, sold by its creator for credits.
+// A live mint with supply left, sold by its creator for credits on Polygon.
 function isBuyableFromCreator(item: CatalogItem): boolean {
-  if (item.priceCredits <= 0) return false;
+  if (item.priceCredits <= 0 || isEthereumItem(item)) return false;
   return item.hasPrimaryListing === true && (item.available ?? 0) > 0;
 }
 

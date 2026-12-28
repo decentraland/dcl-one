@@ -18,6 +18,8 @@ import { landNetwork } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
 import { latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
@@ -143,14 +145,17 @@ describe("LandTradeBuy", () => {
     };
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
-    it("a sale that confirms is a purchase completed", async () => {
+    it("a sale that confirms is a purchase completed, and the LAND leaves the cart it was saved in", async () => {
       vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
-      await buy(LAND);
+      const { cart } = await buy(LAND);
+      act(() => void cart.add({ asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.tokenId), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } }));
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
       // Confirmed only now, so that the wait is still on screen above however slow the machine is.
       vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
+      expect(cart.getSnapshot().lines).toEqual([]);
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
       // It was sent once, for the signed-in account: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: buyerOf }));
