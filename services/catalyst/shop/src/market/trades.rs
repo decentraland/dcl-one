@@ -324,11 +324,12 @@ pub async fn insert_trade(
         return Ok(false);
     };
 
-    for asset in assets {
+    for (position, asset) in (0_i32..).zip(assets) {
         let (asset_id,): (String,) = sqlx::query_as(
             "INSERT INTO shop.trade_assets \
-                 (trade_id, direction, asset_type, contract_address, beneficiary, extra) \
-             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6) \
+                 (trade_id, direction, asset_type, contract_address, beneficiary, extra, created_at) \
+             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6, \
+                     timezone('UTC', now()) + $7 * interval '1 millisecond') \
              RETURNING id::text",
         )
         .bind(&trade_id)
@@ -337,6 +338,7 @@ pub async fn insert_trade(
         .bind(&asset.contract_address)
         .bind(asset.beneficiary.as_deref())
         .bind(&asset.extra)
+        .bind(position)
         .fetch_one(&mut *tx)
         .await?;
 

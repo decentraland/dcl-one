@@ -9,6 +9,7 @@ import {
   type PointerEvent,
   type ReactNode
 } from 'react'
+import { pressedWith } from '../../../components/ContextMenu/pressedWith'
 import { NavArrow } from '../../../components/NavArrow/NavArrow'
 import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import styles from './Carousel.module.css'
@@ -53,16 +54,17 @@ function Carousel<T>({
   const [dragOffset, setDragOffset] = useState(0)
   const [reduced, setReduced] = useState(true)
   const [hovered, setHovered] = useState(false)
-  const [focused, setFocused] = useState(false)
+  const [focusPauses, setFocusPauses] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [visible, setVisible] = useState(true)
   const [inView, setInView] = useState(false)
   const [interaction, setInteraction] = useState(0)
   const current = total ? ((position % total) + total) % total : 0
-  const paused = hovered || focused || dragging || !visible || !inView
+  const paused = hovered || focusPauses || dragging || !visible || !inView
   const root = useRef<HTMLDivElement | null>(null)
   const activeSlide = useRef<HTMLDivElement | null>(null)
   const keepFocus = useRef<'slide' | 'control' | false>(false)
+  const pressedArrow = useRef<{ arrow: HTMLButtonElement; id: number } | null>(null)
   const drag = useRef<{ x: number; y: number } | null>(null)
   const dragged = useRef(false)
   const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -224,6 +226,48 @@ function Carousel<T>({
     event.preventDefault()
     event.stopPropagation()
   }
+  useEffect(() => {
+    // A release outside the button never reaches its click handler.
+    const finish = (event: globalThis.PointerEvent) => {
+      const press = pressedArrow.current
+      if (!press || event.pointerId !== press.id) return
+      if (event.type === 'pointerup' && event.composedPath().includes(press.arrow)) return
+      pressedArrow.current = null
+      if (document.activeElement === press.arrow) setFocusPauses(false)
+    }
+    document.addEventListener('pointerup', finish, true)
+    document.addEventListener('pointercancel', finish, true)
+    return () => {
+      document.removeEventListener('pointerup', finish, true)
+      document.removeEventListener('pointercancel', finish, true)
+    }
+  }, [])
+
+  const arrowInput = {
+    onPointerDown(event: PointerEvent<HTMLButtonElement>) {
+      if (event.button === 0)
+        pressedArrow.current = { arrow: event.currentTarget, id: event.pointerId }
+    },
+    onKeyDown() {
+      pressedArrow.current = null
+      setFocusPauses(true)
+    }
+  }
+  const onArrowClick = (event: MouseEvent<HTMLButtonElement>, offset: number) => {
+    const arrow = event.currentTarget
+    const source = pressedWith(event, pressedArrow.current?.arrow === arrow)
+    pressedArrow.current = null
+    // A click can change the input method without changing which arrow has focus.
+    if (source === 'keyboard') {
+      // The outgoing slide becomes inert. Keep focus on a control that can resume rotation on blur.
+      const focused = document.activeElement
+      if (!root.current?.contains(focused) || activeSlide.current?.contains(focused)) {
+        arrow.focus({ preventScroll: true })
+      }
+      setFocusPauses(true)
+    } else if (document.activeElement === arrow) setFocusPauses(false)
+    move(offset)
+  }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!multiple || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
     rememberFocus()
@@ -259,9 +303,9 @@ function Carousel<T>({
         setHovered(false)
         if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) cancelDrag()
       }}
-      onFocusCapture={() => setFocused(true)}
+      onFocusCapture={() => setFocusPauses(true)}
       onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusPauses(false)
       }}
     >
       {/* The slides fade out where the screen or the section cuts them; the arrows stay outside the fade. */}
@@ -312,16 +356,18 @@ function Carousel<T>({
         {multiple && (
           <>
             <NavArrow
+              {...arrowInput}
               className={styles.previous}
               direction="left"
               aria-label={labels.previous}
-              onClick={() => move(-1)}
+              onClick={(event) => onArrowClick(event, -1)}
             />
             <NavArrow
+              {...arrowInput}
               className={styles.next}
               direction="right"
               aria-label={labels.next}
-              onClick={() => move(1)}
+              onClick={(event) => onArrowClick(event, 1)}
             />
           </>
         )}

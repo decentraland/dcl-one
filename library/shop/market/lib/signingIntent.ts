@@ -14,6 +14,9 @@
 //  - a meta-transaction that cancels a signed trade (`cancelSignature`) on one of a Polygon chain's off-chain
 //    marketplaces: exactly the one trade the account confirmed, read and matched before it confirmed, on the marketplace it
 //    was signed for, by the account that signed it;
+//  - a meta-transaction that takes an on-chain order down (`cancelOrder`) from one of a Polygon chain's order books: exactly
+//    the confirmed token's, on the confirmed book. The call names the token and never the order, so the screen reads which
+//    order the book holds before it signs, and which one came down from the receipt;
 //  - a meta-transaction that accepts a signed offer (`accept`) on one of a Polygon chain's off-chain marketplaces: exactly
 //    the one offer the account confirmed, which pays it the chain's MANA for one token of its own that goes to the bidder;
 //  - a purchase (a mint, a listing bought, paid with Credits, MANA or both) or a NAME bought with Credits: what
@@ -25,7 +28,7 @@
 import { decodeFunctionData, encodeFunctionData, parseAbi, type Hex } from "viem";
 
 import { isPolygon, type ChainId } from "../../model/chain";
-import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderBook } from "./contracts";
 import {
   ADDRESS,
   ASSET_TYPE,
@@ -120,6 +123,18 @@ export type TradeCancelIntent = {
   trade: OnChainTrade;
 };
 
+export type OrderCancelIntent = {
+  kind: "orderCancel";
+  /** The order's seller, who takes it down, lowercase. */
+  account: string;
+  chainId: ChainId;
+  /** The book the order is on, lowercase: one of the chain's order marketplaces. */
+  venue: string;
+  /** The token whose order comes down, as `cancelOrder` names it: its collection, lowercase, and its id. */
+  contract: string;
+  tokenId: bigint;
+};
+
 export type OfferAcceptIntent = {
   kind: "offerAccept";
   /** The token's owner, who accepts and is paid, lowercase. */
@@ -134,7 +149,7 @@ export type OfferAcceptIntent = {
   trade: OnChainTrade;
 };
 
-export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent | RentalIntent;
+export type SigningIntent = ListingIntent | BidIntent | TransferIntent | OperatorGrantIntent | TradeCancelIntent | OrderCancelIntent | OfferAcceptIntent | PurchaseIntent | NameIntent | RentalIntent;
 
 const TRADE_TYPES = {
   Trade: [
@@ -195,19 +210,22 @@ const EXACT_REVOCATION = /^0xa22cb4650{24}[0-9a-f]{40}0{64}$/;
 // The off-chain marketplaces' `cancelSignature(Trade[])`. The CouponManager's `cancelSignature(Coupon[])` is another
 // selector, and another contract: an email account never ends a discount (no meta-transaction there).
 const CANCEL_SELECTOR = "0x6f773280";
+// The order books' `cancelOrder(address nftAddress, uint256 assetId)`.
+const ORDER_CANCEL_SELECTOR = "0x6a206137";
 
 /**
  * Typed data signed only against an intent. `legacy`: an older venue's order, bid or purchase, which no intent signs.
  * `purchase`: a call that buys (`purchaseIntent.ts`), by its selector, whichever contract the domain names. `grant`: a call
  * that lets an operator move every token of a collection. `cancel`: a call that cancels signed trades, by its selector,
- * whichever contract the domain names. `rental`: a LAND offered for rent.
+ * whichever contract the domain names. `orderCancel`: a call that takes an on-chain order down, by its selector too.
+ * `rental`: a LAND offered for rent.
  */
-export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" | "cancel" | "rental";
+export type BoundKind = "trade" | "transfer" | "legacy" | "purchase" | "grant" | "cancel" | "orderCancel" | "rental";
 
 /**
  * The typed data must be signed only against an intent: a `Trade`, a rental's `Listing`, a meta-transaction whose call moves an NFT, one that
  * places an order, a bid or a purchase on an older venue (`legacy`, which no intent matches), one that buys, one that
- * grants an operator a collection, or one that cancels signed trades. A creator's publication paid with a credit buys
+ * grants an operator a collection, one that cancels signed trades, or one that takes an on-chain order down. A creator's publication paid with a credit buys
  * nothing and has no intent yet (`isCreditedPublication`).
  */
 export function boundKind(typedData: unknown): BoundKind | null {
@@ -224,6 +242,7 @@ export function boundKind(typedData: unknown): BoundKind | null {
         return "grant";
       }
       if (selector === CANCEL_SELECTOR) return "cancel";
+      if (selector === ORDER_CANCEL_SELECTOR) return "orderCancel";
       if (TRANSFER_SELECTORS.has(selector)) return "transfer";
       if (LEGACY_SELECTORS.has(selector)) return "legacy";
       if (PURCHASE_SELECTORS.has(selector)) return isCreditedPublication(typedData) ? null : "purchase";
@@ -368,6 +387,17 @@ function checkCancel(intent: TradeCancelIntent, typedData: Record<string, unknow
   if (call !== expected) mismatch("call");
 }
 
+function checkOrderCancel(intent: OrderCancelIntent, typedData: Record<string, unknown>): void {
+  // Only a Polygon chain's books take a cancellation as a meta-transaction, each under its own domain.
+  const book = isPolygon(intent.chainId) ? orderBook(intent.chainId, intent.venue) : null;
+  if (!book) mismatch("venue");
+  if (!ADDRESS.test(intent.contract)) mismatch("intent");
+  const { call } = readMetaTransaction(typedData, [book], () => "functionSignature", intent.chainId, intent.account, "declared");
+  // The confirmed token's, encoded here: another token, another call or trailing data are other bytes.
+  const expected = encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [intent.contract as Hex, intent.tokenId] });
+  if (call !== expected.toLowerCase()) mismatch("call");
+}
+
 function checkOfferAccept(intent: OfferAcceptIntent, typedData: Record<string, unknown>): void {
   const venue = isPolygon(intent.chainId) ? deployedOffChainMarketplaces(intent.chainId).find((m) => m.address === lower(intent.venue)) : undefined;
   if (!venue) mismatch("venue");
@@ -422,6 +452,10 @@ export function checkSigningIntent(intent: SigningIntent, typedData: unknown, sp
     case "tradeCancel":
       if (kind !== "cancel") mismatch("kind");
       checkCancel(intent, typedData);
+      return [];
+    case "orderCancel":
+      if (kind !== "orderCancel") mismatch("kind");
+      checkOrderCancel(intent, typedData);
       return [];
     case "offerAccept":
       // An `accept` is a purchase by its selector, whichever side of the trade the account is on.

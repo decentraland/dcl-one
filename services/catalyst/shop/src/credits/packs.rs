@@ -373,23 +373,7 @@ impl Credits {
         self.packs.clear();
     }
 
-    pub async fn get_order(
-        &self,
-        order_id: &str,
-        address: &str,
-    ) -> Result<Option<OrderRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT order_id, address, sku, credits::text AS credits, amount_cents, status, failure_reason \
-             FROM credits.purchases WHERE order_id = $1 AND address = $2",
-        )
-        .bind(order_id)
-        .bind(address)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(map_order))
-    }
-
-    /// [`Self::get_order`] plus the signer's balance in whole credits (its
+    /// The signer's order plus their balance in whole credits (its
     /// floor; 0 without a wallet row), decided in NUMERIC.
     pub async fn get_order_with_balance(
         &self,

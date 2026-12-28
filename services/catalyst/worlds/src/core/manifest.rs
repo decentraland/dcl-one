@@ -73,6 +73,26 @@ pub async fn registry_layout(
     .await
 }
 
+/// The entity ids of the scenes [`registry_layout`] takes a world's parcels
+/// from, those on the content denylist included: none for a name on the deny
+/// list, a blocked world, and a world not held here or only as a mirrored copy.
+pub async fn registry_scenes(state: &CoreState, world_name: &str) -> Result<Vec<String>, ApiError> {
+    let Ok(world) = parse_world(world_name) else {
+        return Ok(Vec::new());
+    };
+    if !state
+        .names
+        .check_name_deny_list(&state.pool, world_name)
+        .await
+    {
+        return Ok(Vec::new());
+    }
+    Ok(match store::held_world(&state.pool, &world).await? {
+        Some((false, scenes)) => scenes,
+        Some((true, _)) | None => Vec::new(),
+    })
+}
+
 const MAX_SEARCH_TERM_LENGTH: usize = 64;
 
 /// GET /worlds. Each parameter is read as `URLSearchParams.get` reads it
