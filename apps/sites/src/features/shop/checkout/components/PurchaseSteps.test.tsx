@@ -42,7 +42,7 @@ function heldGrant() {
 
 /** `paying`: the payment is under way, as it is from the press of Buy. */
 function Dialog({ asked, paying = true, sent = false, managed = false }: { asked: AuthorizationAsked | null; paying?: boolean; sent?: boolean; managed?: boolean }) {
-  const steps = usePurchaseSteps(asked, () => paying);
+  const steps = usePurchaseSteps(asked, () => paying, managed);
   return steps ? <PurchaseStepsBody steps={steps} sent={sent} managed={managed} /> : <p>NO STEPS</p>;
 }
 
@@ -137,6 +137,15 @@ describe("a purchase that has to authorize its MANA", () => {
     view.rerender(<Dialog asked={null} managed />);
     expect(screen.getByRole("group", { name: "Buy Rainbow Hat" })).toHaveTextContent("MANA authorized. Buying Rainbow Hat for 12 MANA.");
     expect(screen.getByText("Preparing your purchase…")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/wallet/);
+  });
+
+  it("doesn't tell an email account that it declined in a wallet", async () => {
+    const { grant, refuse } = heldGrant();
+    render(<Dialog asked={asking({ grant })} managed />);
+    await press();
+    await refuse(new DOMException("The request was cancelled.", "AbortError"));
+    expect(screen.getByRole("alert")).toHaveTextContent("The authorization didn't go through. Try again.");
     expect(document.body.textContent).not.toMatch(/wallet/);
   });
 });

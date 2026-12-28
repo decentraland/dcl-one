@@ -456,7 +456,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // MANA the purchase's contract may not take yet: Authorize, then Buy. The page moving to another listing ends the first.
   const name = display.name || TEXT.itemFallback;
   const asked = changed ? null : (splitAuthorization(combined, name) ?? (co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], () => name)));
-  const steps = usePurchaseSteps(asked, () => busy);
+  const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;

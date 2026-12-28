@@ -174,6 +174,7 @@ function CartScreen() {
   const steps = usePurchaseSteps(
     co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], (id) => co.lines.find((l) => l.id === id)?.display.name),
     (given) => co.running && !!co.checkout?.groups.some((g) => g.keyId === given.payment && (g.status === "authorizing" || groupInFlight(g))),
+    co.session.kind === "web2",
   );
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
   // The count is what the total prices: a line held back while access is pending counts in neither.

@@ -87,15 +87,18 @@ const SAID = [
 /** Why a press didn't go through. A `warning` is one that may still confirm. */
 type Unanswered = { tone: "error" | "warning"; text: string };
 
+const NOT_AUTHORIZED = "The authorization didn't go through. Try again.";
+
 /** Still confirming, here or in another window: not known to have failed. */
 const stillConfirming = (e: unknown): boolean => isAuthorizationPending(e) || e instanceof TxPendingError;
 
-function whyNot(e: unknown, chainId: number): string {
+function whyNot(e: unknown, chainId: number, managed: boolean): string {
   // The page itself stopped it, or its own check did: not the buyer in the wallet.
   if (wasRefusedBeforeWallet(e) || SAID.some((kind) => e instanceof kind)) return (e as Error).message;
-  if (isRejection(e)) return "You declined the authorization in your wallet.";
+  // An email account has no wallet to decline in.
+  if (isRejection(e)) return managed ? NOT_AUTHORIZED : "You declined the authorization in your wallet.";
   if (stillConfirming(e)) return `Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`;
-  return friendlyError(e, "The authorization didn't go through. Try again.");
+  return friendlyError(e, NOT_AUTHORIZED);
 }
 
 /** The step on screen. `busy`: nothing closes the dialog. */
@@ -103,9 +106,9 @@ export type PurchaseSteps = { asked: AuthorizationAsked; busy: boolean } & ({ at
 
 /**
  * The steps of the payment under way, or null while it needs none. `asked`: what waits to be authorized. `paying`: whether
- * the payment of an authorization already given is still under way.
+ * the payment of an authorization already given is still under way. `managed`: an email account's.
  */
-export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (given: AuthorizationAsked) => boolean): PurchaseSteps | null {
+export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (given: AuthorizationAsked) => boolean, managed: boolean): PurchaseSteps | null {
   const [press, setPress] = useState<{ id: object | null; busy: boolean; error: Unanswered | null }>({ id: null, busy: false, error: null });
   const [given, setGiven] = useState<AuthorizationAsked | null>(null);
   const over = given !== null && !paying(given);
@@ -129,7 +132,7 @@ export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (give
       try {
         await asked.grant();
       } catch (e) {
-        error = { tone: stillConfirming(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId) };
+        error = { tone: stillConfirming(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId, managed) };
       }
       const now = latest.current;
       if (now?.id !== asked.id) return;

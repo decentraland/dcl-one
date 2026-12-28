@@ -53,7 +53,7 @@ afterEach(() => {
 function Split({ line, offer, mixed, changed = false }: { line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; changed?: boolean }) {
   const run = useCombinedBuy({ line, offer, mixed, changed });
   const { phase } = run;
-  const steps = usePurchaseSteps(splitAuthorization(run, line.display.name), () => run.busy);
+  const steps = usePurchaseSteps(splitAuthorization(run, line.display.name), () => run.busy, false);
   if (steps?.at === "authorize") {
     return (
       <>
