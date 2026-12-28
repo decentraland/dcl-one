@@ -777,8 +777,11 @@ pub(crate) fn verify_archive(bytes: &[u8], key: &ImposterKey) -> anyhow::Result<
 /// corrupt one is reported absent and left in place for
 /// [`publish_verified`] to repair). An error when it could not be read
 /// ([`crate::publication::Unreadable`]): the tile may be published.
-async fn read_published(state: &State, key: &ImposterKey) -> anyhow::Result<Option<Bytes>> {
-    let Some(published) = state.published.as_ref() else {
+async fn read_published(
+    published: Option<&PublishedStore>,
+    key: &ImposterKey,
+) -> anyhow::Result<Option<Bytes>> {
+    let Some(published) = published else {
         return Ok(None);
     };
     let check = *key;
@@ -854,7 +857,7 @@ pub async fn imposter(
     }
     // A published archive that could not be read still asks the upstream, and
     // never queues a bake: the tile may be published.
-    let stored_unreadable = match read_published(&state, &key).await {
+    let stored_unreadable = match read_published(state.published.as_ref(), &key).await {
         Ok(Some(bytes)) => {
             if etag_matches(&headers, &key, true) {
                 return not_modified(&key);

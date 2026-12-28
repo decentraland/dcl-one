@@ -68,7 +68,9 @@ and spellings that said which directory a request read.
   retry interval (60 seconds), without counting a failure. A new key for
   the same tile can queue immediately. The renderer never downloads
   the tile it was asked for, only those below it. A claimed archive
-  already published is not baked. The renderer downloads the tiles the node
+  already published is skipped if its archive still verifies. A damaged
+  publication can be baked again. A read error defers the bake because the
+  publication may still be valid. The renderer downloads the tiles the node
   already holds and bakes only the missing ones.
 - **A bake that cannot run scenes fails whole.** `impost` starts its scene
   host as the satellite capture does: confined (seccomp, `no_new_privs` and
@@ -82,7 +84,12 @@ and spellings that said which directory a request read.
   published. The archives holding it, its own tiles and every tile baked from
   one of them, say so in their spec (`degraded`), so the mark goes wherever
   the archive does: a tile built on a downloaded one is marked too. No table
-  lists them; a recovery finds them by reading the published specs.
+  lists them. A recovery finds them by reading the published specs.
+  This includes content outages after the realm and its scene pointers
+  have loaded. The first renderer context starts a 120 s wait for the
+  scene's files. Retrying the main script cannot extend that wait. An
+  outage that prevents loading the realm or resolving its pointers instead
+  returns exit 41 and the worker retries after 60 s.
 - **A bake that does not finish keeps what it finished.** When the renderer
   fails or runs past the timeout, the archives it completed are published.
   An archive gets its spec last and is refused without one, so a partial one

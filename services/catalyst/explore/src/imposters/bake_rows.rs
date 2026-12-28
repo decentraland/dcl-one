@@ -1074,9 +1074,8 @@ impl RowBakes {
             };
             let archive = claim.archive;
             let tile = archive.tile;
-            let end = if target.holds(&archive).await {
-                // Baked meanwhile, under a tile above or by an earlier claim.
-                tracing::info!(archive = %archive.rel(), "bake not run, archive already published");
+            let end = if !target.needs_bake(&archive).await {
+                tracing::info!(archive = %archive.rel(), "bake suppressed by published archive");
                 End::Rest {
                     failures: claim.failures,
                     rest: Duration::ZERO,

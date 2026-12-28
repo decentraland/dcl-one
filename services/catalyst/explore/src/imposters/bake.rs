@@ -172,12 +172,28 @@ impl BakeTarget {
     }
 
     /// Whether `archive` is already kept: published, or in the store.
-    pub async fn holds(&self, archive: &ImposterKey) -> bool {
+    async fn holds(&self, archive: &ImposterKey) -> bool {
         let rel = archive.rel();
         match (&self.published, &self.store) {
             (Some(published), _) => published.present(&rel).await,
             (None, Some(store)) => store.path(&rel).is_some_and(|path| path.is_file()),
             (None, None) => false,
+        }
+    }
+
+    /// Before rendering, use the route's verification. A corrupt publication
+    /// needs repair, while one we cannot read may still be good. Immediately
+    /// after harvest the zips have just been verified, so a presence check suffices.
+    pub(super) async fn needs_bake(&self, archive: &ImposterKey) -> bool {
+        if self.published.is_none() {
+            return !self.holds(archive).await;
+        }
+        match super::read_published(self.published.as_ref(), archive).await {
+            Ok(bytes) => bytes.is_none(),
+            Err(error) => {
+                tracing::warn!(archive = %archive.rel(), %error, "bake deferred, publication unreadable");
+                false
+            }
         }
     }
 }
@@ -876,8 +892,8 @@ impl BakeQueue {
                 tracing::info!(archive = %archive.rel(), "bake suppressed, archive quarantined");
             } else if self.recently_baked(&archive) {
                 tracing::info!(archive = %archive.rel(), "bake suppressed, archive baked recently");
-            } else if self.target.holds(&archive).await {
-                tracing::info!(archive = %archive.rel(), "bake suppressed, archive already stored");
+            } else if !self.target.needs_bake(&archive).await {
+                tracing::info!(archive = %archive.rel(), "bake suppressed by stored archive");
             } else if let Err(reason) = realm_ready(&self.http, &realm).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
             } else {
@@ -901,10 +917,11 @@ impl BakeQueue {
                     }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
-                        if !e
-                            .downcast_ref::<Unfinished>()
+                        if e.downcast_ref::<Unfinished>()
                             .is_some_and(Unfinished::uncounted)
                         {
+                            self.rest_archive(archive, BAKE_COOLDOWN);
+                        } else {
                             self.quarantine.record_failure(&archive);
                         }
                     }
@@ -1741,6 +1758,39 @@ mod tests {
         cancel.cancel();
         worker.await.unwrap();
         ran()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_damaged_publication_is_baked_again() {
+        let dir = tempdir("bake-worker-repair");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let archive = asked(TileKey::new(0, 2, 4).unwrap());
+        let bytes = zips::test_zip_bytes(2, 4, k(777));
+        let rel = archive.rel();
+        crate::imposters::publish_verified(&published, &rel, &archive, bytes.into())
+            .await
+            .unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
+        assert!(!target.needs_bake(&archive).await);
+        let path = published.path(&rel).unwrap();
+        std::fs::write(&path, b"cut short").unwrap();
+        assert!(target.needs_bake(&archive).await);
+        let realm = ready_realm().await;
+        let runs =
+            bake_through_the_worker(&dir, published, MemoryBakeRows::shared(), &realm, archive)
+                .await;
+        assert_eq!(runs, 1);
+        assert!(!target.needs_bake(&archive).await);
+        let repaired = std::fs::read(path).unwrap();
+        assert!(zips::verify_zip(&repaired, &archive).unwrap().degraded);
     }
 
     /// A bake counts the archives it kept whose spec says degraded.
@@ -3088,20 +3138,41 @@ exit 1"#,
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_file_bake_that_made_progress_rests_its_key_for_the_cooldown() {
+        let dir = tempdir("bake-file-progress");
+        let mut cfg = test_cfg(&unfinished_bake_script(&dir, &dir.0.join("crash")));
+        cfg.timeout = Duration::from_secs(3);
+        check_file_worker_delay(&dir, cfg, TileKey::new(1, 2, 4).unwrap(), BAKE_COOLDOWN).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_stale_or_unavailable_file_bake_rests_only_its_key_for_the_realm_delay() {
         for code in [STALE_KEY_EXIT, REALM_UNAVAILABLE_EXIT] {
-            check_file_worker_delay(code).await;
+            let dir = tempdir("bake-file-stale");
+            let cfg = test_cfg(&write_script(&dir.0, "defer.sh", &format!("exit {code}")));
+            check_file_worker_delay(
+                &dir,
+                cfg,
+                TileKey::new(0, 2, 4).unwrap(),
+                crate::imposters::bake_rows::REALM_RETRY,
+            )
+            .await;
         }
     }
 
     #[cfg(unix)]
-    async fn check_file_worker_delay(code: u8) {
-        let dir = tempdir("bake-file-stale");
+    async fn check_file_worker_delay(
+        dir: &TempDir,
+        cfg: BakeConfig,
+        tile: TileKey,
+        delay: Duration,
+    ) {
         let realm = ready_realm().await;
         let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 1, 86400));
-        let cfg = test_cfg(&write_script(&dir.0, "defer.sh", &format!("exit {code}")));
-        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(&dir)), quarantine.clone());
-        let tile = asked(TileKey::new(0, 2, 4).unwrap());
+        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(dir)), quarantine.clone());
+        let tile = asked(tile);
+        let start = std::time::Instant::now();
         assert!(queue.enqueue(tile, &realm));
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(queue.clone().worker(cancel.clone()));
@@ -3110,10 +3181,7 @@ exit 1"#,
         worker.await.unwrap();
 
         let until = queue.recent.lock()[&tile];
-        assert!(
-            until.saturating_duration_since(std::time::Instant::now())
-                <= crate::imposters::bake_rows::REALM_RETRY
-        );
+        assert!((start + delay..=std::time::Instant::now() + delay).contains(&until));
         assert!(!quarantine.is_quarantined(&tile));
         assert!(!queue.enqueue(tile, &realm));
         assert!(queue.enqueue(ImposterKey { key: k(2), ..tile }, &realm));
