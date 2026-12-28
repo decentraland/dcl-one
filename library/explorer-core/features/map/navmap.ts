@@ -315,7 +315,11 @@ export class Navmap {
       return
     }
     const { places, total } = entry.result
-    this.set({ results: { ...this.state.results, loading: false, places, total } })
+    const markers = resultMarkers(places)
+    this.set({
+      results: { ...this.state.results, loading: false, places, total },
+      ...(params.category != null ? { categoryMarkers: markers, markerCategory: params.category } : { searchMarkers: markers })
+    })
 
     if (entry.live == null) {
       const bases: Vec2[] = []
@@ -332,10 +336,6 @@ export class Navmap {
     }
     if (run !== this.viewRun) return
     this.set({ results: { ...this.state.results, live: entry.live ?? new Set() } })
-
-    const markers = resultMarkers(places)
-    if (params.category != null) this.set({ categoryMarkers: markers, markerCategory: params.category, searchMarkers: [] })
-    else this.set({ searchMarkers: markers, categoryMarkers: [] })
   }
 
   /** A search still on its way no longer lands over what is being opened; one already listed stays. */

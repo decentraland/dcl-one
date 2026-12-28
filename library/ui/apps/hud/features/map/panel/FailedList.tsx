@@ -9,8 +9,8 @@ export function FailedList({ what, onRetry }: { what: 'results' | 'events' | 'ph
       role="status"
       variant="inline"
       tone="error"
-      title={`Couldn't load the ${what}`}
-      subtitle="Please try again in a moment."
+      title={<span className={styles.failedText}>{`Couldn't load the ${what}`}</span>}
+      subtitle={<span className={styles.failedText}>Please try again in a moment.</span>}
       actions={[{ label: 'Retry', onClick: onRetry }]}
     />
   )

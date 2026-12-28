@@ -760,7 +760,7 @@ describe('map place panel', () => {
     expect(within(panel()).getByRole('tab', { name: 'photos (2)' })).toBeInTheDocument()
   })
 
-  it('keeps the photos and their count when a later page fails', async () => {
+  it('keeps the photos and their count when a later page fails, and reads it again only on Retry', async () => {
     const services: Services = { search: [CLUB], photos: PHOTOS_PAGE_SIZE, photosTotal: PHOTOS_PAGE_SIZE + 1 }
     const seen = serve(services)
     renderMap()
@@ -773,6 +773,14 @@ describe('map place panel', () => {
     expect(seen.filter((r) => r.kind === 'getPlacePhotos')).toHaveLength(2)
     expect(within(panel()).getAllByRole('button', { name: 'Open photo' })).toHaveLength(photos.length)
     expect(within(panel()).getByRole('tab', { name: `photos (${PHOTOS_PAGE_SIZE + 1})` })).toBeInTheDocument()
+    expect(within(panel()).getByText("Couldn't load the photos")).toBeInTheDocument()
+    await act(async () => { fireEvent.scroll(photos[0].closest('ul') as HTMLElement) })
+    expect(seen.filter((r) => r.kind === 'getPlacePhotos')).toHaveLength(2)
+    services.fail = []
+    services.photos = 1
+    await userEvent.click(within(panel()).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel()).findAllByRole('button', { name: 'Open photo' })).toHaveLength(photos.length + 1)
+    expect(within(panel()).queryByText("Couldn't load the photos")).not.toBeInTheDocument()
   })
 
   it("says so when the place's events fail, and lists them on Retry", async () => {

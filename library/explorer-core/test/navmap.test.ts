@@ -144,6 +144,18 @@ describe('map search', () => {
     expect([...nav.getSnapshot().results.live]).toEqual(['-20,60'])
   })
 
+  it('marks the places of a list before its live badges are read', async () => {
+    const { nav } = setup({ fetchEventsAt: vi.fn(() => new Promise<EventData[]>(() => undefined)) })
+    nav.typeText('a')
+    nav.submitSearch()
+    await settle()
+    expect(nav.getSnapshot().searchMarkers.map((m) => m.place.id)).toEqual(['plaza', 'club'])
+    nav.selectCategory('music')
+    await settle()
+    expect(nav.getSnapshot()).toMatchObject({ searchMarkers: [], markerCategory: 'music' })
+    expect(nav.getSnapshot().categoryMarkers).toHaveLength(2)
+  })
+
   it('searches again with the same text when the sort changes', async () => {
     const { nav, api } = setup()
     nav.typeText('plaza')

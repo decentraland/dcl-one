@@ -198,7 +198,7 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
       onScroll={(e) => {
         const el = e.currentTarget
         // read on once fewer than a dozen photos remain below
-        if (photos.length < total && photos.length % PHOTOS_PAGE_SIZE === 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 12 * 324) load(photos.length)
+        if (!failed && photos.length < total && photos.length % PHOTOS_PAGE_SIZE === 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 12 * 324) load(photos.length)
       }}
     >
       {photos.map((p, i) => (
@@ -208,6 +208,11 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
           </button>
         </li>
       ))}
+      {failed && (
+        <li>
+          <FailedList what="photos" onRetry={() => load(photos.length)} />
+        </li>
+      )}
     </ul>
   )
 }
