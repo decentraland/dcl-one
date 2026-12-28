@@ -834,7 +834,7 @@ def community_thumbnail_path(community_id):
 
 
 def image_type(data):
-    """The image type the leading bytes announce, as the node's `detect_image_mime_type`; else None."""
+    """The image type the leading bytes announce, as the node's `image_type::image_type`; else None."""
     if data.startswith(PNG_MAGIC):
         return 'png'
     if data.startswith(b'\xff\xd8\xff'):

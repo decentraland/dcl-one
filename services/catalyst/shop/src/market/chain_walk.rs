@@ -1407,22 +1407,23 @@ async fn wake_publication(pool: &PgPool, owner: &Owner) {
     }
 }
 
-// The grid reads Ethereum only. Other consumers still need the ordinary
-// publication signals on empty ranges. Rewinds and rebuilds commit and
-// end a pass before publication, so signal those separately too.
-fn map_changed(indexer: &str, net: ChainNet, out: &PassOutcome) -> bool {
+// The grid reads the served Ethereum chain (`ethereum_chain`) only, and each
+// Ethereum chain has a rentals index of its own. Other consumers still need
+// the ordinary publication signals on empty ranges. Rewinds and rebuilds
+// commit and end a pass before publication, so signal those separately too.
+fn map_changed(indexer: &str, net: ChainNet, ethereum_chain: i64, out: &PassOutcome) -> bool {
+    let rentals = crate::rentals::index::RentalsChain::from_id(ethereum_chain);
     net == ChainNet::Ethereum
-        && matches!(
-            indexer,
-            INDEXER_NFT | INDEXER_TRADE_EVENTS | crate::rentals::index::INDEXER_RENTALS
-        )
+        && (matches!(indexer, INDEXER_NFT | INDEXER_TRADE_EVENTS)
+            || rentals.is_some_and(|chain| chain.indexer() == indexer))
         && (out.rebuilt
             || out.reorg_rewound_to.is_some()
             || (out.published && out.rows_written > 0))
 }
 
 fn hint_map_change(pool: &PgPool, owner: &Owner, out: &PassOutcome) {
-    if map_changed(owner.indexer, owner.net, out) {
+    let (ethereum, _) = super::catalog::served_chains();
+    if map_changed(owner.indexer, owner.net, ethereum, out) {
         crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
     }
 }
@@ -3454,26 +3455,44 @@ mod tests {
             ChainNet::{Ethereum, Matic},
             INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS, PassOutcome, map_changed,
         };
-        use crate::rentals::index::INDEXER_RENTALS;
-        for index in [INDEXER_NFT, INDEXER_TRADE_EVENTS, INDEXER_RENTALS] {
+        use crate::rentals::index::{INDEXER_RENTALS, INDEXER_RENTALS_SEPOLIA};
+        let mainnet = Ethereum.chain_id();
+        let sepolia = Ethereum.testnet_chain_id();
+        for (index, chain) in [
+            (INDEXER_NFT, mainnet),
+            (INDEXER_TRADE_EVENTS, mainnet),
+            (INDEXER_RENTALS, mainnet),
+            (INDEXER_NFT, sepolia),
+            (INDEXER_TRADE_EVENTS, sepolia),
+            (INDEXER_RENTALS_SEPOLIA, sepolia),
+        ] {
             let mut out = PassOutcome {
                 published: true,
                 ..Default::default()
             };
-            assert!(!map_changed(index, Ethereum, &out), "head renewal");
+            assert!(!map_changed(index, Ethereum, chain, &out), "head renewal");
             out.rows_written = 1;
-            assert!(map_changed(index, Ethereum, &out));
-            assert!(!map_changed(index, Matic, &out));
-            assert!(!map_changed(INDEXER_SALES, Ethereum, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
+            assert!(!map_changed(index, Matic, chain, &out));
+            assert!(!map_changed(INDEXER_SALES, Ethereum, chain, &out));
+            for (rentals, other) in [
+                (INDEXER_RENTALS, sepolia),
+                (INDEXER_RENTALS_SEPOLIA, mainnet),
+            ] {
+                assert!(
+                    !map_changed(rentals, Ethereum, other, &out),
+                    "a chain this node does not serve"
+                );
+            }
             out.published = false;
-            assert!(!map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Ethereum, chain, &out));
             out.rows_written = 0;
             out.reorg_rewound_to = Some(0);
-            assert!(map_changed(index, Ethereum, &out));
-            assert!(!map_changed(index, Matic, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
+            assert!(!map_changed(index, Matic, chain, &out));
             out.reorg_rewound_to = None;
             out.rebuilt = true;
-            assert!(map_changed(index, Ethereum, &out));
+            assert!(map_changed(index, Ethereum, chain, &out));
         }
     }
 

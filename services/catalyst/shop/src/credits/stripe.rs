@@ -11,7 +11,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 
-use super::captcha::form_encode;
 use super::errors::ApiError;
 use super::packs::PackOrder;
 use crate::http::Outbound;
@@ -85,6 +84,14 @@ pub const CHECKOUT_SESSION_TTL_SECS: u64 =
 // A pause of card purchases leaves no session payable for much more than half an hour (Stripe's
 // default is a day).
 const _: () = assert!(CHECKOUT_SESSION_TTL_SECS <= 35 * 60);
+
+fn form_encode(pairs: &[(&str, &str)]) -> String {
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        ser.append_pair(k, v);
+    }
+    ser.finish()
+}
 
 impl StripeClient {
     pub fn new(secret: String, base_url: String, client: Outbound) -> Self {
@@ -206,22 +213,6 @@ impl StripeClient {
                 .map(|(k, v)| (*k, v.as_str()))
                 .collect::<Vec<_>>(),
         )
-    }
-
-    pub async fn create_payment_intent(
-        &self,
-        amount_cents: i64,
-        currency: &str,
-        address: &str,
-        sku: &str,
-        credits: &str,
-        idempotency_key: &str,
-    ) -> Result<PaymentIntent, ApiError> {
-        self.reserved_intent(
-            &Self::intent_body(amount_cents, currency, address, sku, credits),
-            idempotency_key,
-        )
-        .await
     }
 
     /// `GET /v1/checkout/sessions/{id}`: what Stripe holds for the order's

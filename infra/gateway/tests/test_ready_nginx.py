@@ -72,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Catalyst-Revision", self.server.revision)
         if self.path == "/health/ready" and getattr(self.server, "core_only", False):
             self.send_header("X-Catalyst-Core-Ready", "1")
+        if self.path.startswith("/referrer/"):
+            self.send_header("Referrer-Policy", self.path.removeprefix("/referrer/"))
         self.end_headers()
         self.wfile.write(body)
 
@@ -623,6 +625,23 @@ class ReadyNginxTest(GatewayFixture):
         self.expect_pool("/ping")
         self.assertEqual(finish()[0], 503)
         self.assertNotIn(blocked, self.b.writes)
+
+    def test_one_referrer_policy_reaches_the_client_through_both_hops(self):
+        self.expect_pool("/ping", b"A", b"B")
+        default = "strict-origin-when-cross-origin"
+        # The write goes through the private dispatch hop.
+        for body in (None, b"write"):
+            for path, expected in (("/ping", default), ("/referrer/unsafe-url", default),
+                                   ("/referrer/no-referrer", "no-referrer"), ("/referrer/same-origin", "same-origin")):
+                with self.subTest(path=path, body=body):
+                    self.assertEqual(self.request(path, body)[0], 200)
+                    self.assertEqual(self.headers.get_all("Referrer-Policy"), [expected])
+        self.a.ready = self.b.ready = False
+        self.expect_pool("/ping")
+        for path in ("/blog/preview?token=fixture", "/Blog/Preview/?token=fixture"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 503)
+                self.assertEqual(self.headers.get_all("Referrer-Policy"), ["no-referrer"])
 
     def test_missing_handoff_is_retryable(self):
         self.expect_pool("/ping", b"A", b"B")

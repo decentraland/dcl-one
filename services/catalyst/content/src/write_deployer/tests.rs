@@ -764,7 +764,7 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
     let process = || {
         let mut rl = DeployRateLimiter::with_reference_defaults();
         rl.store_deadline = Duration::from_secs(30);
-        rl.configure(&[("profile", Duration::from_millis(200), 500)]);
+        rl.configure(&[("profile", Duration::from_secs(600), 500)]);
         rl
     };
     let (first, second) = (process(), process());
@@ -782,19 +782,24 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
         Some("ttl")
     );
     held.release(&pool);
-    tokio::time::sleep(Duration::from_millis(250)).await;
     let scope = deploy_scope("profile");
-    let stored: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM ops.rate_limit_buckets \
-         WHERE scope = $1 AND key = $2 AND full_at > timezone('UTC', clock_timestamp())",
-    )
-    .bind(&scope)
-    .bind(&profile[0])
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, 0, "the release deleted the shared row");
+    let deleted = crate::shared::test_wait::until(async || {
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.rate_limit_buckets WHERE scope = $1 AND key = $2",
+        )
+        .bind(&scope)
+        .bind(&profile[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        stored == 0
+    });
+    assert!(deleted.await, "the release deletes the shared row");
 
+    // From here on the type's window passes, and only the unchanged one holds.
+    for limiter in [&first, &second] {
+        limiter.configure(&[("profile", Duration::from_millis(200), 500)]);
+    }
     drop(
         first
             .reserve(&pool, "profile", &profile, true)

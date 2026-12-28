@@ -519,9 +519,11 @@ fn publish_av_player_state<T: AVPlayer>(
                 source_type,
             });
         }
-        if &new_state != sent_state
-            || time.elapsed_secs_f64() >= *sent_event + EVENT_REPORT_FREQUENCY
-        {
+        // a video's state goes out again every second with its clock; an audio stream has no
+        // clock to report, so its state goes out only when it changes
+        let periodic =
+            T::HAS_VIDEO && time.elapsed_secs_f64() >= *sent_event + EVENT_REPORT_FREQUENCY;
+        if &new_state != sent_state || periodic {
             *sent_event = time.elapsed_secs_f64();
             *sent_state = new_state;
             if is_engine_video {
