@@ -1719,6 +1719,11 @@ async fn entity_reads_over_seeded_rows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // The audit read answers a listed entity as an unknown one.
+    let (status, body) =
+        get_json(node.router(), &format!("/content/audit/scene/{}", scene.id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({"error": "No deployment found"}));
 
     unseed(&pool, tag).await;
 }
