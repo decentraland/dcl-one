@@ -255,11 +255,13 @@ function CartScreen() {
   };
   const above = [...new Set(shownBlocks.flatMap((b) => saidAbove[b.kind] ?? []))];
   const held = shownBlocks.filter((b) => !progress.includes(b) && !sending.includes(b) && !saidAbove[b.kind]);
+  // A line the cart doesn't sell has its own reason, once signed in.
+  const noneLeft = allUnavailable && (signedOut || co.offMarket.length === 0);
   const reasons = [
     ...(balanceUnknown ? ["Your Credits balance can't be loaded right now. Try again in a moment."] : []),
-    // A line the cart doesn't sell has its own reason, once signed in.
-    ...(allUnavailable && (signedOut || co.offMarket.length === 0) ? ["None of these items are available anymore. Remove them to keep shopping."] : []),
-    ...held.map((b) => b.text),
+    ...(noneLeft ? ["None of these items are available anymore. Remove them to keep shopping."] : []),
+    // That each item can't be bought as it is goes without saying then.
+    ...held.filter((b) => !noneLeft || b.kind !== "refused").map((b) => b.text),
   ];
   // Why the MANA the account holds can't pay: it explains that button alone, and holds no other.
   const manaShortfall = signedOut ? null : summaryRails.manaShortfall;
@@ -276,7 +278,7 @@ function CartScreen() {
     co.blocks.some((b) => b.kind === "manaHeld") &&
     (co.lines.every((l) => (co.views[l.id]?.primary ?? "mana") === "mana") || (onDefaults && !co.blocks.some((b) => b.kind === "creditsShort")));
   // With Credits to pay with, a short MANA balance doesn't hold the purchase: it is said, and asks nothing.
-  const manaAlone = manaReason !== null && reasons.length === 1 && summaryRails.rails.length > 0 && !manaOnlyHeld && !rails.notice;
+  const manaAlone = manaReason !== null && reasons.length === 1 && summaryRails.rails.length > 0 && !rails.notice;
 
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
   // its own step), the failure once it stops, the packs when the Credits fall short.

@@ -1915,9 +1915,9 @@ describe("the cart page", () => {
   }, 20_000);
 
   it.each([
-    [0, [], "Out of stock"],
-    [2, ["Only 2 left: lower the quantity to continue."], null],
-  ])("a line of 3 with %i left says so once", async (available, warnings, instead) => {
+    [0, [], "Out of stock", "None of these items are available anymore. Remove them to keep shopping."],
+    [2, ["Only 2 left: lower the quantity to continue."], null, "Some items can't be bought as they are. See the note on each item."],
+  ])("a line of 3 with %i left says so once", async (available, warnings, instead, reason) => {
     const demo = createDemo({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", quantity: 3 }] });
     const read = demo.services.fetchOffers!;
     demo.services.fetchOffers = async (ls, signal) => Object.fromEntries(Object.entries(await read(ls, signal)).map(([id, o]) => [id, o && { ...o, available }]));
@@ -1927,6 +1927,7 @@ describe("the cart page", () => {
     expect([...line.querySelectorAll("[data-tone]")].map((note) => note.textContent)).toEqual(warnings);
     expect(within(line).queryAllByText(/left|stock|quantity/i)).toHaveLength(1);
     expect(within(line).queryAllByRole("group", { name: "Quantity of Rainbow Hat" })).toHaveLength(instead ? 0 : 1);
+    expect(within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([reason]);
   });
 
   it("web2: an unpriced resale line asks for a wallet only when it's a legacy order", () => {
