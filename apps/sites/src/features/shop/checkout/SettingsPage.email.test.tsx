@@ -370,7 +370,7 @@ describe("the settings page of an email account", () => {
     await press();
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
     // The wait for its receipt runs out.
-    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 3_600_000);
+    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 600_000);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
     expect(alert).not.toHaveTextContent("still on");

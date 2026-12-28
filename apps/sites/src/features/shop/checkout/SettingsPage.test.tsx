@@ -612,6 +612,63 @@ describe("the settings page (authorizations)", () => {
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 
+  /** Read once, then opened again with that while the reads of `what` fail. */
+  async function failing(what: "the permission" | "the sales", on: boolean) {
+    let down = false;
+    const demo = createDemo({
+      session: "web3",
+      handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => (down && what === "the sales" ? { status: 500, body: {} } : { data: [], total: 0 }) },
+    });
+    if (on) allow(demo, 137, MARKET);
+    const reader = demo.services.reader!;
+    const call = reader.call.bind(reader);
+    let wait: Promise<void> | null = null;
+    reader.call = async (...args) => {
+      const asked = JSON.stringify(args).includes(MARKET.slice(2));
+      if (asked) await wait;
+      if (asked && down && what === "the permission") throw new Error("down");
+      return call(...args);
+    };
+    const open = reopened(demo);
+    await (on ? turnOff(/Marketplace V3 on Polygon/i) : screen.findByText(NOTHING));
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    down = true;
+    open();
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull(), { timeout: 5000 });
+    return { up: () => (down = false), hold: () => new Promise<() => void>((held) => (wait = new Promise((done) => held(done)))) };
+  }
+
+  it("doesn't say one may be missing when the one it can't read again is listed", async () => {
+    await failing("the permission", true);
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
+  });
+
+  it("says one may be missing when the sales can't be read again, though it read them before", async () => {
+    await failing("the sales", false);
+    expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
+    expect(screen.queryByText(NOTHING)).toBeNull();
+  });
+
+  it("says it is checking while it reads again one it couldn't, and that it is offline once the connection goes", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const { hold, up } = await failing("the permission", false);
+    const answer = await hold();
+    await press(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Checking your permissions…")).toBeInTheDocument();
+    await act(async () => answer());
+    // Still down: read again, now without a connection.
+    const again = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    onlineManager.setOnline(false);
+    await press(again);
+    expect(await screen.findByText(OFFLINE)).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
+    up();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+  });
+
   it.each([
     ["it read nothing yet", false],
     ["it read them as off before", true],

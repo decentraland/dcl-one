@@ -3,6 +3,7 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { AuthorizationKind, getAuthorizationStatus, getManaSpendingAuthorization, readAllowance, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { fetchCollection } from "@shop/discovery/api";
@@ -53,7 +54,10 @@ const items = (use: PermissionUse, chainId: ChainId, contract: string, operator:
 /** The marketplaces' permission over each of `collections`, once each, and the Rentals contract's over LAND and Estates. */
 export function itemPermissions(eth: ChainId, collections: { contract?: string; chainId?: number }[]): Permission[] {
   const out = new Map<string, Permission>();
-  for (const { contract, chainId } of collections) {
+  const land = LAND_NETWORKS[eth];
+  // These are the same for every account, so one that holds none now is told of a permission it gave when it did.
+  const property = land ? [land.land, land.estate, land.nameRegistrar].map((contract) => ({ contract, chainId: eth })) : [];
+  for (const { contract, chainId } of [...collections, ...property]) {
     if (!contract || typeof chainId !== "number") continue;
     const book = chainContracts(chainId);
     const add = (use: PermissionUse, operator: string) => {
@@ -64,7 +68,6 @@ export function itemPermissions(eth: ChainId, collections: { contract?: string; 
     // Their listings can stay open for years.
     orderMarketplaces(chainId).forEach((address, i) => add(i === 0 ? "original-sell" : "first-sell", address));
   }
-  const land = LAND_NETWORKS[eth];
   if (land) for (const contract of [land.land, land.estate]) out.set(`rent-out:${contract}`, items("rent-out", eth, contract, land.rentals));
   return [...out.values()];
 }
@@ -73,6 +76,9 @@ export function itemPermissions(eth: ChainId, collections: { contract?: string; 
 const oneCheck = createLimiter(10);
 /** A read that stalls gives its turn to the next. */
 const READ_MS = 15_000;
+/** How often, and how far apart, the state after a transaction is asked for: the node that answers can be a few blocks behind. */
+const TRIES = 4;
+const RETRY_MS = 1_000;
 
 /** Whether a permission is on, and for how much MANA; null for a permission over items. */
 export type PermissionState = { on: boolean; amount: bigint | null };
@@ -88,9 +94,27 @@ async function askChain(permission: Permission, account: string, reader: ShopSer
   return { on: amount > 0n, amount };
 }
 
-async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal?: AbortSignal): Promise<PermissionState> {
+/**
+ * What the chain says as of its newest block, and never one before `since`: a node that doesn't have that block yet fails
+ * the read, where "latest" there is what was true before the transaction.
+ */
+async function askSince(since: bigint, permission: Permission, account: string, reader: ShopServices["reader"], signal: AbortSignal): Promise<PermissionState> {
+  for (let tries = 1; ; tries++) {
+    try {
+      if (!reader?.blockNumber || !reader.callAt) throw new Error("This reader can't read as of a block");
+      const newest = await reader.blockNumber(permission.chainId, signal);
+      const block = newest > since ? newest : since;
+      return await askChain(permission, account, { ...reader, call: (chain, to, data, within) => reader.callAt!(chain, to, data, block, within) }, signal);
+    } catch (e) {
+      if (tries === TRIES) throw e;
+      await defaultSleep(RETRY_MS, signal);
+    }
+  }
+}
+
+async function readPermission(permission: Permission, account: string, reader: ShopServices["reader"], signal?: AbortSignal, since?: bigint | null): Promise<PermissionState> {
   const sent = sentPermission(account, permission.id);
-  const state = await withDeadline((within) => askChain(permission, account, reader, within), READ_MS, signal);
+  const state = await withDeadline((within) => (since == null ? askChain(permission, account, reader, within) : askSince(since, permission, account, reader, within)), READ_MS, signal);
   // Off, whatever was sent for it before this read no longer matters. One sent since may be for a later permission.
   if (!state.on && sent) forgetSentPermission(account, permission.id, sent.hash);
   return state;
@@ -109,13 +133,14 @@ export const permissionQuery = (permission: Permission, account: string, reader:
 
 /**
  * What the chain says now, for a decision about sending: read ahead of the page's own checks, and never what they read
- * before. Null when it can't be read; offline too, where a query would wait for the connection.
+ * before. Null when it can't be read; offline too, where a query would wait for the connection. `since`: the block of a
+ * transaction it must take into account.
  */
-export async function readPermissionNow(client: QueryClient, permission: Permission, account: string, reader: ShopServices["reader"]): Promise<PermissionState | null> {
+export async function readPermissionNow(client: QueryClient, permission: Permission, account: string, reader: ShopServices["reader"], since?: bigint | null): Promise<PermissionState | null> {
   const { queryKey } = permissionQuery(permission, account, reader);
   // An older read that answers later would undo this one.
   await client.cancelQueries({ queryKey });
-  const state = await readPermission(permission, account, reader).catch(() => null);
+  const state = await readPermission(permission, account, reader, undefined, since).catch(() => null);
   if (state) client.setQueryData(queryKey, state);
   return state;
 }
@@ -130,9 +155,9 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
     queryFn: async ({ client, signal }): Promise<string | null> => {
       const sent = sentPermission(account, permission.id);
       if (!sent) return null;
-      const ended = await withDeadline((within) => permissionSendEnded(sent, permission.chainId, reader, within), READ_MS, signal).catch(() => null);
+      const ended = await withDeadline((within) => permissionSendEnded(account, permission.id, sent, permission.chainId, reader, within), READ_MS, signal).catch(() => null);
       if (!ended) return sent.hash;
-      if (!(await readPermissionNow(client, permission, account, reader))) return sent.hash;
+      if (!(await readPermissionNow(client, permission, account, reader, ended.block))) return sent.hash;
       forgetSentPermission(account, permission.id, sent.hash);
       // Another tab may have sent a later one while the permission was read.
       return sentPermission(account, permission.id)?.hash ?? null;

@@ -58,7 +58,7 @@
 
 .groupTitle {
   margin: 0 0 var(--dcl-space-8);
-  font-size: 18px;
+  font-size: var(--dcl-font-size-body-lg);
   font-weight: 700;
 }
 
