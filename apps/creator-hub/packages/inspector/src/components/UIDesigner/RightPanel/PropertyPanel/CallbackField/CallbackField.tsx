@@ -9,7 +9,7 @@ import { DiamondPlus } from '../../DiamondPlus';
 import { usePopoverPosition } from '../../../../ui/usePopoverPosition';
 import type { FieldConfig } from '../field-configs';
 import { isActionNameTaken } from '../../../code/bindings';
-import { addBindAction, bindAttribute, unbindAttribute, useCodeState } from '../../../code/store';
+import { addBindAction, bindEvent, unbindAttribute, useCodeState } from '../../../code/store';
 
 import './CallbackField.css';
 
@@ -42,7 +42,7 @@ export const CallbackField: React.FC<CallbackFieldProps> = ({ field, entity, bou
   const pick = useCallback(
     (name: string | null) => {
       if (name === null) void unbindAttribute(id, field.path);
-      else void bindAttribute(id, field.path, thunkExprFor(field, name));
+      else void bindEvent(id, field.path, thunkExprFor(field, name));
       setOpen(false);
     },
     [id, field],
@@ -134,9 +134,10 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
       setError('Name already in use');
       return;
     }
-    await addBindAction(trimmed);
-    onPick(trimmed);
-  }, [bindingSurface, name, onPick]);
+    // Refused: the reason shows above the GUIs list, and there is nothing to bind.
+    if ((await addBindAction(trimmed)) === false) onDismiss();
+    else onPick(trimmed);
+  }, [bindingSurface, name, onDismiss, onPick]);
 
   const option = (key: string, text: string, selected: boolean, onClick: () => void) => (
     <button

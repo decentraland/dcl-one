@@ -13099,15 +13099,18 @@ builder (`market::items::build_items_query`).
     `cheapest` sorts by the price shown, with unsold items last.
 - **The open item orders, read once:** some `/v3/catalog/items` pages need
   the open order of more items than they show. These are the price sorts,
-  `isOnSale`, a price range in credits or in MANA, and the search relevance,
-  which `/v1/search`'s items section reads too. For them, a lateral per
-  item would verify every filtered item's orders before the LIMIT.
+  `isOnSale`, and a price range in credits or in MANA. For them, a lateral
+  per item would verify every filtered item's orders before the LIMIT.
   Instead the read runs up to three statements on its snapshot, at its clock
   and trades floor (`items::items_rows`):
   1. **The winners:** each item key's order, as the lateral picks it, from
      the item orders of `unified_trades` (`DISTINCT ON` in the same order).
      The statement doesn't read the item, so a sold-out or unapproved item
-     keeps its order.
+     keeps its order. A request that names creators reads only the orders
+     they signed, and one that names contracts the orders signed by the
+     creators of those contracts' items (`items::OffersOf`): an order counts
+     only when its item's creator signed it. Read by contract, every resale
+     of a contract would be read and dropped.
   2. **The page:** it joins the winners on the item's key, from bound
      arrays.
   3. **The total:** run when the page is full and a predicate reads the
@@ -13128,9 +13131,18 @@ builder (`market::items::build_items_query`).
   reads `shop.items` and `shop.collections` once.
 
   The other pages stop at their LIMIT after one lateral per row, and keep
-  it: newest, name, `ids=`, and one contract with one item id.
-- **Known limit:** each such request re-verifies every open item order, and
-  its page and total read every filtered item.
+  it: newest, name, `ids=`, and one contract with one item id. A search in
+  one of these orders or by its relevance, as `/v1/search`'s items section
+  is, chooses its page from the items, then reads the orders of that page:
+  a lateral per row would also read the orders of the rows it skips. By
+  relevance, JIT is off from the page to the end of the transaction
+  (`SET LOCAL jit = off`), the total and the rest of `/v1/search` included:
+  the planner prices the relevance of every name high enough for PostgreSQL
+  to compile the statement on each request, and the later statements don't
+  need it.
+- **Known limit:** each such request that names no creator and no contract
+  re-verifies every open item order, and its page and total read every
+  filtered item.
   - **Warm:** on the development deployment (2026-12-07) the winners cost
     1,485 orders, 24,186 buffers and about 70 ms. A page or a total then
     reads at most about 2,970 buffers, both tables whole, in 15–125 ms.

@@ -4922,7 +4922,7 @@ async fn a_stored_malformed_token_id_does_not_break_the_bid_or_listing_reads() {
 #[tokio::test]
 async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
     use super::items::{
-        CatalogItemsParams, ItemFilters, ItemOffers, ServedItems, build_items_query,
+        CatalogItemsParams, ItemFilters, ItemOffers, OffersOf, ServedItems, build_items_query,
         build_items_query_over, read_item_winners,
     };
     use super::shop::ShopSortBy;
@@ -4996,7 +4996,9 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
     let now = chrono::Utc::now().naive_utc();
     // The full page takes the orders read once, so the two reads stay independent.
     let mut conn = pool.acquire().await.unwrap();
-    let winners = read_item_winners(&mut conn, "1", now, None).await.unwrap();
+    let winners = read_item_winners(&mut conn, "1", now, None, OffersOf::All)
+        .await
+        .unwrap();
     drop(conn);
     let rows = async |filter: &ItemFilters, catalog: &CatalogItemsParams, count: bool| {
         let offers = if filter.ids.is_empty() {
@@ -5245,7 +5247,8 @@ async fn assert_grid_reads_its_winners(
     phase: &str,
 ) -> GridRun {
     use super::items::{
-        items_rows, parse_catalog_items_params, parse_filters, read_item_winners, reads_winners,
+        ItemOffers, OffersOf, build_items_query_over, items_rows, parse_catalog_items_params,
+        parse_filters, read_item_winners, reads_winners,
     };
     use sqlx::Row;
     let _legs = super::trade_listing::test_support::reads_on(legs);
@@ -5254,7 +5257,9 @@ async fn assert_grid_reads_its_winners(
         .execute(&mut *tx)
         .await
         .unwrap();
-    let winners = read_item_winners(&mut tx, rate, now, since).await.unwrap();
+    let winners = read_item_winners(&mut tx, rate, now, since, OffersOf::All)
+        .await
+        .unwrap();
     let (mut read, mut read_answered) = (0, 0);
     let mut shown = std::collections::BTreeSet::new();
     for query in requests {
@@ -5276,6 +5281,24 @@ async fn assert_grid_reads_its_winners(
             expected,
             "{phase}, legs {legs}, floor {since:?}, rate {rate}: {query}"
         );
+        if query.contains("search=") {
+            // The lateral reads a search page first, as the grid does; the
+            // winners' form sorts every item with its order.
+            let offers = ItemOffers::Winners(&winners);
+            let catalog = Some(&catalog);
+            let (sql, args) =
+                build_items_query_over(&f, served, Some(rate), catalog, now, since, false, offers);
+            let sorted = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                .persistent(false)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(
+                raw_rows(&rows),
+                raw_rows(&sorted),
+                "{phase}, legs {legs}: {query}"
+            );
+        }
         // The read's next statement plans with nested loops again.
         let nested: String = sqlx::query_scalar("SELECT current_setting('enable_nestloop')")
             .fetch_one(&mut *tx)
@@ -5319,11 +5342,11 @@ async fn assert_grid_reads_its_winners(
 
 /// `/v3/catalog/items` reads each open item order once where the orders
 /// decide which items pass or their order: the price sorts, on sale or not,
-/// the price ranges in credits and in MANA, and the search relevance. Every
-/// request answers byte for byte as the per-item lateral does, page and
-/// total, on one snapshot: with the listing legs off, and on before the
-/// drain (every trade live), after it (the legs) and with a trade the
-/// journal names; with no trades floor and with one. The states: two orders
+/// and the price ranges in credits and in MANA. Every request answers byte
+/// for byte as the per-item lateral does, page and total, on one snapshot, and
+/// a search as the winners' form does too: with the listing legs off, and on
+/// before the drain (every trade live), after it (the legs) and with a trade
+/// the journal names; with no trades floor and with one. The states: two orders
 /// of equal credit price, MANA against USD-pegged, broken by `created_at`;
 /// one trade paying two beneficiaries the same; a sold-out item with an
 /// open order; expired, not yet effective, cancelled and sold orders; a
@@ -5374,8 +5397,8 @@ async fn the_items_grid_reads_each_open_item_order_once() {
          FROM (VALUES (1, 'Red Hat', 'epic', 'hat', 'wearable_v2'), (2, 'Blue Hat', 'common', 'hat', 'wearable_v2'), \
                       (3, 'Green Shirt', 'epic', 'upper_body', 'wearable_v2'), (4, 'Gold Shirt', 'common', 'upper_body', 'wearable_v2'), \
                       (5, 'Fake Hat', 'common', 'hat', 'wearable_v2'), (6, 'Store Hat', 'epic', 'hat', 'wearable_v2'), \
-                      (7, 'Mirrored Cap', 'common', 'hat', 'wearable_v2'), (8, 'Free Cap', 'common', 'hat', 'wearable_v2'), \
-                      (9, 'Huge Cap', 'epic', 'hat', 'wearable_v2'), (10, 'Plain Mask', 'common', 'mask', 'wearable_v2'), \
+                      (7, 'Mirrored-Cap', 'common', 'hat', 'wearable_v2'), (8, 'Free-Cap', 'common', 'hat', 'wearable_v2'), \
+                      (9, 'Huge-Cap', 'epic', 'hat', 'wearable_v2'), (10, 'Plain-Mask', 'common', 'mask', 'wearable_v2'), \
                       (11, 'Hidden Mask', 'common', 'mask', 'wearable_v2'), (12, 'Twin Hat', 'common', 'hat', 'wearable_v2'), \
                       (13, 'Wave', 'common', 'dance', 'emote_v1'), (14, 'Hug', 'common', 'dance', 'emote_v1')) \
               v(id, name, rarity, category, item_type) \
@@ -5525,6 +5548,11 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             "first=3&search=hat",
             "first=48&search=hat",
             "first=3&skip=3&search=hat&sortBy=relevance",
+            "first=3&skip=2&search=hat&sortBy=newest",
+            "first=3&skip=2&search=hat&sortBy=name",
+            // No words to rank by: the newest first.
+            "first=48&search=-",
+            "first=2&skip=1&search=-",
             "first=3&search=hat&sortBy=cheapest",
             "first=3&search=hat&sortBy=newest&isOnSale=false",
             "first=3&sortBy=cheapest&minPriceCredits=1",
@@ -5549,6 +5577,7 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         format!("first=3&skip=3&creator={CREATOR}&isOnSale=false"),
         format!("first=3&contractAddress={a}&sortBy=most_expensive"),
         format!("contractAddress={a}&itemId=1&sortBy=cheapest"),
+        format!("contractAddress={a}&itemId=1&search=hat&sortBy=cheapest"),
         format!("contractAddress={a}&itemId=12&sortBy=cheapest&isOnSale=true"),
         format!("first=1&skip=1&contractAddress={a}&itemId=12&sortBy=cheapest"),
     ]);
@@ -5568,7 +5597,9 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         ("first=48&sortBy=newest&isOnSale=false".to_owned(), true),
         ("first=48&sortBy=name&maxPriceCredits=5".to_owned(), true),
         ("first=48&minPrice=1".to_owned(), true),
-        ("first=3&search=hat".to_owned(), true),
+        ("first=3&search=hat".to_owned(), false),
+        ("first=3&search=-".to_owned(), false),
+        ("first=3&search=hat&isOnSale=true".to_owned(), true),
     ] {
         let pairs: Vec<(String, String)> = query
             .split('&')
@@ -5671,6 +5702,222 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             run.shown
         );
     }
+    own.drop().await;
+}
+
+/// A search chooses its page from the items and then reads the orders of that
+/// page alone, in each order that reads no price: by relevance, without
+/// compiling the statement, and the newest first when it has no words.
+#[tokio::test]
+async fn a_search_page_reads_the_orders_of_its_items_alone() {
+    use super::items::{
+        ServedItems, build_items_query, items_rows, parse_catalog_items_params, parse_filters,
+    };
+    fn most_loops(node: &Value) -> f64 {
+        let own = match node["Node Type"].as_str() {
+            Some("Limit") => node["Actual Loops"].as_f64().unwrap(),
+            _ => 0.0,
+        };
+        let below = node["Plans"].as_array().into_iter().flatten();
+        below.map(most_loops).fold(own, f64::max)
+    }
+    let Some(own) = super::tests::support::OwnDb::create("items_search_page").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let a = contract_of(&tag(), 1);
+    for id in 0..12 {
+        let id = id.to_string();
+        seed_item_row(pool, &a, &id, CREATOR).await;
+        item_listing(pool, "MATIC", 137, &a, &id, "3000000000000000000").await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET name = 'Red-Hat ' || item_id, search_is_collection_approved = true",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let (served, now) = (ServedItems::mainnets(), chrono::Utc::now().naive_utc());
+    for (legs, search, sort) in [false, true].into_iter().flat_map(|legs| {
+        [
+            ("hat", None),
+            ("-", None),
+            ("hat", Some("newest")),
+            ("hat", Some("name")),
+        ]
+        .map(|(search, sort)| (legs, search, sort))
+    }) {
+        let what = format!("{search}, sort {sort:?}, legs {legs}");
+        let pairs: Vec<_> = [("search", search), ("first", "3"), ("skip", "6")]
+            .into_iter()
+            .chain(sort.map(|sort| ("sortBy", sort)))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let f = parse_filters(&pairs).unwrap();
+        let catalog = parse_catalog_items_params(&pairs);
+        let _legs = super::trade_listing::test_support::reads_on(legs);
+        let mut tx = pool.begin().await.unwrap();
+        let (rows, total) =
+            items_rows(&mut tx, &f, &served, Some("0.5"), Some(&catalog), now, None)
+                .await
+                .unwrap();
+        assert_eq!((rows.len(), total), (3, 12), "{what}");
+        if sort.is_none() {
+            let jit: String = sqlx::query_scalar("SHOW jit")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(jit, "off", "{what}");
+        }
+        let (sql, args) =
+            build_items_query(&f, &served, Some("0.5"), Some(&catalog), now, None, false);
+        let plan: Value = sqlx::query_scalar_with(
+            sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}")),
+            args,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(most_loops(&plan[0]["Plan"]), 3.0, "{what}: {plan}");
+    }
+    own.drop().await;
+}
+
+/// A grid that names creators or contracts reads only the orders those
+/// items' creators signed, and answers as the per-item lateral does.
+#[tokio::test]
+async fn an_items_grid_of_creators_or_contracts_reads_only_their_orders() {
+    use super::items::{
+        OffersOf, ServedItems, items_rows, parse_catalog_items_params, parse_filters,
+        read_item_winners,
+    };
+    use sqlx::Connection as _;
+    const OTHER: &str = "0x00000000000000000000000000000000000000e7";
+    const NOBODY: &str = "0x00000000000000000000000000000000000000e8";
+    let Some(own) = super::tests::support::OwnDb::create("items_grid_creators").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    super::owned_items::test_support::publish(
+        pool,
+        &super::chain_walk::ChainNet::ALL,
+        false,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let t = tag();
+    let (a, b, c) = (contract_of(&t, 1), contract_of(&t, 2), contract_of(&t, 3));
+    for (contract, item, creator, price) in [
+        (&a, "0", CREATOR, "3000000000000000000"),
+        (&a, "1", CREATOR, "1000000000000000000"),
+        (&b, "0", OTHER, "2000000000000000000"),
+        (&c, "0", CREATOR, "5000000000000000000"),
+    ] {
+        seed_item_row(pool, contract, item, creator).await;
+        item_listing(pool, "MATIC", 137, contract, item, price).await;
+    }
+    seed_item_row(pool, &a, "2", CREATOR).await;
+    // A resale beside each creator's own orders.
+    backed_resale(pool, "matic", 137, &a, "1").await;
+    backed_resale(pool, "matic", 137, &b, "1").await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mixed_case = CREATOR.to_uppercase().replace("0X", "0x");
+    let requests: Vec<String> = [
+        format!("creator={mixed_case}"),
+        format!("creator={OTHER}"),
+        format!("creator={CREATOR}&creator={OTHER}"),
+        format!("creator={NOBODY}"),
+        format!("contractAddress={a}"),
+        format!("contractAddress={b}&contractAddress={c}"),
+        format!("contractAddress={NOBODY}"),
+        format!("creator={OTHER}&contractAddress={a}"),
+        format!("creator={CREATOR}&contractAddress={a}"),
+    ]
+    .iter()
+    .flat_map(|of| {
+        [
+            "isOnSale=true",
+            "isOnSale=false",
+            "sortBy=cheapest",
+            "sortBy=most_expensive",
+            "minPriceCredits=11",
+        ]
+        .map(|q| format!("{q}&{of}"))
+    })
+    .collect();
+    let now = chrono::Utc::now().naive_utc();
+    let mainnets = ServedItems::mainnets();
+    let check = async |phase: &str, winners: usize| {
+        for legs in [false, true] {
+            let served = (&mainnets, "0.5");
+            let run =
+                assert_grid_reads_its_winners(pool, &requests, now, None, legs, served, phase)
+                    .await;
+            assert_eq!(run.winners, winners, "{phase}, legs {legs}");
+            assert_eq!(run.reading, requests.len(), "{phase}, legs {legs}");
+            let _legs = super::trade_listing::test_support::reads_on(legs);
+            // A connection of its own holds only the statements read here.
+            let mut conn = sqlx::PgConnection::connect_with(&pool.connect_options())
+                .await
+                .unwrap();
+            sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            for query in &requests {
+                let pairs: Vec<(String, String)> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect();
+                let f = parse_filters(&pairs).unwrap();
+                let catalog = parse_catalog_items_params(&pairs);
+                items_rows(
+                    &mut conn,
+                    &f,
+                    &mainnets,
+                    Some("0.5"),
+                    Some(&catalog),
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            }
+            let reads: Vec<String> = sqlx::query_scalar(
+                "SELECT statement FROM pg_prepared_statements WHERE statement LIKE '%DISTINCT ON (lower(u.network)%' AND statement NOT LIKE '%pg_prepared%'",
+            )
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+            assert!(!reads.is_empty(), "{phase}, legs {legs}");
+            for sql in &reads {
+                assert!(sql.contains("signer = ANY("), "{phase}, legs {legs}: {sql}");
+            }
+            for (of, orders) in [
+                (OffersOf::Creators(&[CREATOR.to_owned()]), winners - 1),
+                (OffersOf::Creators(&[NOBODY.to_owned()]), 0),
+                (OffersOf::CreatorsOf(std::slice::from_ref(&b)), 1),
+                (OffersOf::CreatorsOf(&[b.clone(), c.clone()]), winners),
+                (OffersOf::CreatorsOf(&[NOBODY.to_owned()]), 0),
+            ] {
+                let read = read_item_winners(&mut conn, "0.5", now, None, of).await;
+                assert_eq!(read.unwrap().len(), orders, "{phase}, legs {legs}");
+            }
+            sqlx::query("ROLLBACK").execute(&mut conn).await.unwrap();
+        }
+    };
+    check("before the drain", 4).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    check("after the drain", 4).await;
+    // Journaled: the item without an order gets one.
+    item_listing(pool, "MATIC", 137, &a, "2", "4000000000000000000").await;
+    check("journaled", 5).await;
     own.drop().await;
 }
 

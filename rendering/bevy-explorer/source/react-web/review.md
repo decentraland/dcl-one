@@ -1379,6 +1379,9 @@ Expectations:
   The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
+- **The notifications poll runs every 30 s, from a random point after world entry**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_INTERVAL_S`), so a toast or a reward popup may come that much
+  after its notification; opening the panel reads the list at once.
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
   (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
   carries its block's time and is stored minutes later, after newer ones may have arrived
