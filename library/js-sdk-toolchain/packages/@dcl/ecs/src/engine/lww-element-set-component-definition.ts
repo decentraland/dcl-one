@@ -734,7 +734,7 @@ export function createComponentDefinitionFromSchema<T>(
       coreHoldsValues = !!core
     },
     __forget(entity) {
-      if (data.has(entity) || isDirty(dirtyIterator, entity)) return
+      if (!timestamps.has(entity) || data.has(entity) || isDirty(dirtyIterator, entity)) return
       timestamps.delete(entity)
     },
     __onChangeCallbacks(entity, value) {

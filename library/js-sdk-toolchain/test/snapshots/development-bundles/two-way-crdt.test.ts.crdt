@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=744.8k bytes
+SCENE_COMPILED_JS_SIZE_PROD=744.6k bytes
 THE BUNDLE HAS SOURCEMAPS
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
@@ -12,7 +12,7 @@ EVAL test/snapshots/development-bundles/two-way-crdt.test.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 86k
-  MALLOC_COUNT = 22359
+  MALLOC_COUNT = 22360
   ALIVE_OBJS_DELTA ~= 4.45k
 CALL onStart()
   LOG: ["Adding one to position.y=0"]
@@ -60,4 +60,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 8k
   MALLOC_COUNT = -40
   ALIVE_OBJS_DELTA ~= -0.01k
-  MEMORY_USAGE_COUNT ~= 1901.07k bytes
+  MEMORY_USAGE_COUNT ~= 1899.94k bytes

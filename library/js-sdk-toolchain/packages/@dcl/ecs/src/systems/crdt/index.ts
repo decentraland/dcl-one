@@ -16,7 +16,7 @@ import type { CrdtMessageHeader, CrdtMessage } from '../../serialization/crdt/ty
 import { CrdtMessageType } from '../../serialization/crdt/types'
 import type { BuiltWith, NativeCore, NativeReceiving, ReceiveMessage, Transport } from './types'
 import { authoritativeCrdtSceneSystem } from './authoritative'
-import { listedComponents } from './listed'
+import { forgetTimestamps, listedComponents } from './listed'
 import { networkParents } from './network-parents'
 import { PutNetworkComponentOperation } from '../../serialization/crdt/network/putComponentNetwork'
 import { componentNumberFromName } from '../../components/component-number'
@@ -768,15 +768,7 @@ export function crdtSceneSystem(
       rendered.delete(entity)
       transformTimes.delete(entity)
     }
-    // (a reserved entity may be written to after its removal, so its timestamps still count; one
-    // that peers know of and this scene removed keeps its `NetworkEntity`, and the rest with it)
-    const forgotten = entities.filter(
-      (entity) => engine.entityContainer.getEntityState(entity) === EntityState.Removed && !NetworkEntity.has(entity)
-    )
-    core?.forget?.(forgotten)
-    for (const component of engine.componentsIter()) {
-      for (const entity of forgotten) component.__forget?.(entity)
-    }
+    forgetTimestamps(engine, core, entities, NetworkEntity)
   }
 
   /**
