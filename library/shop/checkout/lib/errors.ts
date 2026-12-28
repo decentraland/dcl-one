@@ -106,6 +106,7 @@ export const ERROR_COPY = {
   cantBuyOwn: "You can't buy your own listing.",
   reported: "This item was reported as stolen, so this can't be completed.",
   reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
+  tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought. A web3 wallet that pays the network fee can still buy it.",
 } as const;
 
 export function wrongNetworkText(current: number, required: number): string {
@@ -117,6 +118,7 @@ export function wrongNetworkText(current: number, required: number): string {
  * availability failures; anything unrecognised returns `fallback`.
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean } = {}): string {
+  if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;

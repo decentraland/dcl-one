@@ -42,7 +42,7 @@ const TEXT = {
   creditsAlone:
     "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
   manaAlone:
-    "Your MANA doesn't cover this on its own. Tick Credits too to pay part of it with them.",
+    "MANA can't pay for this on its own. Tick Credits too to pay part of it with them.",
   cancel: 'Cancel',
   buy: 'Buy',
   itemFallback: 'Item'

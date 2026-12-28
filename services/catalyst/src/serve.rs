@@ -1433,6 +1433,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                         .max(1),
                 ),
                 collections_chain_id: config.economy.collections_chain_id,
+                relay_minimum: alloy_primitives::U256::from_str_radix(
+                    &config.economy.min_sale_value_in_wei,
+                    10,
+                )
+                .map(shop::types::ManaWei::new)
+                .context("MIN_SALE_VALUE_IN_WEI")?,
             },
             eip1654.clone(),
         )

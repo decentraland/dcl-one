@@ -232,6 +232,46 @@ async fn the_lines_of_a_request_share_the_reads_of_its_wallet() {
     }
 }
 
+/// Only the server knows the relay's minimum: a buyer learns it from the methods and the gas the offer names.
+#[tokio::test]
+async fn a_price_below_the_relays_minimum_is_offered_in_mana_only_to_a_wallet_that_pays_its_gas() {
+    let Some((mut state, _)) = node(137).await else {
+        return;
+    };
+    Arc::get_mut(&mut state).unwrap().settings.relay_minimum = ManaWei::from_mana(1);
+    // Item 0 stays at 1 MANA.
+    sqlx::query("UPDATE shop.items SET price = 600000000000000000 WHERE item_id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let lines: Vec<LineRequest> = [mint(0), mint(1)]
+        .into_iter()
+        .map(|line| serde_json::from_value(line).unwrap())
+        .collect();
+    let rates = mana_usd_rates(&state.pool).await.unwrap();
+    let buyer = EvmAddress::parse(CREATOR).unwrap();
+    let both = json!(["credits", "mana"]);
+    for (session, below) in [
+        (
+            Session::Web2 { account: buyer },
+            (json!(["credits"]), Value::Null),
+        ),
+        (Session::Web3 { wallet: buyer }, (both.clone(), json!(true))),
+    ] {
+        let reads = Arc::new(Reads::until(Instant::now() + Duration::from_secs(10)));
+        let answers = quote_lines(&state, session, &lines, &rates, 0, &reads).await;
+        let terms: Vec<(Value, Value)> = answers
+            .iter()
+            .map(|answer| {
+                let offer = serde_json::to_value(answer).unwrap();
+                let gas = offer["mana"]["nativeGasRequired"].clone();
+                (offer["eligibility"]["allowed"].clone(), gas)
+            })
+            .collect();
+        assert_eq!(terms, [(both.clone(), json!(false)), below], "{session:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_repeated_line_is_quoted_once_and_answered_in_its_place() {
     let Some((state, node)) = node(137).await else {
