@@ -2743,9 +2743,9 @@ async fn deep_sales_pages_keep_equal_timestamps_in_id_order_across_networks() {
     db.drop().await;
 }
 
-/// A seller's pages hold their own sales alone, in the page's order, and
-/// the statement reads those sales once for the page, the total and the
-/// seller evidence.
+/// A seller's pages hold their own sales alone, those the filters keep, in the
+/// page's order, and the statement reads those sales once for the page, the
+/// total and the seller evidence.
 #[tokio::test]
 async fn a_sellers_pages_read_their_sales_once() {
     let Some(db) = ScratchDb::create().await else {
@@ -2770,14 +2770,15 @@ async fn a_sellers_pages_read_their_sales_once() {
         sale_fold::pass(&db.pool, &Rpc::at(&st.http, &url), net)
             .await
             .unwrap();
-        // Every third sale is ALICE's; three sales share each second.
+        // Every third sale is ALICE's; three sales share each second. The even
+        // ones sell CARL's wearable, the odd ones DAVE's emote.
         sqlx::query("WITH executions AS (INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time)
             SELECT $1,$2,i,'0x'||lpad(to_hex(i),64,'0'),$3,'order',1000-i/3 FROM generate_series(0,29) i
             RETURNING network,block_number,log_index,tx_hash)
-            INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,seller,buyer,price,currency)
-            SELECT network,block_number,log_index,0,network||'-'||log_index,$4,'order',$3,log_index,CASE WHEN log_index%3=0 THEN $4 ELSE $5 END,$4,1+log_index,$6 FROM executions")
+            INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,item_id,token_id,seller,buyer,price,currency)
+            SELECT network,block_number,log_index,0,network||'-'||log_index,$4,'order',CASE WHEN log_index%2=0 THEN $3 ELSE $7 END,1,log_index,CASE WHEN log_index%3=0 THEN $4 ELSE $5 END,$4,1+log_index,$6 FROM executions")
             .bind(net.db_name()).bind(height as i64).bind(CARL).bind(ALICE).bind(BOB)
-            .bind(crate::market::listings::mana_token(net.chain_id())).execute(&db.pool).await.unwrap();
+            .bind(crate::market::listings::mana_token(net.chain_id())).bind(DAVE).execute(&db.pool).await.unwrap();
         expected.extend(
             (0..30)
                 .filter(|i| i % 3 != 0)
@@ -2792,6 +2793,18 @@ async fn a_sellers_pages_read_their_sales_once() {
     .execute(&db.pool)
     .await
     .unwrap();
+    for (item_type, contract, category) in
+        [("wearable_v2", CARL, "hat"), ("emote_v1", DAVE, "dance")]
+    {
+        for net in ChainNet::ALL {
+            let network = net.db_name();
+            let urn = format!("{network}-{category}");
+            seed_item(
+                &db.pool, network, contract, 1, &urn, category, item_type, category,
+            )
+            .await;
+        }
+    }
     // One connection, which keeps the statement the route prepared.
     let one = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -2799,22 +2812,45 @@ async fn a_sellers_pages_read_their_sales_once() {
         .await
         .unwrap();
     let app = market_router(state_over(one.clone(), "http://127.0.0.1", settings, false));
-    let mut newest = expected.clone();
-    newest.sort_by(|(a, x), (b, y)| (a / 3, x).cmp(&(b / 3, y)));
-    let mut dearest = expected;
-    dearest.sort_by(|(a, x), (b, y)| (b, x).cmp(&(a, y)));
-    for (sort, ordered) in [("newest", newest), ("most_expensive", dearest)] {
-        for (first, skip) in [(5, 0), (100, 0), (7, 11), (5, 39), (5, 40)] {
-            let path = format!("/v1/sales?seller={BOB}&sortBy={sort}&first={first}&skip={skip}");
-            let (code, page) = get_json(&app, &path).await;
-            assert_eq!(code, StatusCode::OK, "{path} {page}");
-            assert_eq!(page["total"], ordered.len(), "{path}");
-            let ids: Vec<_> = page["data"].as_array().unwrap().iter().collect();
-            let want: Vec<_> = ordered.iter().skip(skip).take(first).collect();
-            assert_eq!(ids.len(), want.len(), "{path}");
-            for (row, (_, id)) in ids.into_iter().zip(want) {
-                assert_eq!(row["id"], id.as_str(), "{path}");
-                assert_eq!(row["seller"], BOB, "{path}");
+    // Sale `i` costs `1 + i` wei, at second `1000 - i / 3`.
+    type Keeps = fn(i32) -> bool;
+    let filters: [(String, Keeps); 6] = [
+        (String::new(), |_| true),
+        ("&category=wearable".into(), |i| i % 2 == 0),
+        (format!("&contractAddress={DAVE}"), |i| i % 2 == 1),
+        ("&minPrice=5&maxPrice=20".into(), |i| (4..20).contains(&i)),
+        ("&from=993500&to=998999".into(), |i| {
+            (2..7).contains(&(i / 3))
+        }),
+        (
+            format!(
+                "&category=emote&contractAddress={DAVE}&minPrice=5&maxPrice=20&from=993500&to=998999"
+            ),
+            |i| i % 2 == 1 && (6..20).contains(&i),
+        ),
+    ];
+    for (filter, keeps) in filters {
+        let mut newest = expected.clone();
+        newest.retain(|(i, _)| keeps(*i));
+        assert!(!newest.is_empty(), "{filter}");
+        newest.sort_by(|(a, x), (b, y)| (a / 3, x).cmp(&(b / 3, y)));
+        let mut dearest = newest.clone();
+        dearest.sort_by(|(a, x), (b, y)| (b, x).cmp(&(a, y)));
+        for (sort, ordered) in [("newest", newest), ("most_expensive", dearest)] {
+            for (first, skip) in [(5, 0), (100, 0), (7, 11), (5, 39), (5, 40)] {
+                let path = format!(
+                    "/v1/sales?seller={BOB}{filter}&sortBy={sort}&first={first}&skip={skip}"
+                );
+                let (code, page) = get_json(&app, &path).await;
+                assert_eq!(code, StatusCode::OK, "{path} {page}");
+                assert_eq!(page["total"], ordered.len(), "{path}");
+                let ids: Vec<_> = page["data"].as_array().unwrap().iter().collect();
+                let want: Vec<_> = ordered.iter().skip(skip).take(first).collect();
+                assert_eq!(ids.len(), want.len(), "{path}");
+                for (row, (_, id)) in ids.into_iter().zip(want) {
+                    assert_eq!(row["id"], id.as_str(), "{path}");
+                    assert_eq!(row["seller"], BOB, "{path}");
+                }
             }
         }
     }
