@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -79,6 +80,14 @@ async fn community_requests_page(
     if !standing.has(CommunityPermission::ViewRequests) {
         return Err(CommError::not_authorized(format!(
             "The user {signer} doesn't have permission to view requests"
+        )));
+    }
+    if !queries::community_exists(&state.pool, id, false)
+        .await
+        .map_err(super::http::database_error)?
+    {
+        return Err(CommError::not_found(format!(
+            "Community not found: {id_str}"
         )));
     }
     let pagination = get_pagination_params(pairs);
@@ -287,6 +296,17 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
 
+fn public_takes_no_requests() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(super::http::error_body(
+            "Bad Request",
+            "Public communities do not accept requests to join",
+        )),
+    )
+        .into_response()
+}
+
 pub async fn create_request(
     State(state): State<SharedState>,
     caller: super::auth::Caller,
@@ -374,14 +394,7 @@ pub async fn create_request(
             .into_response();
     }
     if !private && kind == "request_to_join" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(super::http::error_body(
-                "Bad Request",
-                "Public communities do not accept requests to join",
-            )),
-        )
-            .into_response();
+        return public_takes_no_requests();
     }
 
     let banned: Option<bool> = try_resp!(map_db(
@@ -419,20 +432,29 @@ pub async fn create_request(
         .await
     ));
     // Retain the source's observed request identity across a concurrent
-    // cancellation, then recheck the ban under the mutation lock. Moving the
+    // cancellation, then recheck the community and the ban under the mutation
+    // lock: it may have become public and accepted its requests. Moving the
     // pending read after this wait would turn a cancelled opposite request
     // into a fresh invitation instead of refusing the stale acceptance.
     let mut guard = try_resp!(map_db(acquire_membership(&state.pool, community_id).await));
-    let banned: Option<bool> = try_resp!(map_db(
-        sqlx::query_scalar(
-            "SELECT active FROM social.community_bans WHERE community_id=$1 AND banned_address=$2"
+    let now: Option<(bool, bool)> = try_resp!(map_db(
+        sqlx::query_as(
+            "SELECT c.private, EXISTS (SELECT 1 FROM social.community_bans b \
+                 WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active) \
+             FROM social.communities c WHERE c.id = $1 AND c.active AND NOT c.suspended"
         )
         .bind(community_id)
         .bind(&member_address)
         .fetch_optional(&mut *guard)
         .await
     ));
-    if banned.unwrap_or(false) {
+    let Some((private, banned)) = now else {
+        return err_json(StatusCode::NOT_FOUND, format!("Community not found: {id}"));
+    };
+    if !private && kind == "request_to_join" {
+        return public_takes_no_requests();
+    }
+    if banned {
         return err_json(
             StatusCode::UNAUTHORIZED,
             format!("The user {member_address} is banned from the community {id}"),
@@ -751,6 +773,65 @@ pub(super) async fn request_settled(
         state.member_status_changed(community, member, true).await;
     }
     notify_request(state, community, request_id, member, kind, status).await;
+}
+
+/// Requests accepted together whose members are told at the same time.
+const ACCEPTED_AT_A_TIME: usize = 4;
+
+/// What follows the requests accepted because their community became public:
+/// each member's notification and status. The others see a member's status only
+/// while the member is online, so an offline one is told alone. Who is no
+/// member when their turn comes, or whose community closed, is told nothing.
+pub(super) async fn requests_accepted(
+    state: &super::State,
+    community: CommunityId,
+    accepted: &[(Uuid, Address)],
+) {
+    let online = state.online_wallets();
+    futures::stream::iter(accepted)
+        .for_each_concurrent(ACCEPTED_AT_A_TIME, |(request_id, member)| {
+            let online = online.contains(member.as_str());
+            async move {
+                if !belongs_to_open_community(state, community, member).await {
+                    return;
+                }
+                if online {
+                    state.member_status_changed(community, member, true).await;
+                } else {
+                    state.member_told_of_join(community, member).await;
+                }
+                notify_request(
+                    state,
+                    community,
+                    *request_id,
+                    member,
+                    "request_to_join",
+                    "accepted",
+                )
+                .await;
+            }
+        })
+        .await;
+}
+
+async fn belongs_to_open_community(
+    state: &super::State,
+    community: CommunityId,
+    member: &Address,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM social.community_members m \
+           JOIN social.communities c ON c.id = m.community_id \
+          WHERE m.community_id = $1 AND m.member_address = $2 AND c.active AND NOT c.suspended)",
+    )
+    .bind(community)
+    .bind(member)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, %community, %member, "member lookup failed, the join is not announced");
+        false
+    })
 }
 
 /// Upstream `notifyStakeholdersAboutRequest` (`logic/community/requests.ts`

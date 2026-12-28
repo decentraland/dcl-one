@@ -288,6 +288,7 @@ fn write_report(args: ReportArgs) -> Result<i32, Failure> {
         None => None,
     };
     let options = crate::report::ReportOptions {
+        entry: args.entry,
         dir: PathBuf::from(given(&args.dir).unwrap_or(".")),
         title: given(&args.title).unwrap_or("Benchmark").to_string(),
         pr,

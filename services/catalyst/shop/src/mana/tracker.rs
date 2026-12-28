@@ -356,8 +356,7 @@ pub fn applied_coupon(
     to: Option<Address>,
     input: &[u8],
 ) -> Result<Option<(Address, Vec<u8>)>, String> {
-    use crate::evm::abi::{decode_meta_tx_full, modelled_coupons, offchain};
-    use alloy_sol_types::SolCall;
+    use crate::evm::abi::{DecodeCall, decode_meta_tx_full, modelled_coupons, offchain};
     if to != Some(venue) {
         return Err(format!(
             "the transaction called {}, not the venue {venue:#x}",
@@ -371,14 +370,14 @@ pub fn applied_coupon(
     let names = |t: &offchain::Trade| {
         format!("{:#x}", alloy_primitives::keccak256(&t.signature)).eq_ignore_ascii_case(reference)
     };
-    if let Ok(call) = offchain::acceptCall::abi_decode(&inner) {
+    if let Ok(call) = offchain::acceptCall::decode_call(&inner) {
         return if call._trades.iter().any(names) {
             Ok(None)
         } else {
             Err("the transaction does not carry the trade the row names".into())
         };
     }
-    let call = offchain::acceptWithCouponCall::abi_decode(&inner)
+    let call = offchain::acceptWithCouponCall::decode_call(&inner)
         .map_err(|_| "the transaction is neither accept nor acceptWithCoupon".to_string())?;
     let index = call
         ._trades
@@ -586,7 +585,7 @@ pub async fn step(
         .await?;
         return Ok("unknown-chain");
     };
-    let (reader, why) = match state.reader(chain_id).await {
+    let (reader, why) = match state.reader(chain_id, None).await {
         Ok(Some(reader)) => (Some(reader), String::new()),
         Ok(None) => (None, "no JSON-RPC endpoint for the chain".to_string()),
         Err(refusal) => (None, refusal.to_string()),

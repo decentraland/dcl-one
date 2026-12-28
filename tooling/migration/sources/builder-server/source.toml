@@ -23,7 +23,8 @@ minters and reviewed_at columns (no target column). collection_publications
 stays the node's.
 
 collection, virtual_third_party (updated_at), collection_event (changed_at:
-the later of the event's created_at and its collection's updated_at), item
+the latest of the event's created_at, its collection's updated_at and the
+closing decision's created_at for an approval request), item
 and item_content (changed_at: the latest stamp of the item, its collection
 and its newest item curation, which the row derives from) walk by a
 watermark; the curation and cheque steps read their whole set. After a

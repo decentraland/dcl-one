@@ -8,9 +8,7 @@
 
 use sqlx::{PgConnection, PgPool};
 
-use super::{
-    KIND_APPROVED_FOR_ALL, KIND_UPDATE_MANAGER, LandOperators, ParcelSubject, UpdatableParcel,
-};
+use super::{KIND_APPROVED_FOR_ALL, KIND_UPDATE_MANAGER, LandOperators, ParcelSubject};
 
 /// What one parcel resolves to: its subject and the four operator legs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,35 +508,6 @@ impl Store {
         .await
     }
 
-    /// The parcels `owner` holds, directly (`token_right_owner_idx`) or
-    /// through an estate; `via_estate` says which. Bounded by `limit`.
-    pub async fn parcels_owned_by(
-        &self,
-        owner: &str,
-        limit: i64,
-    ) -> Result<Vec<UpdatableParcel>, sqlx::Error> {
-        let rows: Vec<(String, i32, i32, Option<String>, bool)> = sqlx::query_as(
-            "SELECT tr.token_id::text, tr.x, tr.y, tr.owner, false \
-             FROM land_authz.token_right tr \
-             WHERE tr.token_address = $1 AND tr.owner = lower($2) AND tr.x IS NOT NULL \
-             UNION ALL \
-             SELECT pt.token_id::text, pt.x, pt.y, et.owner, true \
-             FROM land_authz.token_right et \
-             JOIN land_authz.estate_land el ON el.estate_token_id = et.token_id \
-             JOIN land_authz.token_right pt ON pt.token_address = $1 AND pt.token_id = el.land_token_id \
-             WHERE et.token_address = $3 AND et.owner = lower($2) \
-             ORDER BY 2, 3 \
-             LIMIT $4",
-        )
-        .bind(&self.land_registry)
-        .bind(owner)
-        .bind(&self.estate_registry)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(updatable).collect())
-    }
-
     /// [`Self::parcels_with_update_operator_page_on`] on a pool connection,
     /// for tests.
     #[cfg(test)]
@@ -604,70 +573,6 @@ impl Store {
                 .collect(),
             total,
         ))
-    }
-
-    /// The direct reverse lookup the lands-permissions route answers: parcels
-    /// whose own update operator is this address. Served by the partial index
-    /// on `token_right.update_operator`, not by a scan.
-    pub async fn parcels_with_update_operator(
-        &self,
-        address: &str,
-    ) -> Result<Vec<UpdatableParcel>, sqlx::Error> {
-        let rows: Vec<(String, i32, i32, Option<String>)> = sqlx::query_as(
-            "SELECT tr.token_id::text, tr.x, tr.y, tr.owner \
-             FROM land_authz.token_right tr \
-             WHERE tr.token_address = $1 AND tr.update_operator = lower($2) \
-             ORDER BY tr.token_id",
-        )
-        .bind(&self.land_registry)
-        .bind(address)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(token_id, x, y, owner)| updatable((token_id, x, y, owner, false)))
-            .collect())
-    }
-
-    /// Every parcel this address may update, including the ones it reaches
-    /// only through an estate-level grant. Strictly a superset of the direct
-    /// lookup, kept separate so the route's subgraph-parity answer stays
-    /// exactly that.
-    pub async fn parcels_updatable_by(
-        &self,
-        address: &str,
-    ) -> Result<Vec<UpdatableParcel>, sqlx::Error> {
-        let rows: Vec<(String, i32, i32, Option<String>, bool)> = sqlx::query_as(
-            "SELECT tr.token_id::text, tr.x, tr.y, tr.owner, false \
-             FROM land_authz.token_right tr \
-             WHERE tr.token_address = $1 AND tr.update_operator = lower($2) \
-             UNION \
-             SELECT pt.token_id::text, pt.x, pt.y, et.owner, true \
-             FROM land_authz.token_right et \
-             JOIN land_authz.estate_land el ON el.estate_token_id = et.token_id \
-             JOIN land_authz.token_right pt ON pt.token_address = $1 AND pt.token_id = el.land_token_id \
-             WHERE et.token_address = $3 AND et.update_operator = lower($2) \
-               AND (pt.update_operator IS NULL OR pt.update_operator = '0x0000000000000000000000000000000000000000') \
-             ORDER BY 2, 3",
-        )
-        .bind(&self.land_registry)
-        .bind(address)
-        .bind(&self.estate_registry)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(updatable).collect())
-    }
-}
-
-fn updatable(
-    (token_id, x, y, owner, via_estate): (String, i32, i32, Option<String>, bool),
-) -> UpdatableParcel {
-    UpdatableParcel {
-        token_id,
-        x,
-        y,
-        owner: owner.unwrap_or_default().to_lowercase(),
-        via_estate,
     }
 }
 
