@@ -116,7 +116,7 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
 
   // The player is holding the key from `from` to `to` (DOM time): did the avatar keep going?
   function motion(data, from, to) {
-    const lead = data.frames.filter(frame => frame.t < from && frame.t > from - 250 && isVector(frame.requested))
+    const lead = data.frames.filter(frame => frame.t < from && frame.t > from - 250 && isVector(frame.requested) && isVector(frame.actual))
     const held = data.frames.filter(frame => frame.t > from && frame.t < to && isVector(frame.requested) && isVector(frame.actual))
     if (!lead.length || held.length < 3) return null
     const beforeMps = planar(lead.at(-1).requested)
@@ -125,13 +125,14 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     const movedM = planar(difference(held.at(-1).position, held[0].position))
     const standingMs = held.slice(1).reduce((all, frame, i) => all +
       (planar(frame.requested) < STOPPED_MPS ? frame.t - held[i].t : 0), 0)
-    return { beforeMps, standingMs, minRequestedMps: Math.min(...requested), endRequestedMps: requested.at(-1),
+    return { beforeMps, beforeActualMps: planar(lead.at(-1).actual), standingMs, minRequestedMps: Math.min(...requested), endRequestedMps: requested.at(-1),
       endActualMps: planar(held.at(-1).actual), heldS: seconds, movedM, expectedM: beforeMps * seconds,
       claimed: held.some(frame => frame.claimed) }
   }
-  // Stopped: at the end of the hold neither the controller asks for movement nor the avatar has any.
-  const outcome = m => m.endRequestedMps < STOPPED_MPS && m.endActualMps < STOPPED_MPS ? 'stopped'
+  // Stopped: at the end of the hold the controller asks for no movement, or the avatar has none.
+  const outcome = m => Math.min(m.endRequestedMps, m.endActualMps) < STOPPED_MPS ? 'stopped'
     : m.minRequestedMps < KEPT_SHARE * m.beforeMps ? 'dipped' : 'kept'
+  const walking = m => m && Math.min(m.beforeMps, m.beforeActualMps) >= 1
 
   async function notch(code, index) {
     const gap = GAPS[index % GAPS.length] * 1000 / fps
@@ -160,7 +161,7 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     row.ticksPerFrame = seen ? (release.tick - press.tick) / frames : null
     const moved = motion(data, down.callbackMs, last.callbackMs)
     row.gapMs = down.callbackMs - up.callbackMs
-    row.validity = !data.cleanStart || !moved || moved.beforeMps < 1 ? 'no-clean-motion' : !seen ? 'edges-not-observed'
+    row.validity = !data.cleanStart || !walking(moved) ? 'no-clean-motion' : !seen ? 'edges-not-observed'
       : row.ticksPerFrame < 0.9 ? 'scene-behind-frames' : oneTick ? 'one-frame' : 'two-frames'
     row.order = oneTick ? pair.map(edge => edge.down ? 'Down' : 'Up').join('-') : null
     Object.assign(row, moved, { outcome: moved && outcome(moved) })
@@ -188,7 +189,7 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     const after = data.dom.filter(event => event.repeat && event.callbackMs > data.hud.at)
     const moved = motion(data, data.hud.at, last.callbackMs)
     row.hud = data.hud.label
-    row.validity = !data.cleanStart || !moved || moved.beforeMps < 1 ? 'no-clean-motion' : moved.claimed ? 'keyboard-claimed'
+    row.validity = !data.cleanStart || !walking(moved) ? 'no-clean-motion' : moved.claimed ? 'keyboard-claimed'
       : after.length < 3 || last.type !== 'keyup' ? 'repeats-not-observed' : 'valid'
     row.repeatsAfterFocus = after.length
     Object.assign(row, moved, { outcome: moved && outcome(moved) })
@@ -205,7 +206,10 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     const [down, up] = data.dom
     const moved = motion(data, down.callbackMs + LEAD_MS, up.callbackMs)
     const stop = data.frames.find(frame => frame.t > up.callbackMs && isVector(frame.actual) && planar(frame.actual) < STOPPED_MPS)
-    row.validity = data.cleanStart && moved && data.received.length === 2 ? 'valid' : 'no-clean-motion'
+    // A hold that never moves the avatar stays valid and counts as stopped.
+    const [press, release] = data.received
+    row.validity = !data.cleanStart || !moved ? 'no-clean-motion'
+      : data.received.length === 2 && press.down && !release.down ? 'valid' : 'edges-not-observed'
     Object.assign(row, moved, { outcome: moved && outcome(moved), stopAfterMs: stop ? stop.t - up.callbackMs : null })
   }
 
@@ -226,7 +230,7 @@ export async function playHeld(probe, { fpsList, attempts, realmOrigin }, eviden
     const broken = kind === 'ordinary'
       ? good.some(row => row.outcome !== 'kept' || row.stopAfterMs === null) : observations.stopped > 0
     checks.push({ id: `${kind}-${code}-${fps}fps`, evidence: 'input-evidence.json', observations,
-      status: broken ? 'fail' : good.length < Math.ceil(cell.length / 3) ? 'inconclusive' : 'pass' })
+      status: broken ? 'fail' : good.length < Math.max(3, cell.length / 3) ? 'inconclusive' : 'pass' })
     console.log(JSON.stringify(observations))
   }
 

@@ -144,6 +144,8 @@ def main():
     held = args.tape == "held"
     if args.web_fixed and not args.web_base or args.web_base and not args.web_fixed and not held:
         parser.error("--web-base and --web-fixed must be used together. Only the held tape can check one build")
+    if held and not args.web_base:
+        parser.error("--tape held needs --web-base, and --web-fixed to compare two builds")
     if args.web_sources:
         args.web_base = args.web_sources / "base/apps/bevy-explorer/dist/web"
         args.web_fixed = args.web_sources / "fixed/apps/bevy-explorer/dist/web"

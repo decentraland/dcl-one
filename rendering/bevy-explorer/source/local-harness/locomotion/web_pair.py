@@ -220,14 +220,19 @@ def compare_held(web):
     for row in rows:
         cell = table.setdefault(f"{row['kind']}-{row['code']}-{row['fps']}fps", {}).setdefault(
             row["arm"], {"attempts": 0, "valid": 0, "stopped": 0, "dipped": 0, "kept": 0, "excluded": {},
+                         "unclean": 0, "stoppedExcluded": 0,
                          "moved": [], "speed": [], "standing": [], "stopMs": [], "orders": {}})
         cell["attempts"] += 1
+        cell["unclean"] += not row["cleanStart"]
         if row["validity"] not in ("one-frame", "valid"):
             cell["excluded"][row["validity"]] = cell["excluded"].get(row["validity"], 0) + 1
+            # The key was down here too. Only a HUD that claims the keyboard may stop the avatar.
+            cell["stoppedExcluded"] += row.get("outcome") == "stopped" and row["validity"] != "keyboard-claimed"
             continue
         cell["valid"] += 1
         cell[row["outcome"]] += 1
-        cell["moved"].append(row["movedM"] / row["expectedM"])
+        if row["expectedM"]:
+            cell["moved"].append(row["movedM"] / row["expectedM"])
         cell["speed"].append(row["endRequestedMps"])
         cell["standing"].append(row["standingMs"])
         if row.get("order"):
@@ -237,24 +242,42 @@ def compare_held(web):
     for cells in table.values():
         for cell in cells.values():
             stops = cell.pop("stopMs")
-            cell["movedShare"] = median(cell.pop("moved")) if cell["valid"] else None
+            moved = cell.pop("moved")
+            cell["movedShare"] = median(moved) if moved else None
             cell["endRequestedMps"] = median(cell.pop("speed")) if cell["valid"] else None
             cell["standingMs"] = median(cell.pop("standing")) if cell["valid"] else None
-            if stops:
+            if stops:  # ordinary holds only
                 cell["stopAfterMs"] = None if None in stops else median(stops)
     frames = {f"{run['arm']}-{run['round']}": run["report"]["metrics"]["frames"] for run in runs}
     totals = {arm: {key: sum(cells[arm][key] for name, cells in table.items() if name.startswith("notch") and arm in cells)
                     for key in ("attempts", "valid", "stopped", "dipped")} for arm in web["builds"]}
+    tested = "fixed" if "fixed" in web["builds"] else "base"
     issues = ["The runs used different browsers, devices or scenes"] if len(environments) > 1 else []
+    for run in runs:
+        env = run["report"]["environment"]
+        if (env["sceneCid"] != web["sceneCid"] or env["targetFps"] != [int(fps) for fps in web["targetFps"].split(",")]
+                or env["controllerCid"] != web["builds"][run["arm"]]["controllerCid"]):
+            issues.append(f"{run['arm']}-{run['round']}: the scene, controller or requested caps did not match")
     for name, cells in table.items():
+        ordinary = name.startswith("ordinary")
         for arm, cell in cells.items():
-            if cell["valid"] < max(1, cell["attempts"] / 3):
+            # Nothing should disturb an ordinary hold. The other cases lose attempts to timing.
+            if cell["valid"] < (cell["attempts"] if ordinary else max(3, cell["attempts"] / 3)):
                 issues.append(f"{name} {arm}: only {cell['valid']} of {cell['attempts']} attempts were valid")
-        if name.startswith("ordinary") and len(cells) == 2 and all(cell["valid"] for cell in cells.values()):
+            if cell["unclean"]:
+                issues.append(f"{name} {arm}: {cell['unclean']} attempts began before the avatar was at rest at its start")
+            if arm == tested and cell["stoppedExcluded"]:
+                issues.append(f"{name} {arm}: the avatar also stopped in {cell['stoppedExcluded']} excluded attempts")
+            if ordinary and cell["kept"] < cell["valid"]:
+                issues.append(f"{name} {arm}: the avatar did not keep its speed in an ordinary hold")
+            if ordinary and cell["valid"] and cell["stopAfterMs"] is None:
+                issues.append(f"{name} {arm}: the avatar did not stop after an ordinary release")
+        if name.startswith("notch") and len(cells) == 2 and not cells["base"]["stopped"]:
+            issues.append(f"{name}: the base build never stopped, so there is nothing to compare")
+        if ordinary and len(cells) == 2 and all(cell["kept"] and cell["stopAfterMs"] is not None for cell in cells.values()):
             before, after = cells["base"], cells["fixed"]
             frame = 1000 / int(re.search(r"(\d+)fps", name)[1])
-            if (after["stopAfterMs"] is None or before["stopAfterMs"] is None
-                    or abs(after["stopAfterMs"] - before["stopAfterMs"]) > max(50, 1.5 * frame)
+            if (abs(after["stopAfterMs"] - before["stopAfterMs"]) > max(50, 1.5 * frame)
                     or abs(after["endRequestedMps"] / before["endRequestedMps"] - 1) > 0.05):
                 issues.append(f"{name}: an ordinary hold or release behaves differently in the two builds")
     print(f"\n{'case':24}{'build':8}{'valid':>9}{'stopped':>9}{'dipped':>8}{'moved':>8}{'stood ms':>10}  excluded")
@@ -274,18 +297,16 @@ def compare_held(web):
               f" and in {sum(cell['stopped'] for cell in focus)} of {sum(cell['valid'] for cell in focus)} focus changes")
     for issue in issues:
         print("Issue:", issue)
-    if len(web["builds"]) == 1:
-        status = "single build"
-    elif totals["fixed"]["stopped"] or any(cells["fixed"]["stopped"] for cells in table.values()):
+    if any(cells[tested]["stopped"] for cells in table.values()):
         status = "fail"
-    elif issues or not totals["base"]["stopped"]:
+    elif issues:
         status = "inconclusive"
     else:
         status = "pass"
     web["comparison"] = {"status": status, "stoppedWhileHeld": totals, "table": table, "frameIntervalMs": frames,
                          "issues": issues}
     print("Result:", status)
-    return {"pass": 0, "single build": 0, "fail": 2, "inconclusive": 3}[status]
+    return {"pass": 0, "fail": 2, "inconclusive": 3}[status]
 
 
 def compare(web):
