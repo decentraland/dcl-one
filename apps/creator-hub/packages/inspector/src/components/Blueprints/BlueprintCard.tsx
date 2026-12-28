@@ -108,7 +108,14 @@ export function BlueprintCard({ id, name, usage }: Props) {
           id={id}
           className={styles.picture}
         />
-        {!isRenaming && <span className={styles.name}>{name}</span>}
+        {!isRenaming && (
+          <span
+            className={styles.name}
+            data-test-id="blueprint-name"
+          >
+            {name}
+          </span>
+        )}
         {!isRenaming && <span className={styles.usage}>{usage}</span>}
       </button>
       {isRenaming && (

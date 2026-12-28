@@ -19,15 +19,21 @@ class BlueprintsPageObject {
 
   async create(entityId: number, name: string) {
     await Hierarchy.openContextMenuItem(entityId, 'create-blueprint', 'make a blueprint of');
-    const dialog = page.getByRole('dialog', { name: 'Create Blueprint' });
+    const dialog = page.getByRole('dialog', { name: 'Create blueprint' });
     await dialog.getByLabel('Name').fill(name);
     await dialog.getByRole('button', { name: 'Create' }).click();
     await dialog.waitFor({ state: 'detached', timeout: 5_000 });
   }
 
+  /** Picks an item of the menu of the copy that is selected. */
+  async choose(item: string) {
+    await this.details.getByRole('button', { name: 'More options' }).click();
+    await page.getByText(item, { exact: true }).click();
+  }
+
   async names() {
     await Assets.selectTab(AssetsTab.Blueprints);
-    return page.locator('.Assets').getByRole('listitem').allTextContents();
+    return page.locator('.Assets [data-test-id="blueprint-name"]').allTextContents();
   }
 
   /** Drags the first blueprint into the scene. */

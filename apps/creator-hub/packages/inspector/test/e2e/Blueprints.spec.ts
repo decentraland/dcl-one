@@ -38,7 +38,7 @@ test.describe('Blueprints', () => {
     handle = await Hierarchy.getId('Handle');
     await Blueprints.create(await Hierarchy.getId('Gate'), 'Gate');
 
-    await expect(Blueprints.details).toContainText('Copy of:Gate');
+    await expect(Blueprints.details).toContainText('Copy · 1 in this scene');
     await expect(Blueprints.names()).resolves.toEqual(['Gate']);
   });
 
@@ -46,7 +46,7 @@ test.describe('Blueprints', () => {
     await Blueprints.place();
 
     await expect.poll(() => countNamed('Gate')).toBe(2);
-    await expect(Blueprints.details).toContainText('Copy of:Gate');
+    await expect(Blueprints.details).toContainText('Copy · 2 in this scene');
   });
 
   test('take the copy away with one undo and bring it back with one redo', async () => {
@@ -62,7 +62,7 @@ test.describe('Blueprints', () => {
   test('keep the parts of a copy where they are', async () => {
     await Hierarchy.select(handle);
 
-    await expect(Blueprints.details).toContainText('Part of:Gate');
+    await expect(Blueprints.details).toContainText('Part of Gate');
     await Hierarchy.openContextMenuItem(handle, 'rename', 'rename');
     await page.keyboard.press('Escape');
     await expect(page.locator('.contexify_item[itemid="delete"]')).toHaveCount(0);
@@ -70,7 +70,7 @@ test.describe('Blueprints', () => {
 
   test('change a part of one copy, and reset it', async () => {
     await Hierarchy.rename(handle, 'Big handle');
-    await expect(Blueprints.changes).toHaveText(['NameApply']);
+    await expect(Blueprints.changes).toHaveText(['NameApply to all']);
 
     await Blueprints.changes.getByRole('button', { name: 'Reset Name' }).click();
 
@@ -80,7 +80,7 @@ test.describe('Blueprints', () => {
 
   test('give a change of one copy to the blueprint and its other copies', async () => {
     await Hierarchy.rename(handle, 'Knob');
-    await Blueprints.changes.getByRole('button', { name: 'Apply Name to the blueprint' }).click();
+    await Blueprints.changes.getByRole('button', { name: 'Apply Name to all copies' }).click();
 
     await expect.poll(() => countNamed('Knob')).toBe(2);
     await expect(Blueprints.changes).toHaveCount(0);
@@ -128,13 +128,13 @@ test.describe('Blueprints', () => {
     // Changing the inner blueprint reaches its copy inside the outer one.
     await Hierarchy.select(handle);
     await Hierarchy.rename(handle, 'Lever');
-    await Blueprints.changes.getByRole('button', { name: 'Apply Name to the blueprint' }).click();
+    await Blueprints.changes.getByRole('button', { name: 'Apply Name to all copies' }).click();
     await expect.poll(() => countNamed('Lever')).toBe(2);
   });
 
   test('turn a copy into ordinary entities', async () => {
     await Hierarchy.select(await Hierarchy.getId('Gate'));
-    await Blueprints.details.getByRole('button', { name: 'Unlink' }).click();
+    await Blueprints.choose('Unlink from blueprint');
 
     await expect(Blueprints.details).toHaveCount(0);
   });
