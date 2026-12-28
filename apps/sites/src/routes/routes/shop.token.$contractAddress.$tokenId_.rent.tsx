@@ -18,7 +18,7 @@ export default function ShopTokenRentRoute() {
   const { contractAddress = "", tokenId = "" } = useParams();
   return (
     <ShopPage>
-      <MarketplaceGate audience="web3">
+      <MarketplaceGate audience="web3" ethereumByEmail>
         <ReportedGate>
           {/* Another LAND's rental starts with a page of its own: nothing chosen or sent for one carries over to the next. */}
           <Page key={`${contractAddress.toLowerCase()}/${tokenId}`} />

@@ -63,22 +63,29 @@ export function dateAfterToday(value: string, now: number): boolean {
 }
 
 const HOUR_MS = 3_600_000;
+/** How long after it is sent the node lets an offer or a listing end. */
+const MAX_DAYS = 730;
 
 /**
  * The last day a form takes for an offer or a listing, where the user is. The node takes one that ends up to 730 days after
  * it is sent, so this day ends more than an hour before that: usually 729 days ahead. `days`: another limit a node has.
  */
-export function lastDateInput(now: number, days = 730): string {
+export function lastDateInput(now: number, days = MAX_DAYS): string {
   const limit = new Date(now + days * 24 * HOUR_MS - HOUR_MS);
   return dateInputValue(new Date(limit.getFullYear(), limit.getMonth(), limit.getDate() - 1).getTime());
 }
 
 const tooFar = (last: string) => `Choose a date up to ${formatDate(dateInputMs(last))}.`;
 
-/** What the date field says, for the node's own refusal of a date it takes no trade for, by the limit it names; null for any other error. */
+/**
+ * What the date field says, for the node's own refusal of a date it takes no trade for, by the limit it names; null for any
+ * other error. The form already holds a date to `MAX_DAYS` by this device's clock: one refused at that limit all the same
+ * means that this clock runs ahead, so no day worked out from it is named.
+ */
 export function dateRefused(error: unknown, now = Date.now()): string | null {
   const days = /^the trade must expire within (\d{1,5}) days$/.exec((error as Error | null)?.message ?? "")?.[1];
-  return days ? tooFar(lastDateInput(now, Number(days))) : null;
+  if (!days) return null;
+  return Number(days) < MAX_DAYS ? tooFar(lastDateInput(now, Number(days))) : "That date is too far ahead. Choose an earlier one, or check the date and time on this device.";
 }
 
 /** Why an offer or a listing can't end on the day a date input names, as its field says it; undefined when it can. */

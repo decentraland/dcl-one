@@ -206,11 +206,17 @@ a.shop-cartline__name:hover {
   min-width: 0;
 }
 
+/* Ends where the price above it does. */
+.shop-cartline__payment {
+  width: auto;
+  margin-right: var(--dcl-space-8);
+}
+
 .shop-cartline__off-market a {
   color: inherit;
 }
 
-.shop-cartline__change .shop-cartline__retry {
+.shop-cartline__retry {
   display: flex;
   width: fit-content;
   margin-left: calc(-1 * var(--dcl-space-12));

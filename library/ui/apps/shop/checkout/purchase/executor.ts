@@ -26,7 +26,7 @@ import type { CartGroup } from "@shop/cart/partition";
 import type { CartStore } from "@shop/cart/store";
 import type { GroupFailure, GroupProgress, PurchaseState, SignedPayment } from "@shop/model/purchase";
 import { isIapMode } from "../../iap";
-import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, fetchUserPurchases, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
+import { authorizeUsdCreditGroup, creditOrigin, cancelUsdIntents, type NamedAuthorization, type SignedSession } from "@shop/credits/credits";
 import { gaslessEnabled } from "../chain/config";
 import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
@@ -46,6 +46,7 @@ import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasles
 import { acceptPayingMana, manaSpenderFor, mintPayingMana, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
+import { findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
 import { coversEverySend, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAgain, signedPayment, takePaymentLock, UNANSWERED_ELSEWHERE, type UnansweredPayment } from "./unanswered";
@@ -140,6 +141,12 @@ export type CheckoutDeps = {
    * (runGroups and resumeCheckout run nothing with it).
    */
   operationId?: string;
+  /**
+   * Names each credits group's authorization with an id the store keeps until its credit comes back (`CartStore.creditRequest`),
+   * so a try after a lost answer gets the credit the node already holds. A group whose answer is still unread after the one
+   * retry fails, to be tried again. Absent for a caller that keeps a record of its own (the in-world shell).
+   */
+  keepCreditRequests?: boolean;
   /** With `operationId`: how long one post may take, its answer read whole, before it is taken as unanswered (AUTHORIZE_MS). */
   authorizeTimeoutMs?: number;
   /**
@@ -188,6 +195,7 @@ export type GroupResult =
   | { status: "authUnknown"; operationId: string };
 
 const FALLBACK = "We couldn't complete this part of your purchase. Nothing was charged for it.";
+const NO_CREDIT_ANSWER = "We didn't get an answer about your Credits, so nothing was bought. Try again now: Credits already held for this purchase are used for it, or come back on their own.";
 
 function dispatchSafe(store: CartStore, keyId: string, event: GroupEvent): void {
   try {
@@ -267,7 +275,8 @@ type Asked =
   | { kind: "authorized"; auth: CreditBatchAuthorization }
   | { kind: "refused"; error: unknown }
   | { kind: "unkept" }
-  | { kind: "unknown" };
+  /** `error`: the node did answer the last post, saying that it can't serve it now. */
+  | { kind: "unknown"; error?: unknown };
 
 /** An answer that doesn't name a credit as the node issues one; it is read as no answer. */
 class UnreadableAuthorization extends Error {
@@ -303,12 +312,18 @@ function readable(auth: CreditBatchAuthorization): CreditBatchAuthorization {
   return auth;
 }
 
-/** A refusal the node gave in its own words: a 4xx carrying its envelope (`ok: false`, `error`). Nothing was reserved by it. */
+/** The status of an answer the node gave in its own words, carrying its envelope (`ok: false`, `error`). */
+function nodeAnswer(e: unknown): number | null {
+  if (!isShopApiError(e)) return null;
+  const body = e.body as { ok?: unknown; error?: unknown } | null;
+  return body != null && typeof body === "object" && body.ok === false && typeof body.error === "string" ? e.status : null;
+}
+
+/** A refusal of the node: a 4xx in its own words. Nothing was reserved by it. */
 function nodeRefusal(e: unknown): boolean {
   // A 408 is a request timed out on its way, whatever its body says: it may have been carried out.
-  if (!isShopApiError(e) || e.status < 400 || e.status >= 500 || e.status === 408) return false;
-  const body = e.body as { ok?: unknown; error?: unknown } | null;
-  return body != null && typeof body === "object" && body.ok === false && typeof body.error === "string";
+  const status = nodeAnswer(e);
+  return status !== null && status >= 400 && status < 500 && status !== 408;
 }
 
 /**
@@ -398,10 +413,13 @@ async function authorizeNamed(
   if (!deps.ctx.review.live() || !dispatch(2)) return { kind: "unknown" };
   try {
     return { kind: "authorized", auth: await postWithin(post, operationId, deps.ctx.review, ms) };
-  } catch {
-    return { kind: "unknown" };
+  } catch (error) {
+    return nodeAnswer(error) === 503 ? { kind: "unknown", error } : { kind: "unknown" };
   }
 }
+
+/** The Credits the group's credit takes from the balance. */
+const chargedCents = (group: CartGroup, split: SplitPlan | undefined) => split?.creditsCents ?? (group.total.method === "credits" ? group.total.charged : 0);
 
 /** Credits group: one credit, one useCredits. */
 async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
@@ -443,8 +461,15 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
-  const asked = named(deps) ? await authorizeNamed(deps, deps.operationId!, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
-  if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
+  const request = !named(deps) && deps.keepCreditRequests ? store.creditRequest(group, JSON.stringify(items), chargedCents(group, split), () => crypto.randomUUID()) : undefined;
+  const operationId = deps.operationId ?? request?.id;
+  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
+  if (asked.kind === "unknown") {
+    if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
+    const failure: GroupFailure = asked.error ? failureFor(asked.error) : { kind: "error", message: NO_CREDIT_ANSWER };
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: [] };
+  }
   if (asked.kind === "unkept") {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
@@ -453,6 +478,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   if (asked.kind === "refused") {
     const e = asked.error;
     const short = insufficientCredits(e);
+    // The node looks its id up before the balance: too few Credits is also none held for it.
+    if (short) request?.forget();
     const refusal = creditPriceChanged(e) ? "priceChanged" : creditOperationReused(e) ? "operationReused" : tooManyLiveCredits(e) ? "tooManyLive" : undefined;
     const message = short
       ? "Your Credits balance does not cover this group. Top up to continue."
@@ -478,6 +505,8 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     return { status: "failed", failure, released: await release(deps, [creditId]) };
   }
   dispatchSafe(store, keyId, { type: "authorized", creditIds: [creditId] });
+  // From here the credit may be spent or given back, and the node would still answer its id with it.
+  request?.forget();
   const credit = { ...auth.credit };
   let purchases: AnyPurchase[];
   if (split) {
@@ -1076,17 +1105,17 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
   const creditIds = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && id.length > 0) ? (ids as string[]) : null;
   if (!restored || restored.method !== "credits" || !creditIds) return { status: "pending", txHash: null };
   try {
-    const { items } = await fetchUserPurchases(ctx.buyer, { all: true, first: 50 }, ctx.client);
+    const found = await findCreditRecords(ctx.buyer, creditIds, ctx.client);
     const moved = movedOn(store, progress);
     if (moved) return moved;
-    const mine = items.filter((p) => creditIds.includes(p.id));
-    const settled = mine.find((p) => p.status === "SETTLED");
+    const records = creditIds.map((id) => found.get(id.toLowerCase()) ?? []);
+    const settled = records.flat().find((p) => p.status === "SETTLED");
     if (settled) {
       if (settled.txHash) dispatchSafe(store, progress.keyId, { type: "hash", txHash: settled.txHash });
       dispatchSafe(store, progress.keyId, { type: "confirmed", ...(settled.txHash ? { txHash: settled.txHash } : {}) });
       return { status: "confirmed", txHash: settled.txHash };
     }
-    const expired = mine.length > 0 && mine.every((p) => p.status === "EXPIRED" && !p.submittedTxHash);
+    const expired = records.every((lines) => lines.length > 0 && lines.every((p) => p.status === "EXPIRED" && !p.submittedTxHash));
     if (expired && progress.status === "submitted") {
       // Expired with no consumption indexed past its expiry: the signed purchase can no longer land.
       // That is not proof it was never sent, only that it was never spent.
@@ -1095,7 +1124,7 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       return { status: "failed", failure, released: [] };
     }
   } catch {
-    // Unreadable history is not an answer.
+    // A history that can't be read, or not to its end, is not an answer.
   }
   return { status: "pending", txHash: null };
 }

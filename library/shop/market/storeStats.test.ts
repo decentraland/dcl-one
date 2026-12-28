@@ -288,6 +288,17 @@ describe('buildStoreStats', () => {
     expect(stats.collections[0]!.trend.filter(n => n > 0).length).toBeGreaterThan(1)
   })
 
+  it("keeps the network each collection's items are on, which its amounts are marked with", () => {
+    const stats = build({
+      catalogue: [
+        item({ blockchainItemId: '0', network: 'ETHEREUM' }),
+        item({ blockchainItemId: '0', contractAddress: '0x00000000000000000000000000000000000000c2', network: 'MATIC' })
+      ]
+    })
+
+    expect(stats.collections.map(c => c.network).sort()).toEqual(['ETHEREUM', 'MATIC'])
+  })
+
   it('keeps the whole period when the rows do cover it, so a quiet stretch reads as quiet', () => {
     const stats = build({
       rows: [row({ itemId: '0', daysAgo: 0 })],

@@ -17,6 +17,7 @@ import type {
   OutfitData,
   OutfitSlotData,
   OutfitsData,
+  PerformanceIssue,
   PlatformBanNotice,
   PortableInfo,
   PortableInfoKind,
@@ -393,6 +394,13 @@ export interface SceneLoadingMessage {
  *  socket (re)connected (library/ui/apps/hud/features/preview/textureOptimizationToast.ts). */
 export interface TextureOptimizationMessage extends TextureOptimizationStatus {
   kind: 'textureOptimization'
+}
+
+/** A freeze or sustained low frame rate the engine detected while the player was in world; the
+ *  HUD offers to report it (library/ui/apps/hud/features/performance/performanceIssueToast.tsx). */
+export interface PerformanceIssueMessage {
+  kind: 'performanceIssue'
+  issue: PerformanceIssue
 }
 
 /** Mirrors SystemApi ChatMessageDefinition (sender_address → sender). */
@@ -985,6 +993,8 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -2848,6 +2858,8 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
   /** The selected outfit is intact because deleting it would also clear the second row. */
@@ -3163,6 +3175,7 @@ export type SceneToPage =
   | LoginCodeMessage
   | SceneLoadingMessage
   | TextureOptimizationMessage
+  | PerformanceIssueMessage
   | ChatRelayMessage
   | ChatReactionMessage
   | ReactionMessage

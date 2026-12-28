@@ -64,6 +64,8 @@ export type RoyaltyRow = {
   collector: string | null;
   buyer: string;
   seller: string;
+  /** Where it was sold, and so which network's MANA it paid. */
+  network?: string;
 };
 
 /** A page of a creator's resales, newest first, with how many there are in the window and their royalty total. */
