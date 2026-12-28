@@ -211,6 +211,9 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
   const waiting = view.waitsForAnother !== null;
   const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
+  // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
+  // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
+  const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
   if (view.send && !feeHeld)
     return (
       <ShopEthereumSend
@@ -231,7 +234,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         onTryAgain={view.tryAgain ? retry : undefined}
         onRetry={retryable ? retry : undefined}
         retryNote={retryable && estateWhy ? estateWhy : undefined}
-        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) ? () => void view.refresh() : undefined}
+        onCheckAgain={(view.send.kind === "unconfirmed" && !view.tryAgain) || (failed !== null && waiting) || feeUnread ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

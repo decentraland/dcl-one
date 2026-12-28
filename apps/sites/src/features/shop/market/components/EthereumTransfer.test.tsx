@@ -314,6 +314,26 @@ describe("an email account's transfer on Ethereum", () => {
       expect(within(review).queryByTestId("shop-transfer-fee")).toBeNull();
     });
 
+    it("should offer to read the balance again, until it is known, when a read after Buy ETH couldn't tell it over a new fee", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 1n } as const;
+      show({ review: null, send: feeMoved });
+      const dialog = open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      // Back from Buy ETH, the read couldn't tell the balance: the store keeps the new fee and the balance it last read.
+      show({ review: null, send: feeMoved, funds: { mana: { needed: 0n, balance: null }, eth: null } });
+      dialog.rerender();
+      expect(await screen.findByText(/We couldn't read your balance again, so if you just got some, check again\./)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+      // Read again, the balance is known and enough: the new fee can be confirmed.
+      show({ review: null, send: { ...feeMoved, ethBalance: 10n ** 18n } });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).not.toHaveAttribute("aria-disabled");
+    });
+
     describe("of an Estate", () => {
       const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
       beforeEach(() => {

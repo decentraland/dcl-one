@@ -156,7 +156,8 @@ export type ShopEthereumSendProps = {
   retryNote?: string
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
-   * `onRetry`, while the store waits for another send (`waits`): read it all again.
+   * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
+   * tell the balance (as after Buy ETH): read the balance and the fee again. Short of ETH, it takes the new fee's place.
    */
   onCheckAgain?: () => void
   /**
@@ -529,6 +530,8 @@ function Body({
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
+    // Short of ETH as last read, with the balance unread since (Buy ETH may have brought more): read it again before anything.
+    const recheck = short && !reported && !changed && onCheckAgain ? onCheckAgain : null
     return (
       <>
         <Status>
@@ -573,15 +576,21 @@ function Body({
               ) : undefined
             }
           >
-            You need more ETH for the new fee.
+            {recheck ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
           </Alert>
         ) : null}
         {warning}
         <div className={dialog.action}>
-          {/* Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog. */}
-          <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
-            Confirm the new fee
-          </Button>
+          {recheck ? (
+            <Button size="lg" className={dialog.wide} onClick={recheck} loading={busy}>
+              Check again
+            </Button>
+          ) : (
+            // Guarded, not disabled: it can turn so while it has the keyboard focus, which would fall out of the dialog.
+            <Button size="lg" className={dialog.wide} onClick={onConfirmFee} loading={busy} aria-disabled={!onConfirmFee || short || changed || reported || undefined}>
+              Confirm the new fee
+            </Button>
+          )}
           <Button size="lg" variant="secondary" className={dialog.wide} onClick={onClose}>
             Cancel
           </Button>
