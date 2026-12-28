@@ -119,6 +119,9 @@ impl Plugin for DebugAvatarsPlugin {
         {
             return;
         }
+        #[cfg(all(feature = "avatar-parent-first", target_arch = "wasm32"))]
+        crate::parent_first::install(app);
+
         app.init_resource::<Creator>()
             .add_preview_console_command::<DemoCommand, _>(demo_command)
             .add_preview_console_command::<LookCommand, _>(look_command)

@@ -46,6 +46,7 @@ required-features = ["satellite_capture"]
 default = ["livekit", "ffmpeg", "social", "react-hud-cef", "remote"]
 # default = ["wasm"]
 console = []
+avatar-parent-first = ["avatar/avatar-parent-first"]
 dcl-assert = ["common/dcl-assert"]
 gen-tests = []
 # The in-app profiler's inputs: Bevy's `trace` spans around every system, schedule and

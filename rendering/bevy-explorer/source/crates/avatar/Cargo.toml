@@ -10,6 +10,8 @@ workspace = true
 
 [features]
 default = ["explorer"]
+# Opt in to the web preview experiment for demo crowds.
+avatar-parent-first = ["explorer"]
 # the materials without the scene-bounds cell table, for a WebGL2 build (see scene_material)
 webgl2 = ["scene_material/webgl2"]
 # What only the avatar preview (rendering/avatar-preview) takes from the crates below it: the

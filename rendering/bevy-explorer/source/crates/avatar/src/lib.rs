@@ -83,6 +83,11 @@ mod max_avatars;
 pub mod nametag;
 #[cfg(feature = "explorer")]
 pub mod npc_dynamics;
+#[cfg(all(
+    feature = "explorer",
+    any(test, all(feature = "avatar-parent-first", target_arch = "wasm32"))
+))]
+mod parent_first;
 pub mod pause_hidden;
 pub mod point_at_ik;
 #[cfg(feature = "explorer")]
