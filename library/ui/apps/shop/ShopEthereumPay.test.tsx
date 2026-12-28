@@ -30,6 +30,13 @@ describe('ShopEthereumChecks', () => {
     expect(onContinue).toHaveBeenCalledOnce()
   })
 
+  it('should name a rent for what it is', () => {
+    render(<ShopEthereumChecks purpose="rent" subject="This LAND" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(screen.getByRole('dialog', { name: 'Rent on Ethereum' })).toBeInTheDocument()
+    expect(screen.getByTestId('ethereum-checks')).toHaveTextContent('This LAND is rented on Ethereum. Your email account pays it directly')
+    expect(screen.getByTestId('ethereum-checks')).not.toHaveTextContent(/sold/)
+  })
+
   it('should offer Buy ETH on a short ETH row and keep Continue off', () => {
     const onBuyEth = vi.fn()
     render(
@@ -278,6 +285,31 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
     expect(box).toHaveTextContent('confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
+  })
+
+  it.each([
+    [['approve', 'rent'], 'Authorize and rent', 30],
+    [['rent'], 'Rent', 1]
+  ] as const)('should confirm a rent for its days with %j', (steps, action, days) => {
+    const onConfirm = vi.fn()
+    render(review({ purpose: 'rent', rentDays: days, spender: 'the Rentals contract', steps: [...steps], onConfirm }))
+    expect(screen.getByRole('dialog', { name: 'Confirm your rental' })).toBeInTheDocument()
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent('LAND · rented on Ethereum')
+    expect(box).toHaveTextContent(`Price for ${days} ${days === 1 ? 'day' : 'days'}120 MANA`)
+    expect(box).not.toHaveTextContent(/purchase|sold/)
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(onConfirm).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    [30, 'Rent: pays the 120 MANA and starts your 30-day rental.'],
+    [1, 'Rent: pays the 120 MANA and starts your 1-day rental.']
+  ] as const)("should say of a rent's step what it pays and how long it rents, whoever operates it (%i days)", (days, text) => {
+    render(review({ purpose: 'rent', rentDays: days, spender: 'the Rentals contract', steps: ['approve', 'rent'] }))
+    const box = screen.getByTestId('ethereum-review')
+    expect(box).toHaveTextContent(text)
+    expect(box).not.toHaveTextContent(/yours to use/)
   })
 
   it('should show the price and the fee in USD beside them when the rates are given', () => {
@@ -584,6 +616,32 @@ describe('ShopEthereumSend', () => {
     expect(screen.queryByRole('button', { name: 'Buy ETH' })).toBeNull()
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={noop} onBuyEth={onBuyEth} onClose={noop} />)
     expect(screen.queryByText('You need more ETH for the new fee.')).toBeNull()
+  })
+
+  it('should offer Check again in place of the new fee when the ETH was short and the balance couldn\'t be read since', () => {
+    const onCheckAgain = vi.fn()
+    const onConfirmFee = vi.fn()
+    const short = {
+      kind: 'fee-moved',
+      steps: [{ step: 'buy', state: 'waiting' }],
+      confirmedMax: micro(3800),
+      fee: { likely: micro(1600), max: micro(5100) },
+      ethBalance: micro(4000)
+    } as const
+    const { rerender } = render(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} onClose={noop} />)
+    const warning = screen.getByText(/You need more ETH for the new fee\. We couldn't read your balance again, so if you just got some, check again\./).closest('[data-tone]') as HTMLElement
+    expect(within(warning).getByRole('button', { name: 'View status' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    expect(onConfirmFee).not.toHaveBeenCalled()
+    // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
+    rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm the new fee' })).not.toHaveAttribute('aria-disabled')
+    // A token reported meanwhile can't go: no Check again either.
+    rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} reported onClose={noop} />)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
   })
 
   it('should show the exact price on the purchase complete, as the confirmation does', () => {
@@ -945,6 +1003,15 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(onCheckAgain).toHaveBeenCalledOnce()
+  })
+
+  it("should offer to dismiss a rental Ethereum no longer knows in a rental's words", () => {
+    const { rerender } = render(<ShopEthereumSend purpose="rent" state={{ kind: 'unconfirmed' }} onDismiss={noop} onCheckAgain={noop} onClose={noop} />)
+    const said = screen.getByTestId('ethereum-send')
+    expect(said).toHaveTextContent("Ethereum doesn't have your rental anymore, so it probably won't go through. Check again, or stop showing this rental.")
+    expect(said).not.toHaveTextContent(/purchase|on sale/)
+    rerender(<ShopEthereumSend purpose="rent" state={{ kind: 'unconfirmed' }} onDismiss={noop} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent("Ethereum doesn't have your rental anymore, so it probably won't go through. You can stop showing this rental.")
   })
 
   it.each([

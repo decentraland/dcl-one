@@ -75,8 +75,8 @@ pub(super) struct FakeSlack {
     pub(super) refuse_replies: Arc<Mutex<Option<&'static str>>>,
     /// The error code answered to the next `chat.postMessage` root.
     pub(super) refuse_roots: Arc<Mutex<Option<&'static str>>>,
-    /// Holds every `chat.postMessage` answer this long.
-    pub(super) post_delay: Arc<Mutex<std::time::Duration>>,
+    /// Locked for writing, it holds every `chat.postMessage`.
+    pub(super) posting: Arc<tokio::sync::RwLock<()>>,
 }
 
 pub(super) const SLACK_CHANNEL_ID: &str = "C0EXAMPLE1";
@@ -93,9 +93,8 @@ impl FakeSlack {
                           body: axum::body::Bytes| {
                         let fake = fake.clone();
                         async move {
-                            let delay = *fake.post_delay.lock().unwrap();
-                            if method == "chat.postMessage" && !delay.is_zero() {
-                                tokio::time::sleep(delay).await;
+                            if method == "chat.postMessage" {
+                                drop(fake.posting.read().await);
                             }
                             axum::Json(fake.answer(&method, &headers, &body))
                         }

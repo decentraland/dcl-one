@@ -22,6 +22,15 @@ describe('CartItem', () => {
     })
   })
 
+  describe('when it is the card a purchase ends on', () => {
+    it('should take the large size, and none otherwise', () => {
+      const { container, rerender } = render(<CartItem size="lg" art={null} title="Hat" price={null} />)
+      expect(container.firstElementChild).toHaveAttribute('data-size', 'lg')
+      rerender(<CartItem art={null} title="Hat" price={null} />)
+      expect(container.firstElementChild).not.toHaveAttribute('data-size')
+    })
+  })
+
   describe('when it has a quantity', () => {
     it('should put the quantity after the price', () => {
       render(

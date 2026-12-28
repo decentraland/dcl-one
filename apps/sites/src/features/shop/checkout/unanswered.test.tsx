@@ -273,6 +273,112 @@ describe("a cart whose MANA payment got no answer", () => {
 
 const FAILED = /Oops! Something went wrong/;
 
+describe("a cart whose Credits payment got no answer", () => {
+  const CONFIRMING = "A purchase from this cart is still being confirmed";
+  const CREDIT = `0x${"a1".repeat(32)}`;
+  const HAT = "137:0x000000000000000000000000000000000000c011:item:7|trade";
+  const listed = (status: string, txHash: string | null = null) => ({ id: `${CREDIT}:0`, status, usdCents: 115, createdAt: 1, txHash });
+
+  /** The cart in one tab of a browser that keeps `storage`: a mint to pay with Credits. `history` is what the node lists of the buyer's purchases. */
+  function openCreditsCart(storage: CartStorage, relay: DemoScenario["relay"], history: unknown[]) {
+    const demo = createDemo({
+      session: "web3",
+      storage,
+      relay,
+      lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", method: "credits" }],
+      handlers: { userPurchases: () => ({ purchases: history, total: history.length }) },
+    });
+    demo.cart.setQuantity(demo.lines[0]!.id, 1);
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    return demo;
+  }
+  /** What left this browser: the credits asked for, the payments relayed, and the wallet's signatures. */
+  const sent = (demo: ReturnType<typeof createDemo>) => ({
+    credits: demo.shop.log.filter((r) => r.name === "authorizeCreditBatch").length,
+    relayed: demo.relay.posts.length,
+    signed: demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").length,
+  });
+  const checkAgain = () => screen.getByRole("button", { name: "Check again" });
+
+  it("completes the purchase on Check again once the credit was spent, with nothing paid twice", async () => {
+    const history = [listed("PENDING")];
+    const demo = openCreditsCart(memoryStorage(), "down", history);
+    await press(() => screen.getByTestId("pay-with-credits"));
+    await screen.findByText(CONFIRMING);
+    await press(checkAgain);
+    await waitFor(() => expect(checkAgain()).toBeEnabled());
+    expect(screen.getByText(CONFIRMING)).toBeInTheDocument();
+    history[0] = listed("SETTLED", RAN);
+    await press(checkAgain);
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(demo.cart.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+    expect(sent(demo)).toEqual({ credits: 1, relayed: 1, signed: 1 });
+  }, 20_000);
+
+  // What an earlier visit left in the browser. An older one kept no `attemptId`.
+  const kept = {
+    id: `${BOOK.buyer}:1790337600000`,
+    account: BOOK.buyer,
+    createdAt: 1790337600000,
+    groups: [
+      {
+        keyId: `credits|137|${COLLECTION_STORE}|storeBuy`,
+        key: { method: "credits", chainId: 137, contract: COLLECTION_STORE, call: { kind: "storeBuy" } },
+        lineIds: [HAT],
+        status: "submitted",
+        creditIds: [CREDIT],
+        txHash: null,
+        failure: null,
+        updatedAt: 1790337600000,
+        attempts: 1,
+        attemptId: "4lz27suvdtk",
+      },
+    ],
+  };
+  const visits: [string, unknown][] = [
+    ["a visit before", kept],
+    ["an older visit", { ...kept, groups: [{ ...kept.groups[0]!, attemptId: undefined }] }],
+  ];
+  /** A browser whose cart is still waiting on the payment `checkout` keeps. */
+  function waitingSince(checkout: unknown) {
+    const storage = memoryStorage();
+    storage.setItem(`dcl-shop-checkout:v1:${BOOK.buyer}`, JSON.stringify(checkout));
+    return storage;
+  }
+
+  it.each(visits)("left waiting by %s, completes by itself when opened again once the credit was spent", async (_visit, checkout) => {
+    const demo = openCreditsCart(waitingSince(checkout), "ok", [listed("SETTLED", RAN)]);
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(demo.cart.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+    expect(sent(demo)).toEqual({ credits: 0, relayed: 0, signed: 0 });
+  }, 20_000);
+
+  it.each(visits)("left waiting by %s, can be paid again once the credit expired unspent", async (_visit, checkout) => {
+    const demo = openCreditsCart(waitingSince(checkout), "ok", [listed("EXPIRED")]);
+    await screen.findByText("A purchase from this cart didn't finish");
+    expect(screen.queryByText(CONFIRMING)).toBeNull();
+    expect(sent(demo)).toEqual({ credits: 0, relayed: 0, signed: 0 });
+    await press(() => screen.getByRole("button", { name: "Resume" }));
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(sent(demo)).toEqual({ credits: 1, relayed: 1, signed: 1 });
+  }, 20_000);
+
+  it.each(visits)("left waiting by %s, keeps waiting and starts nothing while the credit is still reserved", async (_visit, checkout) => {
+    const demo = openCreditsCart(waitingSince(checkout), "ok", [listed("PENDING")]);
+    await waitFor(() => expect(demo.shop.log.some((r) => r.name === "userPurchases")).toBe(true));
+    await press(checkAgain);
+    await waitFor(() => expect(checkAgain()).toBeEnabled());
+    expect(screen.getByText(CONFIRMING)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    expect(sent(demo)).toEqual({ credits: 0, relayed: 0, signed: 0 });
+  }, 20_000);
+});
+
 describe("a cart whose MANA payment was declined, then paid with Credits", () => {
   async function declinedThenCredits(relay: DemoScenario["relay"], over: Partial<DemoScenario> = {}) {
     const { demo } = openCart(memoryStorage(), relay, (d) => void (d.wallet.next = "reject"), over);

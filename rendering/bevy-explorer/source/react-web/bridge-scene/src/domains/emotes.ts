@@ -158,6 +158,22 @@ export function registerEmotes(ctx: Ctx): void {
     const player = getPlayer()
     const base = await catalystBase()
 
+    // An unanswered preview read still lists what there is, never the owned emotes a preview
+    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
+    const preview = await previewEmoteUrns().then(
+      (urns) => ({ urns }),
+      (error: unknown) => ({ error })
+    )
+    // Owned custom emotes from the catalog (cached per address), outside a preview only.
+    const owned =
+      player != null && 'urns' in preview && preview.urns == null
+        ? await getOwned(base, player.userId).catch((e: unknown) => {
+            console.error('[emotes] read failed', e)
+            return null
+          })
+        : null
+
+    // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
     // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
     const slotByItem = new Map<string, number>()
@@ -174,15 +190,11 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    // An unanswered read or lookup still lists what there is, never the owned emotes a preview
-    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
-    let previewUrns: string[] | null
-    try {
-      previewUrns = await previewEmoteUrns()
-    } catch (e) {
+    if ('error' in preview) {
       ctx.send({ kind: 'emotes', emotes: baseEmotes })
-      throw e
+      throw preview.error
     }
+    const previewUrns = preview.urns
     if (previewUrns != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.
@@ -198,9 +210,7 @@ export function registerEmotes(ctx: Ctx): void {
       return
     }
 
-    // + owned custom emotes from the catalog (cached per address)
-    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-    const customEmotes: Emote[] = owned.map((el) => ({
+    const customEmotes: Emote[] = (owned ?? []).map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
       // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
@@ -220,6 +230,6 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes })
+    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}) })
   })
 }

@@ -53,5 +53,11 @@ describe('handleAppArguments', () => {
 
       expect(mocks.setEnvOverride).toHaveBeenCalledWith(Env.PROD);
     });
+
+    it('should accept dcl2', () => {
+      handleAppArguments(['/Applications/Creator Hub', '--env=dcl2']);
+
+      expect(mocks.setEnvOverride).toHaveBeenCalledWith(Env.DCL2);
+    });
   });
 });

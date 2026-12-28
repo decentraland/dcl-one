@@ -125,6 +125,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const [openedAs] = useState(account);
   const [allowed, setAllowed] = useState(false);
   const asked = useRef(false);
+  const failed = useRef(false);
   const capable = useTradesOnEthereum(token);
   const owner = useIsOwner(token);
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
@@ -144,8 +145,9 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
     </DialogButton>
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
-  // A later read that fails says why instead, unless it is about to be done again.
-  if (offer?.behind && (read.status !== "error" || cleared)) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  // A later read that fails says why instead, and what it was read from has no say while it is done again.
+  if (read.status !== "loading") failed.current = read.status === "error";
+  if (offer?.behind && !failed.current) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
   const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
     // Before whose token it is: once its sale went through it is somebody else's.
@@ -175,6 +177,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
       {block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : <ProcessingBody text="Checking the offer…" />}
     </DialogShell>
   );
+  if (offer?.behind && !block) return shell;
   // Once asked for, a permission on its way stays on screen whatever stops the next one.
   if (offer && !offer.ended && !block) asked.current = true;
   if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" item={named} blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
