@@ -21,6 +21,10 @@ restore point, with `psql -X -f`, in this order:
 5. `schemas/releases/builder-linked-forum-retired.sql`
 6. `schemas/releases/builder-linked-publications-retired.sql`
 
+Before the release without the publication attempt's routes, and again once
+every older process has stopped, run the query of "Retired builder publication
+attempts": it must find no `prepared`, `signing` or `submitted` row.
+
 `DATABASE.md`, the "Retired builder" sections, gives each script's rollout.
 
 ## Network

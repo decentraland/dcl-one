@@ -174,9 +174,9 @@ CREATE TABLE builder.items (
 
 -- The collection's items in creation order: GET /v1/collections/{id}/items
 -- (collection_id = $1 [AND name ILIKE] ORDER BY created_at LIMIT/OFFSET with
--- count(*) OVER ()), the publication snapshot (ORDER BY created_at, id), the
--- item_count per listed collection, the curation PATCH (collection_id = $1
--- AND id = ANY($2)) and the `FOR UPDATE` sweep before a publication begins.
+-- count(*) OVER ()), the on-chain ids `publish` gives (ORDER BY created_at, id),
+-- the item_count per listed collection and the curation PATCH
+-- (collection_id = $1 AND id = ANY($2)).
 CREATE INDEX items_collection_created_idx ON builder.items (collection_id, created_at, id);
 
 -- "My item drafts" (GET /v1/items: eth_address = $1 AND NOT is_published

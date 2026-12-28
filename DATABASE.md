@@ -4120,15 +4120,37 @@ GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
 - `prepared`, `signing` or `submitted`: the attempt holds
-  `publication_pending`, and nothing clears it after the release. Saves and
-  deletes of the collection and its items answer 423, `publish` answers 409,
-  its fee can't be paid with credits (423) and its items leave the drafts
-  listing. Its creator ends it through the earlier release's signed routes
-  while they are served: `PUT` with its transaction, or `DELETE` when it has
-  none.
+  `publication_pending`, and nothing clears it after the release. `publish`
+  answers 409 without a look at the chain, so the items get no on-chain ids,
+  and they leave the drafts listing. Until the catalogue shows the collection
+  as published, saves and deletes of it and its items and its fee answer 423.
+  From then on saves and deletes of the collection answer 409 and the fee 400,
+  as for any published one, saves of its items work, and only their deletes
+  still answer 423. Its creator ends it through the earlier release's signed
+  routes while they are served: `PUT` with its transaction, or `DELETE` when
+  it has none.
 - `published`: its items got their on-chain ids in the same transaction, so
   the collection reads as published without the row too.
 - `reverted`: the row changes nothing.
+
+Run the query again once every older process has stopped: one of them can
+begin an attempt after the first run. The routes are gone by then, so an
+operator ends what is left. Read the collection's `contract_address` on
+Polygon first. A contract there, or a `prepared` attempt, can be ended at
+once. Without a contract, a `signing` or `submitted` one waits until its
+transaction (`tx_hash`, or the creator's wallet) can't be mined any more: the
+draft must not change under it.
+
+```sql
+BEGIN;
+DELETE FROM builder.collection_publications
+WHERE collection_id = '<id>' AND status IN ('prepared', 'signing', 'submitted');
+UPDATE builder.collections SET publication_pending = false WHERE id = '<id>';
+COMMIT;
+```
+
+With the contract there, `publish` then gives the items their on-chain ids;
+`/create` calls it. Without one, the collection is a draft again.
 
 Once the table holds no row in flight and every older process has stopped, a
 later change can drop it with that read and `publication_pending`.

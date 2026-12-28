@@ -380,7 +380,7 @@ async fn a_published_or_deployed_collection_is_refused_and_a_locked_one_is_not()
 }
 
 #[tokio::test]
-async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
+async fn a_collection_with_an_open_attempt_or_a_linked_one_is_refused() {
     let Some(node) = node().await else { return };
     let owner = address(OWNER_KEY);
 
@@ -397,7 +397,7 @@ async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
             423,
             "The collection is locked. It can't be published.".to_string()
         ),
-        "the node is already publishing it"
+        "an attempt of an earlier release holds it"
     );
 
     let linked = Publication::of(&owner, &["common"]);
