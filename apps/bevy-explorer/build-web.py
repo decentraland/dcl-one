@@ -156,6 +156,7 @@ def prepare_preview(no_opt, preview_cache, shared_build, env):
 
 
 def web_features(performance_profiler):
+    # The web has media-player even when this list leaves it out (source/Cargo.toml).
     return ['livekit', 'social', 'media-player', *(['performance-profiler'] if performance_profiler else [])]
 
 

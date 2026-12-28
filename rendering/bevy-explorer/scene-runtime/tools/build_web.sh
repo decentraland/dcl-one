@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../../source"
 export RUSTUP_TOOLCHAIN=nightly-2026-04-15
 
 if [ "${1:-all}" != "scene" ]; then
+    # the web has media-player even when this list leaves it out (Cargo.toml)
     wasm-pack build --target web --out-dir ./deploy/web/engine/pkg --no-default-features --features="livekit,social,media-player"
     rm -f ./deploy/web/engine/pkg/.gitignore
     WASM_SIZE=$(wc -c <./deploy/web/engine/pkg/webgpu_build_bg.wasm)

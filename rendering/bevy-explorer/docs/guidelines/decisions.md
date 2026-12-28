@@ -3014,7 +3014,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   frames in the image it was given. So a native build with the feature always links FFmpeg, and
   `comms` depends on the crate only on the web, where cast video uses it: a native `livekit`
   build links no player. Every web build has the player, whether or not its feature list names
-  `media-player`: `av` starts both scene media and cast video. Each plugin that opens players (`av`'s, and `comms`' on the web) adds `MediaPlayerPlugin` unless the app has it.
+  `media-player`: `av` marks the screens that show a cast (`Stream`, `SelectedVideoReceiver`),
+  and `comms` plays it for them, so cast video needs `av`'s playback code too. Each plugin that
+  opens players (`av`'s, and `comms`' on the web) adds `MediaPlayerPlugin` unless the app has it.
   Native FFmpeg has no reopen, so `/media_retry_delay` answers that it
   does not reopen and the media panel's retry fields read `null`.
 - **The profiler is opt-in.** The
