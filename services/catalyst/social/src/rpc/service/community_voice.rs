@@ -207,24 +207,29 @@ async fn take_seat(
             Ok((now, _)) => role = now,
             Err(refusal) => {
                 tracing::warn!(%me, community_id = %cid, "refused while taking a seat; evicting");
-                match ctx.voice().kick_player(cid, me).await {
-                    // Without its token the wallet is not in the room, and the seat is gone.
-                    Ok(()) | Err(VoiceUnavailable::NotFound) => {}
-                    Err(e) => {
-                        tracing::error!(error = %e, community_id = %cid, "failed to evict after a refusal");
-                        // As after a leave: a removal that fails is repeated.
-                        if let (Some(communities), Ok(wallet)) =
-                            (ctx.communities(), Address::parse(me))
-                        {
-                            communities
-                                .call_follows_exit(CommunityId::from_uuid(cid), &wallet)
-                                .await;
-                        }
-                    }
-                }
+                // In a task of its own, so a caller that goes away leaves no seat behind.
+                let _ =
+                    crate::shared::task::finish(free_seat(ctx.clone(), cid, me.to_owned())).await;
                 return Err(refusal);
             }
         }
+    }
+}
+
+/// Takes a wallet that was refused its seat out of the call. If that fails, the
+/// call follows it as after a leave, with the same repeats: a wallet that may be in
+/// the call keeps the seat, with its stored role.
+async fn free_seat(ctx: Context, cid: Uuid, me: String) {
+    let error = match ctx.voice().kick_player(cid, &me).await {
+        // Without its token the wallet is not in the room, and the seat is gone.
+        Ok(()) | Err(VoiceUnavailable::NotFound) => return,
+        Err(error) => error,
+    };
+    tracing::error!(%error, community_id = %cid, "failed to evict after a refusal");
+    if let (Some(communities), Ok(wallet)) = (ctx.communities(), Address::parse(&me)) {
+        communities
+            .call_follows_exit(CommunityId::from_uuid(cid), &wallet)
+            .await;
     }
 }
 

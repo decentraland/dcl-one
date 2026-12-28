@@ -6851,7 +6851,9 @@ mistaking old work for the current revision.
 A kick deletes one member's row. It fails when the room's lock is not free
 within a second, as during the deletion of a reusable room: a moderator's kick
 answers the error, and a removal after a community change or a refused join is
-repeated. Each wallet's join webhook in a community room
+repeated. A start that is refused is followed in the same way, but a wallet that
+may still be in the call keeps its seat, with its stored role, until it expires.
+Each wallet's join webhook in a community room
 reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one. When the row's `is_moderator` differs from the role of
 the participant's token, which was issued before a role change, the webhook reads
