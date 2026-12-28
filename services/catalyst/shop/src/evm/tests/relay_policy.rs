@@ -738,7 +738,7 @@ fn web_bid_accept() -> (String, String) {
 }
 
 /// A price in dollars is held to the minimum as the MANA it settles for at the purchase quote's rate. While there is no
-/// rate, one that may be under it is refused for now, not as too low.
+/// rate, one that may be under it is refused for now, not as too low; beside a price in MANA under it no rate helps.
 #[tokio::test]
 async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
     use crate::evm::abi::trade_fixtures::{accept_by, leg, trade_of};
@@ -756,23 +756,36 @@ async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
             ..Settings::for_tests()
         },
     ));
-    let buy = async |cents: u64| {
+    let mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+        .parse()
+        .unwrap();
+    // A listing for so many hundredths of a dollar, and one for so many of a MANA.
+    let hundredths = |amount: u64| U256::from(amount) * U256::from(10_000_000_000_000_000u64);
+    let in_dollars = |cents: u64| leg(2, Address::ZERO, hundredths(cents));
+    let in_mana = |amount: u64| leg(1, mana, hundredths(amount));
+    let buy_all = async |prices: Vec<crate::evm::abi::offchain::Asset>| {
         let buyer = PrivateKeySigner::random().address();
-        let price = U256::from(cents) * U256::from(10_000_000_000_000_000u64);
-        let listing = trade_of(
-            vec![leg(3, Address::repeat_byte(0xd1), U256::ONE)],
-            vec![leg(2, Address::ZERO, price)],
-        );
-        let calldata = format!("0x{}", hex::encode(accept_by(buyer, vec![listing])));
+        let nft = || vec![leg(3, Address::repeat_byte(0xd1), U256::ONE)];
+        let listings = prices.into_iter().map(|p| trade_of(nft(), vec![p]));
+        let calldata = format!("0x{}", hex::encode(accept_by(buyer, listings.collect())));
         let market = OFF_CHAIN_MARKETPLACES[0];
         post_transaction(&app, &format!("{buyer:#x}"), market, &calldata).await
     };
+    let buy = async |cents: u64| buy_all(vec![in_dollars(cents)]).await;
     let (status, body) = buy(60).await;
     assert_eq!(
         (status, &body["code"], &body["not_sent"]),
         (503, &json!("unknown"), &json!(true)),
         "no rate: {body}"
     );
+    let (status, body) = buy_all(vec![in_mana(50), in_dollars(500)]).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (400, &json!("sale_price_too_low")),
+        "no rate, 0.5 MANA beside $5: {body}"
+    );
+    let (status, body) = buy_all(vec![in_mana(200), in_dollars(60)]).await;
+    assert_eq!(status, 503, "no rate, 2 MANA beside $0.60: {body}");
     let (status, body) = buy(100).await;
     assert_eq!((status, &body["ok"]), (200, &json!(true)), "{body}");
     // At $0.50 per MANA it is 1.2 MANA, and $0.40 is 0.8.

@@ -885,22 +885,6 @@ pub fn sale_price_at(
     }
 }
 
-/// Whether a meta-transaction accepts a listing with a price in dollars (USD-pegged MANA).
-pub fn is_priced_in_dollars(full_data: &[u8]) -> bool {
-    let Some(inner) = decode_meta_tx_full(full_data).map(|d| d.function_signature) else {
-        return false;
-    };
-    let trades = match offchain::acceptCall::decode_call(&inner) {
-        Ok(call) => call._trades,
-        Err(_) => match offchain::acceptWithCouponCall::decode_call(&inner) {
-            Ok(call) => call._trades,
-            Err(_) => return false,
-        },
-    };
-    let mut prices = trades.iter().flat_map(|trade| &trade.received);
-    prices.any(|asset| asset_type(asset) == Some(ASSET_TYPE_USD_PEGGED_MANA))
-}
-
 /// The trades, calls and wrappers the relay's tests build, shared by this module's tests and the
 /// relay's (`transaction`).
 #[cfg(test)]

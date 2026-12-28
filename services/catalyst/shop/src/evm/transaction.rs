@@ -1244,8 +1244,8 @@ pub(super) fn settled_assets(
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
 /// Accepted trades of a shape it cannot price are refused whatever the floor
 /// (`abi::SalePrice::Unpriceable`). A price in dollars is compared as the MANA it
-/// settles for at `rate`; without one, as that many MANA, and one under the minimum is
-/// refused as unavailable: with a rate it may pass. The purchase quote offers no relayed
+/// settles for at `rate`; without one, as that many MANA, and a sale under the minimum that a
+/// rate could lift over it is refused as unavailable. The purchase quote offers no relayed
 /// MANA below the same minimum (`policy::Authoritative::with_relay_minimum`).
 fn check_sale_price(
     settings: &Settings,
@@ -1268,7 +1268,13 @@ fn check_sale_price(
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
     if sale_price < min {
-        if rate.is_none() && abi::is_priced_in_dollars(&full_data) {
+        // The rate that gives the most MANA for a dollar: a price still under the minimum passes at none.
+        let most_mana = ManaUsdRate::new(U256::from(1u64), 18);
+        let chain_id = settings.collections_chain_id;
+        if rate.is_none()
+            && matches!(abi::sale_price_at(&full_data, chain_id, kind, most_mana),
+                abi::SalePrice::Priced(price) if price >= min)
+        {
             return Err(ApiError::RelayerUnavailable(
                 "The price of MANA isn't known right now, so this sale's price in dollars can't be compared with the \
                  allowed minimum. Try again in a few minutes."
