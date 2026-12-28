@@ -420,11 +420,23 @@ every scratch database a test drops forces a checkpoint. The flag has no effect
 on a cluster created without it, so it never weakens a stack that holds data.
 Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist yet.
 
-When web unit tests are selected, Play unit tests run in parallel with the browser
-and type checks. The contracts-only selection stays on one job.
-Sites uses three Vitest shards with two workers each. The first also checks types.
+On the first attempt of a pull request, Development checks its public run
+history once without credentials. It selects the parallel schedule when at
+most three pull request runs started in the last three minutes, including
+the current run. This estimates bursts in this repository. It cannot detect
+traffic in other repositories or runs missing from GitHub's response.
+If the request fails, the counts disagree or this run is missing, the regular
+schedule applies. A rerun that repeats the selection uses the regular schedule.
 
-The Rust tests run in twelve shards on Linux and three on macOS (`CATALYST_TEST_SHARD=i/n` for
+When web unit tests are selected, the parallel schedule runs Play unit tests
+alongside the browser and type checks. Sites uses three Vitest shards with
+two workers each. The first also checks types. The contracts-only selection
+stays on one job on either schedule.
+
+The parallel schedule runs nine Rust shards on Linux. The regular schedule,
+including pushes to `main`, keeps one job each for Sites and Play when running
+the full web suite, and three Rust shards per platform. macOS always uses
+three Rust shards (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
 targets plus the required inventory checks. It skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
@@ -455,8 +467,10 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. Linux runs up to two test binaries per shard and spreads Shop across eight
-shards. The three macOS shards keep the two Shop slices. Each shard sorts
+always run the Rust tests. The nine Linux shards run up to two test binaries
+per shard and spread Shop across seven shards. Three-shard runs keep two Shop slices.
+For nine shards the planner estimates six seconds of link work per binary
+and gives extra weight to the separate socket phase. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so all shards use the same list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

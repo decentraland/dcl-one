@@ -57,6 +57,42 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_parallel_schedule_falls_back_during_bursts_and_on_missing_data(self):
+        import contextlib
+        import io
+
+        step = jobs()['changes'].split('      - name: Choose parallel PR tests\n', 1)[1]
+        self.assertIn("if: github.event_name == 'pull_request' && github.repository == 'decentraland/dcl-one'"
+                      " && github.run_attempt == '1'\n", step)
+        body = textwrap.dedent(step.split('>> "$GITHUB_OUTPUT"\n', 1)[1].split('\n          PY\n', 1)[0])
+        for count, ids, status, enabled in [
+            (1, [7], 200, True), (3, [7, 8, 9], 200, True), (4, [7, 8, 9, 10], 200, False),
+            (2, [7, 7], 200, False), (1, [8], 200, False), (0, [], 200, False), (2, [7], 200, False), (1, [7], 403, False),
+            (1, [7], 429, False), (1, [7], 500, False), (1, [7], None, False), (1, [], 200, False),
+        ]:
+            with self.subTest(count=count, ids=ids, status=status), patch.dict(os.environ, GITHUB_RUN_ID='7'):
+                stream = io.StringIO()
+                with patch('http.client.HTTPSConnection') as api, contextlib.redirect_stdout(stream):
+                    if status is None:
+                        api.side_effect = TimeoutError
+                    else:
+                        response = api.return_value.getresponse.return_value
+                        response.status = status
+                        response.read.return_value = json.dumps({
+                            'total_count': count, 'workflow_runs': [{'id': i} for i in ids]
+                        }).encode() if ids else b'{'
+                    exec(body, {})
+                api.assert_called_once_with('api.github.com', timeout=2)
+                if status is not None:
+                    request = api.return_value.request.call_args
+                    self.assertEqual(request.args[0], 'GET')
+                    self.assertTrue(request.args[1].startswith('/repos/decentraland/dcl-one/actions/workflows/'
+                                                              'development.yml/runs?event=pull_request&'))
+                    self.assertIn('per_page=4', request.args[1])
+                    self.assertIn('created=%3E%3D', request.args[1])
+                    self.assertEqual(set(request.kwargs['headers']), {'User-Agent', 'Accept'})
+                self.assertEqual(stream.getvalue(), 'parallel=true\n' if enabled else 'parallel=false\n')
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
@@ -129,13 +165,16 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         # The common axis runs once on each selected OS. Extra Linux entries must
         # neither repeat the provisioned shards nor leave a gap in the schedule.
         self.assertIn('        shard: [1, 2, 3]\n', rust)
-        self.assertEqual(rust.count('        include:\n'), 1)
-        matrix = re.search(r'(?ms)^      matrix:\n(.*?)(?=^    [^ #]|\Z)', rust).group(1)
-        extra = matrix.split('        include:\n', 1)[1].strip().splitlines()
-        extra = [line.strip() for line in extra if line.strip() and not line.lstrip().startswith('#')]
-        self.assertEqual(extra, [f'- {{os: ubuntu-26.04, shard: {i}}}' for i in range(4, 13)])
-        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.os == 'ubuntu-26.04' && 12 || 3 }}\n", rust)
-        self.assertIn("      CATALYST_TEST_JOBS: ${{ matrix.os == 'ubuntu-26.04' && '2' || '' }}\n", rust)
+        self.assertIn("      parallel: ${{ steps.schedule.outputs.parallel }}\n", jobs()['changes'])
+        self.assertEqual(rust.count('        include: >-\n'), 1)
+        extra = re.search(
+            r"(?s)include: >-\s+\$\{\{ fromJSON\(needs\.changes\.outputs\.parallel == 'true' && '(\[.*?\])' \|\| '\[\]'\) \}\}",
+            rust,
+        )
+        self.assertIsNotNone(extra)
+        self.assertEqual(json.loads(extra[1]), [{"os": "ubuntu-26.04", "shard": i} for i in range(4, 10)])
+        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.parallel == 'true' && matrix.os == 'ubuntu-26.04' && 9 || 3 }}\n", rust)
+        self.assertIn("      CATALYST_TEST_JOBS: ${{ needs.changes.outputs.parallel == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}\n", rust)
         # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_PROVISIONED_SHARD:'), 1)
@@ -191,7 +230,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn("run: nix develop --command pnpm --dir apps/sites test --maxWorkers=2 --shard=${{ matrix.app == 'sites' && '1/3' || matrix.app == 'sites-unit-2' && '2/3' || '3/3' }}\n", original)
+        self.assertIn("run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.parallel == 'true' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -759,17 +798,19 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","sites-unit-2","sites-unit-3","play","play-unit"]') }}""", web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.parallel == 'true' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}""", web)
         self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
         for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', "sites test --maxWorkers=2 --shard=${{ matrix.app == 'sites' && '1/3' || matrix.app == 'sites-unit-2' && '2/3' || '3/3' }}"),
+                             ('sites', "sites test ${{ needs.changes.outputs.parallel == 'true' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
-            if app == 'sites':
+            if app == 'play-unit':
+                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.parallel != 'true')\n", step)
+            elif app == 'sites':
                 self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'\n", step)
             else:
                 self.assertIn(f"if: matrix.app == '{app}'\n", step)

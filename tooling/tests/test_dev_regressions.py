@@ -1024,12 +1024,12 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/2" for p in range(1, 3)])
         self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0, 1, 1])
 
-        # The same table yields eight disjoint parts of Shop on twelve shards.
-        shards = [cut_lines(rows, f"{index}/12", real_table) for index in range(1, 13)]
-        self.assertEqual([c for c, _, _ in shards], [0] * 12)
+        # The same table yields seven disjoint parts of Shop on nine shards.
+        shards = [cut_lines(rows, f"{index}/9", real_table) for index in range(1, 10)]
+        self.assertEqual([c for c, _, _ in shards], [0] * 9)
         shop_slices = [line for _, lines, _ in shards for line in lines if line.startswith("/deps/catalyst_shop\tslice=")]
-        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/8" for p in range(1, 9)])
-        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0] * 4 + [1] * 8)
+        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/7" for p in range(1, 8)])
+        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0] * 2 + [1] * 7)
 
     def test_binary_runner_slices_partition_all_tests_disjointly_and_fail_closed(self):
         with tempfile.TemporaryDirectory(prefix="sliced-binary-") as temporary:
