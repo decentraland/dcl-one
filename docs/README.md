@@ -10,6 +10,7 @@
 - [Web app architecture standards](web-app-standards.md)
 - [Frontend testing standards](frontend-testing.md)
 - [Database contract](../DATABASE.md)
+- Area ownership contracts: [explore](ownership/explore.md), [social](ownership/social.md), [builder](ownership/builder.md), [shop](ownership/shop.md), [worlds](ownership/worlds.md), [comms](ownership/comms.md), [storage](ownership/storage.md), [root crate](ownership/root.md)
 - [Images](../infra/containers/README.md)
 - [Catalyst indexer handbook](adr/2026-12-12-catalyst-chain-indexers.md)
 - [Worker services](../services/catalyst/docs/worker-services.md)
