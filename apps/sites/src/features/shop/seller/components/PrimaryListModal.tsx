@@ -18,6 +18,7 @@ import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -143,9 +144,10 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           let approvalNotShown = false;
           void (async () => {
             const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
-              await ensureMinter({
+              const approval = await ensureMinter({
                 provider,
                 review,
+                account: account ?? undefined,
                 contractAddress: item.contractAddress,
                 chainId,
                 beforeEnable: () => {
@@ -180,10 +182,15 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               const trade = await createPrimaryUsdPeggedListing({
                 provider: intentProvider(provider, confirmed, () => review.live()),
                 review,
+                account: account ?? undefined,
                 item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
                 usdCents: value * CENTS_PER_CREDIT,
                 uses: item.remainingSupply,
                 expiresAtMs,
+              }).catch((e: unknown) => {
+                // The collection's approval went out on this press, so it isn't said that nothing did: the next one asks for the listing alone.
+                if (inApp && approval !== null && e instanceof WalletAccountChangedError) throw new Error("Your sign-in changed before the last step was sent. Try again.", { cause: e });
+                throw e;
               });
               progress("Publishing your item…");
               const created = await postListingWithRetry(trade, { review });

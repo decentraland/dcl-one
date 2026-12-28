@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Chip, EmptyState, Table } from "@dcl/one-ui";
+import { Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
@@ -54,7 +54,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <span className="mk-stat__value">
           {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : "Paid to you in MANA"}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="polygon" /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
@@ -72,7 +72,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <div className="mk-stat">
           <span className="mk-stat__label">Resales of your items</span>
           <span className="mk-stat__value">{stats.royalties.resales}</span>
-          <span className="mk-stat__foot">{formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} MANA traded</span>
+          <span className="mk-stat__foot"><ShopManaText network="polygon" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} /> traded</span>
         </div>
       ) : null}
     </div>
@@ -84,7 +84,7 @@ function itemState(item: StoreItem) {
     case "discounted":
       return item.priceCredits !== null ? `On sale for ${item.priceCredits} credits` : "On sale";
     case "classic":
-      return item.manaWei ? `Listed for ${formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} MANA only` : "Listed in MANA only";
+      return item.manaWei ? <>Listed for <ShopManaText network="polygon" amount={formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} /> only</> : "Listed in MANA only";
     case "unlisted":
       return "Not listed";
     case "soldout":

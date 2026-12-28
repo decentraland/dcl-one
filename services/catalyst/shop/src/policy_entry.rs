@@ -47,8 +47,8 @@ pub const USE_CREDITS_SELECTOR: [u8; 4] = [0x18, 0x63, 0x57, 0x2d];
 /// custom call the shared manager allows on its executors.
 pub const EXECUTOR_EXECUTE_SELECTOR: [u8; 4] = [0xfd, 0x16, 0x5a, 0x73];
 
-/// The CreditsManagers upstream operates (docs/shop/CONTRACTS.md): v2 never
-/// issues a credit against one of them, whatever their flags read today.
+/// Historical CreditsManagers for receipt attribution. The live Polygon entry
+/// also has an explicit handover rule for issuance in `credits::settlement`.
 pub const SHARED_UPSTREAM_MANAGERS: [Address; 4] = [
     address!("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5"),
     address!("0xe9f961e6ded4e1476bbee4faab886d63a2493eb9"),
@@ -1170,10 +1170,7 @@ mod tests {
             !SHARED_UPSTREAM_MANAGERS.contains(&DCL_ONE_AMOY_MANAGER),
             "credits are issued for it: it must never read as a shared upstream manager"
         );
-        assert!(
-            !crate::credits::settlement::SHARED_MANAGERS
-                .contains(&format!("{DCL_ONE_AMOY_MANAGER:#x}").as_str())
-        );
+        assert!(!crate::credits::settlement::SHARED_MANAGERS.contains(&DCL_ONE_AMOY_MANAGER));
         // The shared Amoy pair stays a manager beside it.
         assert!(is_credits_manager(
             ChainId::AMOY,
@@ -1200,18 +1197,18 @@ mod tests {
             !SHARED_UPSTREAM_MANAGERS.contains(&DCL_ONE_POLYGON_MANAGER),
             "credits are issued for it: it must never read as a shared upstream manager"
         );
-        assert!(
-            !crate::credits::settlement::SHARED_MANAGERS
-                .contains(&format!("{DCL_ONE_POLYGON_MANAGER:#x}").as_str())
-        );
-        // The shared Polygon pair stays a manager beside it, and still a shared one.
-        for shared in &SHARED_UPSTREAM_MANAGERS[..2] {
-            assert!(is_credits_manager(ChainId::POLYGON, *shared));
-            assert!(
-                crate::credits::settlement::SHARED_MANAGERS
-                    .contains(&format!("{shared:#x}").as_str())
-            );
+        assert!(!crate::credits::settlement::SHARED_MANAGERS.contains(&DCL_ONE_POLYGON_MANAGER));
+        for manager in &SHARED_UPSTREAM_MANAGERS[..2] {
+            assert!(is_credits_manager(ChainId::POLYGON, *manager));
         }
+        assert_eq!(
+            crate::credits::settlement::HANDOVER_MANAGER,
+            credits_managers(ChainId::POLYGON)[0]
+        );
+        assert_eq!(
+            crate::credits::settlement::SHARED_MANAGERS,
+            SHARED_UPSTREAM_MANAGERS[1..]
+        );
     }
 
     /// The routes the guard decodes a Polygon manager's `useCredits` on: the legacy

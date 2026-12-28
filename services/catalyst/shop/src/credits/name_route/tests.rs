@@ -241,6 +241,7 @@ struct Lane {
 struct Without {
     recovery: bool,
     name_route_grant: bool,
+    handover_fold: bool,
     /// Reads every account's code as this instead.
     plain_accounts: Option<Result<bool, String>>,
     /// The MANA/USD rate the market answers, instead of 0.05.
@@ -268,11 +269,20 @@ async fn lane(without: Without) -> Option<Lane> {
         State::with_sources(
             pool.clone(),
             Outbound::for_tests(),
-            settings(
-                (!without.recovery).then_some(RECOVERY),
-                Some(co_signer_key),
-                signer_key,
-            ),
+            {
+                let mut config = settings(
+                    (!without.recovery).then_some(RECOVERY),
+                    Some(co_signer_key),
+                    signer_key,
+                );
+                if without.handover_fold {
+                    // Keep the fixture's test executor. Its existing cursor has
+                    // a fresh fold, but no publication for the transfer.
+                    config.usage.start_block = 100;
+                    config.usage.handover_block = Some(100);
+                }
+                config
+            },
             Arc::new(FakeMarket::default().with_mana_usd(without.mana_usd.unwrap_or("0.05"))),
             Some(Arc::new(AnyContract)),
         )
@@ -1254,6 +1264,9 @@ fn routes_are_off_until_fully_configured() {
     shared.credits_manager_contract =
         Some("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5".to_string());
     assert!(!on(&shared), "a shared upstream manager");
+    let mut read_only = full.clone();
+    read_only.writes_enabled = false;
+    assert!(!on(&read_only), "no co-signing on read-only nodes");
     let mut closed = full;
     closed.credits_onchain_authorize_enabled = false;
     assert!(!on(&closed), "authorization off");
@@ -1666,6 +1679,23 @@ async fn one_names_worth(lane: &Lane) {
         .execute(&lane.pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn manager_handover_checks_the_fold_before_the_name_authorization() {
+    let Some(lane) = lane(Without {
+        handover_fold: true,
+        ..Without::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let (status, body) = route(&lane, LEGACY, &format!("name={NAME}&chainId=137")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "ROUTE_UNAVAILABLE");
+    assert!(lane.across.asked.lock().unwrap().is_empty());
+    lane._db.drop().await;
 }
 
 #[tokio::test]

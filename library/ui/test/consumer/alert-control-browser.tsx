@@ -42,6 +42,11 @@ function Fixture() {
             {long}
           </Alert>
         </div>
+        {(['warning', 'error', 'info', 'success'] as const).map((tone) => (
+          <div key={tone} data-case={tone}>
+            <Alert tone={tone}>{message}</Alert>
+          </div>
+        ))}
       </div>
     </main>
   )
