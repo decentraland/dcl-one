@@ -31,6 +31,9 @@ function toRow(s: Sale): SaleRow {
   return { id: s.id, itemId: s.itemId, contractAddress: s.contractAddress, buyer: s.buyer, seller: s.seller, price: s.price, timestamp: s.timestamp, type, network: s.network, tokenId: s.tokenId };
 }
 
+/** Which network's MANA a sale or a collection is paid in, by the name the feeds give it; Polygon without one. */
+export const saleNetwork = (network: string | undefined): "ethereum" | "polygon" => (network?.toLowerCase() === "ethereum" ? "ethereum" : "polygon");
+
 /** Upstream `weiOf`: a wei figure as a bigint, or zero for a malformed row (never throws in a render). */
 export function weiOf(value: string | null | undefined): bigint {
   try {

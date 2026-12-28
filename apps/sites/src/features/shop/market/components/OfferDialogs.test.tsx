@@ -209,6 +209,7 @@ describe("AcceptOfferDialog", () => {
     expect(wallet.sent).toHaveLength(0);
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("You sold Neon Jacket for 8 MANA. Any fees and royalties came out of that amount before it reached your wallet.");
+    expect(screen.getByTestId("shop-accept-done").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
     expect([wallet.sent.length, locked()]).toEqual([1, true]);
   });
@@ -366,6 +367,7 @@ describe("AcceptOfferDialog", () => {
       expect([step(), posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual(["Step 1 of 2 · Authorize", 0, 0, 0, false]);
       await authorize();
       expect(await screen.findByRole("group", { name: "Accept the offer" })).toHaveTextContent("Authorized. Confirm to sell Neon Jacket for 8 MANA.");
+      expect(screen.getByRole("group").querySelector("[data-network]")).toHaveAttribute("data-network", "polygon");
       expect(screen.getByRole("group")).toHaveTextContent("It stays authorized even if you don't accept this offer.");
       // The permission alone went out, and the token's offers are free until the next press.
       expect([step(), posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual(["Step 2 of 2 · Accept", 1, 1, 0, false]);
