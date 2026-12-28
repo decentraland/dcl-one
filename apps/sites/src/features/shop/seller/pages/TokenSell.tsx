@@ -188,7 +188,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   /** It stopped at `why`, before the listing on sale came down when its price was being changed. */
   const stopped = (why: string, retry = true): Phase => (stillUp ? unchanged(why, retry) : failed(why, retry));
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
-  if (error instanceof EstateCheckError) return stopped(error.why);
+  // An Estate whose parcels changed may not be for sale any more: its signed listing was for the ones it had.
+  if (error instanceof EstateCheckError) return stillUp ? unchanged(error.why, true, false) : failed(error.why);
   if (error instanceof EmailTradingOffError) {
     if (stillUp) return unchanged(EMAIL_TRADING_OFF, false);
     // The headline already says nothing was listed.
