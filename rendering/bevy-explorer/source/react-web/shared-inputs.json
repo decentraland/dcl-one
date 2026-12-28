@@ -7467,14 +7467,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopFlowBanner.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopFlowBanner.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopFooter.module.css",
           "kind": "regular"
         },
@@ -20508,14 +20500,6 @@
       "sha256": "857005f3af4cd9581e25ec65b21dc25683ee6336e166a90517340c9a38544bc0"
     },
     {
-      "path": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "sha256": "193bb5699de4fbe7da61e942d8332ec58f764e08ece4c9d9d19e0b59060c9fa7"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "sha256": "3262444e284a24d8e99860ddb5eea7fb53c1c60080330a3f24c569793904240f"
-    },
-    {
       "path": "library/ui/apps/shop/ShopFooter.module.css",
       "sha256": "4344bb05c2d1f6a923a820b9bcecf93fc7988d6334dfcb7cdedab5798ae6acf8"
     },
@@ -20973,7 +20957,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "76392c5912b19876a1cfaad59eab0a35f48b67805943b4b2a564cfe9514aefb0"
+      "sha256": "47e7a117a28c7628f7dd21260d9555281fd281e2fe2115adea7d7c2ebcc2abc0"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22525,11 +22509,11 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "d0cda7e444f1cea0c450ebc858ca43dfa3dc24b1dbc087bd72a8a1d8371d31c3"
+      "sha256": "62d54675e095cd8fc07c1a46ad290220b2772152fa9d10db51756dd6993947e0"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "b4bbe426ff67d65878a89de2d77b566c6de880e92786d35367be6c5ae67a25f1"
+      "sha256": "4f0a190821a891f5cc4dd6dc9527a57f587e85957fc05c1cd4a6d8f31f630709"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -73582,21 +73566,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopFooter.tsx",
       "to": "library/ui/apps/shop/ShopFooter.module.css",
       "kind": "native:runtime"
@@ -77059,21 +77028,6 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopFittingRoom.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -103074,11 +103028,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopFittingRoom.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
       "kind": "type"
     },
     {
