@@ -129,7 +129,10 @@ export type ShopEthereumSendProps = {
   stillGiven?: boolean | null
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
-  /** The store holds this behind another send of the account: a new try would wait for it too, so none is offered. */
+  /**
+   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. Over a
+   * new fee, with `onCheckAgain`, the screen says so, links that send (`txUrl`) and reads again in place of the fee.
+   */
   waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
@@ -158,12 +161,16 @@ export type ShopEthereumSendProps = {
    * review it again. Without it the failed screen offers only Done.
    */
   onRetry?: () => void
-  /** `failed` only, with `onRetry`: what a new try reads first, and why (an Estate's parcels that couldn't be read, or changed). */
+  /**
+   * `failed` with `onRetry`, or `unconfirmed` with `onTryAgain`: what a new try reads first, and why (an Estate's parcels that
+   * couldn't be read, or changed).
+   */
   retryNote?: string
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
    * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
-   * tell the balance (as after Buy ETH): read the balance and the fee again. Short of ETH, it takes the new fee's place.
+   * tell the balance (as after Buy ETH), or behind another send (`waits`): read the balance and the fee again. Short of ETH,
+   * or behind another send, it takes the new fee's place.
    */
   onCheckAgain?: () => void
   /**
@@ -567,8 +574,10 @@ function Body({
     const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
     const short = state.ethBalance < state.fee.max
+    // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
+    const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null
     // Short of ETH as last read, with the balance unread since (Buy ETH may have brought more): read it again before anything.
-    const recheck = short && !reported && !changed && onCheckAgain ? onCheckAgain : null
+    const recheck = waitFirst ?? (short && !reported && !changed && onCheckAgain ? onCheckAgain : null)
     return (
       <>
         <Status>
@@ -602,6 +611,10 @@ function Body({
           <Alert tone="warning" role="alert" title={BLOCKED[reported ? 'reported' : 'changed'].title}>
             {BLOCKED[reported ? 'reported' : 'changed'].text}
           </Alert>
+        ) : waitFirst ? (
+          <Alert tone="warning" role="status">
+            {`Another transaction from your account is on its way, so ${sentSome ? 'the rest' : thing} can't be sent yet. Check again once it ends.`}
+          </Alert>
         ) : short ? (
           <Alert
             tone="warning"
@@ -613,11 +626,13 @@ function Body({
               ) : undefined
             }
           >
-            {recheck ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
+            {/* Only once the balance's read has ended without an answer: while it runs, Check again shows it is reading. */}
+            {recheck && !busy ? "You need more ETH for the new fee. We couldn't read your balance again, so if you just got some, check again." : 'You need more ETH for the new fee.'}
           </Alert>
         ) : null}
         {warning}
         <div className={dialog.action}>
+          {waitFirst ? <ShopEthereumExplorer txUrl={txUrl} /> : null}
           {recheck ? (
             <Button size="lg" className={dialog.wide} onClick={recheck} loading={busy}>
               Check again
@@ -658,10 +673,11 @@ function Body({
               : failedLead(state, charged, purpose, left)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
+        {/* Why a new try can't go yet, in the same warning box as a lost transfer's; the note under it only explains. */}
+        {onRetry && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
-          {onRetry && retryNote ? <p className={dialog.footnote}>{retryNote}</p> : null}
           {onRetry ? (
             <Button size="lg" className={dialog.wide} onClick={onRetry}>
               Try again
@@ -716,10 +732,13 @@ function Body({
       {dismissFailed ? (
         <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
       ) : null}
+      {/* Why a new try can't go yet, in the warning box the new fee's screen uses for what stops it. */}
+      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (
-          <Button size="lg" className={dialog.wide} onClick={onTryAgain}>
+          // While what a new try reads first is being read (`busy`), it shows so, and takes no second click.
+          <Button size="lg" className={dialog.wide} onClick={onTryAgain} loading={busy}>
             Try again
           </Button>
         ) : (

@@ -373,11 +373,28 @@ export class EthereumPurchaseStore {
     // Its recipient got it, and has passed it on since.
     if (wentTo !== null && wentTo === this.recipient()) this.set({ funds: result.funds, review: null, send: null, done: { kind: "transferred", steps: sent } });
     else if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
-    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, ...left, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
+    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, ...left, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: this.confirmedOnScreen() } });
     else if (result.kind === "done") this.set({ funds: result.funds, review: null, send: null, done: { kind: doneKindOf(this.purchase) ?? "approved", steps: sent } });
     else if (result.kind === "behind") this.set({ funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...left });
-    else this.set({ funds: result.funds, review: null, waitsForAnother: null, ...left });
+    else this.set({ funds: result.funds, review: null, waitsForAnother: null, ...left, ...this.withoutAnotherPending() });
     this.set({ busy: false });
+  }
+
+  /**
+   * The steps of the try on screen that Ethereum confirmed, the rest as not sent, when one was: a failure read again keeps
+   * them, so it never says that nothing was sent or charged after a NAME's record, or an approval, went.
+   */
+  private confirmedOnScreen(): ShopEthereumSentStep[] {
+    const send = this.view.send;
+    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : [];
+    return steps.some((step) => step.state === "confirmed") ? steps.map((step) => (step.state === "confirmed" ? step : { step: step.step, state: "waiting" as const })) : [];
+  }
+
+  /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
+  private withoutAnotherPending(): Partial<PurchaseView> {
+    const send = this.view.send;
+    if (send?.kind !== "failed" || send.reason !== "rejected" || send.cause !== "another-pending") return {};
+    return { send: { kind: "failed", reason: "rejected", steps: send.steps } };
   }
 
   /** The plan of the page's latest object: when a different one came while this was read, that one is read instead. */
