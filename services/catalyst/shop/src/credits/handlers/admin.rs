@@ -1,4 +1,4 @@
-//! The operator routes behind [`RequireAdmin`]: grants, revokes, the claim
+//! The operator routes behind [`RequireAdmin`]: revokes, the claim
 //! block, the multi-accounting flags (notified over `wallet_flags.rs` or
 //! posted by an operator), the pack
 //! catalogue, the purchase/ledger pages, the reconciler and the test send of
@@ -9,27 +9,26 @@ use crate::shared::routing::{delete, erase, get, post, put};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 use crate::credits::SharedState;
 use crate::credits::admin::{
-    FlagBody, RequireAdmin, normalize_address, paginate, refuse_studio_name, validate_currency,
-    validate_idempotency_key, validate_positive_amount, validate_price_cents, validated_reason,
+    FlagBody, RequireAdmin, normalize_address, paginate, validate_currency,
+    validate_positive_amount, validate_price_cents, validated_reason,
 };
-use crate::credits::admin_store::{GrantRequest, PackAdminRow, PackSpec};
+use crate::credits::admin_store::{PackAdminRow, PackSpec, WalletDecision};
 use crate::credits::errors::ApiError;
 use crate::credits::packs::validate_sku;
 use crate::credits::receipts;
 use crate::credits::reconcile::ReconcileReport;
 use crate::credits::store::{AuditEntry, Credits};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::subscriptions::delivery::{Outcome, outcome_after};
 
 pub fn router() -> Router<SharedState> {
     Router::new()
-        .route("/admin/credits/grant", post(grant_credits))
         .route("/admin/credits/revoke", post(revoke_credits))
         .route("/admin/users/{address}/block", post(block_user))
         .route("/admin/flags", get(list_flags).post(erase(flag_wallets)))
@@ -49,7 +48,6 @@ pub fn router() -> Router<SharedState> {
 /// and the reconcile report sit under `/admin/credits/`.
 pub fn shop_router() -> Router<SharedState> {
     Router::new()
-        .route("/admin/credits/grant", post(grant_credits))
         .route("/admin/credits/revoke", post(revoke_credits))
         .route("/admin/users/{address}/block", post(block_user))
         .route("/admin/flags", get(list_flags).post(erase(flag_wallets)))
@@ -69,76 +67,30 @@ pub fn shop_router() -> Router<SharedState> {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct GrantBody {
+pub struct RevokeBody {
     address: String,
     amount: String,
     #[serde(default)]
     reason: Option<String>,
     #[serde(rename = "idempotencyKey", default)]
-    idempotency_key: Option<String>,
-    /// Refused when set ([`refuse_studio_name`]).
+    _idempotency_key: Option<String>,
     #[serde(rename = "studioName", default)]
-    studio_name: Option<serde_json::Value>,
+    _studio_name: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct GrantOut {
+pub struct RevokeOut {
     address: String,
     applied: String,
     available: String,
     replayed: bool,
 }
 
-async fn grant_credits(
-    admin: RequireAdmin,
-    State(state): State<SharedState>,
-    body: Option<Json<GrantBody>>,
-) -> Result<Json<GrantOut>, ApiError> {
-    let Json(b) = body.ok_or_else(|| ApiError::bad_request("missing JSON body"))?;
-    let address = normalize_address(&b.address)?;
-    let amount = validate_positive_amount(&b.amount)?;
-    let reason = validated_reason(&b.reason)?;
-    refuse_studio_name(b.studio_name.as_ref())?;
-    let mut idempotency_key = validate_idempotency_key(&b.idempotency_key)?;
-    // A recovered MANA top-up takes the claim's own key and is paid for, like the claim.
-    let topup = match idempotency_key
-        .as_deref()
-        .and_then(super::topup::recovered_topup_key)
-    {
-        Some(key) => {
-            idempotency_key = Some(key?);
-            true
-        }
-        None => false,
-    };
-    let actor = admin.audit_actor_description();
-    let detail = json!({ "address": address, "amount": amount, "reason": reason, "idempotencyKey": idempotency_key });
-    let outcome = state
-        .credits
-        .admin_grant_credits(GrantRequest {
-            address: &address,
-            amount: &amount,
-            kind: if topup { "purchase" } else { "grant" },
-            reason: reason.as_deref(),
-            actor: Some(&actor),
-            idempotency_key: idempotency_key.as_deref(),
-            detail: &detail,
-            studio_name: None,
-        })
-        .await?;
-    Ok(Json(GrantOut {
-        address,
-        applied: outcome.applied,
-        available: outcome.available,
-        replayed: outcome.replayed,
-    }))
-}
-
 async fn revoke_credits(
     admin: RequireAdmin,
     State(state): State<SharedState>,
-    body: Option<Json<GrantBody>>,
-) -> Result<Json<GrantOut>, ApiError> {
+    body: Option<Json<RevokeBody>>,
+) -> Result<Json<RevokeOut>, ApiError> {
     let Json(b) = body.ok_or_else(|| ApiError::bad_request("missing JSON body"))?;
     let address = normalize_address(&b.address)?;
     let amount = validate_positive_amount(&b.amount)?;
@@ -149,7 +101,7 @@ async fn revoke_credits(
         .credits
         .admin_revoke_credits(&address, &amount, reason.as_deref(), Some(&actor), &detail)
         .await?;
-    Ok(Json(GrantOut {
+    Ok(Json(RevokeOut {
         address,
         applied: outcome.applied,
         available: outcome.available,
@@ -197,6 +149,27 @@ async fn block_user(
 #[derive(Debug, Serialize)]
 pub struct FlagOut {
     flagged: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayed: Option<bool>,
+}
+
+/// An absent key preserves the operator's unkeyed command. Refuse ambiguous
+/// keys, including duplicate headers joined with a comma by a proxy.
+fn wallet_key(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_none()
+        && let Ok(key) = value.to_str()
+        && (1..=200).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    {
+        return Ok(Some(key));
+    }
+    Err(ApiError::bad_request("invalid Idempotency-Key"))
 }
 
 /// `POST /admin/flags`: an operator's flag by hand, the body the
@@ -205,24 +178,21 @@ pub struct FlagOut {
 async fn flag_wallets(
     admin: RequireAdmin,
     State(state): State<SharedState>,
+    headers: HeaderMap,
     body: Option<Json<FlagBody>>,
 ) -> Result<Json<FlagOut>, ApiError> {
     let Json(body) =
         body.ok_or_else(|| ApiError::bad_request("missing JSON body { addresses, source, ip? }"))?;
     let flag = body.validate()?;
     let actor = admin.audit_actor_description();
-    state
+    let key = wallet_key(&headers)?;
+    let outcome = state
         .credits
-        .admin_flag_wallets(
-            &flag.addresses,
-            &flag.source,
-            flag.ip.as_deref(),
-            &actor,
-            &flag.detail(),
-        )
+        .wallet_decision(WalletDecision::Flag(&flag), &actor, key, None)
         .await?;
     Ok(Json(FlagOut {
         flagged: flag.addresses,
+        replayed: key.map(|_| outcome.replayed),
     }))
 }
 
@@ -230,21 +200,28 @@ async fn flag_wallets(
 pub struct UnflagOut {
     address: String,
     deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayed: Option<bool>,
 }
 
 async fn unflag_wallet(
     admin: RequireAdmin,
     State(state): State<SharedState>,
     Path(address): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<UnflagOut>, ApiError> {
     let address = normalize_address(&address)?;
     let actor = admin.audit_actor_description();
-    let detail = json!({ "address": address });
-    let deleted = state
+    let key = wallet_key(&headers)?;
+    let outcome = state
         .credits
-        .admin_unflag_wallet(&address, &actor, &detail)
+        .wallet_decision(WalletDecision::Unflag(&address), &actor, key, None)
         .await?;
-    Ok(Json(UnflagOut { address, deleted }))
+    Ok(Json(UnflagOut {
+        address,
+        deleted: outcome.deleted,
+        replayed: key.map(|_| outcome.replayed),
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -489,6 +466,9 @@ async fn test_purchase_email(
                 receipts::redact_addresses(&error)
             )))
         }
+        Outcome::KeyRefused => Err(ApiError::bad_gateway(format!(
+            "the receipt was not sent: {KEY_REFUSED}"
+        ))),
     }
 }
 

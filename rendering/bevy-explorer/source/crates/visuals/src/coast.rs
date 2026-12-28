@@ -13,11 +13,16 @@ use std::collections::HashSet;
 
 use bevy::{
     asset::{embedded_asset, embedded_path, RenderAssetUsages},
-    pbr::{ExtendedMaterial, MaterialExtension, NotShadowCaster, NotShadowReceiver},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        NotShadowCaster, NotShadowReceiver,
+    },
     prelude::*,
     render::{
-        mesh::PrimitiveTopology,
-        render_resource::{AsBindGroup, ShaderRef},
+        mesh::{MeshVertexBufferLayoutRef, PrimitiveTopology},
+        render_resource::{
+            AsBindGroup, RenderPipelineDescriptor, ShaderRef, SpecializedMeshPipelineError,
+        },
     },
 };
 use common::{
@@ -33,7 +38,7 @@ use scene_runner::{
 };
 
 use crate::{
-    landscape_textures::{rebind_on_replace, LandscapeTextures},
+    landscape_textures::{cliff_shader_defs, rebind_on_replace, LandscapeTextures},
     terrain::{TerrainSet, TerrainSurface, NO_COAST},
 };
 
@@ -104,12 +109,9 @@ pub(crate) type CliffMaterial = ExtendedMaterial<CliffExtension>;
 pub(crate) struct CliffExtension {
     #[uniform(100)]
     bounds: Vec4,
-    #[texture(101)]
+    #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
-    rock_colour: Handle<Image>,
-    #[texture(103)]
-    #[sampler(104)]
-    rock_normal: Handle<Image>,
+    rock_textures: Handle<Image>,
 }
 
 pub(crate) fn cliff_material(textures: &LandscapeTextures) -> CliffMaterial {
@@ -124,8 +126,7 @@ pub(crate) fn cliff_material(textures: &LandscapeTextures) -> CliffMaterial {
         },
         extension: CliffExtension {
             bounds: NO_COAST,
-            rock_colour: textures.cliff.clone(),
-            rock_normal: textures.cliff_normal.clone(),
+            rock_textures: textures.cliff.clone(),
         },
     }
 }
@@ -135,6 +136,18 @@ impl MaterialExtension for CliffExtension {
 
     fn fragment_shader() -> ShaderRef {
         shader(&embedded_path!("coast_cliff.wgsl"))
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.extend(cliff_shader_defs());
+        }
+        Ok(())
     }
 }
 

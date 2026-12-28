@@ -155,4 +155,12 @@ describe('ToggleIconTextButton', () => {
       expect(reduced).toMatch(/\.root \{\s*transition: none;/)
     })
   })
+
+  describe('when it has no icon', () => {
+    it('should draw the label alone, with no empty icon slot', () => {
+      const { container } = render(<ToggleIconTextButton label="Today" icon={null} selected={false} product="explorer" />)
+      expect(screen.getByRole('button', { name: 'Today' })).toBeInTheDocument()
+      expect(container.querySelector('[aria-hidden="true"]')).toBeNull()
+    })
+  })
 })

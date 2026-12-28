@@ -1633,6 +1633,7 @@ impl Credits {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(Paid {
             replayed: false,
             receipt_id: ledger_id.to_string(),

@@ -653,20 +653,35 @@ pub fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 /// so they share its memoized pages and count: [`Ttl::S30`] in milliseconds.
 const UNEXPIRED_WINDOW_MS: i64 = 30_000;
 
-/// Compare the two raw expiry encodings on the Graph before paging.
-/// Nest the OR under AND so it can share a query with field filters and
-/// the count cursor. The boundary matches the wire's unit conversion.
+/// The Graph filter of `fields`, an object of field conditions, for rows whose
+/// `field` expiry is past `now_ms` in either raw encoding. The boundary
+/// matches the wire's unit conversion. Every condition goes under one `and`:
+/// the graph refuses a filter with a field beside an `and` or an `or`.
 /// The filter's instant is the start of `now_ms`'s [`UNEXPIRED_WINDOW_MS`]
 /// window, so its rows and count include what expired between that start and
 /// `now_ms`; the caller drops those rows with [`unexpired_at`].
-pub(super) fn graph_unexpired(field: &str, now_ms: i64) -> Value {
+pub(super) fn graph_unexpired(fields: Value, field: &str, now_ms: i64) -> Value {
     let now_ms = now_ms - now_ms.rem_euclid(UNEXPIRED_WINDOW_MS);
     let threshold = super::nft_index::LEGACY_EXPIRY_UNIT_THRESHOLD.to_string();
     let gt = format!("{field}_gt");
-    json!([{ "or": [
+    let unexpired = json!({ "or": [
         { (&gt): now_ms.div_euclid(1_000).to_string(), (format!("{field}_lt")): threshold },
         { (&gt): now_ms.to_string(), (format!("{field}_gte")): threshold },
-    ] }])
+    ] });
+    if fields.as_object().is_some_and(|f| f.is_empty()) {
+        json!({ "and": [unexpired] })
+    } else {
+        json!({ "and": [fields, unexpired] })
+    }
+}
+
+/// Adds the condition `key: value` to `where_`: under its `and` when it has
+/// one, since the graph refuses a field beside it.
+fn also_where(where_: &mut Value, key: String, value: Value) {
+    match where_.get_mut("and").and_then(Value::as_array_mut) {
+        Some(all) => all.push(json!({ (key): value })),
+        None => where_[key] = value,
+    }
 }
 
 /// Whether a wire expiry in milliseconds, converted from either raw encoding,
@@ -1261,6 +1276,8 @@ fn as_number(v: &Value) -> Option<i128> {
 
 /// `where_` bounded at the cursor: rows at or past it in `direction`, the
 /// tighter of the cursor and a bound the filter already sets on the field.
+/// A filter with an `and` gets the cursor inside it, next to any bound there:
+/// both apply.
 pub fn keyset_where(where_: &Value, field: &str, direction: &str, cursor: &Value) -> Value {
     let mut w = where_.clone();
     let (key, keep_existing): (String, fn(i128, i128) -> bool) = if direction == "asc" {
@@ -1273,7 +1290,7 @@ pub fn keyset_where(where_: &Value, field: &str, direction: &str, cursor: &Value
         _ => false,
     };
     if !tighter {
-        w[key] = cursor.clone();
+        also_where(&mut w, key, cursor.clone());
     }
     w
 }
@@ -1364,7 +1381,7 @@ pub async fn count_to(
         while total < cap {
             let mut w = where_.clone();
             if let Some(id) = &last_id {
-                w["id_gt"] = Value::String(id.clone());
+                also_where(&mut w, "id_gt".to_string(), Value::String(id.clone()));
             }
             let data = query(
                 state,

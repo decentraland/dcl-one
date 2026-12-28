@@ -1,24 +1,123 @@
-.search {
-  flex: none;
-  margin-block-end: var(--dcl-space-8);
-  padding-block-start: var(--dcl-space-16);
-  border-block-start: 1px solid var(--dcl-border-subtle);
+/* Figma's web-modal friends exception (19850:952): a 412px card whose body sits 24px under the title bar, the search and the
+ * rows 10px apart. The 10px and the 410px of rows the card shows have no token. */
+.friendsDialog {
+  width: min(412px, calc(100vw - var(--dcl-space-32)));
+}
+
+.friendsDialog[open] {
+  gap: var(--dcl-space-24);
+}
+
+.profileDialog {
+  width: min(1650px, calc(100% - 2 * var(--dcl-space-24)));
+  height: calc(100dvh - 2 * var(--dcl-space-24));
+  background: var(--dcl-profile-gradient-end);
+}
+
+.profileBar {
+  composes: titleBar from '../../../components/Modal/Modal.module.css';
+  justify-content: space-between;
+  background: var(--dcl-bg-surface-brand);
+}
+
+.profileScroll {
+  composes: nativeWeb from '../../../components/ScrollThumb/ScrollThumb.module.css';
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 767px) {
+  .profileDialog {
+    width: 100%;
+    height: 100dvh;
+  }
+}
+
+.friendsBody[hidden] {
+  display: none;
+}
+
+.friendsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-block-size: 0;
+}
+
+.listArea {
+  position: relative;
+  min-block-size: 0;
+}
+
+/* The fade over the card's last 80px while more of the list is below them, down to the card's bottom edge. */
+.listArea[data-more-below]::after {
+  position: absolute;
+  inset: auto calc(-1 * var(--dcl-space-24)) 0;
+  block-size: 80px;
+  background: linear-gradient(180deg, transparent, var(--dcl-transparencies-overlay-80));
+  content: '';
+  pointer-events: none;
+}
+
+.listArea[data-more-below]:last-child::after {
+  bottom: calc(-1 * var(--dcl-space-24));
 }
 
 .friends {
   display: grid;
-  gap: var(--dcl-space-4);
+  gap: 10px;
   width: 100%;
   min-block-size: 0;
-  max-block-size: min(58dvh, 36rem);
+  /* The titled card does not shrink its body, so the rows leave the viewport room for the rest of the card: its 16px
+     margins, the 64px title bar, the gaps, the search, the bottom padding and a Try again under the rows (about
+     300px together). On short screens keep two rows and their gap, and let the card scroll. */
+  max-block-size: clamp(110px, 100dvh - 300px, 410px);
   margin: 0;
-  padding: var(--dcl-space-4);
+  padding: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--dcl-transparencies-black-40) transparent;
+  scrollbar-width: none;
   list-style: none;
+}
+
+.friends::-webkit-scrollbar {
+  display: none;
+}
+
+/* Figma's web Scrollbar: at the card's edge, 4px in, beside the rows. */
+.thumb {
+  top: 0;
+  right: calc(var(--dcl-space-4) - var(--dcl-space-24));
+  bottom: 0;
+  z-index: 1;
+}
+
+.friendName {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  color: var(--name-color, var(--dcl-text-primary));
+  vertical-align: top;
+}
+
+.friendNameText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.verified {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.listEnd {
+  display: flex;
+  justify-content: center;
+  min-block-size: 1px;
 }
 
 .empty {
@@ -34,9 +133,6 @@
   flex-direction: column;
   align-items: center;
   gap: var(--dcl-space-8);
-  margin-top: var(--dcl-space-12);
-  padding-top: var(--dcl-space-12);
-  border-block-start: 1px solid var(--dcl-border-subtle);
 }
 
 .srOnly {
@@ -48,10 +144,4 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@media (max-width: 599.95px) {
-  .friends {
-    max-block-size: none;
-  }
 }

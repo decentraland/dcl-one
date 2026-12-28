@@ -76,7 +76,7 @@ describe('when public native route tabs render their captured content', () => {
         `(()=>[...document.querySelectorAll('#tabs a')].map(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return{height:r.height,font:s.fontSize,weight:s.fontWeight,current:e.getAttribute('aria-current'),text:e.textContent,name:e.innerText,offset:getComputedStyle(e).getPropertyValue('--tab-underline-offset').trim()}}))()`
       )
       expect(actual[0]!.height).toBe(width < 768 ? 44 : 64)
-      expect(actual[0]!.offset).toBe(width < 768 ? '9px' : '0px')
+      expect(actual[0]!.offset).toBe('0px')
       expect(actual[1]!.height).toBe(width < 768 ? 44 : 64)
       expect(actual[0]!.font).toBe(width < 768 ? '12px' : '16px')
       expect(actual[1]!.font).toBe(width < 768 ? '12px' : '15px')
@@ -156,8 +156,7 @@ async function media(features: { name: string; value: string }[]) {
 }
 
 describe('when a tab is selected', () => {
-  // The selected bar the tabs drew before it moved: 4px of primary along the tab's bottom edge (the route tabs lift it
-  // 9px on phones), the height of each variant, and no bar on the other tab.
+  // Every selected underline ends at the bottom edge, including route tabs on phones.
   for (const width of [390, 1440])
     it(`should end in the same underline as before the motion at ${width}`, async () => {
       await media([])
@@ -188,7 +187,7 @@ describe('when a tab is selected', () => {
         height: width < 768 ? 44 : 64,
         image: primaryBar,
         size: '100% 4px',
-        position: width < 768 ? '0px calc(100% - 9px)' : '0px 100%'
+        position: '0px 100%'
       })
       expect(route!.size).toBe('0% 4px')
     })

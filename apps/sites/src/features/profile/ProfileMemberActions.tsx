@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-import { ProfileMemberActionControls, type MemberActionNotice } from "@dcl/one-ui";
+import { ProfileMemberActionControls, useProfileCopy, type FriendsCopy, type MemberActionNotice } from "@dcl/one-ui";
 
 import { useAuth } from "@/data/lib/auth/index";
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
@@ -16,21 +16,19 @@ import {
 } from "../friends/hooks";
 
 import { ProfileFriendsAction } from "./ProfileFriendsList";
-import { profileHref } from "./tabs";
+import { profileShareUrl } from "./tabs";
 
 /** What the page says after each friendship write, for sighted and screen reader users alike. */
-const DONE: Record<FriendshipAction, (name: string) => string> = {
-  request: () => "Friend request sent.",
-  cancel: () => "Friend request cancelled.",
-  accept: (name) => `You and ${name} are now friends.`,
-  reject: () => "Friend request rejected.",
-  remove: (name) => `${name} is no longer your friend.`,
-};
-
-/** The link a profile is shared by: its canonical page on this site. */
-export function profileShareUrl(address: string): string {
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
-  return `${origin}${profileHref(address)}`;
+export function friendshipDone(
+  notices: FriendsCopy["notices"],
+): Record<FriendshipAction, (name: string) => string> {
+  return {
+    request: () => notices.requestSent,
+    cancel: () => notices.requestCancelled,
+    accept: notices.nowFriends,
+    reject: () => notices.requestRejected,
+    remove: notices.removed,
+  };
 }
 
 /**
@@ -46,6 +44,7 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
   const mutual = useMutualFriendsCount(identity, address).data;
   const change = useChangeFriendship(identity, address);
   const block = useSetBlocked(identity, address);
+  const notices = useProfileCopy().friends.notices;
   const [notice, setNotice] = useState<MemberActionNotice | null>(null);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
 
@@ -65,16 +64,15 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
   const act = (action: FriendshipAction) => {
     setNotice(null);
     change.mutate(action, {
-      onSuccess: () => setNotice({ kind: "status", text: DONE[action](name) }),
-      onError: () => setNotice({ kind: "error", text: "The friendship could not be updated. Try again." }),
+      onSuccess: () => setNotice({ kind: "status", text: friendshipDone(notices)[action](name) }),
+      onError: () => setNotice({ kind: "error", text: notices.friendshipFailed }),
     });
   };
   const setBlock = (next: boolean) => {
     setNotice(null);
     block.mutate(next, {
-      onSuccess: () => setNotice({ kind: "status", text: `${name} has been ${next ? "blocked" : "unblocked"}.` }),
-      onError: () =>
-        setNotice({ kind: "error", text: `${name} could not be ${next ? "blocked" : "unblocked"}. Try again.` }),
+      onSuccess: () => setNotice({ kind: "status", text: (next ? notices.blocked : notices.unblocked)(name) }),
+      onError: () => setNotice({ kind: "error", text: (next ? notices.blockFailed : notices.unblockFailed)(name) }),
     });
   };
 

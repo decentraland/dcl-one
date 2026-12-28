@@ -13,6 +13,14 @@ code; wallets, contracts, nonces and error messages are never labels.
 | `catalyst_relay_dispatch_total` | `provider`: `oz`, `direct`, `upstream`; `result`: `started` and a terminal observed result. Local outcomes: `hash_observed`, `refused`, `failed_with_hash`, `timeout`, `error`. Upstream outcomes: `response_ok`, `response_error`, `error`. A started call without a terminal result may still be in flight or interrupted. |
 | `catalyst_relay_dispatch_duration_seconds` | Same provider and terminal result as dispatch; seconds spent waiting for the provider, excluding validation. |
 | `catalyst_relay_provider_events_total` | `provider`, `event`: observed `canceled`, `expired`, `failed` statuses from OZ and errors containing the standard insufficient-funds message (`no_balance`). These are observations, not chain-settlement or retry guarantees; repeated terminal observations can count twice. |
+| `catalyst_relay_recovery_checks_total` | Each attempted queue call by `query`, including empty checks and probes that time out waiting for a pool connection. The initial probe is `probe`, the second deadline read after a sparse named claim is `remaining`, and direct calls are `named`, `unnamed` or `sweep`. |
+| `catalyst_relay_recovery_claim_age_seconds` | Age of an approval claim or quota reservation when selected for recovery. The `queue` label is `named`, `unnamed` or `parked` for an expired or settled reservation. Repeated claims count again. |
+
+Compare the rate of queue calls to the rate of
+`catalyst_relay_recovery_claim_age_seconds_count` when claims are active.
+This excludes per-row settlement and provider calls. Age buckets cover
+claimed work only. A growing queue for an unavailable provider needs a
+separate check of the due rows in PostgreSQL.
 
 Use `sum(rate(catalyst_relay_requests_total{result="rate_limited"}[5m]))`
 for client burst refusals and

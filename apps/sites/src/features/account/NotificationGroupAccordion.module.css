@@ -1,23 +1,26 @@
-/* A notification category, as decentraland.org's notification accordion: a translucent black panel
- * with a soft white glow on hover, the category icon and name, and the types once opened. The design
- * system has no accordion yet. The source's header hover (white at 4%) has no token; the 10% hover
- * token stands in for it. */
+/* A notification category (Figma notification-category): closed, a plain row; on hover and open, a card on
+ * Transparencies/Black 20 (Black 40 and a border on hover), 12px corners. The header carries a 20px icon, the
+ * body/md-strong title and a 24px chevron; once open, the types follow as menu-item rows with a switch. */
 .root {
   overflow: hidden;
   box-sizing: border-box;
   width: 100%;
+  border: 1px solid transparent;
   border-radius: var(--dcl-radius-md);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.root:has(> .heading [aria-expanded='true']) {
+  padding-bottom: var(--dcl-space-8);
   background: var(--dcl-transparencies-black-20);
-  transition: box-shadow 0.2s ease;
 }
 
 @media (hover: hover) {
   .root:hover {
-    box-shadow: 0 2px 12px 12px var(--dcl-transparencies-white-20);
-  }
-
-  .header:hover {
-    background: var(--dcl-bg-hover);
+    border-color: var(--dcl-border-default);
+    background: var(--dcl-transparencies-black-40);
   }
 }
 
@@ -26,21 +29,20 @@
 }
 
 .header {
-  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f6d642d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--dcl-space-8);
+  gap: var(--dcl-space-12);
   box-sizing: border-box;
   width: 100%;
-  padding: var(--dcl-space-16);
+  /* 16px less the root's 1px border, so a closed category is 56px tall. */
+  padding: calc(var(--dcl-space-16) - 1px) var(--dcl-space-12);
   border: 0;
   background: transparent;
   color: var(--dcl-text-primary);
-  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background 0.2s ease;
 }
 
 .header:focus-visible {
@@ -58,7 +60,6 @@
 .icon,
 .chevron {
   flex-shrink: 0;
-  color: var(--dcl-text-secondary);
 }
 
 .chevron {
@@ -70,7 +71,7 @@
 }
 
 .content {
-  padding: 0 var(--dcl-space-16) var(--dcl-space-8);
+  padding: 0 var(--dcl-space-4) 0 var(--dcl-space-32);
 }
 
 .types {
@@ -81,13 +82,21 @@
   list-style: none;
 }
 
+/* Figma's bold/menu-item with a switch: a 44px row, 12px in, its name in body/sm-strong. */
 .typeSwitch {
+  box-sizing: border-box;
   width: 100%;
+  min-height: 44px;
+  padding: 0 var(--dcl-space-12);
+}
+
+.typeSwitch > span:first-child {
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .root,
-  .header,
   .chevron {
     transition: none;
   }

@@ -269,13 +269,9 @@ async fn real_mutations_write_native_inbox_and_delivery_rows() {
                     )),
                 );
                 ctx.set_communities(rig.state.clone());
-                if operation == "start-voice-world" {
-                    ctx.topology()
-                        .apply_world_event("PA_target", target.address.as_str(), true);
-                } else {
-                    // Keep Pulse presence through a slow database round trip.
-                    ctx.topology().hold_for_tests([target.address.as_str()]);
-                }
+                // The target is a population member whichever realm it stands in.
+                ctx.topology()
+                    .set_members_for_tests([target.address.as_str()]);
                 crate::rpc::service::ops::start_community_voice_chat(
                     &ctx,
                     owner.address.as_str(),

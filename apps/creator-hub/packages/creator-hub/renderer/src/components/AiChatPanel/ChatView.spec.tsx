@@ -1,19 +1,22 @@
 import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import type { AiMessage } from '/@/modules/store/ai/types';
 
 import { TestProviders } from '../../../tests/utils/TestProviders';
+import { ai as aiPreload } from '#preload';
+
 import { ChatView, type ChatViewProps } from './ChatView';
 
 vi.mock('#preload', () => ({
   ai: {
     getPathForFile: vi.fn(),
     getMcpServerInfo: vi.fn(async () => ({ url: '', token: '' })),
+    openProjectFile: vi.fn(async () => undefined),
   },
 }));
 
@@ -143,6 +146,141 @@ describe('ChatView working indicator', () => {
   });
 });
 
+describe('ChatView transcript scrolling', () => {
+  const HEIGHT = 1000;
+  const reply = (text: string): AiMessage => ({
+    id: 't1',
+    role: 'assistant',
+    parts: [{ kind: 'text', text }],
+    done: false,
+  });
+  let view: ReturnType<typeof renderChat>;
+  let transcript: HTMLElement;
+
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  beforeEach(() => {
+    view = renderChat({ busy: true, messages: [userMessage, reply('One')] });
+    transcript = screen.getByText('One').closest<HTMLElement>('[class*="transcript"]')!;
+    Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT, configurable: true });
+    Object.defineProperty(transcript, 'clientHeight', { value: 200, configurable: true });
+    view.update({ busy: true, messages: [userMessage, reply('One more')] });
+  });
+
+  afterEach(cleanup);
+
+  it('should follow a reply as it is written', () => {
+    view.update({ busy: true, messages: [userMessage, reply('One two')] });
+    expect(transcript.scrollTop).toBe(HEIGHT);
+  });
+
+  describe('when the user scrolls up slowly', () => {
+    const END = HEIGHT - 200;
+
+    it('should stop following within a few pixels of the end', () => {
+      transcript.scrollTop = END - 10;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should stop following even if the reply grows before the scroll event', () => {
+      transcript.scrollTop = END - 10;
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should follow again once they scroll back down to the end', () => {
+      transcript.scrollTop = END - 100;
+      fireEvent.scroll(transcript);
+      transcript.scrollTop = END - 5;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+  });
+
+  describe('when the panel grows and moves the end up', () => {
+    it('should keep following when the reply grows before the scroll event', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT + 20 });
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT + 20);
+    });
+
+    it('should follow again when it brings a user who scrolled up a little to the end', () => {
+      transcript.scrollTop = HEIGHT - 200 - 10;
+      fireEvent.scroll(transcript);
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+
+    it('should keep following', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+  });
+
+  describe('when the user scrolled up', () => {
+    beforeEach(() => {
+      transcript.scrollTop = 100;
+      fireEvent.scroll(transcript);
+    });
+
+    it('should stay where they are reading', () => {
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(100);
+    });
+
+    it('should go back to the end when they send another message', () => {
+      view.update({
+        busy: true,
+        messages: [userMessage, reply('One'), { ...userMessage, id: 'u-2' }],
+      });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+
+    describe('and the assistant asks a question', () => {
+      const asking = (answer?: string): AiMessage => {
+        const message = reply('One');
+        const prompt = {
+          id: 'q1',
+          question: 'Which door?',
+          options: [{ label: 'Wooden' }, { label: 'Metal' }],
+          multiSelect: false,
+          allowOther: false,
+          answer,
+        };
+        return { ...message, parts: [...message.parts, { kind: 'prompt', prompt }] };
+      };
+
+      beforeEach(() => {
+        view.update({ busy: true, messages: [userMessage, asking()] });
+      });
+
+      it('should go back to the end to show it', () => {
+        expect(transcript.scrollTop).toBe(HEIGHT);
+      });
+
+      it('should stay where they are reading if they scroll up again', () => {
+        transcript.scrollTop = 100;
+        fireEvent.scroll(transcript);
+        view.update({ busy: true, messages: [userMessage, asking('Wooden')] });
+        expect(transcript.scrollTop).toBe(100);
+      });
+    });
+  });
+});
+
 describe('ChatView asset mentions', () => {
   beforeAll(() => {
     setCurrentLocale('en', flatten(en));
@@ -206,7 +344,7 @@ describe('ChatView chat history menu', () => {
         ],
         onDeleteSession,
       });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
       const door = screen.getByRole('menuitem', { name: /Door/ });
       const window = screen.getByRole('menuitem', { name: /Window/ });
 
@@ -225,14 +363,14 @@ describe('ChatView chat history menu', () => {
 
     it('should say that deleting a chat keeps what was shared', () => {
       renderChat({ sessions, sharing: { status: 'on', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.getByText(note)).toBeTruthy();
     });
 
     it('should not mention sharing to a creator who does not share', () => {
       renderChat({ sessions, sharing: { status: 'hidden', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.queryByText(note)).toBeNull();
     });
@@ -706,6 +844,166 @@ describe('ChatView retry after a failed send', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('something else');
+    });
+  });
+});
+
+describe('ChatView quick actions', () => {
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  afterEach(cleanup);
+
+  const quickActions = en.editor.ai.quick_actions;
+
+  describe('when the creator presses a quick action', () => {
+    it('should write its prompt in the composer without sending it', () => {
+      const onSend = vi.fn();
+      renderChat({ onSend });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.plan_game.prompt,
+      );
+      expect(onSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the creator had already typed something', () => {
+    it('should replace it with the prompt', () => {
+      renderChat({});
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.social_posts.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.social_posts.prompt,
+      );
+    });
+  });
+
+  describe('when the creator presses a second quick action', () => {
+    it('should leave only the second prompt', () => {
+      renderChat({});
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.social_posts.label }));
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.social_posts.prompt,
+      );
+    });
+  });
+
+  describe('when entities and assets are attached', () => {
+    it('should keep them', () => {
+      renderChat({
+        selection: [{ id: 512, name: 'Train' }],
+        assetMentions: [{ path: 'assets/models/Throw.glb' }],
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: quickActions.plan_game.label }));
+
+      expect(screen.getByText('Selection: Train')).toBeTruthy();
+      expect(screen.getByText('Asset: Throw.glb')).toBeTruthy();
+    });
+  });
+
+  describe('when the Local Assets panel asks for a quick action', () => {
+    it('should write its prompt as the button does, replacing what was typed', () => {
+      const onDraftConsumed = vi.fn();
+      const { update } = renderChat({ onDraftConsumed });
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a heist on a train' } });
+
+      update({
+        draftPrompt: { text: quickActions.plan_game.prompt, nonce: 1, mode: 'quick_action' },
+        onDraftConsumed,
+      });
+
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+        quickActions.plan_game.prompt,
+      );
+      expect(onDraftConsumed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the conversation already has messages', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({ messages: [userMessage] });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+
+  describe('when the assistant is working', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({ busy: true });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+
+  describe('when the assistant is not set up', () => {
+    it('should not offer the quick actions', () => {
+      renderChat({
+        providers: [{ id: 'claude', label: 'Claude', available: false, managedSignIn: true }],
+      });
+
+      expect(screen.queryByRole('group', { name: quickActions.title })).toBeNull();
+    });
+  });
+});
+
+describe('ChatView reply links', () => {
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.mocked(aiPreload.openProjectFile).mockClear();
+  });
+
+  const reply = (text: string): AiMessage[] => [
+    userMessage,
+    { id: 't1', role: 'assistant', parts: [{ kind: 'text', text }], done: true },
+  ];
+
+  describe('when a reply links a file of the scene', () => {
+    it('should ask main to open it', () => {
+      renderChat({ messages: reply('Saved to [design/gdd.md](design/gdd.md).') });
+
+      fireEvent.click(screen.getByRole('link', { name: 'design/gdd.md' }));
+
+      expect(aiPreload.openProjectFile).toHaveBeenCalledExactlyOnceWith('design/gdd.md');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+
+  describe("when main can't open the linked file", () => {
+    it('should say so next to the link', async () => {
+      vi.mocked(aiPreload.openProjectFile).mockRejectedValueOnce(new Error('Refused'));
+      renderChat({ messages: reply('Saved to [design/missing.md](design/missing.md).') });
+
+      fireEvent.click(screen.getByRole('link', { name: 'design/missing.md' }));
+
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        "Couldn't open this file. It may not be in the scene.",
+      );
+    });
+  });
+
+  describe('when a reply links a web page', () => {
+    it('should leave it to the browser', () => {
+      renderChat({ messages: reply('See [the docs](https://docs.decentraland.org/creator).') });
+
+      const link = screen.getByRole('link', { name: 'the docs' });
+      fireEvent.click(link);
+
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(aiPreload.openProjectFile).not.toHaveBeenCalled();
     });
   });
 });

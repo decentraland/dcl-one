@@ -295,12 +295,16 @@ async fn ownership_transfer_and_ban_share_the_guard_before_owner_authorization()
     rig.member(id, &target, "member").await;
     rig.profile(&target, "Named target", true).await;
     rig.name_owner(&target, "Named target");
-    let connection = rig.pool.acquire().await.unwrap();
-    let mut barrier = membership_lock(id).acquire(connection).await.unwrap();
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *barrier)
-        .await
-        .unwrap();
+    // Stop the transfer after it owns the membership guard. Its 750 ms
+    // acquisition timeout then excludes the time needed to queue the ban.
+    let mut barrier = rig.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM social.communities WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *barrier)
+    .await
+    .unwrap();
     let case = Case::new(
         "patch",
         format!("/v1/communities/{id}/members/{}", target.address),
@@ -318,9 +322,16 @@ async fn ownership_transfer_and_ban_share_the_guard_before_owner_authorization()
     .signed(&owner)
     .await;
     let app = rig.app.clone();
-    let ban = tokio::spawn(async move { hit(&app, case).await });
+    // Only this ban waits for the test to observe its blocker and release the row.
+    let ban = tokio::spawn(super::super::write_support::TEST_MEMBERSHIP_LIMITS.scope(
+        (
+            crate::shared::test_wait::HANG_GUARD,
+            "SET LOCAL lock_timeout = '30s'",
+        ),
+        async move { hit(&app, case).await },
+    ));
     blocked_by(&rig.pool, transfer_pid).await;
-    drop(barrier);
+    barrier.rollback().await.unwrap();
     let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(10), transfer)
         .await
         .unwrap()

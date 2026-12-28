@@ -2,7 +2,7 @@
 import "../../test-setup";
 
 import userEvent from "@testing-library/user-event";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
@@ -131,5 +131,98 @@ describe("the outfit editor", () => {
     const left = screen.getAllByTestId("outfit-studio-selected");
     expect(left).toHaveLength(1);
     expect(left[0]).toHaveTextContent(polygon.name);
+  });
+});
+
+describe("the outfit's thumbnail", () => {
+  const OLD = "a".repeat(64);
+  const NEW = "b".repeat(64);
+  const picture = () => new File(["png"], "outfit.png", { type: "image/png" });
+
+  /** The editor on a published outfit with a thumbnail; each upload and each save waits for `answer`. */
+  async function editor() {
+    const record = { ...OUTFIT, thumbnailHash: OLD };
+    const uploads: ((res: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => (init?.method === "POST" ? new Promise<Response>((answer) => uploads.push(answer)) : Promise.resolve(new Response("{}", { status: 200 })))));
+    const saves: { body: { published: boolean; thumbnailHash: string }; answer: () => void }[] = [];
+    const reads = catalogTransport("ok", { "/v1/outfits/all": { outfits: [record] }, [`/v1/outfits/${OUTFIT.id}`]: { outfit: record }, "/v3/catalog/items": { data: [catalogRow(PRIMARY_WEARABLE)], total: 1 } });
+    const transport: typeof reads = Object.assign(
+      (req: Parameters<typeof reads>[0]) => {
+        if (req.method === "GET") return reads(req);
+        const body = JSON.parse(req.body!) as (typeof saves)[number]["body"];
+        return new Promise<{ status: number; body: string }>((resolve) => saves.push({ body, answer: () => resolve({ status: 200, body: JSON.stringify({ outfit: { ...record, ...body } }) }) }));
+      },
+      { calls: reads.calls },
+    );
+    const signer = { address: "0x0000000000000000000000000000000000000001", sign: async () => ({}) };
+    const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: async () => signer });
+    render(
+      <ShopHarness path="/shop/outfits/:id/edit" entry={`/shop/outfits/${OUTFIT.id}/edit`} client={client} session="web3">
+        <OutfitStudio />
+      </ShopHarness>,
+    );
+    await screen.findByRole("button", { name: "Upload image" });
+    // Looked up each time: the page draws the editor anew once a save lands.
+    const box = () => screen.getByRole("button", { name: "Upload image" }).parentElement!;
+    const save = () => screen.getByTestId("outfit-studio-save");
+    const shown = () => box().style.getPropertyValue("--cover-image");
+    const drop = () => fireEvent.drop(box(), { dataTransfer: { files: [picture()] } });
+    return { box, save, saves, uploads, shown, drop };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:new");
+    vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  it("saves nothing while a dropped picture uploads, then saves it once", async () => {
+    const { save, saves, uploads, shown, drop } = await editor();
+    expect(shown()).toContain(OLD);
+    drop();
+    expect(await screen.findByText("Uploading…")).toHaveAttribute("role", "status");
+    expect(shown()).toContain("blob:new");
+    const unpublish = screen.getByTestId("outfit-studio-unpublish");
+    for (const button of [save(), unpublish]) expect(button).toBeDisabled();
+    fireEvent.click(save());
+    fireEvent.click(unpublish);
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    expect(saves).toHaveLength(0);
+
+    await act(async () => uploads[0]!(Response.json({ hash: NEW })));
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.queryByText("Uploading…")).toBeNull();
+    fireEvent.click(save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]!.body).toMatchObject({ published: true, thumbnailHash: NEW });
+    await act(async () => saves[0]!.answer());
+    expect(saves).toHaveLength(1);
+  });
+
+  it("goes back to the saved picture when an upload fails, and says so", async () => {
+    const { box, save, saves, uploads, shown, drop } = await editor();
+    drop();
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    await act(async () => uploads[0]!(Response.json({ error: "too_large" }, { status: 413 })));
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(shown()).toContain(OLD);
+    expect(within(box()).getByText(/1 MB/)).toBeInTheDocument();
+    fireEvent.click(save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]!.body.thumbnailHash).toBe(OLD);
+  });
+
+  it("takes no new picture while the outfit is being saved", async () => {
+    const { save, saves, uploads, shown, drop } = await editor();
+    fireEvent.click(save());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    drop();
+    fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [picture()] } });
+    await act(async () => saves[0]!.answer());
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(uploads).toHaveLength(0);
+    expect(shown()).toContain(OLD);
+    drop();
+    await waitFor(() => expect(uploads).toHaveLength(1));
   });
 });

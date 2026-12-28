@@ -17,8 +17,27 @@
   opacity: 0;
 }
 
+/* A decorative frame not shown yet takes no pointer: a press on the picture under it would turn an unseen avatar. */
+.frame[data-concealed][data-decorative] {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .frame {
     transition: none;
   }
+}
+
+.slot {
+  display: contents;
+}
+
+.parking {
+  position: fixed;
+  inset: 0 auto auto 0;
+  min-width: 64px;
+  min-height: 64px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
 }

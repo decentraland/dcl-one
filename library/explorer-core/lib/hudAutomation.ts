@@ -515,7 +515,16 @@ function dispatchClick(target: Element, x: number, y: number, which: MouseButton
   target.dispatchEvent(new Pointer('pointerup', { ...pointer, button }))
   target.dispatchEvent(new MouseEvent('mouseup', { ...mouse, button }))
   const up = { ...mouse, button, detail: 1 }
-  target.dispatchEvent(new MouseEvent(which === 'left' ? 'click' : which === 'middle' ? 'auxclick' : 'contextmenu', up))
+  const click = new MouseEvent(which === 'left' ? 'click' : which === 'middle' ? 'auxclick' : 'contextmenu', up)
+  // `pressedWith` treats a nonzero-detail click with null sourceCapabilities as assistive technology.
+  // Mark every automated primary click as mouse input. Leave auxiliary clicks and context menus unchanged.
+  const Capabilities = (globalThis as typeof globalThis & {
+    InputDeviceCapabilities?: new (init: { firesTouchEvents: boolean }) => unknown
+  }).InputDeviceCapabilities
+  if (which === 'left' && Capabilities != null) {
+    Object.defineProperty(click, 'sourceCapabilities', { value: new Capabilities({ firesTouchEvents: false }) })
+  }
+  target.dispatchEvent(click)
 }
 
 export async function clickControl(selector: Selector): Promise<Control & { input: InputKind }> {

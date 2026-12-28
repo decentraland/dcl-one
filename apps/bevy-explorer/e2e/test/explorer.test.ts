@@ -262,6 +262,14 @@ describe('Explorer', () => {
     assert.deepEqual(await explorer.position(), { x: 8, y: 0.5, z: -3 })
   })
 
+  test('walkTo sends the walk with its timeout, and the input modifier bypass when asked', async () => {
+    const fake = new FakeConsole({ walk_player_to: 'arrived at (2395, 0, 2409)' })
+    const explorer = new Explorer(fake)
+    await explorer.walkTo(2395, 0, 2409)
+    await explorer.walkTo(-1.5, 0, 2, 4, { ignoreInputModifiers: true })
+    assert.deepEqual(fake.lines, ['/walk_player_to 2395 0 2409 20', '/walk_player_to -1.5 0 2 4 --ignore-input-modifiers'])
+  })
+
   test('moveTo sends the waiting move with its targets and parses the report', async () => {
     const moved: MoveReport = { position: [2400, 0, 2400], parcel: [150, 150], settled: true, settleMs: 83 }
     const fake = new FakeConsole({ move_player_to: JSON.stringify(moved) })

@@ -6,6 +6,7 @@ import type { GetUserProfileRequest, SceneToPage } from '@explorer-core/engine/p
 const api = vi.hoisted(() => ({
   getPlayer: vi.fn(),
   resolveEquippedSet: vi.fn().mockResolvedValue([]),
+  resolveWearables: vi.fn().mockResolvedValue([]),
   resolveEquippedEmotes: vi.fn().mockResolvedValue([]),
   getUserProfile: vi.fn<(address: string) => Promise<unknown>>(),
   getCompactProfiles: vi.fn<(addresses: string[]) => Promise<unknown[]>>(),
@@ -15,7 +16,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 vi.mock('../../bridge-scene/src/http', () => ({ serviceBase: async () => 'https://badges.test', getJson: api.getJson }))
-vi.mock('../../bridge-scene/src/domains/wearables', () => ({ resolveWearables: async () => [], resolveEquippedSet: api.resolveEquippedSet }))
+vi.mock('../../bridge-scene/src/domains/wearables', () => ({ resolveWearables: api.resolveWearables, resolveEquippedSet: api.resolveEquippedSet }))
 vi.mock('../../bridge-scene/src/domains/emotes', () => ({ resolveEquippedEmotes: api.resolveEquippedEmotes }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({}))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay: () => {} }))
@@ -70,6 +71,17 @@ describe('bridge profile reads', () => {
     expect(api.resolveEquippedEmotes).toHaveBeenLastCalledWith([{ urn: 'committed-emote', slot: 5 }])
   })
 
+  it.each([
+    ['another player', '0xdef', api.resolveWearables],
+    ['the local player', '0xabc', api.resolveEquippedSet]
+  ])("resolves the equipped items of %s for their profile's body shape, which picks what each hides", async (_who, address, resolve) => {
+    api.getPlayer.mockReturnValue({ userId: '0xabc' })
+    api.getUserProfile.mockResolvedValue({ name: 'Tester', avatar: { bodyShape: 'urn:female', wearables: ['urn:hat'], forceRender: ['hair'] } })
+    const [reply] = await read({ kind: 'getUserProfile', address, requestId: 20, extras: true })
+    expect(resolve).toHaveBeenLastCalledWith(['urn:hat'], { shopUrls: true, dropFailed: true, bodyShape: 'urn:female' })
+    expect(reply).toMatchObject({ profile: { look: { forceRender: ['hair'] } } })
+  })
+
   it('echoes the request ID on the passport and the badge tiers that follow it', async () => {
     api.getJson
       .mockResolvedValueOnce({ data: { achieved: [{ id: 'badge', name: 'Badge', isTier: true }] } })
@@ -112,6 +124,38 @@ describe('bridge profile reads', () => {
     const sent = (reply as { profile: { badges: Array<{ category?: string }> } }).profile.badges
     // no category, an empty one and a blank one are all none
     expect(sent.slice(3).map((b) => b.category)).toEqual([undefined, undefined, undefined])
+  })
+
+  it("passes the badge's 3D textures, for an untiered badge only when all three are there", async () => {
+    const three = (name: string) => ({ basecolor: `https://cdn/${name}/basecolor.png`, normal: `https://cdn/${name}/normal.png`, hrm: `https://cdn/${name}/hrm.png` })
+    api.getJson
+      .mockResolvedValueOnce({ data: { achieved: [
+        { id: 'whole', name: 'Whole', assets: { '3d': three('whole') } },
+        { id: 'partial', name: 'Partial', assets: { '3d': { normal: 'https://cdn/partial/normal.png' } } },
+        { id: 'tiered', name: 'Tiered', isTier: true, assets: { '3d': three('tiered') } }
+      ] } })
+      .mockResolvedValueOnce({ data: { tiers: [{ tierId: 'gold', tierName: 'Gold', assets: { '3d': three('gold') } }] } })
+    const [first, second] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 3, extras: true })
+    const badges = (first as { profile: { badges: Array<{ textures3d?: unknown }> } }).profile.badges
+    expect(badges.map((b) => b.textures3d)).toEqual([
+      { baseColor: 'https://cdn/whole/basecolor.png', normal: 'https://cdn/whole/normal.png', hrm: 'https://cdn/whole/hrm.png' },
+      undefined,
+      undefined
+    ])
+    expect(second).toMatchObject({ profile: { badges: [{}, {}, { tiers: [{ textures3d: { baseColor: 'https://cdn/gold/basecolor.png' } }] }] } })
+  })
+
+  it("marks a tiered badge's tiers as on their way until they come, or fail to", async () => {
+    const pending = (message: SceneToPage | undefined) =>
+      (message as { profile: { badges: Array<{ tiersPending?: boolean }> } }).profile.badges.map((b) => b.tiersPending)
+    const list = { data: { achieved: [{ id: 'plain', name: 'Plain' }, { id: 'pending', name: 'Pending', isTier: true }] } }
+    api.getJson.mockResolvedValueOnce(list).mockResolvedValueOnce({ data: { tiers: [{ tierId: 'gold', tierName: 'Gold' }] } })
+    const [first, second] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 4, extras: true })
+    expect(pending(first)).toEqual([undefined, true])
+    expect(pending(second)).toEqual([undefined, undefined])
+    api.getJson.mockResolvedValueOnce({ data: { achieved: [{ id: 'failing', name: 'Failing', isTier: true }] } }).mockRejectedValueOnce(new Error('down'))
+    const [, failed] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 5, extras: true })
+    expect(pending(failed)).toEqual([undefined])
   })
 
   it("marks an official wallet on the passport's profile, and none on an engine without the read", async () => {

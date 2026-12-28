@@ -5,6 +5,6 @@
  */
 export type ExpiredUploadsCleanup = { 
 /**
- * `success`, `deferred` (publishes kept the store lock busy) or `error` (an upload failed).
+ * `success`, `deferred` (unavailable storage or a busy lock) or `error` (an upload failed).
  */
 outcome: "success" | "deferred" | "error", removed: number, failed: number, };

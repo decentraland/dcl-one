@@ -76,12 +76,16 @@
     align-items: center;
   }
 
-  /* The design system's modal-illustration: 60px, clipped to a circle, which hides the art's corner sparkle. */
+  /* The design system's modal-illustration: 60px, clipped to a circle, which hides the success art's corner sparkle.
+     The pending art reaches past that circle and shows whole. */
   .illustration {
     display: block;
     width: 60px;
     height: 60px;
     border-radius: var(--dcl-radius-full);
+  }
+  .illustration[data-whole] {
+    border-radius: 0;
   }
 
   .reason {

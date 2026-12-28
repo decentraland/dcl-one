@@ -1,0 +1,41 @@
+groups:
+  - name: catalyst-camera
+    interval: 1m
+    rules:
+      # Only include attempts reaching an upload outcome. Exclude caller
+      # errors and retryable 503s from the publication failure ratio.
+      - record: catalyst_camera:upload_outcomes_5m
+        expr: |
+          sum by (cluster, job, instance, route) (
+            increase(dcl_http_requests_total{job="catalyst-serve",component="camera-reel",method="POST",route=~"(/camera-reel-service)?/api/images(-json)?",status_code=~"2..|500"}[5m])
+          )
+      - record: catalyst_camera:upload_errors_5m
+        expr: |
+          sum by (cluster, job, instance, route) (
+            increase(dcl_http_requests_total{job="catalyst-serve",component="camera-reel",method="POST",route=~"(/camera-reel-service)?/api/images(-json)?",status_code="500"}[5m])
+          )
+      - alert: CatalystCameraUploadFailures
+        expr: |
+          catalyst_camera:upload_errors_5m / catalyst_camera:upload_outcomes_5m > 0.05
+          and catalyst_camera:upload_errors_5m >= 3
+        for: 2m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Elevated HTTP 500 rate on Camera upload {{ $labels.route }}'
+          description: 'Check upload finalization, ranking writes and Credits trial receipts on {{ $labels.instance }} before continuing the rollout.'
+      # Count 503s in the denominator so a fully blocked route still has a
+      # series even if the instance has never returned a successful upload.
+      - alert: CatalystCameraUploadsUnavailable
+        expr: |
+          sum by (cluster, job, instance, route) (
+            increase(dcl_http_requests_total{job="catalyst-serve",component="camera-reel",method="POST",route=~"(/camera-reel-service)?/api/images(-json)?",status_code="503"}[5m])
+          )
+          /
+          sum by (cluster, job, instance, route) (
+            increase(dcl_http_requests_total{job="catalyst-serve",component="camera-reel",method="POST",route=~"(/camera-reel-service)?/api/images(-json)?",status_code=~"2..|500|503"}[5m])
+          ) > 0.5
+        for: 10m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Most Camera uploads to {{ $labels.route }} return HTTP 503'
+          description: 'Check write routing, store collection and moderation lock waits on {{ $labels.instance }} before continuing the rollout.'

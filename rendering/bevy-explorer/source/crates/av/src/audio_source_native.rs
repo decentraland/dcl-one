@@ -11,6 +11,8 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
+use crate::audio_source::replaces_play;
+
 pub struct AudioSourcePluginImpl;
 
 impl Plugin for AudioSourcePluginImpl {
@@ -18,7 +20,8 @@ impl Plugin for AudioSourcePluginImpl {
         app.add_systems(
             PostUpdate,
             (
-                manage_audio_sources,
+                // a play this queues starts this frame, so a replaced play leaves no gap
+                manage_audio_sources.before(bevy_kira_audio::AudioSystemSet::PlayTypedChannels),
                 despawn_finished_one_shots,
                 play_system_audio,
             )
@@ -82,22 +85,35 @@ fn manage_audio_sources(
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
                 if id == emitter.handle.id() {
-                    let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
-                        commands.entity(ent).try_insert(RetryEmitter);
-                        instances.insert(ent, (id, h_instance));
-                        continue;
-                    };
-
-                    if matches!(
-                        instance.state(),
-                        bevy_kira_audio::PlaybackState::Playing { .. }
-                    ) {
-                        // reuse existing only if same source AND still playing
-                        instances.insert(ent, (id, h_instance));
+                    match instance_assets.get_mut(h_instance.id()) {
+                        // a play still waiting for its clip to load has no instance yet: it is kept,
+                        // so it never plays twice, and starts from the time of the write that queued it
+                        None => {
+                            commands.entity(ent).try_insert(RetryEmitter);
+                            instances.insert(ent, (id, h_instance));
+                            continue;
+                        }
+                        // a seek replaces the play rather than seeking it: a seek that reaches a
+                        // play in its last audio block is dropped, as the play ends there
+                        Some(instance) if replaces_play(&emitter) => {
+                            instance.stop(AudioTween::default());
+                            instance_assets.remove(h_instance.id());
+                            None
+                        }
+                        // reuse existing only if still playing
                         Some(instance)
-                    } else {
-                        instance_assets.remove(h_instance.id());
-                        None
+                            if matches!(
+                                instance.state(),
+                                bevy_kira_audio::PlaybackState::Playing { .. }
+                            ) =>
+                        {
+                            instances.insert(ent, (id, h_instance));
+                            Some(instance)
+                        }
+                        Some(_) => {
+                            instance_assets.remove(h_instance.id());
+                            None
+                        }
                     }
                 } else {
                     if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
@@ -145,9 +161,6 @@ fn manage_audio_sources(
                     instance
                         .set_playback_rate(emitter.playback_speed as f64, AudioTween::default());
                     instance.set_loop(emitter.r#loop);
-                    if let Some(time) = emitter.seek_time {
-                        instance.seek_to(time as f64);
-                    }
                 }
 
                 instance.set_volume(

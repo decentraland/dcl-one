@@ -2,23 +2,24 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { LeaveCreditsDialog, Button, Skeleton } from "@dcl/one-ui";
 
-import { optOutFailureMessage } from "@/data/lib/account/credits";
+import { joinFailureMessage, optOutFailureMessage } from "@/data/lib/account/credits";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 import { CREDITS_COPY } from "./copy";
 import styles from "./CreditsSettings.module.css";
-import { useCreditsStatus, useOptOutOfCredits } from "./hooks";
+import { useCreditsStatus, useJoinCredits, useOptOutOfCredits } from "./hooks";
 
 const COPY = CREDITS_COPY;
 
 /**
- * `/account/credits`: the member's status in the Marketplace Credits program. Joining happens in-world,
- * so the web offers only leaving, behind a confirmation dialog the member can dismiss.
+ * `/account/credits`: the member's status in the Marketplace Credits program, with Join for an account
+ * outside it and Leave, behind a confirmation dialog the member can dismiss, for an enrolled one.
  */
 export function CreditsSettings({ identity }: { identity: AuthIdentity }) {
   const titleId = useId();
   const status = useCreditsStatus(identity);
   const optOut = useOptOutOfCredits();
+  const join = useJoinCredits();
   const [confirming, setConfirming] = useState(false);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const leaveRef = useRef<HTMLButtonElement>(null);
@@ -64,7 +65,7 @@ export function CreditsSettings({ identity }: { identity: AuthIdentity }) {
         ) : current ? (
           <p ref={statusRef} className={styles.status} tabIndex={-1} aria-live="polite">
             {COPY.statusLabel}{" "}
-            <strong className={enrolled ? styles.enrolled : styles.statusValue}>{COPY.status[current]}</strong>
+            <span>{COPY.status[current]}</span>
           </p>
         ) : (
           <div className={styles.loadError}>
@@ -83,11 +84,26 @@ export function CreditsSettings({ identity }: { identity: AuthIdentity }) {
           </a>
         </p>
 
-        {enrolled ? (
+        {join.isError ? (
+          <p className={styles.error} role="alert">
+            {joinFailureMessage(join.error)}
+          </p>
+        ) : null}
+        {current ? (
           <div className={styles.actions}>
-            <Button ref={leaveRef} size="md" onClick={() => setConfirming(true)}>
-              {COPY.leave}
-            </Button>
+            {enrolled ? (
+              <Button ref={leaveRef} size="md" onClick={() => setConfirming(true)}>
+                {COPY.leave}
+              </Button>
+            ) : (
+              <Button
+                size="md"
+                loading={join.isPending}
+                onClick={() => join.mutate({ identity }, { onSuccess: () => setLeft((count) => count + 1) })}
+              >
+                {COPY.join}
+              </Button>
+            )}
           </div>
         ) : null}
       </div>

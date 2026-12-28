@@ -1,5 +1,5 @@
-//! The command line. Every option but five has an environment variable, so a workflow step needs
-//! no shell-specific syntax (PowerShell on Windows, bash on macOS): `--keep-service-worker`,
+//! The command line. Most options have an environment variable so a workflow step needs
+//! no shell-specific syntax (PowerShell on Windows, bash on macOS). `--keep-service-worker`, `report --entry`,
 //! `leg`'s `--change`, `--base` and `--release` and `fetch`'s `--source` have none. An empty
 //! variable is not set.
 
@@ -241,6 +241,9 @@ pub struct ReportArgs {
     /// tab-separated
     #[arg(long, env = "REPORT_MACHINES")]
     pub machines: Option<String>,
+    /// Show each run's peak interval and entry timing alongside the full-session verdicts
+    #[arg(long)]
+    pub entry: bool,
 }
 
 /// The option's text when it was given and is not empty.

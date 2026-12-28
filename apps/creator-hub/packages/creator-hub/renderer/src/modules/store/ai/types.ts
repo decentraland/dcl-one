@@ -23,6 +23,8 @@ export interface AiMessage {
   // Ordered content of the message (see AiPart). Kept in arrival order.
   parts: AiPart[];
   done: boolean;
+  // While the turn runs: the last text block received, and where it starts in `parts`.
+  openBlock?: { id: number; part: number; start: number };
   error?: string;
   // How many undo steps this turn applied to the scene graph (from the `done` event).
   // Drives the one-click "Undo AI changes" affordance.
@@ -41,7 +43,7 @@ export interface AiMessage {
 }
 
 // One saved conversation for a scene, shown in the history picker. `title` is the first
-// user prompt (empty for a brand-new, not-yet-used session — rendered as "New chat").
+// user prompt (empty for a brand-new, not-yet-used session — rendered as "New Chat").
 export interface AiSessionMeta {
   id: string;
   title: string;
@@ -50,8 +52,11 @@ export interface AiSessionMeta {
   shareExcluded?: boolean;
 }
 
-/** How a seeded draft meets what the composer already holds. */
-export type DraftPromptMode = 'append' | 'replace';
+/**
+ * How a seeded draft meets what the composer already holds. `quick_action` replaces it with a
+ * quick action's prompt and puts the caret on its first blank, as the quick action buttons do.
+ */
+export type DraftPromptMode = 'append' | 'replace' | 'quick_action';
 
 export interface AiState {
   // Backends reported by main (Claude/Codex), with availability + reason.

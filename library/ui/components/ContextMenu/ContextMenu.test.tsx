@@ -4,6 +4,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { ContextMenu, Submenu } from './ContextMenu'
 
 describe('ContextMenu', () => {
+  it('uses the menu surface for focusFirst when every row is disabled', () => {
+    render(<ContextMenu focusFirst items={[{ label: 'Disabled', disabled: true }]} />)
+    expect(screen.getByRole('menu')).toHaveFocus()
+  })
+
+  it('focuses the first enabled option and names the group from its visible title', () => {
+    render(<ContextMenu focusFirst items={[
+      { kind: 'title', label: <span>Direction</span>, groupOptions: true },
+      { kind: 'option', label: 'East', disabled: true, checked: false },
+      { kind: 'option', label: 'West', checked: true }
+    ]} />)
+    const group = screen.getByRole('group', { name: 'Direction' })
+    expect(within(group).getByRole('menuitemradio', { name: 'West' })).toHaveFocus()
+  })
+
   it('is a menu named by its label, with a row for each item and a separator', () => {
     const onClick = vi.fn()
     render(
@@ -40,6 +55,52 @@ describe('ContextMenu', () => {
     first.focus()
     fireEvent.keyDown(first, { key: 'ArrowDown' })
     expect(screen.getByRole('menuitem', { name: 'Block' })).toHaveFocus()
+  })
+
+  it('keeps focus after a device-less switch press and releases it after a pointer press', async () => {
+    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute' }]} />)
+    const row = screen.getByRole('menuitemcheckbox')
+    act(() => row.focus())
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).toHaveFocus()
+    fireEvent.pointerDown(row, { pointerType: 'mouse', button: 2 })
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).toHaveFocus()
+    fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+    fireEvent.pointerLeave(row, { buttons: 1 })
+    fireEvent.pointerEnter(row, { buttons: 1 })
+    fireEvent.pointerUp(row)
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).not.toHaveFocus()
+    act(() => row.focus())
+    fireEvent.pointerDown(row, { pointerType: 'touch', button: 0 })
+    fireEvent.pointerUp(row, { pointerType: 'touch' })
+    fireEvent.pointerLeave(row, { pointerType: 'touch', buttons: 0 })
+    fireEvent.click(row, { detail: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(row).not.toHaveFocus()
+  })
+
+  it('skips disabled rows and keeps one Tab stop among enabled rows', () => {
+    render(<ContextMenu items={[{ label: 'Disabled', disabled: true }, { label: 'First' }, { label: 'Second' }]} />)
+    const disabled = screen.getByRole('menuitem', { name: 'Disabled' })
+    const first = screen.getByRole('menuitem', { name: 'First' })
+    const second = screen.getByRole('menuitem', { name: 'Second' })
+    expect(disabled).toBeDisabled()
+    expect(disabled).toHaveAttribute('tabindex', '-1')
+    expect(first).toHaveAttribute('tabindex', '0')
+    expect(second).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('calls onBack for Left without forwarding the key', () => {
+    const onBack = vi.fn()
+    render(<ContextMenu items={[{ label: 'First' }]} onBack={onBack} />)
+    const first = screen.getByRole('menuitem', { name: 'First' })
+    expect(fireEvent.keyDown(first, { key: 'ArrowLeft' })).toBe(false)
+    expect(onBack).toHaveBeenCalledOnce()
   })
 
   it('draws nothing but the surface for an empty list', () => {
@@ -145,6 +206,27 @@ describe('ContextMenu', () => {
     expect(input?.closest('[inert]')).not.toBeNull()
   })
 
+  it('names a switch row by its label alone when the label is not a string', () => {
+    render(
+      <ContextMenu
+        items={[
+          {
+            kind: 'toggle',
+            label: (
+              <>
+                <strong>Auto</strong>-Translate
+              </>
+            ),
+            checked: true
+          }
+        ]}
+      />
+    )
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Auto-Translate', checked: true })
+    expect(row).not.toHaveAttribute('aria-label')
+    expect(row.querySelector('label')?.textContent).not.toContain('Toggle')
+  })
+
   it('toggles once for a held key: its repeats are taken and change nothing', () => {
     const onChange = vi.fn()
     const outer = vi.fn()
@@ -160,10 +242,10 @@ describe('ContextMenu', () => {
     expect(outer).not.toHaveBeenCalled()
   })
 
-  it('toggles once, not twice, from a click on the switch itself', () => {
+  it('toggles once for a scripted click on the inert switch label', () => {
     const onChange = vi.fn()
     const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
-    fireEvent.click(view.container.querySelector('input')!)
+    fireEvent.click(view.container.querySelector('label')!)
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith(true)
   })
@@ -244,6 +326,19 @@ describe('ContextMenu', () => {
     const plain = screen.getByRole('menu').className
     view.rerender(<ContextMenu items={[]} scroll />)
     expect(screen.getByRole('menu').className).not.toBe(plain)
+  })
+
+  it("takes the user surface, and the list a row opens beside it keeps the default one", () => {
+    const items = [{ kind: 'submenu' as const, label: 'Invite', items: [{ label: 'Pixel Builders' }] }]
+    const view = render(<ContextMenu aria-label="Player" items={items} />)
+    const plain = screen.getByRole('menu', { name: 'Player' }).className
+    view.rerender(<ContextMenu aria-label="Player" surface="user" items={items} />)
+    const user = screen.getByRole('menu', { name: 'Player' }).className
+    expect(user.split(' ')).toHaveLength(plain.split(' ').length + 1)
+    const added = user.split(' ').filter((name) => !plain.split(' ').includes(name))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite' }))
+    const list = screen.getByRole('menuitem', { name: 'Pixel Builders' }).closest('[role="menu"]') as HTMLElement
+    expect(list.className.split(' ')).not.toContain(added[0])
   })
 
   it('fits its rows unless given a width, which it takes in px', () => {
@@ -395,7 +490,7 @@ describe('Submenu', () => {
     const row = screen.getByRole('menuitem', { name: 'Invite' })
     expect(row).toHaveClass('mine')
     expect(screen.getByTestId('icon')).toBeInTheDocument()
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     fireEvent.mouseLeave(row.parentElement as HTMLElement)
     expect(row).toHaveAttribute('aria-expanded', 'false')
   })
@@ -411,12 +506,12 @@ describe('Submenu', () => {
       </div>
     )
     const row = screen.getByRole('menuitem', { name: 'Invite' })
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     const flyout = document.getElementById(row.getAttribute('aria-controls') as string) as HTMLElement
     const flipped = flyout.className
     spy.mockImplementation(() => rect(10, 10))
     fireEvent.mouseLeave(row.parentElement as HTMLElement)
-    fireEvent.click(row)
+    fireEvent.click(row, { detail: 1 })
     const straight = (document.getElementById(row.getAttribute('aria-controls') as string) as HTMLElement).className
     spy.mockRestore()
     expect(flipped).not.toBe(straight)

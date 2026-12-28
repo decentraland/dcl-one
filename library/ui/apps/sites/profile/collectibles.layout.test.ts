@@ -1,0 +1,53 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parse } from 'postcss'
+import { describe, expect, it } from 'vitest'
+
+const css = parse(
+  readFileSync(join(process.cwd(), 'apps/sites/profile/collectibles.module.css'), 'utf8')
+)
+
+function declarations(selector: string, media?: string) {
+  const values: Record<string, string> = {}
+  css.walkRules(selector, (rule) => {
+    const parent = rule.parent
+    if ((parent?.type === 'atrule' ? parent.params : undefined) !== media) return
+    rule.walkDecls((decl) => {
+      values[decl.prop] = decl.value
+    })
+  })
+  return values
+}
+
+describe('profile collectible layouts', () => {
+  it('caps Creations at six tracks while leaving the default grid uncapped', () => {
+    const desktop = '(min-width: 1024px)'
+    expect(declarations('.grid', desktop)['grid-template-columns']).toBe(
+      'repeat(auto-fill, minmax(220px, 1fr))'
+    )
+    expect(declarations('[data-creations] .grid', desktop)['grid-template-columns']).toContain(
+      'calc((100% - 5 * var(--dcl-space-16)) / 6)'
+    )
+  })
+
+  it('puts View all on a separate phone row closer to the cards', () => {
+    const phone = '(max-width: 767px)'
+    expect(declarations('[data-creations] .header', phone)).toMatchObject({
+      'flex-direction': 'column',
+      'row-gap': 'var(--dcl-space-16)'
+    })
+    expect(declarations('[data-creations] .aside', phone)).toMatchObject({
+      'align-self': 'flex-end',
+      'margin-bottom': '0'
+    })
+    expect(declarations('[data-creations] .status', phone)['margin-bottom']).toBe(
+      'var(--dcl-space-8)'
+    )
+  })
+
+  it('uses the two 8px photo insets for spacing and aligns the outer edges at every width', () => {
+    expect(declarations('.photos .skeletonCell').padding).toBe('var(--dcl-space-8)')
+    expect(declarations('.photos').gap).toBe('0')
+    expect(declarations('.photos')['margin-inline']).toBe('calc(-1 * var(--dcl-space-8))')
+  })
+})

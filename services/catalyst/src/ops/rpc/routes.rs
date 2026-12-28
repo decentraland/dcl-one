@@ -168,14 +168,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_routes_fail_closed_and_edit_the_process_state() {
+    async fn admin_routes_fail_closed_and_edit_the_relay() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
         let mut settings = Settings::for_tests(&[("polygon", "https://example/polygon")]);
         settings.admin_token = Some("t0k".into());
-        let state = RpcState::new(
-            settings,
-            crate::http::Outbound::for_tests(),
-            crate::ops::rpc::tests::lazy_pool(),
-        );
+        let state = RpcState::new(settings, crate::http::Outbound::for_tests(), pool);
         let app = crate::ops::rpc::router(state.clone());
         assert_eq!(
             call(&app, "GET", "/admin/rpc/config", None, None).await.0,

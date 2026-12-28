@@ -1,26 +1,33 @@
-// Which renderer draws a Shop avatar in its preview iframe: the Bevy avatar preview where its flag allows it, then
-// wearable-preview's Unity where that flag does, then Babylon.
+// Which renderer draws a Shop avatar in its preview iframe: the Bevy avatar preview on every device with WebGL, then
+// wearable-preview's Unity only after Bevy failed, where its flag is on and the device is a full one. Where neither
+// can draw, the page keeps its still image.
 
-export type FrameRenderer = "bevy" | "unity" | "babylon";
+export type FrameRenderer = "bevy" | "unity";
+
+/** What the page knows of the device: WebGL at once, the full or light class once the device probe has answered. */
+export type PreviewDeviceState = { webgl: boolean; full: boolean | null };
 
 /**
- * Bevy where `shop-bevy-avatar-preview` is on, then Unity where `unity-wearable-preview` is, both on a device
- * pickRenderer allows the full renderer; Babylon otherwise. A renderer that failed here is not asked for again. Null
- * while a full device waits for the flags: a lighter one draws with Babylon whatever they say, so it does not wait.
+ * Bevy first, with no wait for the flag or the probe. Unity only after Bevy failed, with `unity-wearable-preview` on and a
+ * device pickRenderer calls full; a renderer that failed here is not asked for again. "none": show the still image.
+ * Null: Bevy failed and the flag or the device class is not known yet, so nothing is mounted for now.
  */
 export function frameRenderer(
-  full: boolean,
-  flags: { bevy: boolean | null; unity: boolean | null },
+  device: PreviewDeviceState,
+  unityFlag: boolean | null,
   failed: { bevy: boolean; unity: boolean },
-): FrameRenderer | null {
-  if (!full) return "babylon";
-  if (flags.bevy === null || flags.unity === null) return null;
-  if (flags.bevy && !failed.bevy) return "bevy";
-  if (flags.unity && !failed.unity) return "unity";
-  return "babylon";
+): FrameRenderer | "none" | null {
+  if (!device.webgl) return "none";
+  if (!failed.bevy) return "bevy";
+  if (device.full === false) return "none";
+  if (device.full === null || unityFlag === null) return null;
+  return unityFlag && !failed.unity ? "unity" : "none";
 }
 
-/** The options that ask the iframe for this renderer. Unity's mode is Bevy's too; Babylon has none. */
-export function rendererOptions(renderer: FrameRenderer, mode: "marketplace" | "builder") {
-  return { bevy: renderer === "bevy" || undefined, unity: renderer === "unity" || undefined, unityMode: renderer === "babylon" ? undefined : mode };
+/** The options that ask the iframe for this renderer. Unity's mode is Bevy's too. */
+export function rendererOptions(
+  renderer: FrameRenderer,
+  mode: "marketplace" | "builder",
+): { bevy?: true; unity?: true; unityMode: "marketplace" | "builder" } {
+  return { bevy: renderer === "bevy" || undefined, unity: renderer === "unity" || undefined, unityMode: mode };
 }

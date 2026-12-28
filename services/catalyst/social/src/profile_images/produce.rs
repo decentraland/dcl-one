@@ -12,10 +12,10 @@
 //! production that outlived its reader still stores what it got.
 //!
 //! [`ProfileImagesState::warm`] queues faces a response is about to point at
-//! (the lambdas' profiles, the Shop's creator directory) for a few workers,
+//! (the lambdas' profiles, the Shop's creator directory) for one temporary drain,
 //! so the browser's request finds them stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,9 +23,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::NaiveDateTime;
+use futures::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::ProfileImagesState;
 use super::cache::{ImageKind, ImageSource};
@@ -37,10 +39,10 @@ use crate::auth::is_canonical_cid;
 /// How long a production may take, the read-through fill, origin retries
 /// and a render included.
 pub const BUDGET: Duration = Duration::from_secs(25);
-/// Productions at once, the warm workers' included.
+/// Concurrent productions, including speculative work.
 pub const MAX_CONCURRENT: usize = 16;
-/// Warm workers: they hold at most this many of [`MAX_CONCURRENT`].
-const WARM_WORKERS: usize = 4;
+/// Speculative work holds at most this many of [`MAX_CONCURRENT`].
+const WARM_CONCURRENCY: usize = 4;
 /// Faces waiting to be warmed; beyond it a warm request is dropped.
 const WARM_QUEUE: usize = 1024;
 /// A face queued for warming is not queued again for this long.
@@ -74,7 +76,7 @@ pub struct Counters {
     pub joined: AtomicU64,
     /// Productions started.
     pub produced: AtomicU64,
-    /// Faces the warm workers finished.
+    /// Faces processed by warm drains.
     pub warmed: AtomicU64,
 }
 
@@ -84,45 +86,79 @@ fn bump(counter: &AtomicU64) {
 
 /// A bounded map of recent keys.
 struct Memo<K> {
-    map: Mutex<HashMap<K, Instant>>,
+    entries: Mutex<MemoEntries<K>>,
     ttl: Duration,
 }
 
-impl<K: Eq + Hash + Clone> Memo<K> {
+struct MemoEntries<K> {
+    map: HashMap<Arc<K>, Instant>,
+    order: VecDeque<(Arc<K>, Instant)>,
+}
+
+impl<K: Eq + Hash> Memo<K> {
     fn new(ttl: Duration) -> Self {
         Self {
-            map: Mutex::new(HashMap::new()),
+            entries: Mutex::new(MemoEntries {
+                map: HashMap::new(),
+                order: VecDeque::new(),
+            }),
             ttl,
         }
     }
 
     fn hit(&self, key: &K) -> bool {
-        self.map
+        self.entries
             .lock()
+            .map
             .get(key)
             .is_some_and(|at| at.elapsed() < self.ttl)
     }
 
     /// Records `key`; `false` when it was already there and current.
     fn record(&self, key: K) -> bool {
-        let mut map = self.map.lock();
-        if map.get(&key).is_some_and(|at| at.elapsed() < self.ttl) {
-            return false;
+        let mut entries = self.entries.lock();
+        let MemoEntries { map, order } = &mut *entries;
+        // Share the key payload between the lookup table and FIFO. Refreshes
+        // keep the same allocation until the last queued reference expires.
+        let key = match map.get_key_value(&key) {
+            Some((_, at)) if at.elapsed() < self.ttl => return false,
+            Some((stored, _)) => stored.clone(),
+            None => Arc::new(key),
+        };
+        // Bound eviction work under the queue lock. An older record of
+        // a refreshed key must never evict its newer timestamp.
+        if order.len() >= MEMO_MAX
+            && let Some((old, at)) = order.pop_front()
+            && map.get(&old) == Some(&at)
+        {
+            map.remove(&old);
         }
-        if map.len() >= MEMO_MAX {
-            let ttl = self.ttl;
-            map.retain(|_, at| at.elapsed() < ttl);
-            if map.len() >= MEMO_MAX {
-                map.clear();
-            }
-        }
-        map.insert(key, Instant::now());
+        let now = Instant::now();
+        order.push_back((key.clone(), now));
+        map.insert(key, now);
         true
     }
+}
 
-    fn forget(&self, key: &K) {
-        self.map.lock().remove(key);
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn memo_shares_one_key_across_refresh_and_eviction() {
+    let memo = Memo::new(Duration::from_secs(1));
+    assert!(memo.record("first".to_owned()));
+    assert!(!memo.record("first".to_owned()));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(memo.record("first".to_owned()));
+    {
+        let entries = memo.entries.lock();
+        let key = entries.map.keys().next().unwrap();
+        assert!(entries.order.iter().all(|(k, _)| Arc::ptr_eq(k, key)));
     }
+    for i in 0..MEMO_MAX - 1 {
+        assert!(memo.record(i.to_string()));
+    }
+    assert!(memo.hit(&"first".to_owned()));
+    assert!(memo.record("last".to_owned()));
+    assert!(!memo.hit(&"first".to_owned()));
 }
 
 type Key = (String, ImageKind);
@@ -135,23 +171,96 @@ pub struct Producer {
     budget: Duration,
     not_found: Memo<Key>,
     warmed: Memo<String>,
-    warm_tx: mpsc::Sender<String>,
-    warm_rx: Mutex<Option<mpsc::Receiver<String>>>,
+    warm: Mutex<WarmQueue>,
+    arrived: Notify,
     pub counters: Counters,
 }
 
 impl Producer {
     pub fn new(budget: Duration) -> Self {
-        let (warm_tx, warm_rx) = mpsc::channel(WARM_QUEUE);
         Self {
             inflight: Mutex::new(HashMap::new()),
             permits: Semaphore::new(MAX_CONCURRENT),
             budget,
             not_found: Memo::new(NOT_FOUND_TTL),
             warmed: Memo::new(WARM_MEMO_TTL),
-            warm_tx,
-            warm_rx: Mutex::new(Some(warm_rx)),
+            warm: Mutex::new(WarmQueue::default()),
+            arrived: Notify::new(),
             counters: Counters::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct WarmQueue {
+    pending: VecDeque<String>,
+    running: bool,
+    shutdown: CancellationToken,
+}
+
+impl Producer {
+    /// Attach during serve startup, before the first list request.
+    pub(super) fn attach_shutdown(&self, shutdown: CancellationToken) {
+        self.warm.lock().shutdown = shutdown;
+    }
+
+    #[cfg(test)]
+    pub(super) fn warm_status(&self) -> (bool, usize) {
+        let queue = self.warm.lock();
+        (queue.running, queue.pending.len())
+    }
+}
+
+// A task owns this guard even before its first poll. Cancellation or a
+// panic discards speculative work and allows a subsequent list to retry.
+struct WarmDrain {
+    state: Arc<ProfileImagesState>,
+    armed: bool,
+}
+
+impl Drop for WarmDrain {
+    fn drop(&mut self) {
+        if self.armed {
+            let producer = &self.state.producer;
+            let mut queue = producer.warm.lock();
+            queue.pending.clear();
+            queue.running = false;
+            // Includes IDs already removed from the queue by in-flight fills.
+            let mut entries = producer.warmed.entries.lock();
+            entries.map.clear();
+            entries.order.clear();
+        }
+    }
+}
+
+impl WarmDrain {
+    async fn run(mut self) {
+        let producer = &self.state.producer;
+        let shutdown = producer.warm.lock().shutdown.clone();
+        let mut active = FuturesUnordered::new();
+        loop {
+            {
+                let mut queue = producer.warm.lock();
+                while active.len() < WARM_CONCURRENCY {
+                    let Some(entity) = queue.pending.pop_front() else {
+                        break;
+                    };
+                    active.push(self.state.warm_one(entity));
+                }
+                if active.is_empty() {
+                    // Retire under the enqueue lock. A racing arrival either
+                    // joined this drain or starts its own.
+                    queue.running = false;
+                    self.armed = false;
+                    return;
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                _ = active.next() => {},
+                _ = producer.arrived.notified(), if active.len() < WARM_CONCURRENCY => {},
+            }
         }
     }
 }
@@ -491,48 +600,46 @@ impl ProfileImagesState {
         self.held_here(entity).await
     }
 
-    /// Queues the faces of `entities` for the warm workers, so the request a
-    /// response leads to finds them stored. Bounded: a face queued in the
-    /// last ten minutes is skipped and a full queue drops the rest.
+    /// Prefetch faces only while there is demand. A full queue drops the
+    /// rest of this list. A reader always has the normal image path.
     pub fn warm(self: &Arc<Self>, entities: impl IntoIterator<Item = String>) {
         if !self.settings.derives_faces() {
             return;
         }
-        self.start_warm_workers();
         for entity in entities {
-            if !is_canonical_cid(&entity)
-                || self.storage.withholds(&entity)
-                || !self.producer.warmed.record(entity.clone())
-            {
+            if !is_canonical_cid(&entity) || self.storage.withholds(&entity) {
                 continue;
             }
-            if let Err(e) = self.producer.warm_tx.try_send(entity) {
-                if let mpsc::error::TrySendError::Full(entity) = e {
-                    self.producer.warmed.forget(&entity);
-                }
+            let mut queue = self.producer.warm.lock();
+            if queue.shutdown.is_cancelled() || queue.pending.len() >= WARM_QUEUE {
                 break;
+            }
+            if !self.producer.warmed.record(entity.clone()) {
+                continue;
+            }
+            queue.pending.push_back(entity);
+            if queue.running {
+                self.producer.arrived.notify_one();
+            } else {
+                queue.running = true;
+                drop(queue);
+                crate::shared::task::spawn(
+                    WarmDrain {
+                        state: self.clone(),
+                        armed: true,
+                    }
+                    .run(),
+                );
             }
         }
     }
 
-    fn start_warm_workers(self: &Arc<Self>) {
-        let Some(rx) = self.producer.warm_rx.lock().take() else {
-            return;
-        };
-        let rx = Arc::new(tokio::sync::Mutex::new(rx));
-        for _ in 0..WARM_WORKERS {
-            let (state, rx) = (self.clone(), rx.clone());
-            crate::shared::task::spawn(async move {
-                loop {
-                    let next = rx.lock().await.recv().await;
-                    let Some(entity) = next else { break };
-                    // A face already stored is warm: no need to read its blob.
-                    if !state.cache.holds(&entity, ImageKind::Face).await {
-                        let _ = state.image_for(&entity, ImageKind::Face, Asker::Warm).await;
-                    }
-                    bump(&state.producer.counters.warmed);
-                }
-            });
+    async fn warm_one(self: &Arc<Self>, entity: String) {
+        if !self.cache.holds(&entity, ImageKind::Face).await {
+            // A shared production can outlive this speculative waiter when
+            // a real reader joins. Its own budget bounds the work.
+            let _ = self.image_for(&entity, ImageKind::Face, Asker::Warm).await;
         }
+        bump(&self.producer.counters.warmed);
     }
 }

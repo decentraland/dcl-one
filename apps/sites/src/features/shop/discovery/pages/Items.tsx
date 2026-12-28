@@ -20,8 +20,9 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery } from "../lib/itemsGrid";
+import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
+import { peekShopQuery } from "@shop/discovery/queryCache";
 import { listingKey } from "@shop/discovery/lib/listingKey";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
@@ -60,15 +61,20 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
 
   const flags = useShopFlags();
   const marketplace = useMarketplace("mana");
+  // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
+  const marketplaceAccess = useMarketplaceAccess("mana");
   // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
   const nameResaleAccess = useMarketplaceAccess("web3");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
-  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
+  const networkRequested = networkRequestedIn(searchParams);
+  const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested, networkRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, networkRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
-  const setFilters = (patch: Partial<ItemsFilterState>) => patchFilters(paginated ? { ...patch, page: null } : patch);
+  const setFilters = (patch: Partial<ItemsFilterState>, keep?: "status") => patchFilters(paginated ? { ...patch, page: null } : patch, keep);
+  // "All" is the default only on Ethereum or in a search: picked by hand, it stays when either goes.
+  const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -76,8 +82,11 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const collectionName = useCollectionName(collection);
 
   const request = itemsPageRequest(key, page);
-  const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated, keepPrevious: true });
-  const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated });
+  // The public loader already knows the primary results. Keep them visible during hydration,
+  // but on a cold navigation wait for the session before asking which listings to show.
+  const waitingForAccess = marketplaceAccess === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
+  const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
+  const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated
     ? {
         ...numbered,
@@ -90,7 +99,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const pages = Math.max(1, Math.ceil(grid.total / ITEMS_PAGE_SIZE));
   const currentPage = paginated && numbered.data && !numbered.isPlaceholder ? Math.min(page, pages - 1) : page;
   const correctingPage = currentPage !== page;
-  const showSkeletons = grid.isLoading || grid.isPlaceholder || correctingPage;
+  const showSkeletons = waitingForAccess || grid.isLoading || grid.isPlaceholder || correctingPage;
   useEffect(() => {
     if (!paginated) return;
     const value = currentPage === 0 ? null : String(currentPage + 1);
@@ -128,6 +137,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   for (const r of RARITIES) if (rarities.includes(r)) chips.push({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) });
   if (wearableGenders) chips.push({ key: "bodyShape", label: t(`itemDetail.gender${bodyShape[0]!.toUpperCase()}${bodyShape.slice(1)}`), onRemove: () => setFilters({ bodyShape: "all" }) });
   if (isUnified && listingType) chips.push({ key: "listingType", label: t(`filter.${listingType}`), onRemove: () => setFilters({ listingType: "all" }) });
+  if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => setFilters({ network: "all" }) });
   for (const a of creators) chips.push({ key: `creator-${a}`, label: creatorNames[a]!, onRemove: () => setFilters({ creators: creators.filter((x) => x !== a) }) });
   if (collection) chips.push({ key: "collection", label: collectionName!, onRemove: () => setFilters({ collection: "" }) });
   if (smart) chips.push({ key: "smart", label: t("filter.smart"), onRemove: () => setFilters({ smart: false }) });
@@ -141,6 +151,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     });
 
   const unavailable = indexUnavailable(grid.error);
+  // The on-sale feed leaves MANA resales out, the only sales on Ethereum.
+  const ethereumOnSale = network === "ethereum" && isUnified && !deals;
   // While a filter's results load over the previous ones, as many skeletons as cards were showing, up to a page
   // (upstream's gridSkeletonCount reads them from the kept page): the grid keeps its height instead of collapsing to
   // one card. The kept page is hidden during a placeholder, so the count is remembered above.
@@ -172,8 +184,10 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             onBodyShape={category !== "emote" ? (v) => setFilters({ bodyShape: v }) : undefined}
             listingType={listingType ?? "all"}
             onListingType={isUnified && marketplace ? (v) => setFilters({ listingType: v }) : undefined}
+            network={network}
+            onNetwork={contracts ? undefined : (v) => setFilters({ network: v })}
             status={status}
-            onStatus={(s) => setFilters({ status: s })}
+            onStatus={pickStatus}
             hideStatus={!!lockStatus}
             hidePrice={status === "not_for_sale"}
             hideNames={hideNames}
@@ -211,7 +225,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             <div className="shop-items__empty-text">
               <p className="shop-items__empty-title">{t("assets.empty.title")}</p>
               <p className="shop-items__empty-body">
-                {rawQuery ? (
+                {ethereumOnSale ? (
+                  t("assets.empty.ethereumOnSale")
+                ) : rawQuery ? (
                   <>
                     {EMPTY_SEARCH_BEFORE}
                     <b>{rawQuery}</b>
@@ -222,9 +238,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
                 )}
               </p>
             </div>
-            <button type="button" className="shop-items__empty-cta" onClick={() => navigate(`${SHOP_BASE}/overview`)}>
-              {t("assets.empty.cta")}
-            </button>
+            <Button className="shop-items__empty-cta" variant="secondary" size="lg" contentLayout="center" onClick={() => (ethereumOnSale ? pickStatus("all") : navigate(`${SHOP_BASE}/overview`))}>
+              {t(ethereumOnSale ? "assets.empty.ethereumOnSaleCta" : "assets.empty.cta")}
+            </Button>
           </div>
         ) : unavailable ? null : (
           <>

@@ -30,10 +30,10 @@ const TRUSTED_DOMAINS: [&str; 1] = ["decentraland.zone"];
 /// host, anything else stays on this one.
 const NO_HOST: &str = "base.invalid";
 
-/// Whether a realm request is a world name and not a url. This is the one test of it:
-/// `ipfs::map_realm_name` sends what passes to the deployment's own worlds server, and the trust
-/// rule below lets it in unasked for that reason, so the two cannot disagree about a string
-/// such as `http://evil.example/boedo.dcl.eth`.
+/// The spelling trusted as a World name at launch. `ipfs::map_realm_name` resolves
+/// known aliases first, then sends valid names to the deployment's Worlds server
+/// and rejects malformed names. A string such as `http://evil.example/boedo.dcl.eth`
+/// must never grant that host permission to load as a realm.
 pub fn is_world_name(realm: &str) -> bool {
     realm.ends_with(".dcl.eth") && !realm.starts_with("https://")
 }

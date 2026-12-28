@@ -48,6 +48,9 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   const refusal = e && typeof e === "object" ? (e as Refused).refusal : undefined;
   if (!refusal) return null;
   const when = retryWhen(refusal.retryAt, now);
+  if (refusal.error === "rate_limited") {
+    return `Too many fee-free requests. ${when ? `Try again ${when}.` : "Try again later."}`;
+  }
   if (refusal.error === "quota_reached") {
     if (refusal.quota === 0) return "Fee-free transactions are currently unavailable for this account.";
     const used = typeof refusal.quota === "number" ? `all ${refusal.quota} fee-free transactions` : "all the fee-free transactions";
@@ -56,6 +59,19 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   }
   if (refusal.error === "relay_budget_spent") return `The shared fee-free limit for this operation has been reached. ${when ? `Try again ${when}.` : "Try again later."}`;
   return null;
+}
+
+/** A temporary throttle never opens a paid fallback, even after a definite refusal. */
+export function relayThrottleText(e: unknown): string | null {
+  return (e as Refused | null)?.refusal?.error === "rate_limited" ? relayLimitText(e) : null;
+}
+
+/** A rate limit gives a time for another attempt, never evidence about a previous send. */
+export function relayWaitText(e: unknown): string | undefined {
+  const refusal = (e as Refused | null)?.refusal;
+  if (refusal?.error !== "rate_limited") return undefined;
+  const when = retryWhen(refusal.retryAt, new Date());
+  return `Too many fee-free requests. ${when ? `Wait until ${when.replace(/^at /, "")} before trying again.` : "Wait before trying again."}`;
 }
 
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */

@@ -39,8 +39,8 @@
 //! of the change it reports. The community photo counts that
 //! social-service-ea derived from `photo-taken` are applied directly in the
 //! upload's finalising transaction (`social::communities::ranking::record_photo`);
-//! no consumer currently reads the outbox. `photo-privacy-changed` has no
-//! consumer.
+//! Credits can consume `photo-taken` from the outbox. `photo-privacy-changed`
+//! has no consumer.
 //!
 //! Authorization: an upload's `metadata.userAddress`
 //! must be the signer (and the row's CHECK holds the pair together);
@@ -146,7 +146,7 @@ pub const DEFAULT_PLACES_CACHE_MAX_SIZE: u64 = 1000;
 /// The body cap, applied to the whole router.
 pub const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Settings {
     /// Base of the rendered `url`/`thumbnailUrl` (old `API_URL`): the public
     /// URL of this router, `<PUBLIC_URL>/camera-reel-service`.
@@ -166,6 +166,12 @@ pub struct Settings {
     pub places_cache_ttl_seconds: u64,
     /// Maximum world-name lookup cache entries (`PLACES_CACHE_MAX_SIZE`).
     pub places_cache_max_size: u64,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Settings {
@@ -192,8 +198,8 @@ pub struct State {
     /// `/api/images/{hash}` included.
     pub denylist: Arc<Denylist>,
     eip1654: Option<Arc<dyn Eip1654Validator>>,
-    /// Keep a committed camera verdict and its shared in-memory projection in
-    /// the same order across upload finalization, deletion and moderation.
+    /// Serialize local verdict callbacks. Upload takes this after commit and
+    /// refreshes from current SQL so a delayed release cannot undo a rejection.
     blob_verdict: tokio::sync::Mutex<()>,
     withheld_revision: std::sync::atomic::AtomicI64,
 }
@@ -230,7 +236,37 @@ impl State {
         }
     }
 
-    /// Load at startup, then probe a scalar revision on each replica follower.
+    /// Follow the committed moderation revision after the initial load.
+    pub fn watch_withheld(self: &Arc<Self>, jobs: &jobs::Jobs) {
+        use anyhow::Context;
+        let reader = self.clone();
+        jobs.watch_cache(
+            self.db.pool(),
+            "camera-withheld-reload",
+            "COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)",
+            jobs::shared_cache::RECOVERY,
+            move |observed: Option<i64>| {
+                let state = reader.clone();
+                async move {
+                    jobs::shared_cache::refresh_if_changed(
+                        observed,
+                        &state.withheld_revision,
+                        async {
+                            tokio::time::timeout(
+                                jobs::shared_cache::RECOVERY,
+                                state.load_withheld(),
+                            )
+                            .await
+                            .context("camera moderation reload timed out")??;
+                            Ok(())
+                        },
+                    )
+                    .await
+                }
+            },
+        );
+    }
+
     /// Retained deleted-photo hashes are scanned only after a committed change.
     pub async fn load_withheld(&self) -> Result<usize, sqlx::Error> {
         let _reload = self.denylist.camera_reload.lock().await;
@@ -270,6 +306,7 @@ impl State {
             }
             Err(error) => tracing::warn!(%error, "camera moderation projection reload failed"),
         }
+        jobs::hint(self.db.pool(), "camera-withheld-reload");
     }
 
     async fn verify(

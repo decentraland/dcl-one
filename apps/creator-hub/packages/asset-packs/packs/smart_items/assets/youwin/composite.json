@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Animator",
@@ -62,16 +62,6 @@
         "0": {
           "json": {
             "value": "YouWin"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": ["core::Animator", "core::VisibilityComponent", "core::AudioSource"]
           }
         }
       }

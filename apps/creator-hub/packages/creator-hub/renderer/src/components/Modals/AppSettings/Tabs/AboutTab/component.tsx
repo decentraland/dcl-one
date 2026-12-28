@@ -25,11 +25,14 @@ const AboutTab: React.FC<AboutTabProps> = ({ version, onViewChangelog, autoCheck
           </Text>
           {version && (
             <div className="AboutVersionRow">
-              <Text variant="body2">{`v${version}`}</Text>
+              <Text
+                variant="body2"
+                className="AboutVersion"
+              >{`v${version}`}</Text>
               <button
                 type="button"
                 onClick={onViewChangelog}
-                className="AboutChangelogLink"
+                className="SettingsTextButton"
               >
                 {t('modal.app_settings.about.view_changelog')}
               </button>

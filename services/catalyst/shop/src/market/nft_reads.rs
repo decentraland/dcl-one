@@ -2249,7 +2249,13 @@ pub fn build_nfts_page(
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let mut wheres = Vec::new();
-    push_filters(&mut b, f, &mut wheres);
+    let rentals = rental_land_keys(&mut b, f, sources, land, Some((first, skip)));
+    let skip = if rentals.is_some() {
+        0
+    } else {
+        push_filters(&mut b, f, &mut wheres);
+        skip
+    };
     let window = b.bind_i64(first + skip);
     let orders = needs_orders(f);
     // A sort on an order column without a filter that keeps only the
@@ -2273,7 +2279,9 @@ pub fn build_nfts_page(
             Some(budget) if lane => SoldPart::Sale(budget),
             _ => whole,
         };
-        let from = if sources.land
+        let from = if rentals.is_some() {
+            Candidates::RankedLand("rental_keys")
+        } else if sources.land
             && wheres.is_empty()
             && matches!(f.sort_by, None | Some(NftSortBy::Newest))
         {
@@ -2305,6 +2313,9 @@ pub fn build_nfts_page(
     } else {
         Vec::new()
     };
+    if let Some(keys) = rentals {
+        prefix.push_str(&format!("rental_keys AS MATERIALIZED ({keys}), "));
+    }
     prefix.extend(owner_v3);
     let ((legacy, legacy_walked), unsold) = if lane {
         let from = Candidates::ListedWhenFiltered;
@@ -2427,6 +2438,88 @@ pub fn build_nfts_page(
     (b.sql, b.args)
 }
 
+/// The rental lookup has already selected the newest listings in the
+/// requested statuses. Page distinct owned keys before attaching metadata.
+/// Only the default mint-time ordering and estate size bounds apply here.
+fn rental_land_keys(
+    b: &mut Builder,
+    f: &NftFilters,
+    sources: Sources,
+    net: Option<LandNetwork>,
+    page: Option<(i64, i64)>,
+) -> Option<String> {
+    if !f.is_on_rent
+        || f.ids.is_empty()
+        || i64::try_from(f.ids.len()).ok()? > super::rentals::NEWEST_LISTINGS
+        || !sources.land
+        || sources.collections
+        || sources.names
+        || !matches!(f.sort_by, None | Some(NftSortBy::Newest))
+    {
+        return None;
+    }
+    let net = net?;
+    let shape = land_shape(f, true)?;
+    let (contracts, tokens) = parse_nft_ids(&f.ids);
+    let contracts = b.bind_strings(&contracts);
+    let tokens = b.bind_strings(&tokens);
+    let mut filters = Vec::new();
+    if shape.parcels() {
+        filters.push(format!("tr.token_address = '{}'", net.land_registry));
+    }
+    if shape.estates() {
+        // Probe only as far as the lower and upper bounds require. An
+        // empty estate never qualifies, even with a minimum of zero.
+        let min = f
+            .min_estate_size
+            .map(super::casts::f64_to_i64)
+            .unwrap_or(1)
+            .max(1);
+        let offset = b.bind_i64(min - 1);
+        let mut estate = format!(
+            "tr.token_address = '{}' AND EXISTS (
+                SELECT 1 FROM land_authz.estate_land m
+                WHERE m.estate_token_id = tr.token_id OFFSET {offset} LIMIT 1
+            )",
+            net.estate_registry
+        );
+        if let Some(max) = f.max_estate_size {
+            let offset = b.bind_i64(super::casts::f64_to_i64(max).max(0));
+            estate.push_str(&format!(
+                " AND NOT EXISTS (
+                    SELECT 1 FROM land_authz.estate_land m
+                    WHERE m.estate_token_id = tr.token_id OFFSET {offset} LIMIT 1
+                )"
+            ));
+        }
+        filters.push(estate);
+    }
+    let (mint, order) = if let Some((first, skip)) = page {
+        let limit = b.bind_i64(first);
+        let offset = b.bind_i64(skip);
+        (
+            LAND_MINT_JOIN,
+            format!(
+                "ORDER BY COALESCE(minted.block_time, 0) DESC, tr.token_address, tr.token_id
+             LIMIT {limit} OFFSET {offset}"
+            ),
+        )
+    } else {
+        ("", String::new())
+    };
+    Some(format!(
+        "SELECT tr.token_address, tr.token_id
+         FROM unnest({contracts}::text[], {tokens}::text[]) AS k(contract, token)
+         CROSS JOIN LATERAL (
+             SELECT r.token_address, r.token_id FROM land_authz.token_right r
+             WHERE r.token_address = k.contract AND r.token_id = k.token::numeric
+               AND r.owner IS NOT NULL LIMIT 1
+         ) tr {mint}
+         WHERE ({}) {order}",
+        filters.join(" OR ")
+    ))
+}
+
 /// The LAND page's default "all" reads, which the maintained ranks answer
 /// ([`ranked_land_counts`], [`build_ranked_land_page`]): newest first or by name, no
 /// order status, owner or filter but a minimum estate size of at most one,
@@ -2463,6 +2556,10 @@ impl RankedLand {
 /// The ranked shape `f` asks for, if any. Every field is named, so a new
 /// filter cannot pass for the default read unnoticed.
 pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
+    land_shape(f, false)
+}
+
+fn land_shape(f: &NftFilters, rentals: bool) -> Option<RankedLand> {
     let NftFilters {
         first: _,
         skip: _,
@@ -2509,7 +2606,7 @@ pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
         && owner.is_none()
         && tenant.is_none()
         && is_on_sale.is_none()
-        && !is_on_rent
+        && *is_on_rent == rentals
         && search.as_deref().is_none_or(|s| s.trim().is_empty())
         && !is_wearable_head
         && !is_wearable_accessory
@@ -2525,19 +2622,19 @@ pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
         && item_rarities.is_empty()
         && item_id.is_none()
         && network.is_none()
-        && rental_status.is_empty()
+        && (rentals || rental_status.is_empty())
         && !adjacent_to_road
         && min_distance_to_plaza.is_none()
         && max_distance_to_plaza.is_none()
-        && min_estate_size.is_none_or(|m| m <= 1.0)
-        && max_estate_size.is_none()
+        && (rentals || min_estate_size.is_none_or(|m| m <= 1.0))
+        && (rentals || max_estate_size.is_none())
         && min_price.is_none()
         && max_price.is_none()
         && !emote_has_geometry
         && !emote_has_sound
         && emote_outcome_type.is_none()
         && rental_days.is_empty()
-        && ids.is_empty()
+        && (rentals || ids.is_empty())
         && unclaimed_land.is_empty();
     if !default_read {
         return None;
@@ -2978,6 +3075,10 @@ pub fn build_nfts_total(
     since: Option<chrono::NaiveDateTime>,
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
+    if let Some(keys) = rental_land_keys(&mut b, f, sources, land, None) {
+        b.push(&format!("SELECT count(*) FROM ({keys}) rentals"));
+        return (b.sql, b.args);
+    }
     let mut wheres = Vec::new();
     push_filters(&mut b, f, &mut wheres);
     let from = if wheres.is_empty() {
@@ -3687,10 +3788,12 @@ pub(super) async fn list_page_at(
         let (sql, args) = build_nfts_on_sale(
             f, sources, land, first, skip, now_ms, since, last_sale, own_tokens,
         );
-        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(index_read_error)?;
+        let rows = crate::db::read_scope::named(
+            "nfts.on_sale",
+            sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_all(&mut *conn),
+        )
+        .await
+        .map_err(index_read_error)?;
         let total: i64 = rows
             .first()
             .map(|r| r.get("on_sale_capped_total"))
@@ -10071,12 +10174,11 @@ mod tests {
         .await
         .unwrap();
 
-        let query = |params: &[(&str, &str)], land: Option<LandNetwork>| {
+        let window = |f: NftFilters, land: Option<LandNetwork>, first, skip| {
             let pool = pool.clone();
-            let f = parse_filters(&pairs(params)).unwrap();
             async move {
                 let ((page_sql, page_args), (total_sql, total_args)) =
-                    build_nfts_query(&f, sources_for(&f), land, 24, 0, 1, None);
+                    build_nfts_query(&f, sources_for(&f), land, first, skip, 1, None);
                 let rows = sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
                     .fetch_all(&pool)
                     .await
@@ -10093,6 +10195,10 @@ mod tests {
                 got.sort();
                 (got, total)
             }
+        };
+
+        let query = |params: &[(&str, &str)], land| {
+            window(parse_filters(&pairs(params)).unwrap(), land, 24, 0)
         };
 
         // Cross-pairs (c1, 2) and (c2, 1) are rejected.
@@ -10163,6 +10269,74 @@ mod tests {
             .await,
             (expected_land, 2)
         );
+
+        // Rental listings can repeat a token and mix the two registries.
+        // Both the page and its capped count must apply the same size filter.
+        for (size, expected) in [
+            (
+                "1",
+                vec![
+                    (LAND_REGISTRY_MAINNET.to_string(), "10".to_string()),
+                    (ESTATE_REGISTRY_MAINNET.to_string(), "20".to_string()),
+                ],
+            ),
+            (
+                "2",
+                vec![(LAND_REGISTRY_MAINNET.to_string(), "10".to_string())],
+            ),
+        ] {
+            let mut expected = expected;
+            expected.sort();
+            let rental = [
+                ("isLand", "true"),
+                ("sortBy", "rental_listing_date"),
+                ("minEstateSize", size),
+                ("id", &format!("{LAND_REGISTRY_MAINNET}-10")),
+                ("id", &format!("{ESTATE_REGISTRY_MAINNET}-20")),
+                ("id", &format!("{ESTATE_REGISTRY_MAINNET}-20")),
+                ("id", "bad-id"),
+                ("isOnRent", "true"),
+            ];
+            let result = query(&rental, Some(LAND_MAINNET)).await;
+            assert_eq!(
+                result,
+                query(&rental[..rental.len() - 1], Some(LAND_MAINNET)).await
+            );
+            assert_eq!(result.1, i64::try_from(expected.len()).unwrap());
+            assert_eq!(result.0, expected);
+        }
+
+        let mut f = parse_filters(&pairs(&[
+            ("isLand", "true"),
+            ("isOnRent", "true"),
+            ("sortBy", "rental_listing_date"),
+            ("maxEstateSize", "1"),
+        ]))
+        .unwrap();
+        f.ids = vec![
+            format!("{LAND_REGISTRY_MAINNET}-10"),
+            format!("{ESTATE_REGISTRY_MAINNET}-20"),
+            format!("{ESTATE_REGISTRY_MAINNET}-10"),
+        ];
+        let ((page, _), _) =
+            build_nfts_query(&f, sources_for(&f), Some(LAND_MAINNET), 1, 0, 1, None);
+        assert!(page.contains("rental_keys AS MATERIALIZED"));
+        let reference = NftFilters {
+            is_on_rent: false,
+            ..f.clone()
+        };
+        for (first, skip) in [(1, 0), (1, 1), (2, 3)] {
+            let result = window(f.clone(), Some(LAND_MAINNET), first, skip).await;
+            assert_eq!(result.1, 3);
+            assert_eq!(
+                result,
+                window(reference.clone(), Some(LAND_MAINNET), first, skip).await
+            );
+        }
+        f.owner = Some(owner.to_string());
+        let ((page, _), _) =
+            build_nfts_query(&f, sources_for(&f), Some(LAND_MAINNET), 1, 0, 1, None);
+        assert!(!page.contains("rental_keys AS MATERIALIZED"));
 
         own.drop().await;
     }

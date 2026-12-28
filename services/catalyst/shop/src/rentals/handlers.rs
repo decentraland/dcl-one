@@ -447,6 +447,10 @@ pub async fn create_rentals_listing(
     match inserted {
         Ok(listing) => {
             tx.commit().await?;
+            crate::jobs::hint(
+                state.db.pool(),
+                crate::shared::notifications::wake::MAP_INPUTS,
+            );
             Ok(Ok2(StatusCode::CREATED, listing).into_response())
         }
         Err(e) => match Database::conflict(&e) {

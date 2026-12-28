@@ -2,7 +2,8 @@ import { Button, ShopCard, ShopCardPrice, type ShopCardProps } from '../../../in
 import { GeneralName } from '../../../foundations/icons'
 
 import type { MouseEvent } from 'react'
-import { categoryGlyph, collectibleBadges } from './collectibles'
+import { categoryGlyph, collectibleBadges, ViewItemAction } from './collectibles'
+import { useProfileCopy } from './profile-copy'
 
 type Navigate = (href: string) => (event: MouseEvent<HTMLAnchorElement>) => void
 
@@ -26,25 +27,26 @@ export function NameActions({
   view: string
   navigate: Navigate
 }) {
+  const copy = useProfileCopy()
   const transfer = `${view}/transfer`
   return (
     <>
       <Button
         href={view}
         onClick={navigate(view)}
-        variant="secondary"
+        variant="outline"
         size="md"
-        aria-label={`View ${name}`}
+        aria-label={copy.viewItem(name)}
       >
-        View
+        {copy.view}
       </Button>
       <Button
         href={transfer}
         onClick={navigate(transfer)}
         size="md"
-        aria-label={`Transfer ${name}`}
+        aria-label={copy.transferItemLabel(name)}
       >
-        Transfer
+        {copy.transfer}
       </Button>
     </>
   )
@@ -61,6 +63,7 @@ export function AssetCard({
   navigate: Navigate
   linkComponent: ShopCardProps['linkComponent']
 }) {
+  const copy = useProfileCopy().collectibles
   return (
     <ShopCard
       name={asset.name}
@@ -73,8 +76,8 @@ export function AssetCard({
           <ShopCardPrice kind="mana" amount={asset.price} network={asset.network} />
         ) : undefined
       }
-      categoryIcon={categoryGlyph(asset.traits.category)}
-      badges={collectibleBadges(asset.traits)}
+      categoryIcon={categoryGlyph(asset.traits.category, copy)}
+      badges={collectibleBadges(asset.traits, copy)}
       href={href}
       linkComponent={linkComponent}
       variant="catalogue"
@@ -83,9 +86,7 @@ export function AssetCard({
         asset.category === 'ens' ? (
           <NameActions name={asset.name} view={href} navigate={navigate} />
         ) : (
-          <Button href={href} onClick={navigate(href)} size="md" aria-label={`View ${asset.name}`}>
-            View
-          </Button>
+          <ViewItemAction href={href} onNavigate={navigate(href)} name={asset.name} />
         )
       }
     />

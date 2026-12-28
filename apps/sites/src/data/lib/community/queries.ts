@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions, skipToken, type QueryClient } from "@tanstack/react-query";
 
+import { fetchCommunityDirectory } from "../catalyst/social/community-directory";
 import type { AuthIdentity } from "../auth/types";
 import {
   fetchCommunity,
@@ -22,6 +23,7 @@ const account = (identity: AuthIdentity) => identity.signer.toLowerCase();
  * private community's members, the member's requests) sits under `["private", account, "community", ...]`.
  */
 export const communityKeys = {
+  directory: (search: string) => ["community", "directory", search] as const,
   detail: (id: string) => ["community", "detail", id] as const,
   members: (id: string) => ["community", "members", id] as const,
   events: (id: string) => ["community", "events", id] as const,
@@ -54,6 +56,13 @@ export function invalidateAfterMembershipChange(
       : [communityKeys.viewer(signer, id), communityKeys.requests(signer)];
   return Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
 }
+
+export const communityDirectoryQuery = (search: string) =>
+  queryOptions({
+    queryKey: communityKeys.directory(search),
+    staleTime: COMMUNITY_STALE_MS,
+    queryFn: ({ signal }) => fetchCommunityDirectory(search, signal),
+  });
 
 export const communityQuery = (id: string) =>
   queryOptions({

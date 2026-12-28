@@ -202,6 +202,105 @@ fn spawn_collect(rig: &Rig) -> JoinHandle<GcReport> {
     tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
 }
 
+/// Reference the first file only in the pending scene's JSON, without refreshing its age.
+async fn publish_pending(rig: &Rig) -> Transaction<'static, Postgres> {
+    let mut writer = gate(&rig.pool).await.unwrap();
+    let live = &rig.keys[0];
+    assert!(rig.storage.exist(live).await.unwrap());
+    sqlx::query(
+        "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at) \
+         VALUES ('pending', 'gc.dcl.eth', '{\"0,0\"}', $1, $2, now())",
+    )
+    .bind(serde_json::json!({"content": [{"hash": live}]}))
+    .bind(crate::shared::identity::ZERO_ADDRESS)
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    writer
+}
+
+/// This writer both starts and commits in the gap between the walk and a batch.
+/// A fresh batch fence without the unlocked catch-up would lose the file.
+#[tokio::test]
+async fn a_pending_scene_committed_between_scan_and_batch_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let scan = super::scan_scenes(&rig.pool, &rig.keys).await.unwrap();
+    assert!(scan.referenced.is_empty());
+    publish_pending(&rig).await.commit().await.unwrap();
+    let mut report = GcReport::default();
+    super::unlink_collected(
+        &rig.pool,
+        super::Pins::new(&rig.storage, &[]),
+        &rig.keys,
+        &scan,
+        Duration::ZERO,
+        &mut report,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.removed, report.failed), (1, 0));
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
+/// Stop the unlocked batch check at the handoff pins, just after it read the scene rows.
+/// A fence taken after that check would miss a writer that commits during this pause.
+#[tokio::test]
+async fn a_pending_scene_committed_after_the_batch_reads_scenes_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let paused = pause_holds(&rig.pool).await;
+    let pass = spawn_collect(&rig);
+    let waiting = until(&pass, "the unlocked pin check", || async {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND relation = 'ops.blob_handoff_pins'::regclass AND mode = 'AccessShareLock')",
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    assert!(waiting);
+    assert!(exclusive_store_lock_tries(&rig.pool).await.is_empty());
+    publish_pending(&rig).await.commit().await.unwrap();
+    paused.rollback().await.unwrap();
+    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    assert_eq!(
+        (report.candidates, report.removed, report.failed),
+        (2, 1, 0)
+    );
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
+/// The writer's transaction predates the scan but commits only after the unlocked precheck.
+/// No plain column names the file. Only the locked scene delta can protect it.
+#[tokio::test]
+async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let writer = publish_pending(&rig).await;
+    let pass = spawn_collect(&rig);
+    assert!(until_trying(&rig.pool, &pass).await);
+    writer.commit().await.unwrap();
+    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    assert_eq!(
+        (report.candidates, report.removed, report.failed),
+        (2, 1, 0)
+    );
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
 /// A pass over 450 orphans unlinks them all in holds of at most [`UNLINK_BATCH`], each one
 /// committed before the next is taken, and its report counts every file.
 #[tokio::test]
@@ -336,27 +435,12 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
     }
     keys.sort();
     let last = keys[SLOW - 1].clone();
+    let started = Instant::now();
     let pass = {
         let (pool, storage) = (pool.clone(), storage.clone());
         tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
     };
-    // The first hold has the lock.
-    let deadline = Instant::now() + STEP;
-    loop {
-        let holding: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
-               AND mode = 'ExclusiveLock' \
-               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        if holding == 1 {
-            break;
-        }
-        assert!(!pass.is_finished() && Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    assert!(until_holding(&pool, &pass).await, "the pass took no hold");
     let asked = Instant::now();
     let pinned = HandoffPins::default()
         .pin(&pool, &storage, &last, HANDOFF_WINDOW, false)
@@ -367,7 +451,11 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
     assert!(waited < PIN_WAIT, "waited {waited:?}");
     assert!(!pass.is_finished(), "the pass goes on after the pin");
 
-    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    // The pin met its deadline. Allow the remaining holds the same time
+    // as a full reclaim on this disk, since STEP guards just one gate.
+    let result = tokio::time::timeout(STEP * 3, pass).await;
+    eprintln!("collection pass elapsed {:?}", started.elapsed());
+    let report = result.unwrap().unwrap();
     assert_eq!(
         (report.candidates, report.removed),
         (SLOW, SLOW - 1),
@@ -411,9 +499,14 @@ async fn a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in() {
             while !rest.is_empty() {
                 let scan = scan_scenes(&pool, &rest).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let unlinked = unlink_orphans_on(&mut lock, Pins::new(&storage, &[]), &rest, &scan)
-                    .await
-                    .unwrap();
+                let unlinked = unlink_orphans_on(
+                    &mut lock,
+                    Pins::new(&storage, &[]).admit_unlink().await.unwrap(),
+                    &rest,
+                    &scan,
+                )
+                .await
+                .unwrap();
                 lock.commit().await.unwrap();
                 assert!(unlinked.failed.is_empty(), "{unlinked:?}");
                 assert!(

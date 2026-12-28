@@ -42,7 +42,7 @@ import { followedByHud } from './scenePurchase'
 import { readBalance, readManaBalance } from './balance'
 import { inWorldCart } from './cartStore'
 import type { CheckoutSnapshot, ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
-import type { PressedWith } from './ui/pressedWith'
+import type { PressedWith } from '@dcl/one-ui'
 
 /** Keep terminal evidence if an older status snapshot arrives after an event. */
 export class ObservedNamePurchases {
@@ -430,7 +430,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
       }
       leaveCart(op)
       // A purchase a HUD surface opened (the passport's BUY) goes where that surface sends it.
-      if (op.next === 'backpack' && !followedByHud(op.operation) && once(`${op.operation}:backpack`)) toBackpack.current()
+      if (op.next === 'backpack' && !followedByHud(op.operation, op.parts) && once(`${op.operation}:backpack`)) toBackpack.current()
     }
     // A reloaded app picks up where the shell is: what its operations came to before is past (a purchase
     // still settling reports to it as it ends), and what its cart's purchases bought while the app wasn't

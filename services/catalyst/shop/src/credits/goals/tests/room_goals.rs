@@ -134,6 +134,25 @@ async fn joins_deduplicate_utc_dates_and_only_the_weekly_world_completes_locatio
         2
     );
     assert_eq!(rooms::process_batch(&state, || now, None).await.unwrap(), 0);
+    sqlx::query("UPDATE credits.goal_room_events SET occurred_at=timezone('UTC',now()) - interval '31 days' WHERE event_id='first'").execute(&db.pool).await.unwrap();
+    rooms::prune(&state).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credits.goal_room_events WHERE event_id='first'"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let jobs = crate::jobs::Jobs::new();
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert!(
+        jobs.expiry_names()
+            .iter()
+            .any(|n| n == "credits-room-goal-retention")
+    );
+    jobs.shutdown(std::time::Duration::from_secs(2)).await;
 }
 
 async fn seed_scene(pool: &sqlx::PgPool, start: NaiveDateTime) {
@@ -776,4 +795,89 @@ async fn opting_out_after_a_join_prevents_a_due_timer_from_granting() {
         0
     );
     assert!(notice_ids(&db.pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn committed_room_events_wake_once_and_dispatch_recovers_without_the_hint() {
+    let Some(db) = OwnDatabase::create("room_goal_wake").await else {
+        return;
+    };
+    let first = seed_room_goals(&db.pool).await;
+    let state = fixture_state(db.pool.clone(), true);
+    // No wake pool. Only the five-second recovery pass can see this fact.
+    let jobs = Jobs::new();
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert_eq!(jobs.delivery_names(), ["credits-room-goals"]);
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "credits-room-goals")
+    );
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while jobs.delivery_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let room_hint = async |listener: &mut sqlx::postgres::PgListener| {
+        while listener.recv().await.unwrap().payload()
+            != crate::shared::notifications::wake::ROOM_EVENT
+        {}
+    };
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    tokio::time::timeout(Duration::from_secs(3), room_hint(&mut listener))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_room_events").await,
+        1
+    );
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    crate::jobs::assert_no_hint(
+        &db.pool,
+        &mut listener,
+        crate::shared::notifications::wake::ROOM_EVENT,
+    )
+    .await;
+    drop(listener);
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while count(
+            &db.pool,
+            "SELECT count(*) FROM credits.goal_room_events WHERE processed_at IS NOT NULL",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}
+
+#[tokio::test]
+async fn room_hint_advances_a_pass_before_the_recovery_deadline() {
+    let Some(db) = OwnDatabase::create("room_goal_early").await else {
+        return;
+    };
+    let first = seed_room_goals(&db.pool).await;
+    let state = fixture_state(db.pool.clone(), true);
+    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert_early_goal_pass(&jobs, async {
+        enqueue(&state, world("wake", "sid", WEEKLY_WORLD, first)).await;
+        while count(&db.pool, "SELECT count(*) FROM credits.goal_room_events WHERE event_id='wake' AND processed_at IS NOT NULL").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }

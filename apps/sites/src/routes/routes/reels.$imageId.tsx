@@ -1,8 +1,9 @@
+import { profileCopy } from "@dcl/one-ui";
 import { ReelScreen } from "@/pages/reels/ReelScreen";
 
 import { REELS_TITLE } from "../lib/reels-route";
 import { loadReel, reelHeaders } from "../lib/reels-loader.server";
-import { photoLabel, reelHref } from "@/features/photos/photo-view";
+import { photoDescription, photoLabel, reelHref } from "@/features/photos/photo-view";
 
 import { absoluteImage, absoluteUrl, publicBase, socialMeta } from "../lib/social-meta";
 import type { Route } from "./+types/reels.$imageId";
@@ -26,7 +27,8 @@ export function meta({
   if (!photo?.isPublic) return [{ title: REELS_TITLE }, { name: "robots", content: "noindex" }];
   const base = publicBase(matches);
   return socialMeta({
-    title: `${photoLabel(photo)} | ${REELS_TITLE}`,
+    title: `${photoLabel(photo, profileCopy.en.photos)} | ${REELS_TITLE}`,
+    description: photoDescription(photo),
     image: absoluteImage(base, photo.thumbnailUrl),
     url: absoluteUrl(base, reelHref(photo.id)),
   });

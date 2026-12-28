@@ -39,15 +39,6 @@
   .filter_head svg {
     color: var(--dcl-text-primary);
   }
-  .filter_summary {
-    margin: 0;
-    padding: 0 4px 4px;
-    font-weight: 400;
-    font-size: 12px;
-    line-height: normal;
-    color: var(--dcl-neutrals-gray);
-    text-transform: capitalize;
-  }
   .filter_collapse {
     display: grid;
     grid-template-rows: 0fr;

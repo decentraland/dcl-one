@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -1080,6 +1082,18 @@ describe('when an icon-only Button is square', () => {
     expect(button).not.toHaveAttribute('data-round')
   })
 
+  it('should carry the primary look as the md square', () => {
+    render(
+      <Button variant="primary" iconOnly square="md" aria-label="Add to cart">
+        <svg />
+      </Button>
+    )
+    const button = screen.getByRole('button', { name: 'Add to cart' })
+    expect(button).toHaveAttribute('data-square', 'md')
+    expect(button).toHaveAttribute('data-variant', 'primary')
+    expect(button).toHaveAttribute('data-icon-only', 'true')
+  })
+
   it('should run its click and refuse one while disabled', async () => {
     const onClick = vi.fn()
     const { rerender } = render(
@@ -1105,11 +1119,15 @@ describe('when an icon-only Button is square', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
-  it('should not type-check with another look, a size or a round diameter', () => {
+  it('should not type-check with another look, a size, a round diameter or no name', () => {
     // @ts-expect-error A square Button is icon-only.
     void (<Button variant="translucent" square="md" label="Edit" />)
-    // @ts-expect-error A square Button takes the translucent look only.
+    // @ts-expect-error A square Button takes the translucent look, or the primary one at md.
     void (<Button variant="text" iconOnly square="md" aria-label="Edit" />)
+    // @ts-expect-error The primary square is md only.
+    void (<Button variant="primary" iconOnly square="sm" aria-label="Edit" />)
+    // @ts-expect-error The primary square is named too.
+    void (<Button variant="primary" iconOnly square="md" />)
     // @ts-expect-error A square Button has no size: its square is its size.
     void (<Button variant="translucent" iconOnly square="md" size="sm" aria-label="Edit" />)
     // @ts-expect-error A Button is round or square, not both.
@@ -1197,5 +1215,42 @@ describe('when a default Button sets neither round nor icon size', () => {
     const button = screen.getByRole('button', { name: 'Next' })
     expect(button).not.toHaveAttribute('data-round')
     expect(button).not.toHaveAttribute('data-icon-size')
+  })
+})
+
+describe('when a Button keeps its label as written', () => {
+  it('should mark the plain label style on a link, and nothing by default', () => {
+    render(
+      <>
+        <Button variant="tertiary" size="md" labelStyle="plain" href="/portfolio">
+          My portfolio
+        </Button>
+        <Button variant="tertiary" size="md">
+          Follow
+        </Button>
+      </>
+    )
+    expect(screen.getByRole('link', { name: 'My portfolio' })).toHaveAttribute(
+      'data-label-style',
+      'plain'
+    )
+    expect(screen.getByRole('button', { name: 'Follow' })).not.toHaveAttribute('data-label-style')
+  })
+
+  it('should draw that label in body/sm-strong without capitals, and 20px icons at md', () => {
+    const css = readFileSync(join(process.cwd(), 'components/Button/Button.module.css'), 'utf8')
+    const rule = (selector: string): string => {
+      const start = css.indexOf(`${selector} {`)
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+    const plain = rule(".root[data-label-style='plain']")
+    expect(plain).toMatch(/text-transform: none;/)
+    expect(plain).toMatch(/letter-spacing: normal;/)
+    expect(plain).toMatch(/font-weight: 600;/)
+    expect(plain).toMatch(/font-size: var\(--dcl-font-size-body-sm-strong\);/)
+    expect(plain).toMatch(/line-height: 1\.5;/)
+    expect(rule(".root[data-label-style='plain'][data-size='md']")).toMatch(
+      /--button-icon-size: 20px;/
+    )
   })
 })

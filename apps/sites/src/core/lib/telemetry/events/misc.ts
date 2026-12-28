@@ -74,4 +74,9 @@ export type MiscEvents = {
     own: boolean;
     source: "fallback" | "live";
   };
+  signing_intent_mismatch: {
+    intent_kind: "bid" | "ethereumPurchase" | "listing" | "name" | "offerAccept" | "operatorGrant" | "purchase" | "rentalListing" | "tradeCancel" | "transfer" | "unknown";
+    reason: "account" | "allowedRoot" | "approve" | "call" | "chain" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "fee" | "fields" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "step" | "to" | "types" | "unconfirmed" | "units" | "uses" | "value" | "venue";
+    typed_kind: "cancel" | "grant" | "legacy" | "purchase" | "rental" | "send" | "trade" | "transfer";
+  };
 };

@@ -129,8 +129,8 @@ pub(super) async fn require_sepolia_listings(
 pub const NEWEST_LISTINGS: i64 = 1000;
 
 const LISTING: &str = "SELECT r.id, r.contract_address, r.token_id::text AS token_id, r.network, r.chain_id, r.expiration, \
-     r.nonces, r.signature, r.rental_contract_address, r.status::text AS status, r.target, r.rented_days, \
-     r.created_at, r.updated_at, r.started_at, l.lessor, l.tenant, a.nft_id, a.category, a.search_text, \
+     r.nonces, r.signature, r.rental_contract_address, signatures.offer_status(r.status,r.expiration)::text AS status, r.target, r.rented_days, \
+     r.created_at, signatures.offer_updated(r.status,r.expiration,r.updated_at) AS updated_at, r.started_at, l.lessor, l.tenant, a.nft_id, a.category, a.search_text, \
      (SELECT jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) \
         FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods";
 
@@ -164,7 +164,7 @@ pub async fn listings_of_nfts<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{LISTING} {SOURCES} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND r.status = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id"
+        "{LISTING} {SOURCES} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND signatures.offer_status(r.status,r.expiration) = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(nft_ids)
@@ -193,7 +193,7 @@ pub(super) async fn account_open_listings(
              WHERE a.nft_id=k.id LIMIT 1) a
          CROSS JOIN LATERAL (SELECT r.* FROM signatures.rentals r
              WHERE r.contract_address=a.contract_address AND r.token_id=a.token_id
-               AND r.status='open' AND r.chain_id=$2 LIMIT 1) r
+               AND r.status='open' AND r.expiration >= timezone('UTC',statement_timestamp()) AND r.chain_id=$2 LIMIT 1) r
          JOIN signatures.rental_listings l ON l.id=r.id
          WHERE EXISTS (SELECT FROM signatures.rental_periods p WHERE p.rental_id=r.id)
          ORDER BY r.created_at,r.id"
@@ -216,7 +216,7 @@ pub async fn newest_listings<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{LISTING} {SOURCES} AND r.chain_id=$3 AND r.status = ANY($1::signatures.rental_status[]) ORDER BY r.created_at DESC, r.id LIMIT $2"
+        "{LISTING} {SOURCES} AND r.chain_id=$3 AND signatures.offer_status(r.status,r.expiration) = ANY($1::signatures.rental_status[]) ORDER BY r.created_at DESC, r.id LIMIT $2"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(statuses)

@@ -72,13 +72,13 @@ describe('when a 280px community card opens its description', () => {
   )
 })
 
-describe('when Sites shows a community action next to Copy', () => {
+describe('when Sites shows a community on a profile', () => {
   it.each([
-    { width: 1440, mobile: false, joined: false, label: 'View', height: 40 },
-    { width: 390, mobile: true, joined: true, label: 'Joined', height: 48 }
+    { width: 1440, mobile: false, joined: false, label: 'View' },
+    { width: 390, mobile: true, joined: true, label: 'Joined' }
   ])(
-    'should align $label and Copy at $height px on a $width px viewport',
-    async ({ width, mobile, joined, label, height }) => {
+    'should give $label the whole row below a wide cover at $width px',
+    async ({ width, mobile, joined, label }) => {
       await browser.session.send('Emulation.setDeviceMetricsOverride', {
         width,
         height: 900,
@@ -87,26 +87,26 @@ describe('when Sites shows a community action next to Copy', () => {
       })
       await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: mobile })
       await loadCard(joined ? '?sites&joined' : '?sites')
-      const footer = await browser.evaluate<{
+      const card = await browser.evaluate<{
         height: number
-        copyHeight: number
-        sameBounds: boolean
         label: string
-        copyHit: boolean
+        fullWidth: boolean
+        ratio: number
+        buttons: number
       }>(`(() => {
-        const copy = document.querySelector('article button[aria-label^="Copy link"]')
-        const primary = copy.closest('article').querySelector('span[class*="cta"]')
-        const main = primary.getBoundingClientRect()
-        const box = copy.getBoundingClientRect()
+        const article = document.querySelector('article')
+        const primary = article.querySelector('span[class*="cta"]')
+        const cover = article.querySelector('[class*="media"]').getBoundingClientRect()
         return {
-          height: main.height,
-          copyHeight: box.height,
-          sameBounds: main.top === box.top && main.bottom === box.bottom,
+          height: primary.getBoundingClientRect().height,
           label: primary.textContent.trim(),
-          copyHit: document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('button') === copy
+          fullWidth: primary.offsetWidth === primary.parentElement.offsetWidth,
+          ratio: cover.width / cover.height,
+          buttons: article.querySelectorAll('button').length
         }
       })()`)
-      expect(footer).toEqual({ height, copyHeight: height, sameBounds: true, label, copyHit: true })
+      expect(card).toMatchObject({ height: 40, label, fullWidth: true, buttons: 0 })
+      expect(card.ratio).toBeCloseTo(16 / 9, 2)
     },
     TEST_TIMEOUT
   )

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { placesKeys } from "@/data/lib/catalyst/places/discover";
+import { LIVE_FEED_LIMIT, placesKeys } from "@/data/lib/catalyst/places/discover";
 import { fetchDestinations, type DestinationPage, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
 import { usePrivateQueryLifecycle } from "@/features/components/chrome/usePrivateQueryLifecycle";
@@ -16,6 +16,7 @@ import { openSignIn } from "@/features/components/auth/signin-store";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
+import WorldDetailRoute from "./places_.world.$name";
 import Places, { clientLoader, resetPlacesFlagsRead } from "./places";
 import { page, track } from "@/core/lib/telemetry/track";
 
@@ -44,7 +45,7 @@ type Feeds = { browse?: Destination[] | Error; live?: Destination[] | Promise<De
 
 function serve(feeds: Feeds) {
   vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
-    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === 40 ? feeds.live : feeds.browse;
+    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === LIVE_FEED_LIMIT ? feeds.live : feeds.browse;
     if (pick instanceof Error) throw pick;
     const data = await (pick ?? []);
     return { data, total: feeds.total ?? data.length, received: data.length, copy: null };
@@ -61,6 +62,8 @@ function SessionFrame() {
   usePrivateQueryLifecycle(auth.current.isConnected ? (auth.current.identity?.signer ?? null) : null);
   return <Outlet />;
 }
+
+const studio = destination({ id: "not-the-world-name", title: "Studio", contact_name: "Artist", world: true, world_name: "studio.dcl.eth" });
 
 function DestinationPage() {
   const navigate = useNavigate();
@@ -90,7 +93,19 @@ function renderPage(url = "/places", platform: object = DESKTOP, unavailable = f
       ],
     },
     { path: "/places/:id", Component: DestinationPage },
-    { path: "/places/world/:name", Component: DestinationPage },
+    {
+      path: "/places/world/:name",
+      Component: (props: ComponentProps<typeof WorldDetailRoute>) => (
+        <>
+          <WorldDetailRoute {...props} />
+          <Location />
+        </>
+      ),
+      loader: () => ({
+        place: studio, scenes: [], sid: "sid", livePlayers: 0, mobile: true, unavailable: false,
+        travel: { playBase: "/play/", jumpHref: "/play/?realm=studio.dcl.eth" },
+      }),
+    },
   ]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -450,12 +465,16 @@ describe("Places page", () => {
     let resolveLive: (rows: Destination[]) => void;
     let rejectLive: (reason: Error) => void;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       serve({ live: new Promise<Destination[]>((resolve, reject) => {
         resolveLive = resolve;
         rejectLive = reject;
       }) });
       renderPage();
+      // The skeleton can render before the Live Now request starts awaiting the deferred response.
+      await waitFor(() => {
+        expect(fetchDestinations).toHaveBeenCalledWith(expect.objectContaining({ limit: LIVE_FEED_LIMIT }), expect.anything());
+      });
     });
 
     it("replaces the four noninteractive skeletons with the matching live cards", async () => {
@@ -896,17 +915,43 @@ describe("Places page", () => {
       });
     });
 
+    it("should return to the same category after closing a World opened from a mobile card", async () => {
+      serve({ browse: [studio] });
+      const { user } = renderPage("/places?category=music", { kind: "mobile" });
+      await user.click(await screen.findByRole("link", { name: "Studio" }));
+      await user.click(await screen.findByRole("button", { name: "Close" }));
+      await screen.findByRole("button", { name: "Remove filter: Music" });
+      expect(location()).toBe("/places?category=music");
+    });
+
+    it("should close a direct World link to Places without relying on a previous entry", async () => {
+      serve({ browse: [studio] });
+      const { user } = renderPage("/places/world/studio.dcl.eth");
+      await user.click(await screen.findByRole("button", { name: "Close" }));
+      await screen.findByRole("combobox", { name: "Search places" });
+      expect(location()).toBe("/places");
+    });
+
     describe("and a matching World is selected", () => {
       beforeEach(async () => {
-        serve({ browse: [destination({ id: "not-the-world-name", title: "Studio", world: true, world_name: "studio.dcl.eth" })] });
+        serve({ browse: [studio] });
         ({ user } = renderPage("/places?search=studio", { kind: "mobile" }));
         await user.click(await screen.findByRole("combobox", { name: "Search places" }));
       });
 
       it("should open the canonical World detail from the suggestion", async () => {
         await user.click(await screen.findByRole("option", { name: /Studio/ }));
-        await screen.findByText("Place page");
+        await screen.findByRole("button", { name: "Close" });
         expect(location()).toBe("/places/world/studio.dcl.eth");
+      });
+
+      it("should restore the search and filtered grid when the visitor closes the detail", async () => {
+        await user.click(await screen.findByRole("option", { name: /Studio/ }));
+        await user.click(await screen.findByRole("button", { name: "Close" }));
+        expect(await screen.findByRole("combobox", { name: "Search places" })).toHaveProperty("value", "studio");
+        expect(location()).toBe("/places?search=studio");
+        const grid = await screen.findByRole("list", { name: "Explore all" });
+        expect(within(grid).getByRole("link", { name: "Studio" })).toBeTruthy();
       });
     });
 
@@ -1130,13 +1175,25 @@ describe("Places page", () => {
         ).toMatch(/^\/play/);
       });
 
+      it("should send a signed-out visitor to sign-in before rating or saving", async () => {
+        for (const action of ["Like", "Dislike", "Favorite"]) await user.click(within(dialog).getByRole("button", { name: action }));
+        expect(openSignIn).toHaveBeenCalledTimes(3);
+      });
+
       it("should show the description", () => {
         expect(within(dialog).getByText("Come by")).toBeTruthy();
       });
 
-      it("should open the shared scene dialog and close on Escape, returning focus to the card", () => {
+      it("should let the phone back label dismiss the dialog and restore focus to the card", async () => {
+        const back = within(dialog).getByRole("button", { name: "Back to Places" });
+        await user.click(within(back).getByText("Back to Places"));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(link);
+      });
+
+      it("should open the shared place dialog and close on Escape, returning focus to the card", () => {
         expect(dialog.tagName).toBe("DIALOG");
-        expect(dialog.getAttribute("data-layout")).toBe("scene");
+        expect(dialog.getAttribute("data-layout")).toBe("detail");
         // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
         fireEvent.keyDown(dialog, { key: "Escape" });
         expect(screen.queryByRole("dialog")).toBeNull();
@@ -1156,10 +1213,12 @@ describe("Places page", () => {
       });
 
       it("should stay silent when the clipboard refuses and confirm once it accepts", async () => {
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
         expect(screen.queryByText("Copied!")).toBeNull();
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         expect(await screen.findByText("Copied!")).toBeTruthy();
         expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/places/plaza`);
       });

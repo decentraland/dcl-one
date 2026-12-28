@@ -5,10 +5,12 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import { beginShellBrowserSignIn } from "@/data/lib/auth/native-shell";
 import { getIdentity, setBrowserWalletIdentity, setIdentity, suspendWalletIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
+import { EmailLoginModal } from "./LoginModals";
 import LoginPage from "./LoginPage";
 import type { ConnectionOption } from "./options";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
@@ -29,6 +31,11 @@ const auth = vi.hoisted(() => ({
   verifyEmailSignIn: vi.fn(async (_email: string, _code: string) => ({ signer: "0xabc" }) as unknown),
   connectWalletConnect: vi.fn(),
 }));
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth }));
 vi.mock("@/data/lib/auth/native-shell", async (original) => ({
   ...(await original<typeof import("@/data/lib/auth/native-shell")>()),
@@ -39,7 +46,7 @@ vi.mock("./magic", async (original) => ({
   ...(await original<typeof import("./magic")>()),
   startMagicSignIn: magic.start,
 }));
-const attribute = vi.hoisted(() => vi.fn(async () => true));
+const attribute = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
   attributeInvitedSignIn: attribute,
@@ -101,6 +108,15 @@ async function openCodeModal() {
   });
 }
 
+async function waitForResend() {
+  // Each tick schedules the next one. Allow one extra tick after the 90-second cooldown.
+  for (let second = 0; second < 91; second++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+  }
+}
+
 describe("the sign-in page", () => {
   it("shows the Decentraland logo, named, at 48px", () => {
     page();
@@ -136,21 +152,79 @@ describe("the sign-in page", () => {
   });
 
   it("takes a phone's autofilled code in one box, and words a network failure as one", async () => {
-    let refuse: (err: unknown) => void = () => {};
-    auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
-    page();
-    await openCodeModal();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let refuse: (err: unknown) => void = () => {};
+      auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+      page();
+      await openCodeModal();
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-0"));
+      await act(async () => {
+        fireEvent.change(screen.getByTestId("otp-input-0"), { target: { value: "654321" } });
+      });
+      const dialog = screen.getByRole("dialog");
+      expect(document.activeElement).toBe(dialog);
+      expect(fireEvent.keyDown(dialog, { key: "Tab" })).toBe(false);
+      expect(fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true })).toBe(false);
+      await act(async () => refuse(new TypeError("Failed to fetch")));
+      expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
+      expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+      expect(screen.getByTestId("otp-input-5").hasAttribute("aria-invalid")).toBe(false);
+      // Focus stays on the last box once pending timers run.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("focuses the last box when verification throws before the busy state commits", async () => {
+    const verify = () => {
+      throw new Error("Incorrect code");
+    };
+    render(<EmailLoginModal email="jane.doe@example.com" verify={verify} resend={vi.fn()} onBack={vi.fn()} onClose={vi.fn()} />);
+    const first = screen.getByLabelText("Digit 1 of 6");
     await act(async () => {
-      fireEvent.change(screen.getByTestId("otp-input-0"), { target: { value: "654321" } });
+      fireEvent.paste(first, { clipboardData: { getData: () => "123456" } });
+      // Move off the last box so the paste handler alone cannot satisfy the assertion.
+      first.focus();
     });
-    // A browser drops the focus of a box that is disabled while the code is checked (jsdom keeps it, so move it away).
-    screen.getByPlaceholderText("Enter Your Email").focus();
-    expect(document.activeElement).not.toBe(screen.getByTestId("otp-input-5"));
-    await act(async () => refuse(new TypeError("Failed to fetch")));
-    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
-    expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
-    // The boxes come back to the reader, focused, to correct the code.
-    expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe("Incorrect code");
+    expect(document.activeElement).toBe(screen.getByLabelText("Digit 6 of 6"));
+    for (const digit of within(screen.getByRole("dialog")).getAllByRole("textbox")) {
+      expect(digit.getAttribute("aria-invalid")).toBe("true");
+      expect(digit.getAttribute("aria-describedby")).toBe(alert.id);
+    }
+    fireEvent.change(first, { target: { value: "" } });
+    expect(first.hasAttribute("aria-invalid")).toBe(false);
+    expect(first.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("returns focus to the first box and describes a failed resend", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      page();
+      await openCodeModal();
+      await waitForResend();
+      auth.startEmailSignIn.mockRejectedValueOnce(new Error("Cannot resend"));
+      const resend = screen.getByRole("button", { name: /Resend Code/ });
+      resend.focus();
+      await act(async () => {
+        fireEvent.click(resend);
+      });
+      const first = screen.getByLabelText("Digit 1 of 6");
+      expect(document.activeElement).toBe(first);
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe("Cannot resend");
+      expect(first.getAttribute("aria-describedby")).toBe(alert.id);
+      expect(first.hasAttribute("aria-invalid")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("replaces a digit typed over a filled box rather than spilling it into the next", async () => {
@@ -284,7 +358,28 @@ describe("the sign-in page", () => {
     expect(screen.getByRole("button", { name: "Continue with MetaMask" })).toBeTruthy();
   });
 
-  it("signs in with the browser wallet in two steps and returns the reader to where they were", async () => {
+  it("checks the profile of a returning session before continuing to Shop", async () => {
+    setIdentity({
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86400000).toISOString(),
+      authChain: [],
+    });
+    let resolve!: (value: null) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await act(async () => {
+      render(<LoginPage redirectTo="/shop/items?sortBy=newest" layoutVariant={null} magicApiKey={MAGIC_KEY} loginMethod="discord" />);
+    });
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => resolve(null));
+    expect(readProfile).toHaveBeenCalledWith(SIGNER, expect.any(AbortSignal));
+    expect(replace).toHaveBeenCalledWith("/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest");
+  });
+
+  it.each([true, false])("finishes a wallet sign-in after dismissing the redirect modal (new=%s)", async isNew => {
+    let resolve!: (value: Awaited<ReturnType<typeof readProfile>>) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
     let approve: (sig: string) => void = () => {};
     let approvedAccounts: string[] = [];
     installWallet((req) => {
@@ -307,7 +402,13 @@ describe("the sign-in page", () => {
     expect(getIdentity()?.signer).toBe(SIGNER);
     // Recorded as a web3 sign-in: the Shop's Marketplace follows how the account signed in.
     expect(signInKindFor(SIGNER)).toBe("web3");
-    expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    fireEvent.click(screen.getByRole("button", { name: "close" }));
+    await act(async () => resolve(isNew ? null : {
+      type: "profile", id: "one", pointers: [SIGNER], metadata: { avatars: [{ name: "Ada" }] },
+    }));
+    expect(assign).toHaveBeenCalledWith(isNew
+      ? "/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest" : "/shop/items?sortBy=newest");
   });
 
   describe("when a wallet switch needs a new signature", () => {
@@ -702,7 +803,7 @@ describe("when the desktop shell opens the sign-in page", () => {
 
   it("should offer browser approval and return to the original page", async () => {
     const identity = { signer: SIGNER } as NonNullable<ReturnType<typeof getIdentity>>;
-    vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({ identity: Promise.resolve(identity), cancel: vi.fn() });
+    vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({ identity: Promise.resolve(identity), code: Promise.resolve("123456"), cancel: vi.fn() });
     const target = "/create/storage?step=edit#panel";
     page(target);
 
@@ -716,11 +817,13 @@ describe("when the desktop shell opens the sign-in page", () => {
     const cancel = vi.fn();
     vi.mocked(beginShellBrowserSignIn).mockReturnValueOnce({
       identity: new Promise((resolve) => { approve = resolve; }),
+      code: Promise.resolve("123456"),
       cancel,
-    }).mockReturnValueOnce({ identity: Promise.resolve(null), cancel: vi.fn() });
+    }).mockReturnValueOnce({ identity: Promise.resolve(null), code: Promise.resolve(null), cancel: vi.fn() });
     page();
-    fireEvent.click(screen.getByRole("button", { name: "Continue in your browser" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue in your browser" })));
     expect(screen.getByRole("status").textContent).toContain("Approve the sign-in request");
+    expect(screen.getByText("123 456")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancel).toHaveBeenCalledOnce();
 
@@ -883,15 +986,13 @@ describe("the mobile app's sign-in (handoff)", () => {
       vi.stubGlobal("fetch", fetchMock);
       mobilePage();
       await askTestCode();
-      // Past the modal's 90-second resend cooldown, a second at a time: each tick schedules the next one.
-      for (let second = 0; second < 91; second++) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(1_000);
-        });
-      }
+      await waitForResend();
+      const resend = screen.getByRole("button", { name: /Resend Code/ });
+      resend.focus();
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: /Resend Code/ }));
+        fireEvent.click(resend);
       });
+      expect(document.activeElement).toBe(screen.getByTestId("otp-input-0"));
       expect(bffUrls(fetchMock)).toEqual([
         "https://bff.example/test-auth/send-code",
         "https://bff.example/test-auth/send-code",
@@ -1167,6 +1268,6 @@ describe("a device clock the sign-in relay disagrees with", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/download"));
-    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter);
+    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter, { signal: expect.any(AbortSignal) });
   });
 });

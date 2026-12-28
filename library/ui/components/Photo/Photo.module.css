@@ -119,7 +119,24 @@
     background: var(--dcl-transparencies-black-60);
   }
 
+  /* Figma photo-entry's checkbox: filled lg, 12px in from the photo's top-left corner. */
+  .pick {
+    position: absolute;
+    /* The box is 24px inside the checkbox's 36px target, so the target sits 6px in. */
+    top: 6px;
+    left: 6px;
+  }
+
+  /* A picked photo sits under 30% black (Figma's selected-overlay). */
+  .pickedPlate {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.3); /* no token */
+    pointer-events: none;
+  }
+
   .menuOpen::after,
+  .selected::after,
   .ready:has(:focus-visible)::after {
     opacity: 1;
   }
@@ -128,6 +145,48 @@
   .menu:focus-visible {
     outline: 2px solid var(--dcl-transparencies-white-60);
     outline-offset: -2px;
+  }
+
+  /* The Explorer HUD's tile, Figma's photo-entry: the photo fills its frame and the Cerise outline, 3px here, is
+     drawn over its edge. The 3px has no token. */
+  .root[data-appearance='hud'] {
+    padding: 0;
+  }
+
+  .root[data-appearance='hud']::after {
+    border-width: 3px;
+    transition: none;
+  }
+
+  .root[data-appearance='hud'] button.open::after {
+    inset: 0;
+  }
+
+  .root[data-appearance='hud'] .media .skeleton {
+    background: rgba(229, 184, 255, 0.05); /* the HUD's loading plate; no token */
+    --skeleton-band: rgba(255, 255, 255, 0.05);
+  }
+
+  /* The trigger keeps the default tile's 32px square, 10px in from the photo's corner, on Figma's button-icon fill
+     (Squared Dark: the base 40% black, 60% under the pointer). */
+  .root[data-appearance='hud'] .menu {
+    transition: background-color 100ms linear;
+  }
+
+  /* A photo picked from its checkbox: the outline in solid ruby (Figma photo-entry, selection=selected). */
+  .root[data-appearance='hud'].picked::after {
+    border-image: none;
+    border-color: var(--dcl-brand-ruby);
+  }
+
+  /* The frame is the hover's too: the keyboard's focus adds a ring inside it, drawn over the photo. */
+  .root[data-appearance='hud'] button.open:focus-visible::after {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: -5px;
+  }
+
+  .root[data-appearance='hud'] .menu:active {
+    background: rgba(0, 0, 0, 0.7); /* no token */
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -146,6 +205,19 @@
       opacity: 1;
       pointer-events: auto;
     }
+
+    /* The pick box shows with the outline; in select mode, and once picked, it stays. */
+    .pick {
+      opacity: 0;
+      transition: opacity var(--photo-motion);
+    }
+
+    .root:hover .pick,
+    .root:has(:focus-visible) .pick,
+    .picking .pick,
+    .selected .pick {
+      opacity: 1;
+    }
   }
 
   @media (pointer: coarse) {
@@ -158,7 +230,9 @@
 
   @media (prefers-reduced-motion: reduce) {
     .root::after,
-    .menu {
+    .menu,
+    .pick,
+    .root[data-appearance='hud'] .menu {
       transition: none;
     }
   }

@@ -18,11 +18,11 @@ describe('ShopCartSummary', () => {
     expect(screen.getByLabelText('Total not priced yet')).toBeInTheDocument()
   })
 
-  it('should read the credit total with its unit and the price it was quoted at when they differ', () => {
+  it('should read the credit total charged, with its unit, when it was quoted at less', () => {
     render(<ShopCartSummary partition={{ totals: credits(120, 115), groups: [] }} units={2} />)
     expect(screen.getByText('Total: 2 items')).toBeInTheDocument()
     expect(within(screen.getByTestId('total-credits')).getByText('12 Credits')).toBeInTheDocument()
-    expect(screen.getByTestId('total-credits')).toHaveTextContent('priced $1.15')
+    expect(screen.getByTestId('total-credits')).not.toHaveTextContent('priced')
     expect(screen.queryByLabelText('Total not priced yet')).toBeNull()
   })
 

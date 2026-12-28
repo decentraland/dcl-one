@@ -1339,6 +1339,85 @@ async fn an_older_version_stands_down() {
     fx.drop().await;
 }
 
+/// An idle refresh whose version recorded a pass less than
+/// `HEARTBEAT_EVERY` ago writes nothing: `refreshed_at` and the state row's
+/// version stay. One whose record is older records itself, and a newer
+/// version whose record is older than the interval but within
+/// `NEWER_STALE_AFTER` still stands this one down.
+#[tokio::test]
+async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
+    let Some(fx) = Fx::new("itemofferheartbeat").await else {
+        return;
+    };
+    fx.item("matic", POLY, 0, CREATOR, true).await;
+    fx.item_order("matic", POLY, 0, CREATOR, 2, USD).await;
+    fx.settle().await;
+    let state = || async {
+        sqlx::query_as::<_, (NaiveDateTime, String, String)>(
+            "SELECT refreshed_at, xmin::text, ctid::text FROM shop.item_offer_state",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    };
+    let heartbeat = trade_listing::HEARTBEAT_EVERY.as_secs_f64();
+
+    fx.sql("UPDATE shop.item_offer_state SET refreshed_at = refreshed_at - interval '10 seconds'")
+        .await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    let before = state().await;
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert_eq!(state().await, before, "a fresh heartbeat is not rewritten");
+
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET refreshed_at = refreshed_at - make_interval(secs => {})",
+        heartbeat + 5.0
+    ))
+    .await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    let quiet: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8 \
+         FROM shop.item_offer_state",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(quiet < 5.0, "the idle pass recorded itself: {quiet} s ago");
+
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET version = {}, \
+             refreshed_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {})",
+        item_offer::VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown, "a newer refresh");
+    fx.sql(&format!(
+        "UPDATE shop.item_offer_state SET version = {}; \
+         UPDATE shop.trade_listing_state SET predicate_version = {}, \
+             drained_at = timezone('UTC', clock_timestamp()) - make_interval(secs => {}) \
+         WHERE network = 'matic'",
+        item_offer::VERSION,
+        trade_listing::PREDICATE_VERSION + 1,
+        heartbeat * 1.5
+    ))
+    .await;
+    assert_eq!(
+        fx.refresh().await,
+        Refreshed::StoodDown,
+        "a newer legs drain"
+    );
+    fx.drop().await;
+}
+
 /// Two refreshes on skewed clocks: the later one's lower cutoff never moves
 /// the published cutoff back, and its decision, a superset, is still
 /// served exactly through the reader's clock.
@@ -1992,13 +2071,59 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
     fx.drop().await;
 }
 
+#[test]
+fn the_decision_is_cached_only_after_installing_the_served_chains() {
+    use std::borrow::Cow;
+    // Installing the testnet pair is irreversible within this process.
+    const CHILD: &str = "CATALYST_ITEM_OFFER_CACHE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::the_decision_is_cached_only_after_installing_the_served_chains"
+                )
+                .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let mainnet = item_offer::decision_sha256();
+    assert!(matches!(mainnet, Cow::Owned(_)));
+    assert!(matches!(item_offer::decision_sha256(), Cow::Owned(_)));
+    catalog::install_served_chains(&crate::market::chain_walk::IndexSettings {
+        chain_id_ethereum: 11_155_111,
+        chain_id_matic: 80_002,
+        ..Default::default()
+    });
+    let Cow::Borrowed(installed) = item_offer::decision_sha256() else {
+        panic!("the installed fingerprint must be cached");
+    };
+    assert_ne!(installed, mainnet);
+    catalog::install_served_chains(&Default::default());
+    assert_eq!(catalog::served_chains(), (11_155_111, 80_002));
+    assert!(std::ptr::eq(
+        installed,
+        item_offer::decision_sha256().as_ref()
+    ));
+}
+
 /// The decision statement is pinned to its version: a change to it, or to a
 /// constant it inlines, fails here until `VERSION` is bumped and the pin
 /// updated, so a deployed refresh rebuilds offers an older rule decided.
 #[test]
 fn the_decision_is_pinned_to_its_version() {
     assert_eq!(
-        (item_offer::VERSION, item_offer::decision_sha256().as_str()),
+        (item_offer::VERSION, item_offer::decision_sha256().as_ref()),
         (
             2,
             "5bcc45f290cdf7fb9004739342c62c4b0b6c913139706b0b1779bbc8b7362876"
@@ -2008,3 +2133,88 @@ fn the_decision_is_pinned_to_its_version() {
 
 #[path = "item_offer_reader_tests.rs"]
 mod reader;
+
+#[tokio::test]
+async fn item_idle_probe_preserves_new_work_and_checks_the_published_decision() {
+    let Some(fx) = Fx::new("itemofferprobe").await else {
+        return;
+    };
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    fx.settle().await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    let mut tx = fx.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild')")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.journal().await.len(), 1);
+    fx.refresh().await;
+    for change in [
+        "UPDATE shop.item_offer_state SET decision_sha256='different'",
+        "UPDATE shop.item_offer_state SET matic_chain_id=42",
+        "UPDATE shop.item_offer_state SET ethereum_chain_id=42",
+    ] {
+        assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+        fx.sql(change).await;
+        assert!(!item_offer::can_skip(&fx.pool).await.unwrap(), "{change}");
+        fx.refresh().await;
+    }
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version={}, drained_at=timezone('UTC',now())",
+        trade_listing::PREDICATE_VERSION + 1
+    )).await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown);
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version={}",
+        trade_listing::PREDICATE_VERSION
+    ))
+    .await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    fx.sql("DELETE FROM shop.item_offer_state").await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn item_backlog_chooses_a_rebuild_only_on_distinct_keys() {
+    let Some(fx) = Fx::new("itemofferbacklog").await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(&format!(
+        "INSERT INTO shop.item_offer_dirty (kind,network,contract_address,item_id)
+         SELECT 'item','matic','{POLY}',i FROM generate_series(1,1200) i"
+    ))
+    .await;
+    assert!(matches!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Built { reason: "keys", .. }
+    ));
+    assert!(fx.journal().await.is_empty());
+    fx.sql(
+        "INSERT INTO shop.item_offer_dirty (kind,trade_id)
+            SELECT 'trade',gen_random_uuid() FROM generate_series(1,10001)",
+    )
+    .await;
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    fx.sql(&format!(
+        "INSERT INTO shop.item_offer_dirty (kind,network,contract_address,item_id)
+         SELECT 'item','matic','{POLY}',1 FROM generate_series(1,10001)"
+    ))
+    .await;
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Keyed { keys: 1 }
+    );
+    assert!(fx.journal().await.is_empty());
+    fx.drop().await;
+}

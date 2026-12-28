@@ -472,7 +472,10 @@ pub(super) async fn mirrored_thumbnail(
             }
         };
         let cid = match cid {
-            Some(cid) => cid,
+            Some(cid) => {
+                storage.verify_publication(&cid).await?;
+                cid
+            }
             None => {
                 let url = contents_url(source, key)?;
                 let resp = client.get(&url).send().await?;
@@ -708,6 +711,8 @@ pub(super) async fn fetch_blob(
     let (bytes, fetched, slot) = fetch_checked(client, storage, base_url, hash, downloads).await?;
     if fetched {
         storage.store(hash, bytes.clone()).await?;
+    } else {
+        storage.verify_publication(hash).await?;
     }
     drop(slot);
     Ok((bytes, fetched))

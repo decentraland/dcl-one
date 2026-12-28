@@ -26,7 +26,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::{StreamExt, stream};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -40,7 +39,7 @@ use crate::auth::{AuthChain, AuthError, Eip1654Validator, hash_bytes, hash_bytes
 use crate::land_authz::LandAuthzState;
 use crate::shared::fleet_limit;
 use crate::storage::Storage;
-use crate::storage::upload_spool::{SpooledFile, names_bytes};
+use crate::storage::upload_spool::{SpooledFile, UploadMode, names_bytes, store_uploads};
 use crate::validator::types::UploadedFile;
 
 /// The local write decision, separate from its unchanged wire message.
@@ -130,13 +129,13 @@ impl From<Bytes> for Upload {
 /// link, or a copy when the spool is on another filesystem), bytes as they are.
 pub(crate) async fn store_uploaded(
     storage: &Storage,
-    hash: &str,
-    file: UploadedFile,
-) -> Result<(), crate::storage::StorageError> {
+    (hash, file): (String, UploadedFile),
+) -> Result<(), (String, crate::storage::StorageError)> {
     match file {
-        UploadedFile::Spooled { path, .. } => storage.store_file(hash, &path).await,
-        UploadedFile::Bytes(bytes) => storage.store(hash, bytes).await,
+        UploadedFile::Spooled { path, .. } => storage.store_file(&hash, &path).await,
+        UploadedFile::Bytes(bytes) => storage.store(&hash, bytes).await,
     }
+    .map_err(|error| (hash, error))
 }
 
 /// A deployed entity as a partial replay checks it
@@ -271,22 +270,15 @@ async fn store_deployment_files(
     storage: &Storage,
     files: HashMap<String, UploadedFile>,
 ) -> Result<(), String> {
-    let mut writes = stream::iter(files.into_iter().map(|(hash, file)| async move {
-        store_uploaded(storage, &hash, file)
-            .await
-            .map_err(|e| format!("failed to store deployment file {hash}: {e}"))
-    }))
-    .buffer_unordered(8);
-    let mut first_error = None;
-    while let Some(result) = writes.next().await {
-        if let Err(error) = result {
-            first_error.get_or_insert(error);
-        }
-    }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    let writes = files.into_iter().map(|file| store_uploaded(storage, file));
+    let mode = if storage.has_read_views() {
+        UploadMode::Concurrent
+    } else {
+        UploadMode::Drain
+    };
+    store_uploads(writes, mode)
+        .await
+        .map_err(|(hash, error)| format!("failed to store deployment file {hash}: {error}"))
 }
 
 #[cfg(test)]
@@ -471,6 +463,10 @@ const SHARED_LIMIT_LABEL: &str = "content.deploy";
 fn deploy_scope(etype: &str) -> String {
     format!("content.deploy.{etype}")
 }
+
+/// How long a deploy refused by another process's hold waits for that process
+/// to store the same entity.
+const OTHER_COPY_WAIT: Duration = Duration::from_secs(2);
 
 /// The built-in per-pointer windows and key caps by entity type, upstream's
 /// (`getCacheConfigPerEntityMap` in `rate-limiter.ts`), used where no
@@ -780,10 +776,6 @@ pub struct WriteDeployer {
     deploying: EntityLocks,
     /// The deploy function per provenance variant, once its existence was checked.
     deploy_fns: [tokio::sync::OnceCell<String>; 2],
-    /// Upstream forwarding (`CONTENT_FORWARD_UPSTREAM_URL`): a local deploy
-    /// queues its `content.forward_outbox` row in the deploy statement
-    /// ([`forward_call`]) and wakes the worker.
-    forwarder: Option<Arc<super::forward::Forwarder>>,
 }
 
 impl WriteDeployer {
@@ -825,7 +817,6 @@ impl WriteDeployer {
             pointers_in_flight: Mutex::new(HashMap::new()),
             deploying: EntityLocks::default(),
             deploy_fns: [tokio::sync::OnceCell::new(), tokio::sync::OnceCell::new()],
-            forwarder: None,
         }
     }
 
@@ -890,15 +881,6 @@ impl WriteDeployer {
         })
     }
 
-    pub fn with_forwarder(mut self, forwarder: Option<Arc<super::forward::Forwarder>>) -> Self {
-        self.forwarder = forwarder;
-        self
-    }
-
-    pub fn forwarder(&self) -> Option<&Arc<super::forward::Forwarder>> {
-        self.forwarder.as_ref()
-    }
-
     pub fn with_land_authz(mut self, land: Option<Arc<LandAuthzState>>) -> Self {
         self.land_authz = land;
         self
@@ -936,6 +918,21 @@ impl WriteDeployer {
         .bind(entity_id)
         .fetch_optional(&self.pool)
         .await
+    }
+
+    /// The stored timestamp once another process deployed the entity, for at
+    /// most [`OTHER_COPY_WAIT`].
+    async fn await_deployed_elsewhere(&self, entity_id: &str) -> Option<i64> {
+        let stored = async {
+            loop {
+                // A read that fails is made again, as for an entity not stored yet.
+                if let Ok(Some(stored)) = self.deployed_timestamp(entity_id).await {
+                    return stored;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        tokio::time::timeout(OTHER_COPY_WAIT, stored).await.ok()
     }
 
     /// What a partial replay is checked against: a deployed entity's stored
@@ -1361,13 +1358,14 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
     ) -> Result<i64, DeployFailure> {
-        self.deploy_entity_anchored(files, entity_id, auth_chain, context, None)
+        self.deploy_entity_anchored(files, entity_id, auth_chain, context, None, None)
             .await
     }
 
     /// [`Self::deploy_entity`] with the request TTLs measured from
     /// `ttl_anchor_ms` instead of now: a partial upload's publication
-    /// measures them from the upload's first batch.
+    /// measures them from the upload's first batch. Only files checked in
+    /// this request count as verified, never receipts from earlier batches.
     pub(crate) async fn deploy_entity_anchored(
         &self,
         files: Vec<impl Into<Upload>>,
@@ -1375,6 +1373,7 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
         ttl_anchor_ms: Option<i64>,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<i64, DeployFailure> {
         let files: Vec<Upload> = files.into_iter().map(Into::into).collect();
         let mut deployed = self.deploying.lock(entity_id).await;
@@ -1387,7 +1386,14 @@ impl WriteDeployer {
             return Ok(creation_ts);
         }
         let result = self
-            .deploy_entity_unlocked(files, entity_id, auth_chain, context, ttl_anchor_ms)
+            .deploy_entity_unlocked(
+                files,
+                entity_id,
+                auth_chain,
+                context,
+                ttl_anchor_ms,
+                verified,
+            )
             .await;
         if let Ok(creation_ts) = result {
             *deployed = Some(creation_ts);
@@ -1471,6 +1477,7 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
         ttl_anchor_ms: Option<i64>,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<i64, DeployFailure> {
         let started = Instant::now();
         let uploads = hash_uploads(files)
@@ -1657,7 +1664,7 @@ impl WriteDeployer {
         let validation_us = crate::shared::casts::micros(validation_started.elapsed());
         // Claimed once validation passed, so a deploy without rights never holds a pointer;
         // the deploy function's per-pointer locks stay the binding serializer.
-        let _claim = self
+        let claim = self
             .claim_pointers(entity.entity_type.as_str(), &entity.pointers)
             .map_err(in_flight)?;
         let persist_started = Instant::now();
@@ -1674,6 +1681,16 @@ impl WriteDeployer {
         let reservation = match reservation {
             Ok(reservation) => reservation,
             Err(reason) => {
+                drop((claim, vfiles, uploads));
+                // A client's retry can meet the pointers its first copy holds
+                // in another process, about to be stored. Not a partial upload's:
+                // it holds the entity's lock, so no other partial copy is being stored.
+                if reason == "ttl"
+                    && ttl_anchor_ms.is_none()
+                    && let Some(stored) = self.await_deployed_elsewhere(entity_id).await
+                {
+                    return Ok(stored);
+                }
                 crate::series::rate_limited(entity.entity_type.as_str(), reason);
                 return Err(DeployFailure::Rejected(
                     RejectionKind::RateLimited,
@@ -1682,7 +1699,14 @@ impl WriteDeployer {
             }
         };
         let persisted = match self
-            .persist(&entity, &entity_bytes, &uploads, &auth_chain, context)
+            .persist(
+                &entity,
+                &entity_bytes,
+                &uploads,
+                &auth_chain,
+                context,
+                verified,
+            )
             .await
         {
             Ok(persisted) => persisted,
@@ -1888,19 +1912,24 @@ pub(crate) fn deploy_function_call(name: &str) -> String {
     )
 }
 
-/// [`deploy_function_call`] with the forwarding outbox row (`$12` the target)
-/// in the same statement: the row exists exactly when the call inserted the
-/// deployment, commits or rolls back with it, and the function, its locks and
-/// its hash-derived name are unchanged.
-pub(crate) fn forward_call(name: &str) -> String {
-    format!(
-        "WITH d AS MATERIALIZED ({}), \
-              queued AS (INSERT INTO content.forward_outbox (entity_id, target) \
-                         SELECT $4, $12 FROM d WHERE d.dep_id IS NOT NULL AND NOT d.newer \
-                         ON CONFLICT (entity_id) DO NOTHING) \
-         SELECT dep_id, newer, overwrote, cleared, local_ms FROM d",
-        deploy_function_call(name)
-    )
+fn check_deployment_files(
+    named: &[&str],
+    stored: &HashMap<String, bool>,
+) -> Result<(), DeployFailure> {
+    let mut gone: Vec<&str> = named
+        .iter()
+        .copied()
+        .filter(|h| !stored.get(*h).copied().unwrap_or(false))
+        .collect();
+    if !gone.is_empty() {
+        gone.sort_unstable();
+        // Validation saw them: a collection raced the deploy, so a retry re-uploads them.
+        return Err(DeployFailure::Unavailable(vec![format!(
+            "Content files were removed from the store during the deployment, please retry: {}",
+            gone.join(", ")
+        )]));
+    }
+    Ok(())
 }
 
 impl WriteDeployer {
@@ -1911,6 +1940,7 @@ impl WriteDeployer {
         uploads: &[HashedUpload],
         auth_chain: &AuthChain,
         context: &str,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<Persisted, DeployFailure> {
         let unavailable = |e: String| deploy_error(&entity.id, &e);
         let metadata = crate::entity::deployment_metadata(
@@ -1920,12 +1950,37 @@ impl WriteDeployer {
         .and_then(|metadata| serde_json::to_string(&metadata))
         .map_err(|e| unavailable(e.to_string()))?;
         let started = Instant::now();
-        store_deployment_files(
-            &self.storage,
-            deployment_files(entity, entity_bytes, uploads),
-        )
-        .await
-        .map_err(unavailable)?;
+        let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
+        let named: Vec<&str> = hashes
+            .iter()
+            .map(String::as_str)
+            // A local refresh cannot reset the age on a different collector's mount.
+            .chain(self.storage.has_read_views().then_some(entity.id.as_str()))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let mut files = deployment_files(entity, entity_bytes, uploads);
+        if self.storage.has_read_views() {
+            if let Some(verified) = verified {
+                files.retain(|hash, _| !verified.contains(hash.as_str()));
+            }
+            let reused: Vec<_> = named
+                .iter()
+                .copied()
+                .filter(|hash| {
+                    !files.contains_key(*hash) && !verified.is_some_and(|v| v.contains(*hash))
+                })
+                .collect();
+            let published = self
+                .storage
+                .published_multiple(&reused)
+                .await
+                .map_err(|e| unavailable(format!("checking stored content: {e}")))?;
+            check_deployment_files(&reused, &published)?;
+        }
+        store_deployment_files(&self.storage, files)
+            .await
+            .map_err(unavailable)?;
 
         let storage_us = crate::shared::casts::micros(started.elapsed());
         let db_started = Instant::now();
@@ -1944,7 +1999,6 @@ impl WriteDeployer {
         };
         let auth_chain_json =
             serde_json::to_value(auth_chain).map_err(|e| unavailable(e.to_string()))?;
-        let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
         let keys: Vec<String> = entity.content.iter().map(|c| c.file.clone()).collect();
 
         let local_provenance = context == "LOCAL" && records_provenance(entity.entity_type);
@@ -1962,13 +2016,8 @@ impl WriteDeployer {
             .await
             .map_err(unavailable)?;
 
-        // Only a deploy against this node's own write API is forwarded.
-        let forward = self.forwarder.as_ref().filter(|_| context == "LOCAL");
-        let call = match forward {
-            Some(_) => forward_call(deploy_fn),
-            None => deploy_function_call(deploy_fn),
-        };
-        let mut query = sqlx::query_as::<_, PersistOutcome>(sqlx::AssertSqlSafe(call))
+        let call = deploy_function_call(deploy_fn);
+        let query = sqlx::query_as::<_, PersistOutcome>(sqlx::AssertSqlSafe(call))
             .bind(&deployer_address)
             .bind(&entity.version)
             .bind(entity.entity_type.as_str())
@@ -1980,9 +2029,6 @@ impl WriteDeployer {
             .bind(&hashes)
             .bind(&keys)
             .bind(deployer_address.to_lowercase());
-        if let Some(forwarder) = forward {
-            query = query.bind(forwarder.target());
-        }
         let write_failed = |e: sqlx::Error| unavailable(format!("deployment write failed: {e}"));
         let mut tx = self.pool.begin().await.map_err(write_failed)?;
         // The collector unlinks under the exclusive side: every named file stays until commit.
@@ -2000,29 +2046,12 @@ impl WriteDeployer {
             .execute(&mut *tx)
             .await
             .map_err(write_failed)?;
-        let named: Vec<&str> = hashes
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
         let stored = self
             .storage
-            .exist_multiple(&named)
+            .present_on_views_multiple(&named)
             .await
             .map_err(|e| unavailable(format!("checking stored content: {e}")))?;
-        let mut gone: Vec<&str> = named
-            .into_iter()
-            .filter(|h| !stored.get(*h).copied().unwrap_or(false))
-            .collect();
-        if !gone.is_empty() {
-            gone.sort_unstable();
-            // Validation saw them: a collection raced the deploy, so a retry re-uploads them.
-            return Err(DeployFailure::Unavailable(vec![format!(
-                "Content files were removed from the store during the deployment, please retry: {}",
-                gone.join(", ")
-            )]));
-        }
+        check_deployment_files(&named, &stored)?;
         let outcome = query.fetch_one(&mut *tx).await.map_err(|e| {
             if is_unstorable_text(&e) {
                 info!(entity_id = %entity.id, error = %e, "deployment refused: unstorable text");
@@ -2060,12 +2089,8 @@ impl WriteDeployer {
             dep_id,
             overwrote = outcome.overwrote,
             cleared = outcome.cleared,
-            forwarded = forward.is_some(),
             "deployment committed"
         );
-        if let Some(forwarder) = forward {
-            forwarder.kick();
-        }
         Ok(Persisted {
             creation_ts: outcome.local_ms,
             inserted: true,

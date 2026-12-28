@@ -6,7 +6,7 @@
 // (library/ui/apps/hud/features/gallery) shows each photo as `Open photo`, with a `Photo options`
 // button that opens the `Photo options` menu: `Set as Public` (a toggle, `menuitemcheckbox`),
 // `Share on X`, `Copy Link`, `Download` and `Delete`; the opened photo (`Photo` dialog, PhotoDetail.tsx)
-// offers the same Share on X, Copy Link, Download and Delete, and its Close (Escape does not close it). A public photo shows in the own passport's PHOTOS tab.
+// offers the same Share on X, Copy Link, Download and Delete, and its Close (Escape closes it too). A public photo shows in the own passport's PHOTOS tab.
 //
 // | QA case            | Here                                                                       | Class   |
 // | Camera Shortcuts   | in photo mode W moves the camera, R raises and F lowers it, Q tilts it, U hides and shows the HUD | Partial |
@@ -43,7 +43,7 @@ const PASSPORT: Selector = { name: 'Passport sections', role: 'tablist' }
 const PHOTOS_TAB: Selector = { name: 'PHOTOS', role: 'tab' }
 /** The passport's photos load behind this spinner (PassportPhotos.tsx), with no `aria-busy`. */
 const LOADING: Selector = { name: 'Loading', role: 'status' }
-const NO_PHOTOS: Selector = { name: 'No photos here yet!', exact: false }
+const NO_PHOTOS: Selector = { name: 'No photos yet', exact: false }
 
 /** The id of `address`'s newest public photo, as the passport reads it: the camera reel's unsigned
  *  list (publicReels.ts), which holds only public photos, newest first. Null when there is none. */
@@ -237,6 +237,6 @@ scenario('a photo set as public shows in the own passport PHOTOS tab', async ({ 
     intervalMs: 1000,
     what: `photo ${photoId} to head the account's public photos`
   })
-  assert.ok(await passportShowsAPhoto(explorer), 'the passport PHOTOS tab should show the public photo, not "No photos here yet!"')
+  assert.ok(await passportShowsAPhoto(explorer), 'the passport PHOTOS tab should show the public photo, not "No photos yet"')
   t.diagnostic(`photo ${photoId} is public and first in the passport`)
 })

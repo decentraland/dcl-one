@@ -18,7 +18,9 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    rig.state.pass_markers.insert(None, None);
+    rig.state
+        .pass_markers
+        .insert(None, crate::shared::as_of::Freshness::Live);
     let voice = Arc::new(AtomicUsize::new(0));
     rig.state
         .set_voice_eviction(Arc::new(VoiceCalls(voice.clone())));

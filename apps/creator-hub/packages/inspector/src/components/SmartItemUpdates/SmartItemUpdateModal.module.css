@@ -1,0 +1,77 @@
+.modal {
+  min-width: 460px;
+  max-width: 560px;
+  padding: 32px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  color: var(--base-01);
+  height: 32px;
+}
+
+.body {
+  max-height: 50vh;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--base-08);
+}
+
+.body p {
+  margin: 0 0 16px;
+}
+
+.body li {
+  overflow-wrap: anywhere;
+}
+
+.body strong {
+  color: var(--text);
+}
+
+.body ul {
+  margin: 0 0 16px;
+  padding-left: 20px;
+}
+
+/* A scene can have many, and what follows them has to be in sight. */
+.items {
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.body > :last-child {
+  margin-bottom: 0;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+/* Doubled to win over the Button's own size rules. */
+.action.action {
+  padding: 8px 22px;
+  height: 40px;
+  font-weight: 600;
+}

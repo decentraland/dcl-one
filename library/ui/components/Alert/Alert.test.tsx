@@ -21,6 +21,29 @@ describe('Alert', () => {
     })
   })
 
+  describe('when it is a success', () => {
+    it('should show a decorative check', () => {
+      render(<Alert tone="success">Your purchase was successful!</Alert>)
+      const icon = screen.getByRole('status').firstElementChild
+      expect(icon?.tagName.toLowerCase()).toBe('svg')
+      expect(icon).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
+  describe('when it ends a purchase', () => {
+    it('should take the large size and the icon it is given, hidden from assistive technology', () => {
+      render(
+        <Alert tone="success" size="lg" icon={<img src="/check.svg" alt="" data-testid="check" />}>
+          Your purchase was successful!
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      expect(alert).toHaveAttribute('data-size', 'lg')
+      expect(alert.querySelector('svg')).toBeNull()
+      expect(screen.getByTestId('check').parentElement).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
   describe('when it has a title and an action', () => {
     it('should put the title above the message and end the message with the action', () => {
       render(
@@ -32,6 +55,49 @@ describe('Alert', () => {
       const link = screen.getByRole('link', { name: 'Learn more' })
       expect(title.nextElementSibling).toBe(link.parentElement)
       expect(link.parentElement).toHaveTextContent('You need more Credits. Learn more')
+    })
+  })
+
+  describe('when it has a control', () => {
+    it('should put the control at its end, after the message rather than inside it', () => {
+      render(
+        <Alert tone="warning" control={<button type="button">Buy ETH</button>}>
+          You need more ETH for the new fee.
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      const button = screen.getByRole('button', { name: 'Buy ETH' })
+      expect(alert).toHaveAttribute('data-control')
+      expect(alert.lastElementChild).toContainElement(button)
+      expect(screen.getByText('You need more ETH for the new fee.')).not.toContainElement(button)
+    })
+
+    it('should mark nothing without one', () => {
+      render(<Alert tone="warning">You need more ETH for the new fee.</Alert>)
+      expect(screen.getByRole('status')).not.toHaveAttribute('data-control')
+    })
+  })
+
+  describe('when its role is given apart from its tone', () => {
+    it('should interrupt as an alert in the warning colour', () => {
+      render(
+        <Alert tone="warning" role="alert">
+          The price changed. Buy at the new price.
+        </Alert>
+      )
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveAttribute('data-tone', 'warning')
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it('should wait its turn as a status in the error colour', () => {
+      render(
+        <Alert tone="error" role="status">
+          Nothing was bought.
+        </Alert>
+      )
+      expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'error')
+      expect(screen.queryByRole('alert')).toBeNull()
     })
   })
 

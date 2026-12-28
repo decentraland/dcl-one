@@ -13,6 +13,7 @@ import dataclasses
 import datetime
 import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -121,6 +122,11 @@ CREATE TABLE IF NOT EXISTS dcl_migration.world_limit_seeded (
     max_parcels integer,
     max_size_bytes bigint
 );
+-- Fingerprints avoid copying browser endpoints and push secrets into checkpoints.
+CREATE TABLE IF NOT EXISTS dcl_migration.event_subscription_loaded (
+    endpoint_hash bytea PRIMARY KEY,
+    row_hash bytea NOT NULL
+);
 -- Exact attendance rows written by the import; later local changes retain ownership.
 CREATE TABLE IF NOT EXISTS dcl_migration.event_attendance_loaded (
     event_id text NOT NULL,
@@ -199,6 +205,12 @@ CREATE TABLE IF NOT EXISTS dcl_migration.camera_reel_image_loaded (
 CREATE TABLE IF NOT EXISTS dcl_migration.badge_catalog_loaded (
     id text PRIMARY KEY,
     fingerprint text NOT NULL
+);
+-- The last upstream spawn seen by the world step, even when a local edit won.
+CREATE TABLE IF NOT EXISTS dcl_migration.world_spawn_loaded (
+    world_name text PRIMARY KEY,
+    created_at timestamp NOT NULL,
+    spawn_coordinates text
 );
 -- What world_permission wrote per grant; a grant revoked upstream is deleted only while the node
 -- row still holds these timestamps and parcels (sorted; NULL: recorded before parcels were).
@@ -328,6 +340,7 @@ class Step:
     preserve_worlds: tuple[str, ...] = ()
     community_ids: tuple[str, ...] = ()
     keep_node_rows: bool = False
+    credit_expiry_chain: int | None = None
 
     @property
     def cursor(self):
@@ -824,6 +837,41 @@ SCOPED_COMMUNITY_COLUMNS = {
 }
 
 
+def credit_guard_sql(guard, chain_id):
+    """Obtain fresh evidence immediately before the source COPY, including on resume."""
+    proof = load_helper('credit_expiries')
+
+    def query(url, sql):
+        # Database diagnostics can include connection details. Only surface fixed messages.
+        with contextlib.redirect_stderr(io.StringIO()):
+            text = psql(url, f"""
+                BEGIN READ ONLY;
+                SET LOCAL search_path = pg_catalog, public;
+                SET LOCAL row_security = off;
+                {sql};
+                ROLLBACK;
+            """, read_only=True, extra=('-q', '-w'),
+                        options=('-c lock_timeout=5000', '-c statement_timeout=120000'))
+        return json.loads(text)
+
+    live = database_url('CREDITS_LIVE_DATABASE_URL')
+    if live == database_url('CREDITS_SERVER_DATABASE_URL'):
+        raise MigrationError('use separate snapshot and live Credits database URLs')
+    if not os.environ.get('CREDITS_RPC_URL'):
+        raise MigrationError('unset: CREDITS_RPC_URL')
+    try:
+        return proof.verified_guard(query, live, os.environ['CREDITS_RPC_URL'], chain_id, guard, print)
+    except proof.Inconclusive as error:
+        raise MigrationError(f'Credits expiry check: {error}') from None
+    except Exception:
+        raise MigrationError('Credits expiry check failed; verify the databases, index and RPC') from None
+
+
+def display_cursor(step, cursor):
+    # Credits checkpoints can contain wallets or payment identifiers.
+    return '[redacted]' if step.source == 'credits-server' and cursor else json.dumps(cursor)
+
+
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
     format keeps one row per line (newlines in values are escaped), so batches split on lines.
@@ -833,6 +881,10 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     `cursor` with no flag column.
     """
     extract = extract_text(step)
+    if step.credit_expiry_chain is not None:
+        if (step.source, step.name) != ('credits-server', 'cutover_guard') or cursor is not None:
+            raise MigrationError('Credits expiry verification requires the complete cutover guard')
+        extract = credit_guard_sql(extract, step.credit_expiry_chain)
     cols = ', '.join(f'e.{ident(c)}' for c, _ in step.columns)
     conditions = []
     if step.preserve_worlds:
@@ -848,7 +900,7 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     at_cursor = 'false'
     if cursor is not None:
         if len(cursor) != len(step.cursor):
-            raise MigrationError(f'{step.source}/{step.name}: stored cursor {cursor} does not match {step.cursor};'
+            raise MigrationError(f'{step.source}/{step.name}: stored cursor {display_cursor(step, cursor)} does not match {step.cursor};'
                                  ' rerun with --restart')
         right = ', '.join(literal(v) for v in cursor)
         right = f'ROW({right})' if len(cursor) > 1 else right
@@ -1377,7 +1429,7 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
             if not dry:
                 expected = (cursor, started_at)
             log(f'    batch {batch_no}: {rows} rows ({summarize_tags(tags)})'
-                + (f', cursor {json.dumps(cursor)}' if cursor else ''))
+                + (f', cursor {display_cursor(step, cursor)}' if cursor else ''))
             if batch_size is None or rows < batch_size:
                 return rows_total, summarize_tags(tag_totals)
 
@@ -1571,6 +1623,10 @@ def allow_empty_steps(selected, names):
 
 def cmd_run(args, sources):
     selected = allow_empty_steps(run_sources(sources, args.sources, args.step), args.allow_empty)
+    if args.verify_credit_expiries is not None:
+        if args.sources != ['credits-server'] or args.skip_unconfigured or not any(
+                step.name == 'cutover_guard' for source in selected for step in source.steps):
+            raise MigrationError('--verify-credit-expiries requires an explicit credits-server run with its guard')
     if args.sources == ['all']:
         print('run all: excluding credits-server, shop-server and both marketplace sources; explicitly name the source at cutover',
               flush=True)
@@ -1633,6 +1689,8 @@ def cmd_run(args, sources):
                      if src == source.name and name in watermarked and cp.last_completed_walk_started_at]
             floor = min(marks, key=parse_timestamp) if marks else None
         for step in source.steps:
+            if (step.source, step.name) == ('credits-server', 'cutover_guard'):
+                step = dataclasses.replace(step, credit_expiry_chain=args.verify_credit_expiries)
             if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
                 step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
             if community_ids and source.name == 'social-service-ea':
@@ -1703,23 +1761,28 @@ def cmd_status(args, sources):
                 since = f', since {cp.since}' if cp.since else ''
                 print(f'{source.name}/{name}: {state}; walk started {cp.walk_started_at}{since},'
                       f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
-                      f' cursor {json.dumps(cp.cursor)}')
+                      f' cursor {display_cursor(step, cp.cursor)}')
     return 0
 
 
 # ── blobs ───────────────────────────────────────────────────────────────────
 
 def load_blobs_module():
+    return load_helper('blobs')
+
+
+def load_helper(name):
     # Cached, so every caller sees one module and one set of its classes.
-    module = sys.modules.get('dcl_migration_blobs')
+    key = 'dcl_migration_' + name
+    module = sys.modules.get(key)
     if module is None:
-        spec = importlib.util.spec_from_file_location('dcl_migration_blobs', HERE / 'blobs.py')
+        spec = importlib.util.spec_from_file_location(key, HERE / f'{name}.py')
         module = importlib.util.module_from_spec(spec)
-        sys.modules['dcl_migration_blobs'] = module
+        sys.modules[key] = module
         try:
             spec.loader.exec_module(module)
         except BaseException:
-            del sys.modules['dcl_migration_blobs']
+            del sys.modules[key]
             raise
     return module
 
@@ -2765,6 +2828,9 @@ def parser():
     run.add_argument('--overlap', type=parse_duration, default=datetime.timedelta(minutes=10),
                      help="margin subtracted for --since last (default 10m)")
     run.add_argument('--restart', action='store_true', help='ignore stored checkpoints')
+    run.add_argument('--verify-credit-expiries', type=int, choices=(137, 80002), metavar='CHAIN_ID',
+                     help='credits-server: verify expired intents against the live Credits index and finalized '
+                          'blocks on Polygon (137) or Amoy (80002)')
     run.add_argument('--keep-node-rows', action='store_true',
                      help='builder-server: import into a node that took builder writes, keeping its own rows;'
                           ' upstream wins on a shared id or key (MAPPING.md, "Keeping the node\'s rows")')

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CommunitiesPage } from '../../features/communities/CommunitiesPage'
-import { CommunityModal, openCommunityModal } from '../../features/communities/CommunityModal'
+import { CommunityModal, SECTION_LOAD_ERROR, openCommunityModal } from '../../features/communities/CommunityModal'
 import { openCommunityCreateModal, openCommunityEditModal, readCommunityPicture } from '../../features/communities/CommunityCreateModal'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { PopupHost, ToastHost, closeTopPopup, resetPopups } from '../../design'
@@ -12,6 +12,7 @@ import { fakeProfileState, fakeSession } from '../harness'
 import type { CardAction } from '../../features/communities/MemberMenu'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
 import { pending, sessionId } from '@explorer-core/lib/analytics'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
@@ -20,8 +21,7 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
 
-// The empty states' icons, as drawn: two people for the communities, a lens for a search.
-const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+// The search's empty state icon, as drawn: a lens.
 const iconPaths = (title: HTMLElement): (string | null)[] =>
   [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
 
@@ -71,8 +71,11 @@ describe('communities page clicks', () => {
   it('Join on a public browse card joins that community', async () => {
     const communities = renderPage([community({ id: 'c1', role: 'none' })])
     expect(screen.getByText('Public')).toBeInTheDocument()
-    expect(screen.getByText('12 Members')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /^Join community:/ }))
+    // the card names who owns it and who may join; the member count is the profile card's
+    expect(screen.queryByText('12 Members')).toBeNull()
+    const join = screen.getByRole('button', { name: /^Join community:/ })
+    expect(join).toHaveTextContent('Join')
+    await userEvent.click(join)
     expect(vi.mocked(communities.join)).toHaveBeenCalledWith('c1')
   })
 
@@ -82,11 +85,17 @@ describe('communities page clicks', () => {
       community({ id: 'p2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })
     ])
     expect(screen.getAllByText('Private')).toHaveLength(2)
-    expect(screen.getAllByText('12 Members')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /^Join community:/ })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Request to Join' }))
+    const request = screen.getByRole('button', { name: 'Request to join community: Locked' })
+    expect(request).toHaveTextContent(/^Request to Join$/)
+    await userEvent.click(request)
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel join request' }))
+    expect(vi.mocked(communities.join)).not.toHaveBeenCalled()
+    // a request in flight holds both labels (Request Sent at rest, Cancel Request under the pointer or
+    // keyboard focus, swapped by the stylesheet) under one name that says what pressing does
+    const cancel = screen.getByRole('button', { name: 'Cancel request to join community: Asked' })
+    expect(cancel).toHaveTextContent(/^Request SentCancel Request$/)
+    await userEvent.click(cancel)
     expect(vi.mocked(communities.cancelRequest)).toHaveBeenCalledWith('p2', 'r2')
     // neither click opened the card
     expect(vi.mocked(communities.loadDetail)).not.toHaveBeenCalled()
@@ -200,38 +209,83 @@ describe('communities page clicks', () => {
     // the search glyph: a lens and its handle
     expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
     expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
-    expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
-  it('says no community is streaming when the Streaming filter hides every community', async () => {
+  it('says no community is streaming when the Voice Streaming switch hides every community', async () => {
     renderPage([community({ id: 'c1', name: 'Builders' })])
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    const title = screen.getByText('No communities streaming')
-    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
-    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
+    await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
+    const title = screen.getByText('No Communities Voice Streaming')
+    // the design system's large empty state, the stream glyph in its wash: two arcs over a dot
+    const state = title.closest('[data-size="lg"]')
+    expect(state).not.toBeNull()
+    const icon = state!.querySelector(':scope > [aria-hidden="true"] svg')!
+    expect(icon).toHaveAttribute('width', '48')
+    expect([...icon.querySelectorAll('path')].map((path) => path.getAttribute('stroke-width'))).toEqual(['2', '1.5'])
+    expect(icon.querySelector('circle')).toHaveAttribute('r', '2')
     expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
   })
 
   it('says no community is streaming when a search finds communities but none is live', async () => {
     renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
+    expect(screen.getByText('No Communities Voice Streaming')).toBeInTheDocument()
     expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
   })
 
-  it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
+  it('says none of My Communities is streaming when the Voice Streaming switch hides them all', async () => {
     renderPage([], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
     await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
+    expect(screen.getByText('No Communities Voice Streaming')).toBeInTheDocument()
     expect(screen.queryByText('You haven’t joined any communities yet.')).toBeNull()
   })
 
-  it('keeps showing a live community when the Streaming filter is on', async () => {
+  it('keeps showing a live community when the Voice Streaming switch is on', async () => {
     renderPage([community({ id: 'c1', name: 'Builders', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } })])
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
     expect(screen.getByText('Builders')).toBeInTheDocument()
-    expect(screen.queryByText('No communities streaming')).toBeNull()
+    expect(screen.queryByText('No Communities Voice Streaming')).toBeNull()
+  })
+
+  it('counts the cards shown while the Voice Streaming switch is on, and none when nothing streams', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { total: 57 } })
+    expect(screen.getByText('(57)')).toBeInTheDocument()
+    const toggle = screen.getByRole('switch', { name: 'Voice streaming' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(screen.getByText('(0)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Back to Browse Communities' })).toBeNull()
+    await userEvent.click(toggle)
+    expect(screen.getByText('(57)')).toBeInTheDocument()
+  })
+
+  it('heads the page with the shared title bar: the title, the Voice Streaming switch and the search', () => {
+    renderPage([])
+    const bar = screen.getByRole('group', { name: 'Communities controls' })
+    expect(bar).toHaveAttribute('data-variant', 'communities')
+    expect(within(bar).getByRole('heading', { name: 'Communities', level: 1 })).toBeInTheDocument()
+    expect(within(bar).getByRole('switch', { name: 'Voice streaming' })).toBeInTheDocument()
+    expect(within(bar).getByRole('textbox', { name: 'Search' })).toBeInTheDocument()
+  })
+
+  it('keeps VIEW ALL while My Communities is shown, and Back returns to every community', async () => {
+    renderPage([community({ id: 'c1', role: 'none' })], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    expect(screen.queryByRole('button', { name: 'Back to Browse Communities' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
+    expect(screen.getByRole('button', { name: 'VIEW ALL ›' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '‹ BACK' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'My Communities' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
+    expect(screen.getByText('Browse Communities')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'My Communities' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it("pressing the column's My Communities title shows them, as VIEW ALL does", async () => {
+    renderPage([community({ id: 'c1', role: 'none' })], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'My Communities' }))
+    expect(screen.getByText('My Communities', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText('(1)')).toBeInTheDocument()
   })
 
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
@@ -311,6 +365,33 @@ describe('My Communities', () => {
     expect(screen.queryByText(/Requests? Received/)).toBeNull()
   })
 
+  it("marks a live community's card with its listeners, and the one the user listens to with Listening", () => {
+    const items = [
+      community({ id: 'a', name: 'OnAir', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } }),
+      community({ id: 'b', name: 'Tuned', role: 'member' }),
+      community({ id: 'c', name: 'Quiet' })
+    ]
+    renderMine(
+      [],
+      { browse: { search: '', items, total: items.length, loading: false, loadingMore: false } },
+      {
+        activeLoaded: true,
+        active: [
+          { communityId: 'a', communityName: 'OnAir', isMember: false, positions: [], worlds: [], participantCount: 20, moderatorCount: 1 },
+          { communityId: 'b', communityName: 'Tuned', isMember: true, positions: [], worlds: [], participantCount: 5, moderatorCount: 1 }
+        ],
+        state: { ...idle, status: 'inCall', kind: 'community', communityId: 'b', connection: 'connected' }
+      }
+    )
+    const card = (name: string): HTMLElement => screen.getByRole('heading', { name }).closest('article')!
+    // the live list's count wins over the community's own snapshot
+    const onAir = card('OnAir').querySelector('[data-variant="streaming"]')!
+    expect(onAir).toHaveTextContent('20Live stream, 20 listening')
+    expect(within(card('Tuned')).getByRole('img', { name: 'Listening to this stream' })).toHaveAttribute('data-variant', 'listening')
+    expect(card('Tuned').querySelector('[data-variant="streaming"]')).toBeNull()
+    expect(card('Quiet').querySelector('[data-variant="streaming"], [data-variant="listening"]')).toBeNull()
+  })
+
   it('marks a live community with its listeners, and the one the user listens to with the listening mark', () => {
     renderMine(
       [
@@ -343,7 +424,7 @@ describe('My Communities', () => {
     renderMine([])
     expect(screen.getByText('✨ Discover Communities')).toBeInTheDocument()
     expect(screen.getByText('Find your people and hang out!')).toBeInTheDocument()
-    const panel = screen.getByText('Find your people and hang out!').parentElement!
+    const panel = screen.getByText('Find your people and hang out!').parentElement!.parentElement!
     expect(within(panel).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       '🎯 Connect over shared interests',
       '🔔 Get notified about community events',
@@ -356,10 +437,66 @@ describe('My Communities', () => {
     expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
   })
 
-  it('shows no panel before the list is read', () => {
+  it('while the list is read, shows placeholder rows under a plain title, with no VIEW ALL and no Invites & Requests', () => {
     renderMine([], { loaded: false })
     expect(screen.queryByText('✨ Discover Communities')).toBeNull()
     expect(screen.getByText('My Communities')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'My Communities' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Invites & Requests/ })).toBeNull()
+    const loading = screen.getByRole('status', { name: 'Loading my communities' })
+    expect(loading).toHaveAttribute('aria-busy', 'true')
+    expect(loading.children).toHaveLength(9)
+    expect(screen.getByRole('button', { name: '+ CREATE A COMMUNITY' })).toBeInTheDocument()
+  })
+
+  it('after a failed read, offers Invites & Requests under a plain title, with no placeholder rows and no Discover Communities', () => {
+    renderMine([], { loaded: false, failed: true })
+    expect(screen.getByRole('button', { name: /Invites & Requests/ })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading my communities' })).toBeNull()
+    expect(screen.queryByText('✨ Discover Communities')).toBeNull()
+    expect(screen.getByText('My Communities')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'My Communities' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
+  })
+
+  it('fades the rows under the title only while the list is scrolled, and not on a list shown again', () => {
+    const session = fakeSession()
+    const mine = [community({ id: 'a', name: 'Alpha', role: 'member' })]
+    const page = (over: Partial<CommunitiesState>): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <CommunitiesPage communities={{ ...session.communities, open: true, list: mine, loadBrowse: vi.fn(), ...over }} profile={fakeProfileState()} voiceChat={session.voiceChat} onNavigate={vi.fn()} />
+      </SessionProvider>
+    )
+    const { rerender } = render(page({}))
+    const list = (): HTMLElement => screen.getByRole('button', { name: 'Alpha' }).parentElement!
+    const scrollTo = (top: number): void => {
+      list().scrollTop = top
+      fireEvent.scroll(list())
+    }
+    expect(list().className).toContain('sideList')
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    expect(list().className).toContain('sideListScrolled')
+    scrollTo(0)
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    rerender(page({ open: false }))
+    rerender(page({}))
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    rerender(page({ list: [] }))
+    rerender(page({}))
+    expect(list().className).not.toContain('sideListScrolled')
+  })
+
+  it('once read, offers Invites & Requests and draws the role as the shared small tag', () => {
+    renderMine([community({ id: 'o', name: 'Owned', role: 'owner', privacy: 'private' })])
+    expect(screen.getByRole('button', { name: /Invites & Requests/ })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading my communities' })).toBeNull()
+    const role = screen.getByText('Owner').closest('[data-variant="label"]')
+    expect(role).toHaveAttribute('data-size', 'sm')
+    expect(role).toHaveAttribute('data-emphasis', 'secondaryOnBrand')
   })
 })
 
@@ -368,8 +505,6 @@ describe('community modal clicks', () => {
     kind: 'communityDetail',
     id: 'c1',
     places: [],
-    events: [],
-    photos: [],
     ...over
   })
 
@@ -395,16 +530,19 @@ describe('community modal clicks', () => {
   })
 
   // A member leaves from the Joined button, asked first, and the card stays.
-  it('member: open chat, and Joined leaves once the question is answered YES', async () => {
+  it('member: open chat, and Joined leaves once the question is answered LEAVE', async () => {
     const s = renderModal(community({ role: 'member' }))
     await userEvent.click(screen.getByRole('button', { name: 'Open chat' }))
     expect(s.onOpenChat).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
-    expect(await screen.findByText("Are you sure you want to leave 'Builders'?")).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'NO' }))
+    expect(await screen.findByText("Are you sure you want to leave Builders?")).toBeInTheDocument()
+    const leaving = screen.getByRole('dialog', { name: "Are you sure you want to leave Builders?" })
+    expect(leaving.querySelector('img[data-rim]')?.getAttribute('src')).toMatch(/thumbnail-default/)
+    expect([...leaving.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '').at(-1)).toMatch(/leave-badge/)
+    await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onLeave).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'LEAVE' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
     expect(s.onClose).not.toHaveBeenCalled()
   })
@@ -446,7 +584,7 @@ describe('community modal clicks', () => {
     const s = renderModal(community({ role: 'moderator' }))
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Leave Community' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'LEAVE' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
     expect(s.onClose).not.toHaveBeenCalled()
   })
@@ -503,7 +641,7 @@ describe('community modal clicks', () => {
     const answers = screen.getAllByRole('button', { name: /INVITE$/ }).map((b) => b.textContent?.trim())
     expect(answers).toEqual(['REJECT INVITE', 'ACCEPT INVITE'])
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'DELETE INVITE' }))
     expect(onRejectInvite).toHaveBeenCalledWith('c1', 'i1')
     expect(s.onClose).toHaveBeenCalledTimes(1)
   })
@@ -514,7 +652,7 @@ describe('community modal clicks', () => {
       live: false, inStream: false, canStart: false, pending: false, participants: 0,
       onStart: vi.fn(), onJoin: vi.fn(), onListening: vi.fn(), onLeave: vi.fn(), ...over
     })
-    it('offers START VOICE STREAM to those who may start one, and nothing to the others', async () => {
+    it('offers START COMMUNITY VOICE STREAM to those who may start one, and nothing to the others', async () => {
       const stream = streamOf({ canStart: true })
       const s = renderModal(community({ role: 'owner' }), { stream })
       await userEvent.click(within(screen.getByRole('region', { name: 'Voice Stream' })).getByRole('button', { name: 'Start stream' }))
@@ -551,6 +689,118 @@ describe('community modal clicks', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(s.onClose).toHaveBeenCalledTimes(1)
   })
+
+  describe('a private community the user is not in', () => {
+    const locked = community({ id: 'p1', name: 'Locked', privacy: 'private', role: 'none' })
+
+    it('shows the header and a notice in place of the tabs and the events', () => {
+      renderModal(locked, null)
+      expect(screen.getByRole('heading', { name: 'Locked', level: 2 })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Request to Join' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(screen.getByText('You must be a member of this Community to see its profile.')).toBeInTheDocument()
+      expect(screen.queryByRole('tablist', { name: 'Community sections' })).toBeNull()
+      expect(screen.getByText('Upcoming Events')).toBeInTheDocument()
+      expect(screen.getByText("Only members can see this Community's events.")).toBeInTheDocument()
+      expect(screen.queryByText('Loading…')).toBeNull()
+    })
+
+    it('keeps the request and the invite buttons', () => {
+      renderModal({ ...locked, pendingRequestId: 'r1' }, null)
+      expect(screen.getByRole('button', { name: 'Cancel join request' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      cleanup()
+      renderModal({ ...locked, pendingInviteId: 'i1' }, null)
+      expect(screen.getByRole('button', { name: 'ACCEPT INVITE' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'REJECT INVITE' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+    })
+
+    it('shows a member the tabs and the events', () => {
+      renderModal({ ...locked, role: 'member' }, { events: { id: 'p1', events: [], total: 0, loading: false, loadingMore: false } })
+      expect(screen.getByRole('tablist', { name: 'Community sections' })).toBeInTheDocument()
+      expect(screen.queryByText('This is a Private Community')).toBeNull()
+      expect(screen.getByText('No Upcoming Events')).toBeInTheDocument()
+    })
+
+    function openCard(c: Community, fetchFailed = false) {
+      const session = fakeSession()
+      const spies = { loadDetail: vi.fn(), loadMembers: vi.fn(), loadEvents: vi.fn(), loadPosts: vi.fn(), loadNotifications: vi.fn(), loadMemberSection: vi.fn(), fetch: vi.fn() }
+      const view = (shown: Community): React.JSX.Element => {
+        session.communities = {
+          ...session.communities,
+          browse: { ...session.communities.browse, items: [shown], total: 1 },
+          error: fetchFailed ? { id: shown.id, action: 'fetch', message: 'There was an error loading the community. Please try again.' } : null,
+          ...spies
+        }
+        return (
+          <SessionProvider value={{ ...session }}>
+            <PopupHost />
+          </SessionProvider>
+        )
+      }
+      const { rerender } = render(view(c))
+      act(() => {
+        openCommunityModal(c.id, () => undefined)
+      })
+      return { ...spies, show: (next: Community) => rerender(view(next)) }
+    }
+
+    it('asks for no detail, announcements, member list or notifications, and for all of them once the user is in', () => {
+      const card = openCard(locked)
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(card.fetch).toHaveBeenCalledWith('p1')
+      expect(card.loadDetail).not.toHaveBeenCalled()
+      expect(card.loadMembers).not.toHaveBeenCalled()
+      expect(card.loadEvents).not.toHaveBeenCalled()
+      expect(card.loadPosts).not.toHaveBeenCalled()
+      expect(card.loadMemberSection).not.toHaveBeenCalled()
+      expect(card.loadNotifications).not.toHaveBeenCalled()
+      card.show({ ...locked, role: 'member' })
+      expect(card.loadDetail).toHaveBeenCalledWith('p1')
+      expect(card.loadMembers).toHaveBeenCalledWith('p1')
+      expect(card.loadEvents).toHaveBeenCalledWith('p1')
+      expect(card.loadPosts).toHaveBeenCalledWith('p1')
+      expect(card.loadNotifications).toHaveBeenCalledWith('p1')
+      expect(screen.getByRole('tablist', { name: 'Community sections' })).toBeInTheDocument()
+    })
+
+    it('does not call the refused read of the community an error', () => {
+      openCard(locked, true)
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('still says a failed read of a community the user may see', () => {
+      openCard({ ...locked, privacy: 'public' }, true)
+      expect(screen.getByRole('alert')).toHaveTextContent('There was an error loading the community. Please try again.')
+    })
+  })
+
+  describe('a list that could not be read', () => {
+    const member = community({ id: 'c1', role: 'member' })
+
+    it('offers to read the places again in the PLACES and PHOTOS tabs, in place of their empty states', async () => {
+      const onReloadDetail = vi.fn()
+      renderModal(member, { detail: detail({ failed: true }), onReloadDetail })
+      for (const tab of ['PLACES', 'PHOTOS']) {
+        await userEvent.click(screen.getByRole('tab', { name: tab }))
+        expect(screen.getByText(SECTION_LOAD_ERROR)).toBeInTheDocument()
+        expect(screen.queryByText(/No Places|No photos/)).toBeNull()
+      }
+      await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+      expect(onReloadDetail).toHaveBeenCalledTimes(1)
+    })
+
+    it('offers to read the events again in the events column', async () => {
+      const onLoadEvents = vi.fn()
+      renderModal(member, { events: { id: 'c1', events: [], total: 0, loading: false, loadingMore: false, failed: true }, onLoadEvents })
+      expect(screen.queryByText('No Upcoming Events')).toBeNull()
+      expect(screen.getByText(SECTION_LOAD_ERROR)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+      expect(onLoadEvents).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 // The card's Places tab: owners and moderators get an ADD PLACE tile that opens
@@ -562,8 +812,6 @@ describe('community card places', () => {
     kind: 'communityDetail',
     id: 'c1',
     places,
-    events: [],
-    photos: []
   })
   function renderCard(role: string, places: CommunityDetailMessage['places']) {
     const spies = { onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onRemovePlace: vi.fn() }
@@ -600,11 +848,11 @@ describe('community card places', () => {
     renderCard('owner', [])
     await openPlaces()
     expect(screen.getByRole('button', { name: /ADD PLACE/ })).toBeInTheDocument()
-    expect(screen.queryByText('No places shared yet.')).toBeNull()
+    expect(screen.queryByText('No Places linked to this Community yet.')).toBeNull()
     cleanup()
     renderCard('member', [])
     await openPlaces()
-    expect(screen.getByText('No places shared yet.')).toBeInTheDocument()
+    expect(screen.getByText('No Places linked to this Community yet.')).toBeInTheDocument()
   })
 
   it('offers delete only on the places the user owns', async () => {
@@ -618,8 +866,11 @@ describe('community card places', () => {
     const s = renderCard('moderator', [mine])
     await openPlaces()
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
-    expect(screen.getByText("Are you sure you want to delete [My Plaza] from [Builders]'s Places?")).toBeInTheDocument()
+    expect(screen.getByText("Are you sure you want to remove My Plaza from Builders’s Places?")).toBeInTheDocument()
     expect(screen.getByText("Photos and events associated with this Place won't appear on the Community's profile anymore.")).toBeInTheDocument()
+    const asking = screen.getByRole('dialog', { name: "Are you sure you want to remove My Plaza from Builders’s Places?" })
+    expect(asking.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
+    expect(asking.querySelector('[data-rim]')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onRemovePlace).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
@@ -649,7 +900,7 @@ describe('community card place actions', () => {
         <PopupHost />
         <CommunityModal
           community={community({ id: 'c1', name: 'Builders', role })}
-          detail={{ kind: 'communityDetail', id: 'c1', places: [place], events: [], photos: [] }}
+          detail={{ kind: 'communityDetail', id: 'c1', places: [place] }}
           onJoin={vi.fn()}
           onRequestToJoin={vi.fn()}
           onCancelRequest={vi.fn()}
@@ -699,7 +950,7 @@ describe('community card place actions', () => {
   it('opens Place Detail from the card', async () => {
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf() })
     await openPlaces()
-    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plaza' }))
     expect(screen.getByRole('dialog', { name: 'Plaza' })).toBeInTheDocument()
   })
 
@@ -723,7 +974,7 @@ describe('community card place actions', () => {
     expect(detailOpen()).toBe(false)
   })
 
-  it('offers ENTER PASSWORD for a World that asks one, and nothing for an invite-only one', async () => {
+  it('offers ENTER PASSWORD for a World that asks one, and says Invited only on an invite-only one', async () => {
     const world = { id: 'w-1', title: 'Mansion', positions: 'me.dcl.eth', detail: detailOf({ id: 'w-1', title: 'Mansion', world: true, world_name: 'me.dcl.eth' }) }
     const session = fakeSession()
     vi.mocked(session.places.worldAccess).mockResolvedValue('password')
@@ -736,7 +987,7 @@ describe('community card place actions', () => {
     vi.mocked(closed.places.worldAccess).mockResolvedValue('denied')
     renderCard(world, 'member', closed)
     await openPlaces()
-    await waitFor(() => expect(closed.places.worldAccess).toHaveBeenCalled())
+    expect(await screen.findByText('Invited only')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Enter password|Jump in/ })).toBeNull()
   })
 
@@ -745,7 +996,7 @@ describe('community card place actions', () => {
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf({ user_like: false }) })
     await openPlaces()
     expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'false')
-    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plaza' }))
     const detail = screen.getByRole('dialog', { name: 'Plaza' })
     await userEvent.click(within(detail).getByRole('button', { name: 'Like' }))
     expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', true)
@@ -762,10 +1013,10 @@ describe('community card place actions', () => {
     vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'pl-1', like_rate: 0.6 })
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) }, 'member', session)
     await openPlaces()
-    expect(screen.getByText('👍 50%')).toBeInTheDocument()
+    expect(screen.getByText('50%')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Like' }))
-    expect(await screen.findByText('👍 60%')).toBeInTheDocument()
-    expect(screen.queryByText('👍 75%')).toBeNull()
+    expect(await screen.findByText('60%')).toBeInTheDocument()
+    expect(screen.queryByText('75%')).toBeNull()
   })
 
   it("asks a World's access once for a while, not on each return to PLACES", async () => {
@@ -876,10 +1127,10 @@ describe('community create modal', () => {
 
     // A native <select> would open a Chromium popup, which the offscreen HUD cannot composite.
     expect(document.querySelector('select')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Membership' }))
-    await userEvent.click(screen.getByRole('option', { name: /^Private: Membership by request\/invite/ }))
-    await userEvent.click(screen.getByRole('button', { name: 'Discoverability' }))
-    await userEvent.click(screen.getByRole('option', { name: /^Unlisted: Hidden from non-members/ }))
+    await userEvent.click(screen.getByRole('combobox', { name: /membership/i }))
+    await userEvent.click(screen.getByRole('option', { name: /^Private\s*Membership by request\/invite/ }))
+    await userEvent.click(screen.getByRole('combobox', { name: /discoverability/i }))
+    await userEvent.click(screen.getByRole('option', { name: 'Unlisted' }))
 
     await userEvent.click(screen.getByRole('button', { name: 'CREATE' }))
     expect(communities.create).toHaveBeenCalledWith({
@@ -891,14 +1142,84 @@ describe('community create modal', () => {
     })
   })
 
-  it('shows the counters only while their field has focus', async () => {
+  it('does not focus the name on open, and shows no error before anything is written', () => {
     renderCreate()
-    expect(screen.queryByText('0/30')).toBeNull()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveFocus()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText(/description/i)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+  })
+
+  it('counts the characters, and past a limit shows the error and blocks CREATE', async () => {
+    renderCreate()
     await userEvent.type(screen.getByLabelText(/community name/i), 'Bui')
     expect(screen.getByText('3/30')).toBeInTheDocument()
-    await userEvent.click(screen.getByLabelText(/description/i))
-    expect(screen.queryByText('3/30')).toBeNull()
     expect(screen.getByText('0/500')).toBeInTheDocument()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('maxLength')
+    await userEvent.type(screen.getByLabelText(/description/i), 'We build things')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeEnabled()
+    await userEvent.type(screen.getByLabelText(/community name/i), 'x'.repeat(28))
+    expect(screen.getByText('31/30')).toBeInTheDocument()
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByLabelText(/community name/i)).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
+  })
+
+  it('counts the text that is sent: a 30-character name with a trailing space is not past the limit', async () => {
+    const { communities } = renderCreate()
+    await fill(`${'x'.repeat(30)} `)
+    expect(screen.getByText('30/30')).toBeInTheDocument()
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('aria-invalid', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'CREATE' }))
+    expect(communities.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'x'.repeat(30) }))
+  })
+
+  it('blocks CREATE on a description past 500 characters', async () => {
+    renderCreate()
+    await userEvent.type(screen.getByLabelText(/community name/i), 'Builders')
+    fireEvent.change(screen.getByLabelText(/description/i), { target: { value: 'x'.repeat(501) } })
+    expect(screen.getByText('501/500')).toBeInTheDocument()
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByLabelText(/description/i)).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
+  })
+
+  it('reads a picture dropped on the uploader, and keeps a drop elsewhere on the form from the browser', async () => {
+    renderCreate()
+    const gif = new File(['GIF89a'], 'pic.gif', { type: 'image/gif' })
+    const uploader = screen.getByLabelText('Profile picture').closest('[data-state]') as HTMLElement
+    fireEvent.drop(uploader, { dataTransfer: { files: [gif] } })
+    // the dropped file reached the picture's checks, which refuse a GIF
+    expect(await screen.findByText('Invalid image file selected. Please check file type and size.')).toBeInTheDocument()
+    const title = screen.getByRole('heading', { name: 'Create a Community' })
+    expect(fireEvent.dragOver(title, { dataTransfer: { files: [gif] } })).toBe(false)
+    expect(fireEvent.drop(title, { dataTransfer: { files: [gif] } })).toBe(false)
+  })
+
+  it("closes an open list on the engine's Cancel, and leaves the form open", async () => {
+    renderCreate()
+    const membership = screen.getByRole('combobox', { name: /membership/i })
+    await userEvent.click(membership)
+    expect(membership).toHaveAttribute('aria-expanded', 'true')
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(membership).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('dialog', { name: 'Create a Community' })).toBeInTheDocument()
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
+  it('links the Content Policy and the Code of Ethics under the form', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderCreate()
+    await userEvent.click(screen.getByRole('button', { name: 'Content Policy' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Code of Ethics.' }))
+    expect(new URL(String(open.mock.calls[0]![0])).pathname).toBe('/content')
+    expect(new URL(String(open.mock.calls[1]![0])).pathname).toBe('/ethics')
+    open.mockRestore()
   })
 
   it('waits for the content check, then opens the new community without asking', async () => {
@@ -907,7 +1228,9 @@ describe('community create modal', () => {
     await userEvent.click(screen.getByRole('button', { name: 'CREATE' }))
     act(() => setSave({ status: 'saving' }))
     expect(screen.getByText('Running Content Policy check. This may take a moment.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
+    // the check's progress stands in for the actions, and the fields take no input
+    expect(screen.queryByRole('button', { name: 'CREATE' })).toBeNull()
+    expect(screen.getByLabelText(/community name/i).closest('[inert]')).not.toBeNull()
 
     act(() => setSave({ status: 'done', result: { kind: 'communitySaveResult', mode: 'create', id: 'c-new' } }))
     expect(onCreated).toHaveBeenCalledWith('c-new')
@@ -972,15 +1295,34 @@ describe('community create modal', () => {
     expect(session.communities.loadPlaceOptions).not.toHaveBeenCalled()
   })
 
+  it("opens the Worlds guide from the NAME gate's World link, and closes on CANCEL", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    render(
+      <SessionProvider value={{ ...fakeSession() }}>
+        <PopupHost />
+      </SessionProvider>
+    )
+    act(() => {
+      openCommunityCreateModal(false, vi.fn())
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'World' }))
+    const url = new URL(String(open.mock.calls[0]![0]))
+    expect(url.pathname).toBe('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
+    expect(url.searchParams.get('utm_campaign')).toBe('communities')
+    await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+    expect(screen.queryByRole('dialog', { name: 'Get a NAME' })).toBeNull()
+    open.mockRestore()
+  })
+
   it('reads the places as it opens, and waits for them before it can be filled', () => {
     const { communities, setPlaces } = renderCreate(null)
     expect(communities.loadPlaceOptions).toHaveBeenCalledWith(undefined)
-    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Loading' })).toBeInTheDocument()
     expect(screen.queryByLabelText(/community name/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
     act(() => setPlaces(noPlaces({ owned: [land] })))
     expect(screen.getByLabelText(/community name/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add a place' })).toHaveTextContent('Select LAND or World')
+    expect(screen.getByRole('combobox', { name: /places/i })).toHaveTextContent('Select LAND or World')
   })
 
   it('shows a message for each places read that failed', async () => {
@@ -991,9 +1333,9 @@ describe('community create modal', () => {
   it('links places from the picker, hides the ones linked, and sends lands before worlds', async () => {
     const { communities } = renderCreate(noPlaces({ owned: [world, land] }))
     await fill()
-    await userEvent.click(screen.getByRole('button', { name: 'Add a place' }))
+    await userEvent.click(screen.getByRole('combobox', { name: /places/i }))
     await userEvent.click(screen.getByRole('option', { name: world.label }))
-    await userEvent.click(screen.getByRole('button', { name: 'Add a place' }))
+    await userEvent.click(screen.getByRole('combobox', { name: /places/i }))
     expect(screen.queryByRole('option', { name: world.label })).toBeNull()
     await userEvent.click(screen.getByRole('option', { name: land.label }))
     const tags = screen.getByRole('list', { name: 'Linked places' })
@@ -1002,7 +1344,7 @@ describe('community create modal', () => {
 
     // removing one offers it again
     await userEvent.click(screen.getByRole('button', { name: `Remove ${land.label}` }))
-    await userEvent.click(screen.getByRole('button', { name: 'Add a place' }))
+    await userEvent.click(screen.getByRole('combobox', { name: /places/i }))
     await userEvent.click(screen.getByRole('option', { name: land.label }))
 
     await userEvent.click(screen.getByRole('button', { name: 'CREATE' }))
@@ -1055,25 +1397,38 @@ describe('community edit', () => {
     expect(screen.getByRole('heading', { name: 'Edit Community' })).toBeInTheDocument()
     expect((screen.getByLabelText(/community name/i) as HTMLInputElement).value).toBe('Builders')
     expect((screen.getByLabelText(/description/i) as HTMLTextAreaElement).value).toBe('We build')
-    expect(screen.getByRole('button', { name: 'Membership' })).toHaveTextContent(/^Private/)
-    expect(screen.getByRole('button', { name: 'Discoverability' })).toHaveTextContent(/^Unlisted/)
+    expect(screen.getByRole('combobox', { name: /membership/i })).toHaveTextContent(/^Private/)
+    expect(screen.getByRole('combobox', { name: /discoverability/i })).toHaveTextContent(/^Unlisted/)
     expect(screen.getByRole('button', { name: 'SAVE' })).toBeEnabled()
   })
 
   it('lets a moderator change the description but not the name, membership or discoverability', () => {
     renderEdit({ ...owned, role: 'moderator' })
     expect(screen.getByLabelText(/community name/i)).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Membership' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Discoverability' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: /membership/i })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: /discoverability/i })).toBeDisabled()
     expect(screen.getByLabelText(/description/i)).toBeEnabled()
+  })
+
+  it("holds an owner's SAVE on a name past the limit", async () => {
+    renderEdit(owned)
+    fireEvent.change(screen.getByLabelText(/community name/i), { target: { value: 'x'.repeat(31) } })
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
+  })
+
+  it("does not hold a moderator's SAVE on a stored name past the limit they cannot change", () => {
+    renderEdit({ ...owned, role: 'moderator', name: 'x'.repeat(31) })
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeEnabled()
   })
 
   it('sends only what changed', async () => {
     const { communities } = renderEdit(owned)
     await userEvent.clear(screen.getByLabelText(/description/i))
     await userEvent.type(screen.getByLabelText(/description/i), 'We build worlds')
-    await userEvent.click(screen.getByRole('button', { name: 'Discoverability' }))
-    await userEvent.click(screen.getByRole('option', { name: /^Discoverable/ }))
+    await userEvent.click(screen.getByRole('combobox', { name: /discoverability/i }))
+    await userEvent.click(screen.getByRole('option', { name: /^Publicly Listed/ }))
     await userEvent.click(screen.getByRole('button', { name: 'SAVE' }))
     expect(communities.update).toHaveBeenCalledWith({ id: 'c9', description: 'We build worlds', discoverable: true })
   })
@@ -1129,7 +1484,7 @@ describe('community edit', () => {
   it('cannot change the places when the linked ones could not be read', async () => {
     const { communities } = renderEdit(owned, noPlaces({ communityId: 'c9', owned: [land], linkedFailed: true, errors: ['There was an error getting the community places. Please try again.'] }))
     expect(await screen.findByText('There was an error getting the community places. Please try again.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add a place' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: /places/i })).toBeDisabled()
     await userEvent.type(screen.getByLabelText(/description/i), '!')
     await userEvent.click(screen.getByRole('button', { name: 'SAVE' }))
     expect(communities.update).toHaveBeenCalledWith({ id: 'c9', description: 'We build!' })
@@ -1166,7 +1521,7 @@ describe('community delete', () => {
     expect(screen.queryByRole('menuitem', { name: 'Leave Community' })).toBeNull()
   })
 
-  it('asks first, and deletes only on CONTINUE', async () => {
+  it('asks first, with the delete illustration, and deletes only on DELETE', async () => {
     const onDelete = vi.fn()
     render(
       <>
@@ -1176,13 +1531,16 @@ describe('community delete', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
-    expect(screen.getByText('Are you sure you want to delete [Builders] Community?')).toBeInTheDocument()
+    expect(screen.getByText('Are you sure you want to delete Builders?')).toBeInTheDocument()
+    const asking = screen.getByRole('dialog', { name: 'Are you sure you want to delete Builders?' })
+    expect(asking.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
+    expect(asking.querySelector('[data-rim]')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(onDelete).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
-    await userEvent.click(screen.getByRole('button', { name: 'CONTINUE' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
     expect(onDelete).toHaveBeenCalledWith('c7')
   })
 
@@ -1317,7 +1675,7 @@ describe('community card members', () => {
   const plain = { address: '0xabcd1234', name: 'Plain', role: 'member', hasClaimedName: false }
   const me = { address: '0xme', name: 'Me', role: 'member', hasClaimedName: true }
   const members = [owner, mod, plain, me]
-  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [], events: [], photos: [] }
+  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [] }
   const listOf = (rows: CommunityMember[], over: Partial<CommunityMembers> = {}): CommunityMembers => ({ id: 'c1', members: rows, total: rows.length, loading: false, loadingMore: false, ...over })
   const withMembers = listOf(members)
 
@@ -1397,11 +1755,9 @@ describe('community card members', () => {
     const s = renderCard('member', { detail: null, members: listOf([], { loading: true }) })
     await openMembers()
     // the members' placeholder rows, and the events still to arrive
-    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-    expect(screen.getAllByText('Loading…')).toHaveLength(1)
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(2)
     s.rerender({ detail: null, members: withMembers })
-    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
-    expect(screen.getAllByText('Loading…')).toHaveLength(1)
+    expect(screen.getAllByRole('status', { name: 'Loading' })).toHaveLength(1)
     expect(screen.getByRole('button', { name: "View Plain's profile" })).toBeInTheDocument()
   })
 
@@ -1492,14 +1848,17 @@ describe('community card members', () => {
   })
 
   it.each([
-    ['Remove Member', 'Are you sure you want to remove [Plain] from the [Builders] Community?', 'KICK', 'kick'],
-    ['Ban', 'Are you sure you want to ban [Plain] from the [Builders] Community?', 'BAN', 'ban']
+    ['Remove Member', 'Are you sure you want to remove Plain from Builders?', 'REMOVE', 'kick'],
+    ['Ban', 'Are you sure you want to ban Plain from Builders?', 'BAN', 'ban']
   ] as const)('%s asks first', async (label, question, confirm, action) => {
     const s = renderCard('owner')
     await openMembers()
     const { actions } = await menuFor(s, 'Plain')
     act(() => actions.find((a) => a.label === label)?.onClick())
     expect(await screen.findByText(question)).toBeInTheDocument()
+    const marks = [...screen.getByRole('dialog', { name: question }).querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '')
+    expect(marks.at(-1)).toMatch(new RegExp(`${action}-icon`))
+    expect(screen.getByRole('dialog', { name: question }).querySelector('[data-rim]')).toBeNull()
     expect(s.onMemberAction).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: confirm }))
     expect(s.onMemberAction).toHaveBeenCalledWith('c1', '0xabcd1234', action)
@@ -1512,6 +1871,7 @@ describe('community card members', () => {
     act(() => actions.find((a) => a.label === 'Make Community Owner')?.onClick())
     expect(await screen.findByText('Transferring Community Ownership to Mod')).toBeInTheDocument()
     expect(screen.getByText(/you will be demoted from Owner to Moderator/)).toBeInTheDocument()
+    expect([...screen.getByRole('dialog', { name: 'Transferring Community Ownership to Mod' }).querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '').at(-1)).toMatch(/transfer-icon/)
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onMemberAction).not.toHaveBeenCalled()
   })

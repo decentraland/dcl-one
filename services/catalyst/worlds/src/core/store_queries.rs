@@ -384,6 +384,9 @@ pub async fn admin_set_world_blocked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    if res.rows_affected() > 0 {
+        crate::jobs::hint(pool, "world-index-reload");
+    }
     Ok(res.rows_affected() > 0)
 }
 
@@ -400,12 +403,16 @@ pub async fn admin_list_blocked(pool: &PgPool) -> Result<Vec<BlockedRow>, ApiErr
 }
 
 pub async fn admin_block_wallet(pool: &PgPool, wallet: &Address) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1) ON CONFLICT (wallet) DO UPDATE SET updated_at = timezone('UTC', now())",
     )
     .bind(wallet)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    crate::comms::gatekeeper::revocation::queue_operator_block(&mut tx, wallet).await?;
+    tx.commit().await?;
+    crate::jobs::notify(pool, crate::comms::interfaces::CONNECTED_BANS).await;
     Ok(())
 }
 

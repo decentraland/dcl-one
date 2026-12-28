@@ -1,17 +1,13 @@
-//! The room events the gatekeeper hands to the crates above it: the LiveKit
-//! webhook verifies each SFU participant event, applies it to the live
-//! presence ([`crate::presence`]) itself and then passes it on to the
-//! [`RoomEventSink`] `serve` installs (`CommsState::with_room_event_sink`).
-//! `serve` installs a [`RoomEventFanout`] of worlds' `CoreState` (the worlds
-//! access log). A [`RoomEventStore`] routes durable facts to the badge and credit
-//! receivers enabled at admission, including facts the gatekeeper's session
-//! ordering supersedes, so one webhook URL feeds all of them.
+//! The verified LiveKit webhook invalidates cached room occupancy. A
+//! [`RoomEventStore`] routes durable facts to the badge and credit receivers
+//! enabled at admission, including superseded sessions. After they accept,
+//! the [`RoomEventSink`] in `serve` observes non-superseded events for the
+//! Worlds access log. Neither path depends on a NATS subscription.
 
 use std::sync::Arc;
 
-/// A consumer of the SFU's participant events beside the gatekeeper (which
-/// holds them and feeds the live presence): the worlds access log (worlds'
-/// `CoreState`), so one LiveKit webhook URL feeds both. The world is already parsed.
+/// A best-effort observer of participant events, such as the Worlds access log.
+/// The world is already parsed.
 /// Called on the webhook's path: an implementation must not block.
 pub trait RoomEventSink: Send + Sync {
     fn observe_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent);

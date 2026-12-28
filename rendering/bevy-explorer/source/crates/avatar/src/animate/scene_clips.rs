@@ -40,6 +40,14 @@ impl SceneClipLoad {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn held(&self) -> Option<std::sync::Weak<bevy::asset::StrongHandle>> {
+        match &self.0.as_ref()?.handle {
+            Handle::Strong(handle) => Some(std::sync::Arc::downgrade(handle)),
+            _ => None,
+        }
+    }
+
     pub(super) fn request(
         &mut self,
         playback: &EmotePlayback,

@@ -3,7 +3,7 @@
 
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
-import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
+import { COMMUNITY_CARD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, VoiceChatSession } from '../session/useEngineSession'
 import { helpUrl } from '../session/PlatformBanDialog'
@@ -108,7 +108,13 @@ const TEMPLATES: Record<string, (m: Record<string, unknown>) => { title: string;
   credits_new_season_reminder: () => ({ title: 'New Credits Season', body: 'A new Marketplace Credits season has started.' }),
   banned: () => ({ title: 'You Have Been Banned', body: 'Contact Support for more details.' }),
   ban_warning: () => ({ title: 'Policy Violation Detected', body: 'Your account has been flagged. Contact Support for more details.' }),
-  ban_lifted: () => ({ title: 'Your Access Has Been Restored', body: 'Your ban has been lifted, and your account is now active again.' })
+  ban_lifted: () => ({ title: 'Your Access Has Been Restored', body: 'Your ban has been lifted, and your account is now active again.' }),
+  // These carry the place's name and no title of their own.
+  user_banned_from_scene: (m) => ({ title: str(m, 'placeTitle') ?? 'Scene Access Restricted', body: 'Your access to this scene has been restricted by scene admins.' }),
+  user_unbanned_from_scene: (m) => ({ title: str(m, 'placeTitle') ?? 'Scene Access Restored', body: 'Your access to this scene has been restored by scene admins.' }),
+  // For an event notice that came without a title.
+  events_started: (m) => ({ title: 'Event started', body: str(m, 'name') != null ? `The event ${str(m, 'name')} has begun!` : 'An event has begun!' }),
+  events_ended: (m) => ({ title: 'Event ended', body: str(m, 'name') != null ? `The event ${str(m, 'name')} has ended.` : 'An event has ended.' })
 }
 
 // The picture a type shows when its metadata carries none, fitted whole inside the frame, as unity-explorer's
@@ -124,6 +130,10 @@ export interface NotificationSummary {
   /** The image is the type's default picture: shown whole, not cropped to the frame. */
   fitImage?: boolean
 }
+
+/** A Credits notification: with no picture of its own, the design system's reward icon stands for it. The Sites inbox
+ *  draws that icon for every Credits notification, also for one that carries a picture. */
+export const isCredits = (n: AppNotification): boolean => n.type.startsWith('credits_')
 
 export function summarize(n: AppNotification): NotificationSummary {
   const m = n.metadata
@@ -239,9 +249,10 @@ export function streamTarget(n: AppNotification, voiceChat?: VoiceChatSession, c
   }
 }
 
-/** A community invite or join request notification opens that community's card. */
+/** A community's invite, join request, new announcement, ownership handed over or new event opens
+ *  that community's card. */
 export function communityTarget(n: AppNotification): (() => void) | undefined {
-  if (!COMMUNITY_REQUEST_NOTIFICATIONS.has(n.type)) return undefined
+  if (!COMMUNITY_CARD_NOTIFICATIONS.has(n.type)) return undefined
   const communityId = str(n.metadata, 'communityId')
   if (communityId == null) return undefined
   return () => {

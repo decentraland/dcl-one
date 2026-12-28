@@ -20,8 +20,9 @@ const run = (check = false) => spawnSync(process.execPath, ["scripts/gen-docs-co
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 it("repairs upstream content, validates links and pinned media, and detects drift", () => {
-  write(source, "player/README.md", "# Welcome\n\n[Account](https://docs.decentraland.org/faqs/my-account)\n");
+  write(source, "player/README.md", "# Welcome\n\n[Account](https://docs.decentraland.org/faqs/my-account)\n[Original](https://decentraland.org/whitepaper.pdf) [Update](https://decentraland.org/whitepaper2.pdf#page=3)\n");
   write(source, "player/faqs/my-account.md", "# Account\n");
+  write(source, "creator/storage.md", "# Server data\n\n[Open Storage](https://decentraland.org/storage)\n");
   const revisedPage = "player/decentraland-in-world/overview.md";
   const originalOverview = "# Overview\r\n\r\nExplore Genesis City and it's archipelago of off-map Worlds.\r\n";
   write(source, revisedPage, originalOverview);
@@ -36,8 +37,10 @@ it("repairs upstream content, validates links and pinned media, and detects drif
   const result = run();
   expect(result.status, result.stderr).toBe(0);
   const player = fs.readFileSync(path.join(output, "player/index.md"), "utf8");
+  expect(fs.readFileSync(path.join(output, "creator/storage/index.md"), "utf8")).toContain("[Open Storage](/storage)");
   const creator = fs.readFileSync(path.join(output, "creator/index.md"), "utf8");
   expect(player).toContain("/docs/player/faqs/my-account/");
+  expect(player).toContain("[Original](/whitepaper.pdf) [Update](/whitepaper2.pdf#page=3)");
   expect(creator).toContain(`![Avatar skin UV map](/docs/${fallback})`);
   expect(creator).toContain("/docs/player/images/DAO%20Organizational%20Chart/Revocation.webp");
   expect(creator).not.toContain("\x01");
@@ -77,4 +80,66 @@ it("preserves upstream additions around the reviewed main realm paragraphs", () 
   expect(revised).toContain("Pulse handles player movement and clustering");
   expect(revised).toContain("This new paragraph is independent of the old service description.");
   expect(revised).toContain(added);
+});
+
+const insightsSource = "creator/sdk7/debugging/scene-insights.md";
+const upstreamMetrics = [
+  "First list metrics that have data, then query a series:",
+  "",
+  "```bash",
+  "npx sdk-commands scene-insights metrics --json",
+  "npx sdk-commands scene-insights metrics cpu.percent --from 2h --step 60 --json",
+  "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
+  "```",
+  "",
+  "`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.",
+  "",
+  "| Metric | What it tells you |",
+  "| --- | --- |",
+  "| `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |",
+  "| `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |",
+  "| `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |",
+  "| `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |",
+  "| `fetch.failed`, `storage.failed` | Request-send errors for outbound HTTP or storage calls; correlate with error logs |",
+  "| `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |",
+  "| `logs.dropped` | Lines discarded by the engine's per-tick log budget |",
+  "| `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |",
+  "",
+  "CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.",
+  "",
+  "Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.",
+].join("\n");
+
+const upstreamInsights = [
+  "`executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.",
+  upstreamMetrics,
+  "| Daily scene log quota | Soft cap of 500,000 lines or 128 MiB per server process; resets at 00:00 UTC |",
+  "Daily quota counters are kept in memory. A server-process restart or a scene moving to another replica also resets its counters, so the daily quota is an approximate cap across such changes.",
+  "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.",
+].join("\n\n");
+
+it("should preserve the hosted lifecycle and quota guidance on sync", () => {
+  const page = fs.readFileSync("content/docs/creator/sdk7/debugging/scene-insights/index.md", "utf8");
+  const generated = updateCommsDocs(insightsSource, upstreamInsights);
+  const logs = page.slice(page.indexOf("`executionId` identifies"), page.indexOf("Add `--json` for machine-readable output")).trim();
+  const limits = page.slice(page.indexOf("| Daily scene log quota"), page.indexOf("The engine also has a separate per-tick")).trim();
+  expect(generated).toContain("`Rate limit: dropped`");
+  expect(generated.startsWith(logs + "\n\n")).toBe(true);
+  expect(generated.endsWith("\n\n" + limits)).toBe(true);
+});
+
+it("should generate the committed Scene Insights metrics section from the mirror", () => {
+  const page = fs.readFileSync("content/docs/creator/sdk7/debugging/scene-insights/index.md", "utf8");
+  const section = page.split("## Inspect Performance Metrics\n")[1].split("## Retention and Limits")[0].trim();
+  expect(updateCommsDocs(insightsSource, upstreamInsights)).toContain("\n\n" + section + "\n\n");
+});
+
+it("should flag upstream additions that would duplicate Scene Insights guidance", () => {
+  const generated = updateCommsDocs(insightsSource, upstreamInsights);
+  const upstream = new Set(upstreamInsights.split("\n"));
+  expect(() => updateCommsDocs(insightsSource, upstreamInsights + "\n| `comms.msgs_dropped` | New wording |")).toThrow("upstream already contains");
+  for (const line of generated.split("\n")) {
+    if (!line || upstream.has(line)) continue;
+    expect(() => updateCommsDocs(insightsSource, upstreamInsights + "\n" + line)).toThrow("upstream already contains");
+  }
 });

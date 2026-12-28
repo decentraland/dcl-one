@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -63,7 +63,7 @@
                   "tex": {
                     "$case": "texture",
                     "texture": {
-                      "src": "assets/asset-packs/wearable_scanner/image-logo.png",
+                      "src": "",
                       "wrapMode": 0,
                       "filterMode": 0,
                       "offset": {
@@ -261,16 +261,6 @@
       }
     },
     {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": [1042, 1020]
-          }
-        }
-      }
-    },
-    {
       "name": "asset-packs::Script",
       "data": {
         "0": {
@@ -279,7 +269,7 @@
               {
                 "path": "{assetPath}/WearableScanner.ts",
                 "priority": 0,
-                "layout": "{\"params\":{\"wearableId\":{\"type\":\"string\",\"optional\":false,\"value\":\"urn:decentraland:off-chain:base-avatars:thug_life\"},\"onAccessGranted\":{\"type\":\"action\",\"optional\":false,\"value\":{\"entity\":515,\"action\":\"Open\"}}}}"
+                "layout": "{\"params\":{\"wearableId\":{\"type\":\"string\",\"optional\":false,\"value\":\"urn:decentraland:off-chain:base-avatars:thug_life\"},\"onAccessGranted\":{\"type\":\"action\",\"optional\":false,\"value\":{\"entity\":0,\"action\":\"\"}}}}"
               }
             ]
           }

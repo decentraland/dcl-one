@@ -10,7 +10,7 @@ import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/p
 import type { Session } from "@shop/model/settlement";
 import { BOOK, SIGNED_OUT, web2, web3 } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { SettlementResolvers } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { ShopServicesProvider, type ShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 
@@ -98,6 +98,7 @@ export function createDemo(s: DemoScenario) {
   if (seeded) cart.replaceCheckout(seeded);
 
   const chain = createFakeChain();
+  const evidence = createFakeEvidence(chain);
   let clock = 0;
   const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success" });
   const balanceCents = s.balanceCents ?? 100_000;
@@ -157,7 +158,8 @@ export function createDemo(s: DemoScenario) {
 
   const resolvers: SettlementResolvers = {
     trade: async (line) => (line.listing.tradeId === "trade-resale-1" ? resaleTrade() : line.listing.tradeId ? creatorTrade({ id: line.listing.tradeId }) : null),
-    store: async () => ({ priceWei: (2_300n * 10n ** 15n).toString(), available: 10 }),
+    // A store item re-priced (`bump`) asks its new price: settlement holds the mint to the MANA quote the buyer accepted.
+    store: async () => ({ priceWei: ((offersMode === "repriced" ? 2_400n : 2_300n) * 10n ** 15n).toString(), available: 10 }),
     coupon: async () => undefined,
     ...s.resolvers,
   };
@@ -165,6 +167,7 @@ export function createDemo(s: DemoScenario) {
   const services: Partial<ShopServices> = {
     client: shop.client,
     reader: chain,
+    manaEvidence: evidence,
     cart,
     fetchOffers,
     resolvers,
@@ -194,7 +197,7 @@ export function createDemo(s: DemoScenario) {
     resolving: s.resolving,
   };
 
-  return { session, cart, lines: lines.map((l) => l.line), shop, chain, relay, wallet, services, host };
+  return { session, cart, lines: lines.map((l) => l.line), shop, chain, evidence, relay, wallet, services, host };
 }
 
 export type Demo = ReturnType<typeof createDemo>;

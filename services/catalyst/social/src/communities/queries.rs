@@ -34,14 +34,6 @@ fn members_count_sql(alias: &str) -> String {
     )
 }
 
-/// A mirrored community's upstream thumbnail URL (`None` for a local one or
-/// before the mirror found it).
-fn mirror_thumbnail_sql(alias: &str) -> String {
-    format!(
-        "(SELECT mm.thumbnail_url FROM social.community_mirror mm WHERE mm.community_id = {alias}.id)"
-    )
-}
-
 /// Companion voice SQL failures are an idle/empty provider result. Keep this
 /// query separate from core community reads so their errors remain fallible.
 async fn voice_statuses(
@@ -197,7 +189,6 @@ type DetailRow = (
     Option<bool>,
     i64,
     bool,
-    Option<String>,
 );
 
 /// The private gate is the WHERE predicate: a viewer who is neither a member
@@ -209,12 +200,11 @@ pub async fn get_by_id(
     cfg: VoiceDbConfig,
 ) -> sqlx::Result<Option<CommunityDetail>> {
     let members_count = members_count_sql("c");
-    let mirror_thumbnail = mirror_thumbnail_sql("c");
     let sql = format!(
         "SELECT c.id, c.name, c.description, c.owner_address, c.private, c.active, c.unlisted, \
                 m.role, b.active, \
                 {members_count}, \
-                (t.community_id IS NOT NULL), {mirror_thumbnail} \
+                (t.community_id IS NOT NULL) \
          FROM social.communities c \
          LEFT JOIN social.community_members m ON m.community_id = c.id AND m.member_address = $2 \
          LEFT JOIN social.community_bans b ON b.community_id = c.id AND b.banned_address = $2 \
@@ -242,7 +232,6 @@ pub async fn get_by_id(
         banned,
         members_count,
         has_thumbnail,
-        mirror_thumbnail,
     )) = row
     else {
         return Ok(None);
@@ -260,7 +249,7 @@ pub async fn get_by_id(
         visibility: None,
         role: None,
         is_banned: None,
-        thumbnail_url: mirror_thumbnail,
+        thumbnail_url: None,
         owner_name: None,
         is_hosting_live_event: None,
         has_thumbnail,
@@ -299,7 +288,6 @@ type ListRow = (
     bool,
     bool,
     bool,
-    Option<String>,
     i64,
     String,
     bool,
@@ -431,7 +419,6 @@ pub async fn list(
         )
     };
     let members_count = members_count_sql("p");
-    let mirror_thumbnail = mirror_thumbnail_sql("p");
     // The member count is derived per page row, after the LIMIT: a CTE
     // grouping every membership row cost 17.7 of a 20.8 ms page at 137k
     // memberships and grew with the table, not the page (METRICS.md,
@@ -454,7 +441,6 @@ pub async fn list(
          ORDER BY {inner_order}, c.id \
          LIMIT ${limit_idx} OFFSET ${offset_idx}) \
          SELECT p.id, p.name, p.description, p.owner_address, p.private, p.active, p.unlisted, \
-                {mirror_thumbnail}, \
                 {members_count} AS members_count, \
                 p.role, p.has_thumbnail, p.total \
          FROM page p \
@@ -470,7 +456,7 @@ pub async fn list(
     let total = if only_with_active_voice_chat {
         0
     } else {
-        page_total(rows.first().map(|r| r.11), pagination.offset, async {
+        page_total(rows.first().map(|r| r.10), pagination.offset, async {
             let count_sql = format!("SELECT COUNT(*) FROM social.communities c WHERE {where_sql}");
             let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
             for p in &params {
@@ -507,7 +493,7 @@ pub async fn list(
     let results: Vec<_> = rows
         .into_iter()
         .filter(|row| {
-            !only_with_active_voice_chat || !signed || row.9 != "none" || (!row.4 && !row.6)
+            !only_with_active_voice_chat || !signed || row.8 != "none" || (!row.4 && !row.6)
         })
         .map(
             |(
@@ -518,7 +504,6 @@ pub async fn list(
                 private,
                 active,
                 unlisted,
-                mirror_thumbnail,
                 members_count,
                 role,
                 has_thumbnail,
@@ -554,7 +539,7 @@ pub async fn list(
                         .then(|| if unlisted { "unlisted" } else { "all" }.to_string()),
                     role: signed.then_some(role),
                     is_banned: None,
-                    thumbnail_url: mirror_thumbnail,
+                    thumbnail_url: None,
                     owner_name: None,
                     friends: signed.then(|| {
                         friends

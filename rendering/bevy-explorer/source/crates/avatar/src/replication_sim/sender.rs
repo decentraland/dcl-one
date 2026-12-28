@@ -1,19 +1,19 @@
 //! The source client's sender: `comms`' own [`PositionSender`], which `broadcast_position` runs
 //! every frame, given a scripted source's frames. It decides which frames go out and builds the
 //! movement and the scene-driven animation packet; the movement then becomes its Pulse input as
-//! the Pulse transport converts it.
+//! the Pulse transport converts it, with the scene files it registers on the way.
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use common::{
-    movement_clip::ClipMotion,
+    movement_clip::{ClipMotion, HARD_LANDING_ENTER_CLIP, LONG_FALL_CLIP, SLIDE_CLIP},
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, PointAtSync, SceneDrivenAnimationRequest,
     },
 };
 use comms::{
     broadcast_position::{Outgoing, PlayerFrame, PositionSender},
-    pulse::{from_movement, PulseParcelGrid},
+    pulse::{input_state, PulseParcelGrid, SceneContentIndices},
 };
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
@@ -27,10 +27,14 @@ const SCENE_HASH: &str = "movement";
 
 /// What one sent frame puts on each transport.
 pub struct Sent {
+    /// The scene files the Pulse input names that its connection had not registered: they go
+    /// reliably, ahead of it.
+    pub registrations: Vec<pulse::SceneContentRegistration>,
     /// The Pulse input; `None` off the Pulse grid, where the sender drops it and still sends the
     /// animation packet and counts the frame as sent.
     pub state: Option<pulse::PlayerState>,
-    /// The LiveKit animation packet, when there is animation state to send.
+    /// The LiveKit animation packet, when there is animation state to send and the Pulse server
+    /// does not carry it.
     pub anim: Option<rfc4::SceneDrivenAnimation>,
 }
 
@@ -38,6 +42,12 @@ pub struct Sender {
     address: Address,
     grid: PulseParcelGrid,
     sender: PositionSender,
+    /// Whether the Pulse server carries the scene-driven animation.
+    over_pulse: bool,
+    /// What the Pulse transport keeps of its connection: the scene files registered and the last
+    /// input built.
+    scene_content: SceneContentIndices,
+    last_state: Option<pulse::PlayerState>,
 }
 
 /// The file of a movement scene clip that says `motion` of the avatar (`ClipMotion::of_clip`), or,
@@ -49,17 +59,25 @@ fn clip_file(motion: ClipMotion, clip: Clip) -> String {
         ClipMotion::GlideOpening => "Gliding_AvatarStartRig",
         ClipMotion::Gliding => "Gliding_AvatarForwardRig",
         ClipMotion::GlideClosing => "Gliding_AvatarEndRig",
+        ClipMotion::LongFall => LONG_FALL_CLIP,
+        ClipMotion::Slide => SLIDE_CLIP,
+        ClipMotion::Stunned => HARD_LANDING_ENTER_CLIP,
         ClipMotion::None => clip.scene_name(),
     };
     format!("assets/animations/{stem}.glb")
 }
 
 impl Sender {
-    pub fn new(address: Address, grid: PulseParcelGrid) -> Self {
+    /// The sender of the client of `address`. `over_pulse`: its Pulse server carries the
+    /// scene-driven animation, so its clips go in its Pulse inputs; else in the animation packet.
+    pub fn new(address: Address, grid: PulseParcelGrid, over_pulse: bool) -> Self {
         Self {
             address,
             grid,
             sender: PositionSender::default(),
+            over_pulse,
+            scene_content: SceneContentIndices::default(),
+            last_state: None,
         }
     }
 
@@ -92,9 +110,12 @@ impl Sender {
             rotation: Quat::from_rotation_y(frame.yaw),
             dynamics: &dynamics,
             scene_anim: scene_anim.as_ref(),
+            local_clip: None,
             head_sync: HeadSync::default(),
             point_at: PointAtSync::default(),
             speeds: LocomotionSpeeds::default(),
+            ground_carry: Vec3::ZERO,
+            over_pulse: self.over_pulse,
         };
         let address = self.address;
         let Outgoing {
@@ -102,8 +123,16 @@ impl Sender {
             scene_driven_animation,
             ..
         } = self.sender.frame(player, || Some(address))?;
+        let state = input_state(
+            &movement,
+            &self.grid,
+            &mut self.scene_content,
+            &mut self.last_state,
+            frame.t,
+        );
         Some(Sent {
-            state: from_movement(&movement, &self.grid),
+            registrations: self.scene_content.take_unsent(),
+            state,
             anim: scene_driven_animation,
         })
     }
@@ -124,6 +153,9 @@ mod tests {
             ClipMotion::GlideOpening,
             ClipMotion::Gliding,
             ClipMotion::GlideClosing,
+            ClipMotion::LongFall,
+            ClipMotion::Slide,
+            ClipMotion::Stunned,
         ] {
             for clip in Clip::ALL {
                 assert_eq!(ClipMotion::of_clip(&clip_file(motion, clip)), motion);

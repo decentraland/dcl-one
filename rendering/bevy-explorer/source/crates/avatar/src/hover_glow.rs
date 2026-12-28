@@ -63,14 +63,6 @@ fn glow_highlight(alpha: f32) -> Highlight {
     }
 }
 
-/// The glow follows the opaque draw: opaque and alpha-tested meshes take it, blended ones never.
-pub(crate) fn can_glow(alpha_mode: AlphaMode) -> bool {
-    matches!(
-        alpha_mode,
-        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
-    )
-}
-
 /// Marks whether `mesh` takes part in its avatar's glow. The avatar build calls it for every mesh
 /// it dresses, both ways, so a mesh entity kept across a rebuild follows the wearable it now shows.
 /// Propagation reads `PropagateOver` only when the glow changes, so under a steady glow the mesh's
@@ -202,12 +194,12 @@ mod tests {
 
     #[test]
     fn only_opaque_and_alpha_tested_materials_glow() {
-        assert!(can_glow(AlphaMode::Opaque));
-        assert!(can_glow(AlphaMode::Mask(0.5)));
-        assert!(can_glow(AlphaMode::AlphaToCoverage));
-        assert!(!can_glow(AlphaMode::Blend));
-        assert!(!can_glow(AlphaMode::Premultiplied));
-        assert!(!can_glow(AlphaMode::Add));
+        assert!(crate::drawn_opaque(AlphaMode::Opaque));
+        assert!(crate::drawn_opaque(AlphaMode::Mask(0.5)));
+        assert!(crate::drawn_opaque(AlphaMode::AlphaToCoverage));
+        assert!(!crate::drawn_opaque(AlphaMode::Blend));
+        assert!(!crate::drawn_opaque(AlphaMode::Premultiplied));
+        assert!(!crate::drawn_opaque(AlphaMode::Add));
     }
 
     fn app() -> App {
@@ -258,7 +250,7 @@ mod tests {
         let avatar = app.world_mut().spawn(ChildOf(container)).id();
         let meshes = [AlphaMode::Opaque, AlphaMode::Mask(0.5), AlphaMode::Blend].map(|mode| {
             let mesh = app.world_mut().spawn(ChildOf(avatar)).id();
-            mark(app, mesh, can_glow(mode));
+            mark(app, mesh, crate::drawn_opaque(mode));
             mesh
         });
         (avatar, meshes)

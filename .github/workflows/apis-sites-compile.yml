@@ -27,10 +27,12 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
               'flake.*' 'rust-toolchain*' .cargo infra/packages infra/containers/images.nix \
               'services/catalyst/rust-toolchain*' 'services/catalyst/Cargo.*' 'services/catalyst/**/Cargo.toml' \
+              services/catalyst/cast-relay/go.mod services/catalyst/cast-relay/go.sum \
               services/catalyst/cast-bot/Cargo.lock rendering/bevy-explorer/patches/client-sdk-rust \
               tooling/patched-sources.py \
               'library/**/Cargo.toml' apps/dcl-scene-cli/Cargo.toml \
               apps/sites/package.json apps/sites/pnpm-lock.yaml apps/sites/pnpm-workspace.yaml \
+              library/wearable-validator/package.json \
               apps/bevy-explorer/src/play/package.json apps/bevy-explorer/src/play/pnpm-lock.yaml \
               'tooling/image-*' .github/workflows/apis-sites-images.yml \
               .github/workflows/apis-sites-compile.yml; then
@@ -64,7 +66,7 @@ jobs:
           df -h /
           free -m
       - name: Fetch Sites media and shared fonts from Git LFS
-        run: git config --global lfs.fetchinclude 'apps/sites/content/**,library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
+        run: git config --global lfs.fetchinclude 'apps/sites/content/**,apps/sites/public/whitepaper*.pdf,library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
@@ -208,7 +210,7 @@ jobs:
         run: |
           # The same flake reference as the image build, so that build finds these derivations.
           targets=()
-          if [ "$APIS" != true ]; then targets+=('git+file:.?lfs=1#catalyst' 'git+file:.?lfs=1#cast-bot' 'git+file:.?lfs=1#message-router'); fi
+          if [ "$APIS" != true ]; then targets+=('git+file:.?lfs=1#catalyst' 'git+file:.?lfs=1#cast-bot' 'git+file:.?lfs=1#cast-relay' 'git+file:.?lfs=1#message-router'); fi
           if [ "$SITES_APP" != true ]; then
             targets+=('git+file:.?lfs=1#sites-app' 'git+file:.?lfs=1#sites-app-polygon-credits')
           fi
@@ -265,8 +267,8 @@ jobs:
       - name: Export the compiled APIs package
         if: steps.cache-writer.outputs.allowed == 'true' && steps.cache-saves.outputs.apis == 'true'
         run: |
-          # The node, the cast-bot it starts (CAST_BOT_BIN) and the message router, all in the APIs image.
-          for package in catalyst cast-bot message-router; do
+          # The node, its Cast presenter and relay and the message router, all in the APIs image.
+          for package in catalyst cast-bot cast-relay message-router; do
             cache_drv=$(nix eval --raw ".#$package.drvPath")
             image_drv=$(nix eval --raw --impure "git+file:.?lfs=1#$package.drvPath")
             if [ "$cache_drv" != "$image_drv" ]; then
@@ -276,7 +278,7 @@ jobs:
           done
           mkdir -p .cache/apis-nix
           # Runtime closures only: no extra Cargo target tree or dependency build cache.
-          nix copy --to "file://$PWD/.cache/apis-nix?compression=zstd&compression-level=3" .#catalyst .#cast-bot .#message-router
+          nix copy --to "file://$PWD/.cache/apis-nix?compression=zstd&compression-level=3" .#catalyst .#cast-bot .#cast-relay .#message-router
           du -sh .cache/apis-nix
       - name: Save the compiled APIs package
         if: steps.cache-writer.outputs.allowed == 'true' && steps.cache-saves.outputs.apis == 'true'

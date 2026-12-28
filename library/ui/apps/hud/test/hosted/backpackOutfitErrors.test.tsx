@@ -64,11 +64,21 @@ describe('a refused outfit save or delete', () => {
       act(() => h.driver.emit({ kind: 'ownedNames', names: ownsName ? ['mine'] : [] }))
       const s = h.session()
       render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-      await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
 
       const warning = screen.queryByText('Without a NAME, deleting any outfit in the second row clears the entire row.')
       if (ownsName) expect(warning).toBeNull()
       else expect(warning).toBeVisible()
+    })
+
+    it('should explain a refused single delete until the player acquires a NAME', () => {
+      const metadata = { outfits: [{ slot: 6, outfit }, { slot: 8, outfit }], namesForExtraSlots: [] }
+      act(() => h.driver.emit({ kind: 'outfits', metadata, needsRowConfirmation: true }))
+      expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.confirmRow)
+
+      act(() => h.driver.emit({ kind: 'ownedNames', names: ['mine'] }))
+      expect(h.session().backpack.warnAboutClearingExtraOutfits).toBe(false)
+      expect(h.session().backpack.outfitError).toBeNull()
     })
 
     describe('and a save to a free slot is refused', () => {
@@ -108,7 +118,7 @@ describe('a refused outfit save or delete', () => {
 
     beforeEach(async () => {
       render(<Page />)
-      await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
       act(() => raise(OUTFIT_FAILED_MESSAGE.save))
     })
 
@@ -119,7 +129,7 @@ describe('a refused outfit save or delete', () => {
     describe('and the player leaves the tab', () => {
       beforeEach(async () => {
         await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
-        await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+        await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
       })
 
       it('should clear the error', () => {

@@ -89,7 +89,7 @@ command outside `serve` and exports nothing.
 |---|---|---|---|---|
 | `dcl_content_garbage_collection_items_total` | counter | replaced by `content_history_prune_blobs_total` | `content/src/history_prune.rs` `pass` | Blobs the prune unlinked. |
 | `dcl_content_garbage_collection_time` | histogram | replaced by `dcl_job_duration_seconds{worker="content-history-prune"}` | `jobs/src/instrumentation.rs` | The prune job's pass duration, with the job buckets (0.01 to 1800 s). |
-| `dcl_content_garbage_collection_runs_total` | counter `outcome` = `success`, `deferred`, `error` | emitted | `content/src/history_prune.rs` `run` | `deferred`: the exclusive store lock stayed busy. A pass the flag refuses, or one that stops for shutdown, is not a run. |
+| `dcl_content_garbage_collection_runs_total` | counter `outcome` = `success`, `deferred`, `error` | emitted | `content/src/history_prune.rs` `run` | A failed storage check or busy exclusive lock defers the pass. Disabled or cancelled passes do not count. |
 | `dcl_content_garbage_collection_last_success_timestamp_seconds` | gauge | replaced by `dcl_job_last_success_timestamp_seconds{worker="content-history-prune"}` | `jobs/src/instrumentation.rs` | A deferred pass fails the job, as it fails the legacy run. The job is leased, so one replica sets it. |
 
 ## Server state and snapshots

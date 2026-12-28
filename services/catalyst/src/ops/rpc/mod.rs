@@ -1,15 +1,16 @@
 //! rpc.decentraland.org: a method-filtered, read-only EVM JSON-RPC relay
 //! (`POST /{network}` and the WebSocket upgrade on the same path, the
 //! unity-explorer `DappWeb3Authenticator` path) in front of operator
-//! configured upstreams. No table: the read-only method allowlist and the
-//! per-network upstream map are seeded from `RPC_UPSTREAM_<NETWORK>` and
-//! edited in memory by `/admin/rpc/*` behind `CATALYRST_RPC_ADMIN_TOKEN`
-//! (timing-safe compared; unset fails closed with 403); a restart re-seeds
-//! from the environment, as the old binary did. Every edit records one
-//! `ops.admin_audit` row after the effect (process state, so the row is
-//! best effort), with the upstream's host
-//! only: a gateway key in a configured URL never reaches the table or a
-//! log line.
+//! configured upstreams. `/admin/rpc/*`, behind `CATALYRST_RPC_ADMIN_TOKEN`
+//! (timing-safe compared; unset fails closed with 403), edits two things:
+//!
+//! - the read-only method allowlist, one row of `ops.rpc_methods` every
+//!   replica follows ([`State::follow_methods`]) and a restart keeps; the edit
+//!   and its `ops.admin_audit` row commit together;
+//! - the per-network upstream map, seeded from `RPC_UPSTREAM_<NETWORK>` and
+//!   edited in the memory of the process that answers, until it restarts. It
+//!   is not stored because a configured URL can carry a gateway key; its audit
+//!   row, best effort after the effect, holds the upstream's host only.
 //!
 //! Upstream calls go through the ONE `http::Outbound` (DNS-pinned SSRF
 //! guard) unless the operator opted a self-hosted stack in with
@@ -116,6 +117,8 @@ pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
 const MEMO_MAX_ENTRIES: usize = 256;
 
+const METHODS_TOPIC: &str = "rpc-methods";
+
 /// Short-lived memo of successful responses for param-less methods.
 #[derive(Default)]
 pub struct RpcMemo {
@@ -153,7 +156,7 @@ impl RpcMemo {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// network (lowercase) -> upstream URL, the seed of the editable map.
     pub upstreams: BTreeMap<String, String>,
@@ -165,6 +168,12 @@ pub struct Settings {
     /// What `GET /` lists the networks under (`https://rpc.<domain>` or
     /// `<PUBLIC_URL>/rpc`), trailing slash stripped.
     pub public_base: String,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Settings {
@@ -224,7 +233,7 @@ pub struct State {
     pub settings: Settings,
     pub http: crate::http::Outbound,
     pub pool: PgPool,
-    pub allowed_methods: RwLock<BTreeSet<String>>,
+    allowed_methods: RwLock<Allowlist>,
     pub upstreams: RwLock<BTreeMap<String, String>>,
     pub memo: RpcMemo,
     /// Per-element fallback forwards in flight across every request.
@@ -232,6 +241,19 @@ pub struct State {
 }
 
 pub type Shared = Arc<State>;
+
+/// The methods this process forwards, and the stored revision they are.
+/// `None` until a read succeeds, with the build's own list.
+struct Allowlist {
+    revision: Option<i64>,
+    /// An older revision was read since, and logged.
+    behind: bool,
+    methods: BTreeSet<String>,
+}
+
+fn default_methods() -> BTreeSet<String> {
+    READ_ONLY_METHODS.iter().map(|m| m.to_string()).collect()
+}
 
 impl State {
     pub fn new(settings: Settings, http: crate::http::Outbound, pool: PgPool) -> Shared {
@@ -252,7 +274,11 @@ impl State {
             "rpc relay"
         );
         Arc::new(Self {
-            allowed_methods: RwLock::new(READ_ONLY_METHODS.iter().map(|m| m.to_string()).collect()),
+            allowed_methods: RwLock::new(Allowlist {
+                revision: None,
+                behind: false,
+                methods: default_methods(),
+            }),
             upstreams: RwLock::new(settings.upstreams.clone()),
             settings,
             http,
@@ -262,22 +288,73 @@ impl State {
         })
     }
 
-    pub fn methods_snapshot(&self) -> Vec<String> {
+    /// Reads the stored allowlist before the relay serves, then follows it. A
+    /// failed read keeps the list this process holds.
+    pub async fn follow_methods(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
+        if let Err(error) = self.load_methods().await {
+            tracing::warn!(%error, "the relay's stored methods could not be read; the built-in list applies until they are");
+        }
+        let state = self.clone();
+        jobs.watch_cache(
+            &self.pool,
+            METHODS_TOPIC,
+            "(SELECT revision FROM ops.rpc_methods WHERE singleton)",
+            crate::jobs::shared_cache::RECOVERY,
+            move |seen: Option<i64>| {
+                let state = state.clone();
+                async move {
+                    let held = state.allowlist().revision;
+                    if seen.is_none() || seen != held {
+                        state.load_methods().await?;
+                    }
+                    Ok(())
+                }
+            },
+        );
+    }
+
+    async fn load_methods(&self) -> anyhow::Result<()> {
+        let read = sqlx::query_as("SELECT methods, revision FROM ops.rpc_methods WHERE singleton")
+            .fetch_one(&self.pool);
+        let (methods, revision) =
+            tokio::time::timeout(crate::content::operator_control::TIMEOUT, read).await??;
+        self.observe_methods(methods, revision);
+        Ok(())
+    }
+
+    /// Follows a list read or just written, unless a newer one is held.
+    fn observe_methods(&self, methods: Option<Vec<String>>, revision: i64) {
+        let mut held = self
+            .allowed_methods
+            .write()
+            .expect("allowed_methods lock poisoned");
+        if held.revision.is_none_or(|held| held <= revision) {
+            *held = Allowlist {
+                revision: Some(revision),
+                behind: false,
+                methods: methods.map_or_else(default_methods, |m| m.into_iter().collect()),
+            };
+        } else if !std::mem::replace(&mut held.behind, true) {
+            tracing::warn!(
+                held = held.revision,
+                read = revision,
+                "an older revision of the relay's methods was read and is ignored; after a database restore, restart this process"
+            );
+        }
+    }
+
+    fn allowlist(&self) -> std::sync::RwLockReadGuard<'_, Allowlist> {
         self.allowed_methods
             .read()
             .expect("allowed_methods lock poisoned")
-            .iter()
-            .cloned()
-            .collect()
+    }
+
+    pub fn methods_snapshot(&self) -> Vec<String> {
+        self.allowlist().methods.iter().cloned().collect()
     }
 
     pub fn is_method_allowed(&self, method: &str) -> bool {
-        is_read_method(method)
-            && self
-                .allowed_methods
-                .read()
-                .expect("allowed_methods lock poisoned")
-                .contains(method)
+        is_read_method(method) && self.allowlist().methods.contains(method)
     }
 
     pub fn upstreams_snapshot(&self) -> BTreeMap<String, String> {
@@ -495,6 +572,7 @@ mod tests {
                 .allowed_methods
                 .write()
                 .unwrap()
+                .methods
                 .insert(method.to_string());
             assert!(!state.is_method_allowed(method), "even listed: {method}");
         }

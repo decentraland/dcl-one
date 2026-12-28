@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
+use crate::shared::auth_relays::recovery::Evidence;
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -34,8 +36,9 @@ const BROADCASTER_REFRESH: Duration = Duration::from_secs(5 * 60);
 /// How long a failed read of the broadcaster address is not repeated; requests meanwhile use
 /// the last address read, or are refused when none was ever read.
 const BROADCASTER_RETRY: Duration = Duration::from_secs(5);
-/// How often the background pass ([`Relayer::refresh_accounts`]) runs; a failed read is tried
-/// again on the next pass.
+/// Refresh this long before the cached accounts expire.
+const ACCOUNTS_REFRESH_LEAD: Duration = Duration::from_secs(30);
+/// Delay between attempts after an unsuccessful refresh.
 pub const ACCOUNTS_RETRY: Duration = Duration::from_secs(30);
 
 const BROADCAST_STATUSES: [&str; 3] = ["submitted", "mined", "confirmed"];
@@ -145,12 +148,19 @@ impl OzAccount {
 
 #[derive(Clone)]
 struct StoredAccounts {
-    /// When [`Relayer::refresh_accounts`] reads the list again.
+    /// The expiry of the last successful read. A failed read is due immediately.
     until: Instant,
     /// Whether `accounts` came from a complete list read, not only the configured relayer.
     listed: bool,
     /// `None` while neither the list nor the configured relayer's own account was ever read.
     accounts: Option<Arc<HashSet<Address>>>,
+}
+
+impl StoredAccounts {
+    fn refresh_delay(&self) -> Duration {
+        self.until
+            .saturating_duration_since(Instant::now() + ACCOUNTS_REFRESH_LEAD)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -233,13 +243,16 @@ impl Relayer {
             .and_then(|stored| stored.accounts.clone())
     }
 
-    /// The background pass: reads the list when it is missing, failed last time, or would expire
-    /// before the next pass.
-    pub async fn refresh_accounts(&self) -> Result<(), String> {
-        self.read_accounts_if(|stored| {
-            stored.is_none_or(|s| s.until <= Instant::now() + ACCOUNTS_RETRY)
-        })
-        .await
+    /// Schedule from the cached expiry even when a request won the first read.
+    /// On failure the job retries after [`ACCOUNTS_RETRY`].
+    pub async fn refresh_accounts(&self) -> Result<Duration, String> {
+        self.read_accounts_if(|stored| stored.is_none_or(|s| s.refresh_delay().is_zero()))
+            .await?;
+        Ok(self
+            .accounts
+            .lock()
+            .as_ref()
+            .map_or(ACCOUNTS_RETRY, StoredAccounts::refresh_delay))
     }
 
     /// Reads the list when `due` says so. A failed read keeps the last list, or, when none was
@@ -429,6 +442,25 @@ impl Relayer {
     /// keeps the buyer's quota slot, which also counts against the shared daily relay budget until
     /// it ages out, so a long relayer outage can use that budget up: watch the rate of 504s.
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
+        self.send_with_claim(tx, None).await
+    }
+
+    // A reservation can only be confirmed with the same evidence recovery
+    // accepts. An invalid hash is ambiguous, so preserve the provider lookup.
+    fn broadcast_result(hash: String, claim: Option<Checkpoint<'_>>) -> Result<String, ApiError> {
+        if claim.is_some() && crate::shared::auth_relays::tx_hash(&hash).is_none() {
+            return Err(ApiError::RelayerTimeout(
+                "relayer reported a broadcast without a valid transaction hash".into(),
+            ));
+        }
+        Ok(hash)
+    }
+
+    pub(super) async fn send_with_claim(
+        &self,
+        tx: &TransactionData,
+        claim: Option<Checkpoint<'_>>,
+    ) -> Result<String, ApiError> {
         let resp = self
             .http
             .post(self.transactions_url())
@@ -487,13 +519,58 @@ impl Relayer {
         {
             return Err(err);
         }
-        let signed = tx_data.hash.flatten();
-        if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
-            && let Some(hash) = signed
+        let mut signed = tx_data.hash.flatten();
+        let malformed = if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(hash) = signed.take()
         {
-            return Ok(hash);
+            match Self::broadcast_result(hash, claim) {
+                Ok(hash) => return Ok(hash),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        // Pending OZ submissions can only be looked up after the service
+        // returns an ID. Never store a bearer token, URL or unchecked path.
+        if let Some(claim) = claim
+            && valid_lookup_id(&tx_data.id)
+        {
+            let provider = self.recovery_provider();
+            let save = claim.save(Evidence::Oz {
+                provider: provider.as_slice(),
+                id: &tx_data.id,
+            });
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(1), save).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    named = claim.is_named(),
+                    "could not checkpoint hosted approval lookup"
+                );
+            }
         }
-        self.wait_for_broadcast(&tx_data.id, signed).await
+        if let Some(error) = malformed {
+            return Err(error);
+        }
+        self.wait_for_broadcast(&tx_data.id, signed, claim).await
+    }
+
+    pub(super) fn recovery_provider(&self) -> [u8; 32] {
+        alloy_primitives::keccak256(self.transactions_url()).0
+    }
+
+    /// Recovery only reads a matching transaction at the original provider.
+    /// In particular it never invokes the live poller's cancellation path.
+    pub(super) async fn recover_hash(&self, provider: &[u8], id: &str) -> Option<String> {
+        if provider != self.recovery_provider().as_slice() || !valid_lookup_id(id) {
+            return None;
+        }
+        let reply: OzResponse = self.get_json(self.transaction_url(id)).await.ok()?;
+        let data = reply.data.filter(|data| {
+            reply.success && data.id == id && BROADCAST_STATUSES.contains(&data.status.as_str())
+        })?;
+        crate::shared::auth_relays::tx_hash(&data.hash.flatten()?)
     }
 
     /// Polls `tx_id` until it has a hash in a broadcast status, a terminal status, or the budget
@@ -505,6 +582,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -553,6 +631,7 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                Self::retire_lookup(claim, tx_id).await;
                 super::metrics::provider_event("oz", &data.status);
                 if let Some(err) = data.broadcast_failure() {
                     return Err(err);
@@ -581,12 +660,14 @@ impl Relayer {
             }
             if let Some(Some(hash)) = data.hash {
                 if BROADCAST_STATUSES.contains(&data.status.as_str()) {
-                    return Ok(hash);
+                    return Self::broadcast_result(hash, claim);
                 }
                 signed = Some(hash);
             }
         }
-        self.cancel_transaction(tx_id).await;
+        if Self::retire_lookup(claim, tx_id).await {
+            self.cancel_transaction(tx_id).await;
+        }
         Err(ApiError::RelayerTimeout(
             "The relayer took too long to respond: The limit of status checks was reached".into(),
         ))
@@ -602,6 +683,23 @@ impl Relayer {
         })
     }
 
+    async fn retire_lookup(claim: Option<Checkpoint<'_>>, id: &str) -> bool {
+        let Some(claim) = claim else {
+            return true;
+        };
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), claim.retire_hosted(id)).await,
+            Ok(Ok(()))
+        ) {
+            return true;
+        }
+        tracing::warn!(
+            named = claim.is_named(),
+            "could not retire hosted approval lookup, leaving provider transaction untouched"
+        );
+        false
+    }
+
     async fn cancel_transaction(&self, tx_id: &str) {
         let url = self.transaction_url(tx_id);
         let result = self
@@ -615,6 +713,13 @@ impl Relayer {
             tracing::warn!(tx_id, error = %e, "relayer cancel request failed");
         }
     }
+}
+
+fn valid_lookup_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn broadcaster_unknown() -> ApiError {
@@ -668,7 +773,7 @@ mod tests {
             );
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                relayer.wait_for_broadcast("tx", None),
+                relayer.wait_for_broadcast("tx", None, None),
             )
             .await
             .unwrap()
@@ -715,7 +820,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            relayer.wait_for_broadcast("tx", None),
+            relayer.wait_for_broadcast("tx", None, None),
         )
         .await
         .unwrap();
@@ -748,6 +853,20 @@ mod tests {
             3,
             Duration::from_millis(10),
         )
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_a_different_provider_before_contacting_it() {
+        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || async move {
+            tx.send(()).unwrap();
+            axum::http::StatusCode::OK
+        });
+        let (url, server) = serve(app).await;
+        let other = relayer("https://other.invalid").recovery_provider();
+        assert_eq!(relayer(&url).recover_hash(&other, "tx").await, None);
+        assert!(requests.is_empty());
+        server.abort();
     }
 
     fn expire_broadcaster(relayer: &Relayer) {
@@ -980,14 +1099,24 @@ mod tests {
     /// A list read once answers later callers without another read until the background pass
     /// finds it due.
     #[tokio::test]
-    async fn a_read_relayer_list_is_reused() {
+    async fn a_request_and_the_worker_share_the_first_read_and_its_deadline() {
         use std::sync::atomic::Ordering;
         let (url, server, reads) =
             listing(vec![serde_json::json!([evm(account(1))])], Some(1)).await;
         let relayer = relayer(&url);
+        let started = Instant::now();
+        let (accounts, delay) =
+            tokio::join!(biased; relayer.accounts(), relayer.refresh_accounts());
+        assert!(accounts.unwrap().contains(&account(1)));
+        let delay = delay.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        relayer.refresh_accounts().await.unwrap();
+        let now = Instant::now();
+        relayer.accounts.lock().as_mut().unwrap().until = now + Duration::from_secs(90);
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(60);
+        assert!(delay <= expected && delay + now.elapsed() >= expected);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         server.abort();
     }
@@ -1030,9 +1159,16 @@ mod tests {
             1,
             "a caller never waits for a read"
         );
+        relayer.accounts.lock().as_mut().unwrap().until = Instant::now() + ACCOUNTS_REFRESH_LEAD;
         assert!(relayer.refresh_accounts().await.is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
+        down.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
         server.abort();
     }
 

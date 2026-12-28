@@ -46,7 +46,7 @@ export type Event = {
   recurrent_frequency: string | null;
   total_attendees: number | null;
   place_id: string | null;
-  connected_addresses?: string[];
+  connected_addresses?: string[] | null;
   /** The fields below come with every record; optional so hand-built events stay valid. */
   world?: boolean;
   server?: string | null;

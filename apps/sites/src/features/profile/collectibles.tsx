@@ -10,6 +10,8 @@ import {
   Button,
   type ShopCardCreator,
   type ShopCardLinkProps,
+  profileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 import { assetPage } from "@/core/lib/shop/redirects";
@@ -65,7 +67,7 @@ export function loadMore<T>(query: CollectiblesQuery<T>, noun: string, onRequest
   );
 }
 /** Try again for a read that ended without rows to show: read every loaded page again. */
-function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
+function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows, label: string): ReactNode {
   return (
     <Button
       variant="secondary"
@@ -77,10 +79,25 @@ function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
         void query.refetch();
       }}
     >
-      Try again
+      {label}
     </Button>
   );
 }
+
+type ListText = Pick<ProfileCopy["screens"], "loadingList" | "readingAgain" | "retryFailed"> & {
+  tryAgain: string;
+};
+
+/** The shared list lines in the copy's language, for `unreadyState`. */
+export function listText(copy: ProfileCopy): ListText {
+  const { loadingList, readingAgain, retryFailed } = copy.screens;
+  return { loadingList, readingAgain, retryFailed, tryAgain: copy.tryAgain };
+}
+
+/** Two desktop rows of the card grid, drawn as skeletons while the first page loads. */
+const LOADING_CARDS = 8;
+/** Three rows of a list drawn as rows. */
+const LOADING_ROWS = 3;
 
 /**
  * The state of a list before it has rows to show: the first read failed (with no data yet, a Try
@@ -91,26 +108,37 @@ function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
 export function unreadyState<T extends { id: string }>(
   query: CollectiblesQuery<T>,
   rows: readonly T[],
-  copy: { noun: string; unavailable: string; unreadable: string },
+  /**
+   * `showCount: false` for a list that shows no count, so its loading holds no line for one; `rows` for a list drawn
+   * as rows (NAMEs), whose loading draws row skeletons instead of cards.
+   */
+  copy: { noun: string; unavailable: string; unreadable: string; showCount?: boolean; rows?: boolean },
   focus: FocusRows,
+  /** The list states' shared lines, in the site's language; English by default. */
+  text: ListText = listText(profileCopy.en),
 ): CollectiblesState | null {
   if (query.isError && !query.data) {
-    return { kind: "error", message: copy.unavailable, action: tryAgain(query, focus) };
+    return { kind: "error", message: copy.unavailable, action: tryAgain(query, focus, text.tryAgain) };
   }
-  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}` };
+  if (!query.data) {
+    const label = text.loadingList(copy.noun);
+    return copy.rows
+      ? { kind: "loading", label, cards: LOADING_ROWS, showCount: copy.showCount, layout: "rows" }
+      : { kind: "loading", label, cards: LOADING_CARDS, showCount: copy.showCount };
+  }
   if (rows.length === 0 && receivedAny(query.data)) {
     // The status line says when the reader's Try again is reading and when it failed; a refetch they
     // did not ask for (e.g. on window focus) keeps the first result's copy.
     const message =
       query.isRefetching && focus.retry === "reading"
-        ? `Reading the ${copy.noun} again.`
+        ? text.readingAgain(copy.noun)
         : query.isRefetchError && focus.retry === "done"
-          ? `${copy.unreadable} Trying again failed.`
+          ? text.retryFailed(copy.unreadable)
           : copy.unreadable;
     return {
       kind: "error",
       message,
-      action: loadMore(query, copy.noun, () => focus.expectRowsFrom(0)) ?? tryAgain(query, focus),
+      action: loadMore(query, copy.noun, () => focus.expectRowsFrom(0)) ?? tryAgain(query, focus, text.tryAgain),
     };
   }
   return null;
@@ -138,22 +166,31 @@ export function useRouterClick(): (href: string) => (event: MouseEvent<HTMLAncho
   };
 }
 
+/** The Shop page of a token its owner holds, where they can sell it. */
+export function tokenHref(token: { contractAddress: string; tokenId: string }): string {
+  return assetPage(token.contractAddress, token.tokenId, "token");
+}
+
 /** The public ShopCard's link: this router's, loaded on hover or focus. */
 export function ShopCardRouterLink({ href, ...props }: ShopCardLinkProps) {
   return <Link to={href} prefetch="intent" {...props} />;
 }
 
+/** An item's card. Its image, title and action open one page: the item's, or its token's when `tokenId` names a copy. */
 export function CreationCard({
   item,
+  tokenId,
   creator,
   actions,
 }: {
   item: ProfileCreation;
+  tokenId?: string;
   creator?: ShopCardCreator;
-  actions?: boolean;
+  actions?: boolean | "view";
 }) {
   const navigate = useRouterClick();
-  const href = assetPage(item.contractAddress, item.itemId, "item");
+  const { contractAddress, itemId } = item;
+  const href = tokenId === undefined ? assetPage(contractAddress, itemId, "item") : tokenHref({ contractAddress, tokenId });
   return (
     <CreationView
       item={item}

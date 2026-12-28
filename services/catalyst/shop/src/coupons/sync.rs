@@ -60,7 +60,7 @@ use super::errors::CouponError;
 use super::favorites::MAX_ANNOUNCE_AGE_SECS;
 use super::schema::validate_creation_schema;
 use super::types::CouponCreation;
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, PeriodicCfg, PeriodicGroup};
 use crate::market::MarketplaceState;
 use crate::market::listings::to_seconds;
 
@@ -769,7 +769,7 @@ impl Tick<'_> {
 
 /// Attaches `coupon-sync` when an upstream is set, this node accepts data
 /// writes and a `TRADE_RPC_URLS` entry serves a coupon chain.
-pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+pub(crate) fn register(state: &Arc<MarketplaceState>, group: &mut PeriodicGroup<'_>) {
     let Some(upstream_url) = state.settings.coupons_sync_upstream_url.clone() else {
         return;
     };
@@ -787,7 +787,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     }
     let state = state.clone();
     let interval = state.settings.coupons_sync_interval;
-    jobs.spawn_periodic_leased(
+    group.register(
         "coupon-sync",
         PeriodicCfg::every(interval)
             .with_jitter(Duration::from_secs(30))

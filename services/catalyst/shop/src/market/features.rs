@@ -1,22 +1,18 @@
-//! The `dapps` rollout flags this node enforces: decentraland.org's feature-flags file, the one sites and the
-//! Shop's pages read (library/shop/discovery/lib/rolloutFlags.ts), asked as decentraland.org (the service answers by
-//! Referer). The fetched document is held in memory only: `explore_api.feature_flags` also has a `dapps` row,
-//! which Social writes asking as its own service, and the two answers may differ. On top of it go this node's
-//! local overrides (`explore_api.feature_flags_local`, app `dapps`). Before the first answer, and when the service
-//! is not configured, only the overrides count: every other flag is off and the features it opens stay closed. A
-//! failed read keeps the last answer for a while ([`STALE_AFTER_REFRESHES`] refreshes, ten minutes at least), so a
-//! blip does not switch features off; past that it is dropped and only the overrides count again, so a flag
-//! switched off upstream reaches a node that cannot hear the service.
+//! Shop reads the shared `dapps` publication. Before the first successful override read every flag
+//! stays off. A failed refresh keeps the last local overrides and the remote document for at most
+//! ten refresh periods (at least ten minutes) from its upstream success. After that, or when the
+//! remote source is disabled, only the overrides count.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
-use parking_lot::Mutex;
-use serde_json::{Value, json};
+use parking_lot::RwLock;
+use serde_json::Value;
+#[cfg(any(test, feature = "test-support"))]
+use serde_json::json;
+use tokio::time::Instant;
 
 use super::MarketplaceState;
-use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::feature_flags;
 
 /// The application the Shop's flags are read under: a key `shop-x` is `dapps-shop-x` in the file.
@@ -59,67 +55,115 @@ pub enum CardAccess {
     Paused,
 }
 
-const TIMEOUT: Duration = Duration::from_secs(5);
-
 /// How many refresh periods a failed read keeps the last answer for.
 pub const STALE_AFTER_REFRESHES: u32 = 10;
 const STALE_AT_LEAST: Duration = Duration::from_secs(600);
 
-/// Whether an answer read `age` ago still stands while the service cannot be read.
-fn still_stands(age: Duration, refresh: Duration) -> bool {
-    age <= (refresh * STALE_AFTER_REFRESHES).max(STALE_AT_LEAST)
-}
-
-/// Where the flags come from (`SHOP_FEATURE_FLAGS_*`, as sites' `FEATURE_FLAGS_URL` and `FEATURE_FLAGS_ORIGIN`).
-#[derive(Clone, Debug)]
+/// The publisher owns all URLs. Each consumer can independently disable remote flags.
+#[derive(Clone, Copy, Debug)]
 pub struct Source {
-    /// The service's base URL; empty reads only the local overrides.
-    pub url: String,
-    /// The site the flags are asked for (an origin such as `https://decentraland.org`).
-    pub origin: String,
+    pub enabled: bool,
     pub refresh: Duration,
 }
 
 impl Default for Source {
     fn default() -> Self {
         Self {
-            url: String::new(),
-            origin: String::new(),
+            enabled: false,
             refresh: Duration::from_secs(60),
         }
     }
 }
 
-/// The flags as this node enforces them, and the last document the service answered.
+/// A replica reading an unchanged row must never extend its remaining lifetime.
+/// Check elapsed time at use as well, in case the local reader stops.
+pub(crate) struct TimedDocument {
+    document: Value,
+    observed: Instant,
+    valid_for: Duration,
+}
+
+impl TimedDocument {
+    pub(crate) fn new(
+        publication: feature_flags::Published,
+        observed: Instant,
+        max_age: Duration,
+    ) -> Option<Self> {
+        Some(Self {
+            document: publication.document,
+            observed,
+            valid_for: max_age.checked_sub(publication.age)?,
+        })
+    }
+
+    pub(crate) fn current(&self) -> Option<&Value> {
+        (self.observed.elapsed() <= self.valid_for).then_some(&self.document)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn for_tests(document: Value) -> Self {
+        Self {
+            document,
+            observed: Instant::now(),
+            valid_for: Duration::MAX,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Held {
+    stamped: bool,
+    fetched: Option<TimedDocument>,
+    overrides: Option<HashMap<String, bool>>,
+}
+
+impl Held {
+    fn enabled_variant(&self, feature: &str) -> Option<&Value> {
+        let key = format!("{APP}-{feature}");
+        let doc = self
+            .fetched
+            .as_ref()
+            .and_then(TimedDocument::current)
+            .unwrap_or(&Value::Null);
+        let enabled = self
+            .overrides
+            .as_ref()?
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| doc["flags"][&key].as_bool() == Some(true));
+        enabled.then(|| &doc["variants"][&key])
+    }
+}
+
 pub struct DappsFlags {
-    snapshot: feature_flags::Snapshot,
-    fetched: Mutex<Option<(Value, Instant)>>,
-    /// The local overrides as last read, applied while they cannot be read again; `None` until the first read.
-    overrides: Mutex<Option<Vec<(String, bool)>>>,
+    held: RwLock<Held>,
+    reload: tokio::sync::Mutex<()>,
 }
 
 impl DappsFlags {
-    /// Every flag off until the first read. Tests (and `test-support` builds) start with the Marketplace on, so a
-    /// test of a resale, a bid or a list exercises it; a test of the rollout switches it off.
     pub(super) fn new() -> Self {
-        let on = cfg!(any(test, feature = "test-support"));
+        // Test fixtures exercise bids, lists and resales until a test turns them off.
+        #[cfg(any(test, feature = "test-support"))]
+        let held = Held {
+            stamped: false,
+            fetched: Some(TimedDocument::for_tests(document(true))),
+            overrides: Some(HashMap::new()),
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let held = Held::default();
         Self {
-            snapshot: feature_flags::Snapshot::from_document(document(on), false),
-            fetched: Mutex::new(None),
-            overrides: Mutex::new(None),
+            held: RwLock::new(held),
+            reload: tokio::sync::Mutex::new(()),
         }
     }
 
     fn enabled(&self, feature: &str) -> bool {
-        self.snapshot.enabled(APP, feature)
+        self.held.read().enabled_variant(feature).is_some()
     }
 
-    /// An enabled flag's variant object, `Null` when the document carries none;
-    /// `None` while the flag is off, unset, or the document is not held.
+    /// An enabled flag's variant object, `Null` when the document carries none.
     pub fn variant(&self, feature: &str) -> Option<Value> {
-        let key = format!("{APP}-{feature}");
-        let doc = self.snapshot.document();
-        (doc["flags"][&key].as_bool() == Some(true)).then(|| doc["variants"][&key].clone())
+        self.held.read().enabled_variant(feature).cloned()
     }
 
     /// [`Self::variant`]'s payload value, `Null` when it has none.
@@ -147,20 +191,29 @@ impl DappsFlags {
     /// Flags as a node holds them after reading `flags` (`dapps-` keys): for a test of a service that reads them.
     pub fn for_tests(flags: &[(&str, bool)]) -> Arc<Self> {
         let held = Self::new();
-        held.snapshot
-            .replace_sourced(json!({ "flags": {}, "variants": {} }), false);
+        held.set_document(document(false));
         for (feature, on) in flags {
             held.set_for_tests(feature, *on);
         }
         Arc::new(held)
     }
 
+    fn set_document(&self, doc: Value) {
+        *self.held.write() = Held {
+            stamped: false,
+            fetched: Some(TimedDocument::for_tests(doc)),
+            overrides: Some(HashMap::new()),
+        };
+    }
+
     /// Turns one `dapps` flag (`shop-x`) on or off, keeping the rest of the document.
     pub fn set_for_tests(&self, feature: &str, on: bool) {
-        let (doc, sourced) = self.snapshot.held();
-        let mut doc = (*doc).clone();
+        let mut held = self.held.write();
+        let doc = &mut held
+            .fetched
+            .get_or_insert_with(|| TimedDocument::for_tests(document(false)))
+            .document;
         doc["flags"][format!("{APP}-{feature}")] = json!(on);
-        self.snapshot.replace_sourced(doc, sourced);
     }
 
     pub fn set_variant_for_tests(&self, feature: &str, value: Value) {
@@ -173,12 +226,14 @@ impl DappsFlags {
 
     /// Sets a flag and its whole variant object, as the service answers them.
     pub fn set_variant_object_for_tests(&self, feature: &str, on: bool, variant: Value) {
-        let (doc, sourced) = self.snapshot.held();
-        let mut doc = (*doc).clone();
+        let mut held = self.held.write();
+        let doc = &mut held
+            .fetched
+            .get_or_insert_with(|| TimedDocument::for_tests(document(false)))
+            .document;
         let key = format!("{APP}-{feature}");
         doc["flags"][&key] = json!(on);
         doc["variants"][&key] = variant;
-        self.snapshot.replace_sourced(doc, sourced);
     }
 }
 
@@ -187,6 +242,7 @@ pub(crate) fn refusal() -> String {
     format!("the Marketplace's features are off on this node ({APP}-{MARKETPLACE_FEATURES})")
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn document(marketplace: bool) -> Value {
     let flags = if marketplace {
         json!({ format!("{APP}-{MARKETPLACE_FEATURES}"): true })
@@ -234,112 +290,54 @@ impl MarketplaceState {
         Err(super::wire::ApiError::http(403, refusal()))
     }
 
-    /// Reads the service (when configured) and applies the local overrides on top. A failed read keeps the last
-    /// document the service answered while it still stands (see the module doc); before any answer, and once it
-    /// no longer does, only the overrides count. The overrides that cannot be read are the ones last read, and the
-    /// document is replaced either way, so an answer that no longer stands is dropped. Until the overrides have been
-    /// read once every flag is off, so a local `false` is never skipped.
+    /// A DB error keeps the last successful read under the original deadline.
+    /// A failed upstream attempt still has a last good document when one exists.
     pub async fn refresh_feature_flags(&self) -> anyhow::Result<()> {
-        if !self.flags_source.url.is_empty() {
-            match self.fetch_feature_flags().await {
-                Ok(doc) => *self.dapps_flags.fetched.lock() = Some((doc, Instant::now())),
-                Err(error) => {
-                    let mut held = self.dapps_flags.fetched.lock();
-                    match held.as_ref().map(|(_, at)| at.elapsed()) {
-                        Some(age) if still_stands(age, self.flags_source.refresh) => {
-                            tracing::warn!(%error, age_secs = age.as_secs(), "dapps feature flags: keeping the last answer")
-                        }
-                        Some(age) => {
-                            tracing::error!(%error, age_secs = age.as_secs(), "dapps feature flags: the last answer is too old, only this node's overrides count");
-                            *held = None;
-                        }
-                        None => {
-                            tracing::warn!(%error, "dapps feature flags: no answer yet, only this node's overrides count")
-                        }
-                    }
-                }
-            }
+        let _reload = self.dapps_flags.reload.lock().await;
+        let observed = Instant::now();
+        let publication = if self.flags_source.enabled {
+            feature_flags::published(&self.pool, APP).await
+        } else {
+            Ok(None)
+        };
+        let overrides = feature_flags::local_overrides(&self.pool, APP).await;
+        let mut held = self.dapps_flags.held.write();
+        if let Ok(values) = &overrides {
+            held.overrides = Some(values.iter().cloned().collect());
         }
-        let fetched = self
-            .dapps_flags
-            .fetched
-            .lock()
-            .as_ref()
-            .map(|(doc, _)| doc.clone());
-        let sourced = fetched.is_some();
-        let base = fetched.unwrap_or_else(|| document(false));
-        let read = feature_flags::local_overrides(&self.pool, APP).await;
-        let overrides = match &read {
-            Ok(overrides) => {
-                *self.dapps_flags.overrides.lock() = Some(overrides.clone());
-                Some(overrides.clone())
+        let max_age = self
+            .flags_source
+            .refresh
+            .saturating_mul(STALE_AFTER_REFRESHES)
+            .max(STALE_AT_LEAST);
+        match publication.context("reading the shared dapps feature flags")? {
+            Some(doc) => {
+                held.fetched = TimedDocument::new(doc, observed, max_age);
+                held.stamped = held.fetched.is_some();
             }
-            Err(_) => self.dapps_flags.overrides.lock().clone(),
-        };
-        let (doc, sourced) = match overrides {
-            Some(overrides) => (
-                feature_flags::apply_local_overrides(base, &overrides),
-                sourced,
-            ),
-            None => (document(false), false),
-        };
-        self.dapps_flags.snapshot.replace_sourced(doc, sourced);
-        read.map(drop)
+            None if !self.flags_source.enabled || !held.stamped => {
+                held.fetched = None;
+                held.stamped = false;
+            }
+            // A legacy writer can replace the database row during rollout.
+            // Keep only our last canonical bytes, with the original deadline.
+            None => {}
+        }
+        overrides
+            .map(drop)
             .context("reading the dapps feature flag overrides")
-    }
-
-    async fn fetch_feature_flags(&self) -> anyhow::Result<Value> {
-        let source = &self.flags_source;
-        let url = format!("{}/{APP}.json", source.url.trim_end_matches('/'));
-        // The Shop's outbound guard (as its Stripe, captcha and RPC URLs): no private, internal or single-label host.
-        if !crate::http::is_safe_http_url(&url) {
-            let host = reqwest::Url::parse(&url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_default();
-            anyhow::bail!(
-                "SHOP_FEATURE_FLAGS_URL host {host}: refused by the SSRF guard (private, internal or single-label host)"
-            );
-        }
-        let target = reqwest::Url::parse(&url).context("SHOP_FEATURE_FLAGS_URL is not a URL")?;
-        let referer = format!("{}/", source.origin.trim_end_matches('/'));
-        feature_flags::fetch_document(&self.http, target, &referer, TIMEOUT).await
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl MarketplaceState {
     pub fn set_marketplace_features(&self, on: bool) {
-        self.dapps_flags
-            .snapshot
-            .replace_sourced(document(on), false);
+        self.dapps_flags.set_document(document(on));
     }
 
     pub fn set_dapps_document(&self, doc: Value) {
-        self.dapps_flags.snapshot.replace_sourced(doc, false);
+        self.dapps_flags.set_document(doc);
     }
-}
-
-/// The refresh job: at start, then every `SHOP_FEATURE_FLAGS_REFRESH_SECS`.
-pub(super) fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
-    let state = state.clone();
-    let interval = state.flags_source.refresh.max(Duration::from_secs(10));
-    // The service answers by Referer: the site asked as decides the answer, so it is logged once.
-    if state.flags_source.url.is_empty() {
-        tracing::info!(
-            "dapps feature flags: no service configured, only this node's overrides count"
-        );
-    } else {
-        tracing::info!(url = %state.flags_source.url, origin = %state.flags_source.origin, "dapps feature flags");
-    }
-    jobs.spawn_periodic(
-        "shop-dapps-flags",
-        PeriodicCfg::every(interval),
-        move |_ctx| {
-            let state = state.clone();
-            async move { state.refresh_feature_flags().await }
-        },
-    );
 }
 
 #[cfg(test)]
@@ -384,10 +382,7 @@ mod tests {
         assert_eq!(DappsFlags::new().card_purchases(), CardAccess::Paused);
         let flags = DappsFlags::for_tests(&[]);
         assert_eq!(flags.card_purchases(), CardAccess::Paused);
-        flags.snapshot.replace_sourced(
-            json!({ "flags": { "dapps-shop-credits-card": "true" } }),
-            false,
-        );
+        flags.set_document(json!({ "flags": { "dapps-shop-credits-card": "true" } }));
         assert_eq!(
             flags.card_purchases(),
             CardAccess::Paused,
@@ -433,67 +428,37 @@ mod tests {
         assert!(!DappsFlags::new().credits_mana_split());
         let flags = DappsFlags::for_tests(&[]);
         assert!(!flags.credits_mana_split());
-        flags.snapshot.replace_sourced(
-            json!({ "flags": { "dapps-shop-credits-mana-split": "true" } }),
-            false,
-        );
+        flags.set_document(json!({ "flags": { "dapps-shop-credits-mana-split": "true" } }));
         assert!(!flags.credits_mana_split(), "only `true` turns it on");
         flags.set_for_tests(CREDITS_MANA_SPLIT, true);
         assert!(flags.credits_mana_split());
     }
 
-    #[test]
-    fn a_failed_read_keeps_the_last_answer_for_ten_refreshes_and_ten_minutes_at_least() {
-        let minute = Duration::from_secs(60);
-        assert!(still_stands(
-            Duration::from_secs(599),
-            Duration::from_secs(10)
-        ));
-        assert!(!still_stands(
-            Duration::from_secs(601),
-            Duration::from_secs(10)
-        ));
-        assert!(still_stands(minute * 10, minute));
-        assert!(still_stands(minute * 20, minute * 2));
-        assert!(!still_stands(minute * 21, minute * 2));
-    }
-
-    /// An answer too old to stand is dropped even when the overrides cannot be read: the overrides last read
-    /// still apply, every other flag is off.
-    #[tokio::test]
-    async fn an_answer_too_old_is_dropped_while_the_overrides_cannot_be_read() {
-        let unreachable = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://postgres@127.0.0.1:1/postgres")
-            .unwrap();
-        let state = MarketplaceState::new(
-            unreachable,
-            crate::http::Outbound::for_tests(),
-            super::super::Settings::for_tests(),
-        )
-        .with_feature_flags(Source {
-            // Refused by the outbound guard, so the read fails without a network.
-            url: "http://127.0.0.1".into(),
-            ..Source::default()
-        });
+    #[tokio::test(start_paused = true)]
+    async fn expiry_keeps_overrides_and_drops_remote_variants_even_if_the_reader_stops() {
+        let flags = DappsFlags::new();
         let outfits = format!("{APP}-{OUTFIT_CREATORS}");
-        let long_ago = Instant::now() - Duration::from_secs(3600);
-        *state.dapps_flags.fetched.lock() = Some((document(true), long_ago));
-        *state.dapps_flags.overrides.lock() = Some(vec![(outfits.clone(), true)]);
-        assert!(state.marketplace_features());
-
-        assert!(state.refresh_feature_flags().await.is_err());
-        assert!(state.dapps_flags.fetched.lock().is_none());
-        assert!(!state.marketplace_features(), "the old answer is dropped");
-        assert!(
-            state.dapps_flags.snapshot.enabled(APP, OUTFIT_CREATORS),
-            "the overrides last read still apply"
-        );
+        let mut doc = document(true);
+        doc["variants"][&outfits] = json!({"payload":{"value":"allowed"}});
+        let publication = feature_flags::Published {
+            document: doc,
+            age: Duration::from_secs(599),
+            healthy: false,
+        };
+        *flags.held.write() = Held {
+            stamped: false,
+            fetched: TimedDocument::new(publication, Instant::now(), STALE_AT_LEAST),
+            overrides: Some(HashMap::from([(outfits, true)])),
+        };
+        assert!(flags.enabled(MARKETPLACE_FEATURES));
+        assert_eq!(flags.variant_value(OUTFIT_CREATORS), Some(json!("allowed")));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!flags.enabled(MARKETPLACE_FEATURES));
+        assert_eq!(flags.variant(OUTFIT_CREATORS), Some(Value::Null));
     }
 
-    /// A refused source is named by its host: the rest of its URL may hold a token.
     #[tokio::test]
-    async fn a_refused_flags_source_names_only_its_host() {
+    async fn a_held_document_cannot_open_the_market_before_the_first_override_read() {
         let unreachable = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy("postgres://postgres@127.0.0.1:1/postgres")
@@ -504,42 +469,111 @@ mod tests {
             super::super::Settings::for_tests(),
         )
         .with_feature_flags(Source {
-            url: "http://user-example:pw-example@10.0.0.5/path-token?key=query-token".into(),
+            enabled: true,
             ..Source::default()
         });
-        let err = state.fetch_feature_flags().await.unwrap_err();
-        for text in [format!("{err:#}"), format!("{err:?}")] {
-            assert!(text.contains("host 10.0.0.5"), "{text}");
-            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
-                assert!(!text.contains(secret), "{secret} in {text}");
-            }
-        }
+        state.dapps_flags.held.write().overrides = None;
+        assert!(state.refresh_feature_flags().await.is_err());
+        assert!(state.dapps_flags.held.read().fetched.is_some());
+        assert!(!state.marketplace_features());
     }
 
-    /// Before the overrides have been read once, a held answer does not apply: a local `false` could be missing.
     #[tokio::test]
-    async fn every_flag_stays_off_until_the_overrides_have_been_read_once() {
-        let unreachable = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://postgres@127.0.0.1:1/postgres")
-            .unwrap();
+    async fn shared_publications_honor_shop_grace_and_override_precedence_on_another_replica() {
+        let Some(db) = crate::test_db::OwnDatabase::create("shared_shop_flags").await else {
+            return;
+        };
         let state = MarketplaceState::new(
-            unreachable,
+            db.another_pool(1).await,
             crate::http::Outbound::for_tests(),
             super::super::Settings::for_tests(),
-        );
-        *state.dapps_flags.fetched.lock() = Some((document(true), Instant::now()));
-        assert!(state.marketplace_features());
-
-        assert!(state.refresh_feature_flags().await.is_err());
-        assert!(
-            state.dapps_flags.fetched.lock().is_some(),
-            "the answer is still held"
-        );
+        )
+        .with_feature_flags(Source {
+            enabled: true,
+            refresh: Duration::from_secs(120),
+        });
+        sqlx::query(
+            "INSERT INTO explore_api.feature_flags (app, document, fetched_at)
+            VALUES ('dapps', $1, timezone('UTC', now()) - interval '15 minutes')",
+        )
+        .bind(document(true))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        state.refresh_feature_flags().await.unwrap();
         assert!(
             !state.marketplace_features(),
-            "no flag applies before the overrides are read"
+            "an unmarked legacy row cannot open features"
         );
+        sqlx::query(
+            "UPDATE explore_api.feature_flags SET published_at=fetched_at, failed=true
+            WHERE app='dapps'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            state.marketplace_features(),
+            "the last success is within ten refresh periods"
+        );
+        let deadline = {
+            let held = state.dapps_flags.held.read();
+            let doc = held.fetched.as_ref().unwrap();
+            doc.observed + doc.valid_for
+        };
+        sqlx::query("UPDATE explore_api.feature_flags SET document=$1, fetched_at=timezone('UTC',now()) WHERE app='dapps'")
+            .bind(document(false)).execute(&db.pool).await.unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            state.marketplace_features(),
+            "a legacy write cannot replace held flags"
+        );
+        {
+            let held = state.dapps_flags.held.read();
+            let doc = held.fetched.as_ref().unwrap();
+            assert_eq!(doc.observed + doc.valid_for, deadline);
+        }
+        let key = format!("{APP}-{MARKETPLACE_FEATURES}");
+        feature_flags::set_local_flag(&db.pool, APP, &key, false)
+            .await
+            .unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            !state.marketplace_features(),
+            "a local refusal takes precedence"
+        );
+        feature_flags::clear_local_flag(&db.pool, APP, &key)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE explore_api.feature_flags SET
+            fetched_at=timezone('UTC', now()) - interval '21 minutes',
+            published_at=timezone('UTC', now()) - interval '21 minutes' WHERE app='dapps'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            !state.marketplace_features(),
+            "rereading an old publication does not renew it"
+        );
+        feature_flags::set_local_flag(&db.pool, APP, &key, true)
+            .await
+            .unwrap();
+        state.refresh_feature_flags().await.unwrap();
+        assert!(
+            state.marketplace_features(),
+            "local overrides survive stale data"
+        );
+        state.pool.close().await;
+        assert!(state.refresh_feature_flags().await.is_err());
+        assert!(
+            state.marketplace_features(),
+            "local overrides survive read failures"
+        );
+        db.drop().await;
     }
 
     #[test]

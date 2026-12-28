@@ -1,11 +1,13 @@
 //! `catalyst-scene-insights`: the scene insights API (crate docs in `lib.rs`), listening on
-//! `SCENE_INSIGHTS_BIND`, and its health routes on `SCENE_INSIGHTS_HEALTH_BIND`, until SIGINT or
+//! `SCENE_INSIGHTS_BIND`, and its health and service metrics routes on `SCENE_INSIGHTS_HEALTH_BIND`, until SIGINT or
 //! SIGTERM.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use catalyst_scene_insights::metrics;
 use clap::Parser;
+use tracing_subscriber::prelude::*;
 
 use catalyst_scene_insights::access::Access;
 use catalyst_scene_insights::api::{self, AppState};
@@ -17,11 +19,14 @@ use catalyst_scene_insights::upstream::Upstream;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let handle = metrics::install()?;
+    tokio::spawn(dcl_metrics::upkeep(handle.clone()));
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("catalyst_scene_insights=info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(metrics::LogMetrics)
+        .with(tracing_subscriber::fmt::layer().with_target(false))
         .init();
 
     let cli = Cli::parse();
@@ -81,8 +86,11 @@ async fn main() -> anyhow::Result<()> {
     let (stop, _) = tokio::sync::watch::channel(false);
     let api = axum::serve(listener, api::app(state.clone(), cli.trusted_proxies()?))
         .with_graceful_shutdown(wait(stop.clone()));
-    let probes = axum::serve(health, api::health_router(state.clone()))
-        .with_graceful_shutdown(wait(stop.clone()));
+    let probes = axum::serve(
+        health,
+        api::health_router(state.clone()).merge(metrics::router(handle)),
+    )
+    .with_graceful_shutdown(wait(stop.clone()));
     tokio::spawn(async move {
         shutdown_signal().await;
         // Open tails end so graceful shutdown completes; their clients resume elsewhere.

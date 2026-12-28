@@ -1,4 +1,4 @@
-import type { MeshPredicate, Scene, Vector3 } from '@babylonjs/core';
+import type { MeshPredicate, Ray, Scene, Vector3 } from '@babylonjs/core';
 
 export const LEFT_BUTTON = 0;
 export const MIDDLE_BUTTON = 1;
@@ -17,16 +17,23 @@ export function getPointerCoords(
   ndc?: { x: number; y: number },
   predicate: MeshPredicate = () => true,
 ): Vector3 | null {
-  let x = scene.pointerX;
-  let y = scene.pointerY;
-  if (ndc) {
-    // scene.pick takes the same CSS-pixel coords as scene.pointerX/Y.
-    const engine = scene.getEngine();
-    const scale = engine.getHardwareScalingLevel();
-    const width = engine.getRenderWidth() * scale;
-    const height = engine.getRenderHeight() * scale;
-    x = ((ndc.x + 1) / 2) * width;
-    y = ((1 - ndc.y) / 2) * height;
-  }
+  const { x, y } = pointerPixels(scene, ndc);
   return scene.pick(x, y, predicate)?.pickedPoint ?? null;
+}
+
+/** The camera ray through a viewport point (see {@link getPointerCoords}), or null with no camera. */
+export function getPointerRay(scene: Scene, ndc?: { x: number; y: number }): Ray | null {
+  if (!scene.activeCamera) return null;
+  const { x, y } = pointerPixels(scene, ndc);
+  return scene.createPickingRay(x, y, null, scene.activeCamera);
+}
+
+/** A viewport point in the CSS-pixel coords `scene.pick` takes, like `scene.pointerX/Y`. */
+function pointerPixels(scene: Scene, ndc?: { x: number; y: number }) {
+  if (!ndc) return { x: scene.pointerX, y: scene.pointerY };
+  const engine = scene.getEngine();
+  const scale = engine.getHardwareScalingLevel();
+  const width = engine.getRenderWidth() * scale;
+  const height = engine.getRenderHeight() * scale;
+  return { x: ((ndc.x + 1) / 2) * width, y: ((1 - ndc.y) / 2) * height };
 }

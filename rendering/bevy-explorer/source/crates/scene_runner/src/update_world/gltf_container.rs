@@ -10,10 +10,11 @@ use bevy::{
     animation::AnimationTarget,
     asset::{LoadState, RenderAssetTransferPriority},
     ecs::{
+        entity::EntityHashSet,
         schedule::ScheduleConfigs,
         system::{ScheduleSystem, SystemParam},
     },
-    gltf::{Gltf, GltfExtras, GltfLoaderSettings},
+    gltf::{Gltf, GltfExtras, GltfLoaderSettings, GltfSourceMode},
     pbr::NotShadowCaster,
     platform::{
         collections::{HashMap, HashSet},
@@ -21,7 +22,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, Indices, VertexAttributeValues},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, Indices, VertexAttributeValues},
         render_asset::RenderAssetUsages,
         view::NoFrustumCulling,
     },
@@ -49,6 +50,7 @@ use crate::{
             ShadowCasterOverride,
         },
         mesh_collider::{ColliderType, CtCollider},
+        mesh_renderer::{set_mesh, MeshDefinition},
         trigger_area::CtTrigger,
     },
     ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneSets,
@@ -103,11 +105,8 @@ impl GltfDefinition {
 
 /// The mesh/skin/material/animation names a scene sees in `GltfContainerLoadingState`.
 ///
-/// Extracted once per glTF, after which `Gltf::source` is dropped: bevy retains the whole
-/// parsed document *and* the GLB binary blob there for the asset's lifetime, and these four
-/// lists were the only thing we ever read from it (24MB on cleantheclub, 57MB on flagtag,
-/// measured headless). Cached rather than re-read because a second container sharing the
-/// same glTF arrives after the source is gone.
+/// The source document is released once the names are cached for later containers
+/// sharing this asset.
 #[derive(Clone, Default)]
 pub struct GltfNames {
     pub meshes: Vec<String>,
@@ -224,8 +223,8 @@ fn maintain_gltf_name_cache(
 }
 
 /// Without a renderer the names a scene is told are the only thing read from a glTF's source, so
-/// they are cached as soon as it loads and the document and GLB blob released. Otherwise a model
-/// the scene only preloads (`AssetLoad`) keeps both for as long as it stays loaded.
+/// they are cached as soon as it loads and the document released. Otherwise a model
+/// the scene only preloads (`AssetLoad`) keeps the document for as long as it stays loaded.
 fn release_gltf_sources(
     mut events: EventReader<AssetEvent<Gltf>>,
     mut cache: ResMut<GltfNameCache>,
@@ -278,6 +277,10 @@ impl Plugin for GltfDefinitionPlugin {
                 .in_set(GltfLinkSet)
                 .after(anim_last_system!())
                 .before(TransformSystem::TransformPropagate),
+        );
+        app.add_systems(
+            PostUpdate,
+            update_gltf_linked_morph_weights.after(bevy::render::mesh::inherit_weights),
         );
         app.add_systems(Update, debug_modifiers);
 
@@ -444,7 +447,7 @@ pub fn scene_gltf_loader_settings(
         } else {
             RenderAssetUsages::RENDER_WORLD
         };
-        s.include_source = true;
+        s.source = GltfSourceMode::Document;
         s.transfer_priority = transfer_priority;
     }
 }
@@ -458,7 +461,7 @@ fn collider_gltf_loader_settings(s: &mut GltfLoaderSettings) {
     s.load_lights = false;
     s.load_meshes = RenderAssetUsages::MAIN_WORLD;
     s.load_materials = RenderAssetUsages::empty();
-    s.include_source = false;
+    s.source = GltfSourceMode::None;
 }
 
 fn update_gltf(
@@ -485,12 +488,10 @@ fn update_gltf(
         Option<&SceneEntityDefinitionHandle>,
         Option<&StandInContent>,
     )>,
-    (scene_defs, gltfs, images, ipfas, mut base_mats): (
+    (scene_defs, gltfs, ipfas): (
         Res<Assets<EntityDefinition>>,
         Res<Assets<Gltf>>,
-        Res<Assets<Image>>,
         IpfsAssetServer,
-        ResMut<Assets<StandardMaterial>>,
     ),
     mut scene_spawner: ResMut<SceneSpawner>,
     mut contexts: Query<(Entity, &mut RendererSceneContext, Has<SceneResourceLookup>)>,
@@ -534,6 +535,9 @@ fn update_gltf(
         };
     };
 
+    // the containers whose model is loaded again this run: deferred commands replace or remove
+    // their handle
+    let mut reloaded = EntityHashSet::default();
     for (ent, scene_ent, gltf, maybe_loaded, has_gltf_processed, source, part, ready) in
         new_gltfs.iter()
     {
@@ -577,6 +581,7 @@ fn update_gltf(
             }
         }
         debug!("{} has {}", scene_ent.id, gltf.0.src);
+        reloaded.insert(ent);
 
         commands
             .entity(ent)
@@ -656,6 +661,10 @@ fn update_gltf(
     }
 
     for (ent, scene_ent, h_gltf, def) in unprocessed_gltfs.iter() {
+        // the handle seen here is the one from before the reload: it is not spawned
+        if reloaded.contains(&ent) {
+            continue;
+        }
         match ipfas.load_state(h_gltf.0.id()) {
             bevy::asset::LoadState::Loaded => (),
             bevy::asset::LoadState::Failed(e) => {
@@ -682,30 +691,6 @@ fn update_gltf(
             continue;
         };
         let gltf_scene_handle = gltf.default_scene.as_ref();
-
-        // validate texture types
-        for h_mat in gltf.materials.iter() {
-            let Some(mat) = base_mats.get_mut(h_mat) else {
-                continue;
-            };
-
-            if let Some(h_base) = mat.base_color_texture.as_ref() {
-                if let Some(LoadState::Loading) = ipfas.asset_server().get_load_state(h_base) {
-                    continue;
-                }
-
-                if let Some(texture) = images.get(h_base) {
-                    if texture.texture_descriptor.format.sample_type(None, None)
-                        != Some(bevy::render::render_resource::TextureSampleType::Float {
-                            filterable: true,
-                        })
-                    {
-                        warn!("invalid format for base color texture, disabling");
-                        mat.base_color_texture = None;
-                    }
-                }
-            }
-        }
 
         match gltf_scene_handle {
             Some(gltf_scene_handle) => {
@@ -769,7 +754,7 @@ fn set_node_collider<T: ColliderType>(
 // marks a container whose underlying gltf asset failed to load, so that
 // retry_repaired_gltfs watches it for a repair
 #[derive(Component)]
-struct GltfAssetFailed;
+pub struct GltfAssetFailed;
 
 // a gltf that failed to load may be repaired externally (draco-compressed
 // geometry is decompressed into the cache by the image_processing plugin,
@@ -874,7 +859,7 @@ pub struct SceneResourceLookup {
 /// The converted meshes of every scene, by the salted hash of their data and whether they are
 /// drawn.
 #[derive(Resource)]
-pub(crate) struct SharedMeshes {
+pub struct SharedMeshes {
     /// random for the process and hashed in first, so a scene cannot choose mesh data whose
     /// hash equals another scene's mesh's. `None` when `getrandom` has no entropy source
     hash_salt: Option<[u8; 16]>,
@@ -907,6 +892,30 @@ impl SharedMeshes {
         self.by_hash.len()
     }
 
+    /// The mesh a scene draws for `source`, a primitive of an unskinned node, as
+    /// [`Self::get_or_convert`] gives it, recorded in `lookup`. `None` when `source` is not
+    /// loaded.
+    pub fn drawn_unskinned(
+        &mut self,
+        source: &Handle<Mesh>,
+        lookup: &mut SceneResourceLookup,
+        meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
+        asset_server: &AssetServer,
+    ) -> Option<Handle<Mesh>> {
+        self.get_or_convert(
+            source,
+            false,
+            true,
+            lookup,
+            true,
+            meshes,
+            images,
+            asset_server,
+        )
+        .map(|(mesh, ..)| mesh.0)
+    }
+
     /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
     /// that draws as this one does (any scene's when hashes are salted; without a salt, only
     /// this scene's own), else `source` converted in place and cached. The flag is whether this
@@ -919,6 +928,7 @@ impl SharedMeshes {
         lookup: &mut SceneResourceLookup,
         record: bool,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         asset_server: &AssetServer,
     ) -> Option<(ProcessedMesh, CachedMeshData, bool)> {
         let source_data = meshes.get(source)?;
@@ -954,7 +964,7 @@ impl SharedMeshes {
         let (mesh, data, converted) = match cached {
             Some((mesh, data)) => (mesh, data, false),
             None => {
-                let mesh = convert_mesh(meshes, source, visuals, is_skinned)?;
+                let mesh = convert_mesh(meshes, images, source, visuals, is_skinned)?;
                 let data = CachedMeshData {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
@@ -1005,6 +1015,7 @@ fn maintain_shared_meshes(
     mut events: EventReader<AssetEvent<Mesh>>,
     mut shared: ResMut<SharedMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     for event in events.read() {
         match *event {
@@ -1054,7 +1065,8 @@ fn maintain_shared_meshes(
                     }
                     let source = Handle::Weak(id);
                     data.mesh = SharedMesh::Unprocessed(source.clone());
-                    if let Some(mesh) = convert_mesh(&mut meshes, &source, visuals, data.is_skinned)
+                    if let Some(mesh) =
+                        convert_mesh(&mut meshes, &mut images, &source, visuals, data.is_skinned)
                     {
                         data.mesh = SharedMesh::Processed(mesh);
                     }
@@ -1065,20 +1077,20 @@ fn maintain_shared_meshes(
     }
 }
 
-/// Converts a loaded glTF mesh in place: joint weights normalized, joints and weights removed
-/// from an unskinned mesh (bevy crashes if an unskinned mesh has them, or a skinned one lacks
-/// them), and uploaded when drawn. A colliders part's meshes never reach the gpu.
-/// `None` when the mesh is not loaded.
+/// Converts a loaded glTF mesh in place: joints and weights removed from an unskinned mesh (bevy
+/// crashes if an unskinned mesh has them, or a skinned one lacks them), and when drawn, uploaded
+/// with its joint weights normalized and its morph targets. A colliders part's meshes never reach
+/// the gpu. `None` when the mesh is not loaded.
 fn convert_mesh(
     meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
     mesh: &Handle<Mesh>,
     visuals: bool,
     is_skinned: bool,
 ) -> Option<ProcessedMesh> {
     let mesh_data = meshes.get_mut(mesh)?;
-    mesh_data.normalize_joint_weights();
     if visuals {
-        mesh_data.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+        common::util::upload_mesh(mesh_data, images);
     }
     if !is_skinned {
         mesh_data.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
@@ -1206,6 +1218,7 @@ type GltfNode = (
     Option<&'static DirectionalLight>,
     Option<&'static PointLight>,
     Option<&'static SpotLight>,
+    Has<MeshMorphWeights>,
 );
 
 /// What processing a node reads and writes, besides its model's progress and its scene's
@@ -1216,6 +1229,7 @@ pub(crate) struct NodeProcessing<'w, 's> {
     base_mats: Res<'w, Assets<StandardMaterial>>,
     bound_mats: ResMut<'w, Assets<SceneMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
@@ -1236,6 +1250,95 @@ struct Model<'a> {
 
 /// A material of the model is not loaded: the model is spawned again.
 struct MissingMaterial;
+
+/// The names that mark a mesh primitive as a collider or a trigger, neither of which is drawn:
+/// the primitive's own name (its mesh's), else its node's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColliderMarks<'a> {
+    /// the name that marks a collider (`_collider`)
+    pub collider_name: Option<&'a str>,
+    /// a name marks a trigger (`_trigger`)
+    pub is_trigger: bool,
+}
+
+impl<'a> ColliderMarks<'a> {
+    pub fn of(own: Option<&'a str>, node: Option<&'a str>) -> Self {
+        let marked = |mark: &str| {
+            let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
+            own.filter(marked).or_else(|| node.filter(marked))
+        };
+        Self {
+            collider_name: marked("_collider"),
+            is_trigger: marked("_trigger").is_some(),
+        }
+    }
+
+    /// Whether the primitive is drawn.
+    pub fn drawn(&self) -> bool {
+        self.collider_name.is_none() && !self.is_trigger
+    }
+}
+
+/// The scene material a glTF material draws with in a scene: the one made for the scene
+/// before, else a copy clipped to `bounds`, kept in `lookup`. A base colour texture the
+/// material cannot filter is left out of the copy. The flag is whether this call made it.
+/// `None` while the glTF material is not loaded.
+pub fn scene_gltf_material(
+    lookup: &mut SceneResourceLookup,
+    base_materials: &Assets<StandardMaterial>,
+    images: &Assets<Image>,
+    materials: &mut Assets<SceneMaterial>,
+    material: &Handle<StandardMaterial>,
+    bounds: &SceneBounds,
+    oob: f32,
+) -> Option<(Handle<SceneMaterial>, bool)> {
+    if let Some(made) = lookup.materials.get(material) {
+        return Some((made.clone(), false));
+    }
+    let base = base_materials.get(material)?;
+    let bound = SceneBound::new(bounds, oob);
+    let base_color_texture = filterable_base_color(images, base);
+    let made = if base_color_texture != base.base_color_texture {
+        materials.add(gltf_scene_material(
+            &StandardMaterial {
+                base_color_texture,
+                ..base.clone()
+            },
+            bound,
+        ))
+    } else {
+        materials.add(gltf_scene_material(base, bound))
+    };
+    lookup.materials.insert(material.clone(), made.clone());
+    Some((made, true))
+}
+
+/// `material`'s base colour texture, unless its format cannot be filtered: a scene material
+/// samples it filtered, so such a texture would fail the draw. Shared by a model's own materials
+/// and by a scene `Material` that takes a glTF material as its base.
+pub fn filterable_base_color(
+    images: &Assets<Image>,
+    material: &StandardMaterial,
+) -> Option<Handle<Image>> {
+    let texture = material.base_color_texture.as_ref()?;
+    let unfilterable = images.get(texture).is_some_and(|image| {
+        image.texture_descriptor.format.sample_type(None, None)
+            != Some(bevy::render::render_resource::TextureSampleType::Float { filterable: true })
+    });
+    if unfilterable {
+        warn!("invalid format for base color texture, disabling");
+        return None;
+    }
+    Some(texture.clone())
+}
+
+/// A model's root node under its container: turned half a turn about y, as every copy of a
+/// model is drawn (bevy's right-handed space).
+pub fn turned_model_root(transform: &Transform) -> Transform {
+    let mut rotated = *transform;
+    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(PI));
+    rotated
+}
 
 impl NodeProcessing<'_, '_> {
     /// Prepares one node of `model` for the scene: the scene's material instead of bevy's, its
@@ -1263,6 +1366,7 @@ impl NodeProcessing<'_, '_> {
         let NodeProcessing {
             nodes: gltf_spawned_entities,
             base_mats,
+            images,
             bound_mats,
             meshes,
             shared_meshes,
@@ -1275,7 +1379,7 @@ impl NodeProcessing<'_, '_> {
         // position
         // - children of root nodes -> rotate (why ?! - probably bevy rhs coordinate system specific)
         // skinned mesh
-        // - fix zero bone weights (bevy specific, unity and three.js do this automatically)
+        // - fix zero bone weights before Bevy skins the mesh
         // - ignore any mask bits, never create collider
         // colliders
         // - name == *_collider -> not visible
@@ -1311,6 +1415,7 @@ impl NodeProcessing<'_, '_> {
             maybe_directional,
             maybe_point,
             maybe_spot,
+            has_morph_weights,
         )) = gltf_spawned_entities.get(spawned_ent)
         {
             // remove directional lights
@@ -1365,9 +1470,9 @@ impl NodeProcessing<'_, '_> {
 
             // children of root nodes -> rotate
             if parent.parent() == bevy_scene_entity {
-                let mut rotated = *transform;
-                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                commands.entity(spawned_ent).try_insert(rotated);
+                commands
+                    .entity(spawned_ent)
+                    .try_insert(turned_model_root(transform));
             }
 
             // retarget animations to our manually added root player
@@ -1405,6 +1510,11 @@ impl NodeProcessing<'_, '_> {
                 return Ok(());
             }
 
+            if has_morph_weights && !read_only_mesh_data.has_morph_targets() {
+                // the loader gives weights even when it could not read the mesh's targets
+                commands.entity(spawned_ent).remove::<MeshMorphWeights>();
+            }
+
             let Some((mesh, data, converted)) = shared_meshes.get_or_convert(
                 &h_gltf_mesh.0,
                 maybe_skin.is_some(),
@@ -1412,6 +1522,7 @@ impl NodeProcessing<'_, '_> {
                 resource_lookup,
                 true,
                 meshes,
+                images,
                 asset_server,
             ) else {
                 error!("gltf contained mesh not loaded?!");
@@ -1455,46 +1566,38 @@ impl NodeProcessing<'_, '_> {
                         format!("Material{ix}")
                     });
 
-                let h_scene_material =
-                    if let Some(h_scene_material) = resource_lookup.materials.get(&h_material.0) {
-                        h_scene_material.clone()
-                    } else {
-                        let Some(base) = base_mats.get(h_material) else {
-                            warn!("error acquiring gltf material; retrying full gltf next frame");
-                            return Err(MissingMaterial);
-                        };
-
-                        let h_scene_material = bound_mats.add(gltf_scene_material(
-                            base,
-                            SceneBound::new(scene_bounds, config.graphics.oob),
-                        ));
-                        resource_lookup
-                            .materials
-                            .insert(h_material.0.clone(), h_scene_material.clone());
-
-                        *tracker.0.entry("Unique Materials").or_default() += 1;
-                        h_scene_material
-                    };
+                let Some((h_scene_material, made)) = scene_gltf_material(
+                    resource_lookup,
+                    base_mats,
+                    images,
+                    bound_mats,
+                    &h_material.0,
+                    scene_bounds,
+                    config.graphics.oob,
+                ) else {
+                    warn!("error acquiring gltf material; retrying full gltf next frame");
+                    return Err(MissingMaterial);
+                };
+                if made {
+                    *tracker.0.entry("Unique Materials").or_default() += 1;
+                }
                 let mut mesh = commands.entity(spawned_ent);
                 insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
                 mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
 
-            // the names that mark a collider or a trigger: the node's own, else its parent's
-            let marked = |mark: &str| {
-                let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
-                maybe_name.map(Name::as_str).filter(marked).or_else(|| {
-                    gltf_spawned_entities
-                        .get(parent.parent())
-                        .ok()
-                        .and_then(|(name, ..)| name)
-                        .map(Name::as_str)
-                        .filter(marked)
-                })
-            };
-            let collider_name = marked("_collider");
-            let is_trigger = marked("_trigger").is_some();
+            let ColliderMarks {
+                collider_name,
+                is_trigger,
+            } = ColliderMarks::of(
+                maybe_name.map(Name::as_str),
+                gltf_spawned_entities
+                    .get(parent.parent())
+                    .ok()
+                    .and_then(|(name, ..)| name)
+                    .map(Name::as_str),
+            );
 
             if collider_name.is_some() || is_trigger {
                 // make invisible by removing mesh handle; `ColliderSource` keeps it for the
@@ -1810,7 +1913,7 @@ pub(crate) fn update_ready_gltfs(
         scene_spawner.despawn_instance(instance);
     }
 
-    // now that nothing borrows `gltfs`, release the parsed documents + GLB blobs whose
+    // now that nothing borrows `gltfs`, release the parsed documents whose
     // names we just cached. `get_mut` marks the asset Modified; nothing listens for that
     // on Gltf, and maintain_gltf_name_cache distinguishes it from a real reload.
     for id in drop_sources {
@@ -1972,23 +2075,31 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
         .map(|pos| Point::from([pos[0] as f64, pos[1] as f64, pos[2] as f64]))
         .collect();
 
-    let indices: Vec<u32> = match mesh_data.indices() {
-        None => (0..positions_ref.len() as u32).collect(),
-        Some(Indices::U16(ixs)) => ixs.iter().map(|ix| *ix as u32).collect(),
-        Some(Indices::U32(ixs)) => ixs.to_vec(),
-    };
-    // parry indexes vertices directly (TriMesh::triangle) and its builder rejects only
-    // empty index buffers, so a triangle pointing past the position count panics inside
-    // trimesh_with_flags rather than erroring. drop those triangles.
+    // Parry indexes positions directly and can panic on out-of-range indices.
+    fn triangles<T: Copy + Into<u32>>(src: &[T], vertex_count: u32) -> (usize, Vec<[u32; 3]>) {
+        let (chunks, _) = src.as_chunks::<3>();
+        let mut result = Vec::with_capacity(chunks.len());
+        result.extend(
+            chunks
+                .iter()
+                .map(|chunk| chunk.map(Into::into))
+                .filter(|chunk: &[u32; 3]| chunk.iter().all(|&ix| ix < vertex_count)),
+        );
+        (chunks.len(), result)
+    }
+
     let vertex_count = positions_ref.len() as u32;
-    let total_triangles = indices.len() / 3;
-    let indices_parry: Vec<[u32; 3]> = indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter(|chunk| chunk.iter().all(|ix| *ix < vertex_count))
-        .copied()
-        .collect();
+    let (total_triangles, indices_parry) = match mesh_data.indices() {
+        None => {
+            let total = vertex_count / 3;
+            (
+                total as usize,
+                (0..total).map(|n| [n * 3, n * 3 + 1, n * 3 + 2]).collect(),
+            )
+        }
+        Some(Indices::U16(ixs)) => triangles(ixs, vertex_count),
+        Some(Indices::U32(ixs)) => triangles(ixs, vertex_count),
+    };
     if indices_parry.len() < total_triangles {
         warn!(
             "gltf collider mesh: dropped {} triangle(s) indexing past {vertex_count} vertices",
@@ -2009,6 +2120,20 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
             SharedShape::ball(0.01)
         }),
     )
+}
+
+/// The convex hull of the mesh's vertices; None for a mesh too flat or too sparse to have one.
+pub fn mesh_to_convex_hull(mesh_data: &Mesh) -> Option<SharedShape> {
+    let VertexAttributeValues::Float32x3(positions) =
+        mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+    let points: Vec<_> = positions
+        .iter()
+        .map(|pos| Point::from([pos[0] as f64, pos[1] as f64, pos[2] as f64]))
+        .collect();
+    SharedShape::convex_hull(&points)
 }
 
 #[derive(Component, Debug)]
@@ -2247,9 +2372,44 @@ pub struct SceneNodeLink {
     gltf_entity: Entity,
     gltf_parent: Entity,
     scene_parent: (Entity, SceneEntityId),
+    /// The `MeshRenderer` the link gave the scene for the node's mesh, if it has one.
+    mesh_definition: Option<MeshDefinition>,
 }
 #[derive(Component)]
 pub struct RendererNodeLink(Entity);
+
+/// The meshes that scene entities linked to glTF nodes (`GltfNode`) take from their nodes.
+#[derive(SystemParam)]
+pub(crate) struct LinkedMeshes<'w, 's> {
+    links: Query<'w, 's, &'static SceneNodeLink>,
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            Option<&'static SkinnedMesh>,
+            Option<&'static MeshMorphWeights>,
+        ),
+        With<RendererNodeLink>,
+    >,
+}
+
+impl LinkedMeshes<'_, '_> {
+    /// The mesh of `entity`'s node, with its skin and current morph weights, when `definition` is
+    /// the `MeshRenderer` that the entity's link gave the scene.
+    pub(crate) fn get(
+        &self,
+        entity: Entity,
+        definition: &MeshDefinition,
+    ) -> Option<(Mesh3d, Option<SkinnedMesh>, Option<MeshMorphWeights>)> {
+        let link = self.links.get(entity).ok()?;
+        if link.mesh_definition.as_ref() != Some(definition) {
+            return None;
+        }
+        let (mesh, skin, morph_weights) = self.nodes.get(link.gltf_entity).ok()?;
+        Some((mesh.clone(), skin.cloned(), morph_weights.cloned()))
+    }
+}
 
 #[derive(Debug)]
 pub enum GltfLinkState<'a> {
@@ -2299,6 +2459,7 @@ fn expose_gltfs(
         Option<&MeshMaterial3d<SceneMaterial>>,
         Option<&GltfMaterialName>,
         Option<&Mesh3d>,
+        Option<&MeshMorphWeights>,
         Option<&SkinnedMesh>,
         Option<&MeshCollider<CtCollider>>,
         Option<&MeshCollider<CtTrigger>>,
@@ -2465,6 +2626,7 @@ fn expose_gltfs(
                     maybe_material,
                     maybe_mat_name,
                     maybe_mesh,
+                    maybe_morph_weights,
                     maybe_skin,
                     maybe_collider,
                     maybe_trigger,
@@ -2473,27 +2635,31 @@ fn expose_gltfs(
                     maybe_spot,
                 ) = node_data.get(gltf_entity).unwrap_or_default();
 
+                let mut mesh_definition = None;
                 if let Some(mesh) = maybe_mesh {
                     debug!("link mesh");
-                    commands.entity(ent).try_insert(mesh.clone());
+                    set_mesh(
+                        &mut commands.entity(ent),
+                        mesh.clone(),
+                        maybe_skin.cloned(),
+                        maybe_morph_weights.cloned(),
+                    );
                     // write to scene
+                    let mesh_renderer = PbMeshRenderer {
+                        mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
+                            gltf_src: src.to_owned(),
+                            name: maybe_name
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "???".to_owned()),
+                        })),
+                    };
                     scene.update_crdt(
                         SceneComponentId::MESH_RENDERER,
                         CrdtType::LWW_ANY,
                         scene_ent.id,
-                        &PbMeshRenderer {
-                            mesh: Some(pb_mesh_renderer::Mesh::Gltf(pb_mesh_renderer::GltfMesh {
-                                gltf_src: src.to_owned(),
-                                name: maybe_name
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "???".to_owned()),
-                            })),
-                        },
+                        &mesh_renderer,
                     );
-                }
-                if let Some(skin) = maybe_skin {
-                    debug!("link skin");
-                    commands.entity(ent).try_insert(skin.clone());
+                    mesh_definition = Some(mesh_renderer.into());
                 }
                 if let Some(collider) = maybe_collider {
                     debug!("link collider");
@@ -2663,8 +2829,29 @@ fn expose_gltfs(
                     gltf_entity,
                     gltf_parent,
                     scene_parent,
+                    mesh_definition,
                 });
             }
+        }
+    }
+}
+
+/// The weights an animation gives a linked node's mesh, while the scene entity draws it: the
+/// entity may since be linked to another node, or have a mesh of its own.
+fn update_gltf_linked_morph_weights(
+    mut commands: Commands,
+    nodes: Query<
+        (Entity, &RendererNodeLink, &Mesh3d, &MeshMorphWeights),
+        Changed<MeshMorphWeights>,
+    >,
+    linked: Query<(&SceneNodeLink, &Mesh3d)>,
+) {
+    for (node, link, mesh, weights) in &nodes {
+        if linked
+            .get(link.0)
+            .is_ok_and(|(scene_link, drawn)| scene_link.gltf_entity == node && drawn == mesh)
+        {
+            commands.entity(link.0).try_insert(weights.clone());
         }
     }
 }
@@ -3062,6 +3249,18 @@ mod tests {
         assert_eq!(clip_of(table.named["Animation3"].0), taken);
         assert_eq!(clip_of(table.named["Run"].0), run_again);
         assert_eq!(clip_of(table.default.unwrap()), unnamed);
+    }
+
+    #[test]
+    fn a_primitive_is_marked_by_its_own_name_then_its_nodes() {
+        let wall = ColliderMarks::of(Some("Wall_Collider"), Some("Cube"));
+        assert_eq!(wall.collider_name, Some("Wall_Collider"));
+        assert!(!wall.drawn());
+        let node = ColliderMarks::of(Some("Mesh"), Some("door_trigger"));
+        assert!(node.is_trigger);
+        assert!(!node.drawn());
+        assert!(ColliderMarks::of(Some("Mesh"), Some("Cube")).drawn());
+        assert!(ColliderMarks::of(None, None).drawn());
     }
 
     #[test]

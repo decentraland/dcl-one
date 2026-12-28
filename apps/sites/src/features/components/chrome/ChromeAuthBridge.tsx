@@ -8,7 +8,9 @@ import { useAuth } from "@/data/lib/auth/index";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { useProfileIdentity } from "@/data/lib/auth/use-profile-name";
 import { watchBrowserWalletAccount } from "@/data/lib/auth/wallet-account-switch";
+import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { NOTIFICATIONS_PREFIX } from "@/data/lib/catalyst/bases";
+import { MarkReadResponseSchema } from "@/data/lib/catalyst/generated-schemas/notifications";
 import { catalystBase } from "@/data/lib/catalyst/client";
 import { loginPath } from "../../auth/login/redirect";
 import { navigateForAccountChange, openSignIn } from "../auth/signin-store";
@@ -52,7 +54,7 @@ export default function ChromeAuthBridge({ children }: { children: ReactNode }) 
   const { name, avatarUrl, avatarColor, bodyUrl } = useProfileIdentity(effAddress || null, effSignedIn);
 
   const fetchNotifications = useCallback(async (signal?: AbortSignal): Promise<unknown> => {
-    const res = await signedFetch(`${catalystBase()}${NOTIFICATIONS_PREFIX}/notifications?limit=50`, {
+    const res = await signedFetch(`${catalystBase()}${NOTIFICATIONS_PREFIX}/notifications?limit=${NOTIFICATION_PAGE_LIMIT}`, {
       headers: { accept: "application/json" },
       signal,
     });
@@ -61,6 +63,21 @@ export default function ChromeAuthBridge({ children }: { children: ReactNode }) 
       throw new Error(`Notifications returned ${res.status}`);
     }
     return res.json() as Promise<unknown>;
+  }, [signedFetch]);
+
+  const markNotificationsRead = useCallback(async (notificationIds: string[]) => {
+    if (!notificationIds.length) return;
+    const res = await signedFetch(`${catalystBase()}${NOTIFICATIONS_PREFIX}/notifications/read`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ notificationIds }),
+      keepalive: true,
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`Mark notifications read returned ${res.status}`);
+    }
+    MarkReadResponseSchema.parse(await res.json());
   }, [signedFetch]);
 
   const value = useMemo(
@@ -76,9 +93,10 @@ export default function ChromeAuthBridge({ children }: { children: ReactNode }) 
       onSignIn: openSignIn,
       ...hubAccountActions(disconnect),
       fetchNotifications,
+      markNotificationsRead,
       notificationsReady: mounted && isConnected,
     }),
-    [mounted, isConnected, effSignedIn, effAddress, name, committee, avatarUrl, avatarColor, bodyUrl, fetchNotifications, disconnect],
+    [mounted, isConnected, effSignedIn, effAddress, name, committee, avatarUrl, avatarColor, bodyUrl, fetchNotifications, markNotificationsRead, disconnect],
   );
 
   return <ChromeAuthContext.Provider value={value}>{children}</ChromeAuthContext.Provider>;

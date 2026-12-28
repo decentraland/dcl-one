@@ -2530,8 +2530,8 @@ async fn finalization_retains_rate_limited_uploads_and_releases_superseded_ones(
         scene.bytes.clone(),
         scene.chain.clone(),
         &hashes,
-        (pending.created_at, pending.created_at + limits.ttl_ms),
-        1,
+        (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+        None,
     )
     .await
     .err()
@@ -2573,8 +2573,8 @@ async fn finalization_retains_rate_limited_uploads_and_releases_superseded_ones(
         scene.bytes.clone(),
         scene.chain.clone(),
         &hashes,
-        (pending.created_at, pending.created_at + limits.ttl_ms),
-        1,
+        (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+        None,
     )
     .await
     .err()
@@ -2629,8 +2629,8 @@ async fn terminal_pointer_contention_waits_then_retains_the_upload() {
             scene.bytes.clone(),
             scene.chain.clone(),
             &hashes,
-            (pending.created_at, pending.created_at + limits.ttl_ms),
-            1,
+            (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+            None,
         ),
     )
     .await
@@ -2721,4 +2721,33 @@ async fn a_batch_without_the_entity_file_asks_its_contract_wallet_at_latest() {
         "{body}"
     );
     assert_eq!(wallet.past.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    require_test_db!(Some(node) = Node::isolated("registration", Limits::default()).await);
+    spawn(
+        &jobs,
+        node.state.pool.clone(),
+        node.state.storage.clone(),
+        Limits::default(),
+    );
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "content-partial-uploads-cleanup" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "content-partial-uploads-cleanup")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
 }

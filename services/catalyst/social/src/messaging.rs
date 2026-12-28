@@ -429,16 +429,16 @@ impl BlobSpend {
 }
 
 /// Stores the bytes under their CID for a row the caller writes and commits
-/// on `tx` (under the store lock's shared side, [`gc::store_for_row`]),
-/// marking `spend` when this call created the blob. A failed store refunds
-/// `spend` (unless an earlier blob was created), so a retry is not charged twice.
-async fn store_blob(
-    tx: &mut sqlx::PgConnection,
+/// on `tx` under the shared store lock. A failure refunds the request's
+/// budget only if none of its blobs landed locally.
+async fn store_blobs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     spend: &mut BlobSpend,
-) -> Result<String, ApiError> {
-    let stored = store_blob_bytes(tx, state, bytes, &mut spend.wrote).await;
+) -> Result<(String, Option<String>), ApiError> {
+    let stored = store_blob_bytes(tx, state, bytes, welcome, &mut spend.wrote).await;
     if stored.is_err() {
         spend.refund_unwritten(&state.pool);
     }
@@ -446,32 +446,35 @@ async fn store_blob(
 }
 
 async fn store_blob_bytes(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     wrote: &mut bool,
-) -> Result<String, ApiError> {
-    let storage = &state.storage;
-    let bytes = Bytes::from(bytes);
-    let cid = {
-        let body = bytes.clone();
-        tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body))
-            .await
-            .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?
-    };
-    match gc::store_for_row(tx, storage, &cid, bytes).await {
-        Ok(created) => *wrote |= created,
-        Err(gc::GcError::LockTimeout) => {
-            return Err(service_unavailable(
-                "The message store is being collected; retry shortly",
-            ));
-        }
+) -> Result<(String, Option<String>), ApiError> {
+    let ((cid, body), welcome) = tokio::task::spawn_blocking(move || {
+        let blob = |body: Vec<u8>| (crate::auth::hash::hash_bytes_v1(&body), Bytes::from(body));
+        (blob(bytes), welcome.map(blob))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?;
+    let mut entries = vec![(cid.as_str(), body)];
+    if let Some((key, bytes)) = &welcome {
+        entries.push((key.as_str(), bytes.clone()));
+    }
+    let stored = gc::store_for_rows_outcome(tx, &state.storage, &entries).await;
+    *wrote |= stored.wrote;
+    match stored.result {
+        Ok(_) => Ok((cid, welcome.map(|(key, _)| key))),
+        Err(error) if error.retryable_write() => Err(ApiError::retry_later(
+            "The message store is busy, retry shortly",
+            crate::storage::REFRESH_RETRY_AFTER_SECS,
+        )),
         Err(e) => {
             tracing::error!(error = %e, "mls blob store failed");
-            return Err(service_unavailable("The message store is unavailable"));
+            Err(service_unavailable("The message store is unavailable"))
         }
     }
-    Ok(cid)
 }
 
 async fn load_blob(state: &MessagingState, cid: &str) -> Result<Bytes, ApiError> {
@@ -865,11 +868,8 @@ pub async fn create_group(
     let initial = match initial {
         Some((commit_bytes, welcome_bytes)) => {
             let commit_hash = mls::content_hash(&commit_bytes);
-            let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-            let welcome_cid = match welcome_bytes {
-                Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-                None => None,
-            };
+            let (commit_cid, welcome_cid) =
+                store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
             Some((commit_cid, welcome_cid, commit_hash))
         }
         None => None,
@@ -1040,11 +1040,8 @@ pub async fn submit_commit(
     };
     let commit_hash = mls::content_hash(&commit_bytes);
     let mut tx = state.pool.begin().await?;
-    let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-    let welcome_cid = match welcome_bytes {
-        Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-        None => None,
-    };
+    let (commit_cid, welcome_cid) =
+        store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
     let now = now_utc();
     let locked: i64 = sqlx::query_scalar(
         "WITH g AS ( \
@@ -1319,7 +1316,7 @@ pub async fn send_message(
         wrote: false,
     };
     let mut tx = state.pool.begin().await?;
-    let ciphertext_cid = store_blob(&mut tx, &state, ciphertext, &mut spend).await?;
+    let (ciphertext_cid, _) = store_blobs(&mut tx, &state, ciphertext, None, &mut spend).await?;
     let inserted = sqlx::query(
         "INSERT INTO social.mls_message_refs \
             (signature_hash, group_id, author, epoch, ciphertext_hash, ciphertext_cid, signed_at, received_at) \
@@ -1893,6 +1890,57 @@ mod tests {
         drop(spend(light).await.unwrap());
     }
 
+    #[tokio::test]
+    async fn a_lagging_mls_view_charges_the_write_and_refunds_an_unwritten_retry() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mls-lag-{}", uuid::Uuid::new_v4().simple()));
+        let view = dir.join("reader");
+        let layout = crate::storage::StorageLayout::legacy(&dir)
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = Arc::new(crate::storage::Storage::from_layout(layout).await.unwrap());
+        let state = MessagingState::new(pool.clone(), storage, None, Settings::default());
+        let signer = address_of(&random_key());
+        let bytes = vec![7; MAX_OPAQUE_BYTES];
+        let cid = crate::auth::hash::hash_bytes_v1(&bytes);
+        let copy = crate::storage::resolve_file_path(&view, &cid).unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"stale").unwrap();
+
+        for first_write in [true, false] {
+            let mut spend = BlobSpend {
+                receipt: Some(
+                    spend_blob_budget(&pool, &signer, bytes.len())
+                        .await
+                        .unwrap(),
+                ),
+                wrote: false,
+            };
+            let mut tx = pool.begin().await.unwrap();
+            let error = store_blobs(&mut tx, &state, bytes.clone(), None, &mut spend)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, 503);
+            tx.rollback().await.unwrap();
+            assert!(state.storage.exist(&cid).await.unwrap());
+            assert_eq!(spend.receipt.is_some(), first_write);
+        }
+        std::fs::write(copy, &bytes).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let mut wrote = false;
+        assert_eq!(
+            store_blob_bytes(&mut tx, &state, bytes, None, &mut wrote)
+                .await
+                .unwrap(),
+            (cid, None)
+        );
+        assert!(!wrote);
+        tx.rollback().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A store refused on the store lock (the collector holds it) answers
     /// 503 and gives the budget back, so the retry is not charged twice.
     #[tokio::test]
@@ -1923,7 +1971,7 @@ mod tests {
         let charged = blob_bucket(&pool, &signer).await;
         let collector = gc::lock_store_exclusive(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
-        let refused = store_blob(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], &mut spend)
+        let refused = store_blobs(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], None, &mut spend)
             .await
             .unwrap_err();
         assert_eq!(refused.code, 503);
@@ -1998,6 +2046,10 @@ mod tests {
             eprintln!("SKIP: shared MLS budgets need CATALYST_TEST_DATABASE_URL");
             return;
         };
+        // Keep the route limiters on the shared store while real database
+        // calls run. The local fallback has a separate budget per process.
+        let _hold = crate::shared::test_wait::hold_paused_clock();
+        tokio::time::pause();
         let hour = Duration::from_secs(3600);
         let mut conn = pool.acquire().await.unwrap();
 
@@ -2208,8 +2260,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The MLS caller is the wallet itself: scene metadata and a re-spelled
-    /// `signer` key are refused under either payload shape; wallet metadata
+    /// The MLS caller is the wallet itself: scene metadata, a re-spelled
+    /// `signer` key and a comms handshake are refused under either payload shape; wallet metadata
     /// is served as the wallet, signed over the current payload only.
     #[tokio::test]
     async fn auth_serves_the_wallet_and_refuses_scene_metadata() {
@@ -2238,6 +2290,17 @@ mod tests {
                     address_of(KEY),
                     "{shape:?} {metadata}"
                 );
+            }
+            // A comms handshake is signed for a realm's endpoint, never for this route.
+            for metadata in [
+                r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer","isGuest":false,"origin":"https://realm.example"}"#,
+                r#"{"Intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer"}"#,
+                r#"{"intent":" DCL:Explorer:Comms-Handshake","signer":"dcl:explorer"}"#,
+            ] {
+                let headers = signed_as(KEY, shape, "post", PATH, metadata, metadata).await;
+                let err = auth(&state, &headers, "post", &path).await.unwrap_err();
+                assert_eq!(err.code, 400, "{shape:?} {metadata}: {err}");
+                assert!(err.message.starts_with("Invalid metadata content"), "{err}");
             }
         }
         // Mixed-case metadata: the legacy payload lowercases it, so only the current one verifies.

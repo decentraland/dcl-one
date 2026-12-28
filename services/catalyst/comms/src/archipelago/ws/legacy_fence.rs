@@ -2,10 +2,19 @@ use super::*;
 use crate::archipelago::control_v4::{AssignmentPayload, LaneKey, V4Error, V4Owner};
 use crate::protocol::archipelago::archipelago::IslandChangedMessage;
 
-pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(super) struct LegacyFence {
+    pub(super) timer: tokio::time::Interval,
     last_fence: Option<crate::gatekeeper::admission::cluster::fence::TokenFence>,
+}
+
+impl Drop for LegacyFence {
+    fn drop(&mut self) {
+        crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
+            .handle([])
+            .decrement(1.0);
+    }
 }
 
 fn realm() -> LaneKey {
@@ -14,7 +23,15 @@ fn realm() -> LaneKey {
 
 impl LegacyFence {
     pub fn new() -> Self {
-        Self { last_fence: None }
+        let mut timer = tokio::time::interval(POLL_INTERVAL);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        crate::archipelago::metrics::LEGACY_FENCED_SOCKETS
+            .handle([])
+            .increment(1.0);
+        Self {
+            timer,
+            last_fence: None,
+        }
     }
 
     pub async fn poll(
@@ -29,6 +46,9 @@ impl LegacyFence {
         let Some(audience) = state.gatekeeper.cluster.control_v4_audience.as_ref() else {
             return true;
         };
+        crate::archipelago::metrics::LEGACY_ASSIGNMENT_ATTEMPTS
+            .handle([])
+            .increment(1);
         let row = sqlx::query(
             "SELECT owner_epoch, assignment_revision, fencing_token, assignment_json
             FROM social.archipelago_v4_assignments
@@ -40,6 +60,11 @@ impl LegacyFence {
         .bind(session)
         .fetch_optional(&state.gatekeeper.pool)
         .await;
+        if row.is_ok() {
+            crate::archipelago::metrics::LEGACY_ASSIGNMENT_READS
+                .handle([])
+                .increment(1);
+        }
         let assignment = row.ok().flatten().and_then(|row| {
             let owner_epoch: i64 = row.try_get("owner_epoch").ok()?;
             let revision: i64 = row.try_get("assignment_revision").ok()?;
@@ -157,4 +182,31 @@ pub(super) fn position_from_value(
         y: value.get("y")?.as_f64()? as f32,
         z: value.get("z")?.as_f64()? as f32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_polling_lives_only_as_long_as_the_fence() {
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let mut fence = LegacyFence::new();
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("dcl_connector_legacy_fenced_sockets 1")
+        );
+        fence.timer.tick().await;
+        let completed = tokio::time::Instant::now();
+        fence.timer.reset();
+        fence.timer.tick().await;
+        assert!(completed.elapsed() >= POLL_INTERVAL);
+        drop(fence);
+        let rendered = recorder.handle().render();
+        assert!(rendered.contains("dcl_connector_legacy_fenced_sockets 0"));
+        assert!(!rendered.contains("dcl_connector_legacy_assignment_attempts_total"));
+    }
 }

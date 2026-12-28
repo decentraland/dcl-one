@@ -34,28 +34,6 @@
   max-width: none;
 }
 
-.rate {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--dcl-space-4);
-  margin: calc(var(--dcl-space-12) - var(--dcl-space-16)) 0 0;
-  padding: var(--dcl-space-16) 0;
-  color: var(--dcl-neutrals-snow);
-  font-size: var(--dcl-font-size-body-md);
-  line-height: normal;
-}
-
-.rate strong {
-  font-weight: 600;
-}
-
-.rateMana {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-4);
-}
-
 .actions {
   display: flex;
   flex-direction: column;

@@ -2,6 +2,8 @@
 export const CART_KEY_PREFIX = "dcl-shop-cart:v1:";
 export const CHECKOUT_KEY_PREFIX = "dcl-shop-checkout:v1:";
 export const ANONYMOUS = "anonymous";
+/** Before the cart's own keys, in the tab's session storage: the cart and checkout of `lineId`'s Buy now. */
+export const buyNowNamespace = (lineId: string) => `dcl-shop-buynow:v1:${lineId}:`;
 export const RESUME_CART_KEY = "dcl_shop_resume_cart";
 
 export type GrantTarget = { chainId: number; contractAddress: string; spenderAddress: string };
@@ -14,8 +16,18 @@ export function pendingGrantKey(auth: GrantTarget, account: string): string {
   return `dcl-shop-exact-grant:v2:${grantScope(auth, account)}`;
 }
 
+/** A direct approval (off the relay's chain, from the buyer's wallet) handed to the wallet and not answered yet. */
+export function directGrantKey(auth: GrantTarget, account: string): string {
+  return `dcl-shop-direct-grant:v1:${grantScope(auth, account)}`;
+}
+
 export function exactGrantLock(auth: GrantTarget, account: string): string {
   return `dcl-shop-exact-grant:${grantScope(auth, account)}`;
+}
+
+/** Held by the one page of this browser that signs or sends a MANA payment of `account`. */
+export function manaPaymentLock(account: string): string {
+  return `dcl-shop-mana-payment:${account.toLowerCase()}`;
 }
 
 export function splitHoldKey(account: string | null, lineId: string): string {

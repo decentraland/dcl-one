@@ -2,13 +2,18 @@ import type { MetaDescriptor } from "react-router";
 
 import { absoluteUrl, socialMeta } from "./social-meta";
 
-type StaticCard = { title: string; description: string };
+type StaticCard = { title: string; description: string; image?: string };
 
 /**
  * decentraland.org's cards for its marketing and legal pages (sites-deployer `OpenGraphStaticPageRoute`),
  * by served path. The document title is `{title} | Decentraland`.
  */
 export const STATIC_PAGE_CARDS = {
+  "/creator-fund-terms": {
+    title: "Creator Fund - Terms",
+    description: "Terms and conditions for the Decentraland Creator Fund (Beta Season).",
+    image: "/assets/creator-fund-share-f40c02f7.jpg",
+  },
   "/download": {
     title: "Download Decentraland",
     description: "Download Decentraland and start exploring the metaverse — events, communities, voice chat and more.",
@@ -25,6 +30,10 @@ export const STATIC_PAGE_CARDS = {
     title: "You're almost done — finish installing Decentraland",
     description: "Open the file you just downloaded to finish installing Decentraland and start exploring.",
   },
+  "/discord": {
+    title: "Join Discord",
+    description: "Join the Decentraland community on Discord.",
+  },
   "/help": {
     title: "Help & Support",
     description: "Find answers, troubleshoot issues, and get the most out of Decentraland.",
@@ -37,6 +46,12 @@ export const STATIC_PAGE_CARDS = {
     title: "Report submitted",
     description: "Your report has been submitted. Thanks for helping keep Decentraland safe.",
   },
+  "/creator-fund": {
+    title: "Creator Fund",
+    description: "Rewards for experiences that attract and keep real players. $30,000 pool shared across three cycles, paid in USDC. Beta Season starts Nov 15.",
+    image: "/assets/creator-fund-share-f40c02f7.jpg",
+  },
+  "/credits-terms": { title: "Credits Terms", description: "Terms and conditions for Decentraland Credits." },
   "/press": { title: "Press Kit", description: "Decentraland brand assets, screenshots and media resources for press and partners." },
   "/brand": { title: "Brand Guidelines", description: "Logos, colors and usage rules for the Decentraland brand." },
   "/security": { title: "Security", description: "How Decentraland protects your wallet, identity and content." },
@@ -61,12 +76,13 @@ export function isStaticPagePath(path: string): path is StaticPagePath {
 export function staticPageMeta(
   path: StaticPagePath,
   base: string | undefined,
-  opts: { noindex?: boolean; extra?: readonly MetaDescriptor[] } = {},
+  opts: { image?: string; noindex?: boolean; extra?: readonly MetaDescriptor[] } = {},
 ): MetaDescriptor[] {
-  const card = STATIC_PAGE_CARDS[path];
+  const card: StaticCard = STATIC_PAGE_CARDS[path];
   return socialMeta({
     title: `${card.title} | Decentraland`,
     description: card.description,
+    image: opts.image ?? (card.image ? absoluteUrl(base, card.image) : undefined),
     url: absoluteUrl(base, path),
     noindex: opts.noindex,
     extra: opts.extra,

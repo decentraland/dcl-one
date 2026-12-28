@@ -140,10 +140,8 @@ CREATE INDEX place_local_upstream_idx ON explore.place (id)
     WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
--- No index on base_position: the destinations feed probes road_positions by
--- it (rp.position = base_position, served by road_positions_pkey), the ranking
--- CASE base_position WHEN is not sargable and PARCEL_ALIAS_SQL reads the leg;
--- the old place_base_position_idx served no statement (metrics/schema-review.md).
+-- Resolve current ownership for the requested place's pointers.
+CREATE INDEX place_visit_base_idx ON explore.place(base_position) WHERE world IS FALSE AND disabled IS FALSE;
 
 -- The default order of /api/places, /api/worlds, the map and the destinations
 -- (PlaceOrderBy::LikeScore) sorts on the recount-merged score (query.rs
@@ -254,6 +252,19 @@ CREATE TABLE explore.world_place_updates (
 );
 
 CREATE INDEX world_place_updates_oldest_idx ON explore.world_place_updates (queued_at, world_name);
+
+-- An operator's request for a full derive pass now. A request raises
+-- requested_generation; the leased places-derive job acknowledges the
+-- generation a successful pass read before it started. Only table creation
+-- seeds the row.
+CREATE TABLE explore.place_derive_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    requested_generation bigint NOT NULL DEFAULT 0 CHECK (requested_generation >= 0),
+    completed_generation bigint NOT NULL DEFAULT 0 CHECK (completed_generation >= 0 AND completed_generation <= requested_generation),
+    requested_at timestamp without time zone,
+    completed_at timestamp without time zone
+);
+INSERT INTO explore.place_derive_control (singleton) VALUES (true);
 
 -- The read surface for every place/world query: the mirrored leg and the local leg.
 CREATE VIEW explore.place_indexed AS
@@ -404,17 +415,8 @@ CREATE TABLE explore.place_interaction_counts (
     CONSTRAINT place_interaction_counts_nonnegative CHECK (favorites >= 0 AND likes >= 0 AND dislikes >= 0)
 );
 
--- The distinct wallets this node's presence archive saw in each Genesis place
--- over the last 30 days (presence.scene_occupancy, mapped to the enabled
--- non-world place whose base position is the occupancy pointer, else to one
--- whose positions hold it). Derived: the leased `place-visits` job
--- (src/explore/places/visits.rs) recomputes the whole table hourly in one
--- statement, so a place no longer seen, deleted or disabled drops out on the
--- next pass. A row exists only for a place with at least one visitor. The read
--- column `user_visits` (src/explore/places/rows.rs place_columns) answers the
--- mirrored `user_visits`, else this count (one PK probe per row without a
--- mirrored figure), else 0. No FK to explore.place: the mirror's sweep deletes
--- places without touching this table.
+-- Kept for legacy readers and writers during rollout. New readers use
+-- explore.place_visit_totals with an exact fallback after expiry.
 CREATE TABLE explore.place_visits (
     place_id    text PRIMARY KEY,
     visits_30d  integer NOT NULL,
@@ -511,6 +513,11 @@ CREATE INDEX event_coords_idx ON explore.event (coordinates_x, coordinates_y);
 -- orders by it (moderation_pending, DESC NULLS LAST) cannot use a btree in
 -- either direction, so the old event_next_start_idx served nothing.
 CREATE INDEX event_approved_live_idx ON explore.event (approved, next_finish_at);
+-- Only a full local window with an end date can need more occurrences.
+-- Keep the threshold aligned with recurrence::MAX_OCCURRENCES.
+CREATE INDEX event_window_expiry_idx ON explore.event (finish_at, id)
+    WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted
+      AND raw->>'recurrent_until' IS NOT NULL AND cardinality(recurrence_dates) >= 1000;
 -- The notification scan bounds candidates by the final series finish before
 -- expanding occurrences. next_finish_at may be stale between mirror refreshes.
 CREATE INDEX event_notifications_live_idx ON explore.event (finish_at, id) WHERE approved;
@@ -705,9 +712,9 @@ CREATE TABLE explore.seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The replay store's expiry sweep (`explore-nonce-sweep`, every 5 min):
--- `DELETE FROM explore.seen_nonces WHERE expires_at < $1`; the PK serves the
--- replay probe.
+-- The `explore-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX idx_seen_nonces_expires ON explore.seen_nonces (expires_at);
 
 -- ── mirror cursors and pass markers ────────────────────────────────────────
@@ -1251,21 +1258,15 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row below is a keyed index into the ONE blob store
--- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>, hash-addressed and
--- immutable once landed): it names the upstream object the bytes came from,
--- when they landed (fetched_at) and when the upstream last confirmed them
--- (checked_at). No blob is ever unlinked by these writers (the store is
--- shared); a store-wide sweep must count blob_cid here as a reference.
+-- Each row below references immutable bytes in the shared blob store
+-- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>). A store-wide sweep
+-- must count every blob_cid here as a reference. Source validators and
+-- check times describe the last writer of each object.
 
--- The satellite region renders (src/explore/api/satellite.rs): one row per
--- region centre (the 17x17-parcel top-down PNG at <cx>/<cy>.png) and variant
--- ('full', or 'thumb': <cy>.t.png, sampled at zoom <= 4). Mirrored from
--- SATELLITE_MIRROR_UPSTREAM_URL/manifest.json by the `satellite` pass
--- (explore_api.mirror_passes): a row whose checked_at is at or after the
--- in-flight pass's started_at was done by that pass (the resume cursor); a
--- complete pass deletes the regions its manifest no longer lists. The PK
--- serves the per-region upsert/restamp and the whole-table index load.
+-- The satellite renderer loads the index of local PNGs at startup and when
+-- the projection revision changes. Each 17x17-parcel region is keyed by its
+-- centre and variant ('full' or 'thumb', preferred at zoom <= 4). The source
+-- validators and timestamps describe the stored copy. No job refreshes it.
 CREATE TABLE explore.satellite_region (
     cx             integer NOT NULL,
     cy             integer NOT NULL,
@@ -1284,15 +1285,10 @@ CREATE TABLE explore.satellite_region (
     CONSTRAINT satellite_region_sized CHECK (byte_size > 0 AND width > 0 AND height > 0)
 );
 
--- The genesis WorldManifest.json served at /world-manifest.json
--- (explore/src/api/world_manifest.rs). One row and one writer: with
--- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
--- (etag and last_modified are that upstream's validators), without it the
--- `explorer-world-manifest` job computes it from content.active_pointers and
--- explore.road_positions (no validators). A body that is not an object of
--- occupied/roads/empty arrays with at least one occupied parcel never
--- replaces it (the old timer's jq gate), and a node with no occupied parcel
--- holds no row.
+-- GET /world-manifest.json serves the publication of explorer-world-manifest.
+-- The job derives occupied, roads and empty from content.active_pointers and
+-- explore.road_positions. Each new publication clears etag and last_modified,
+-- retained for compatibility with existing rows. No row means unavailable.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,
@@ -1349,8 +1345,9 @@ CREATE TABLE explore.opensea_nft (
     CONSTRAINT opensea_nft_token_digits CHECK (token_id ~ '^[0-9]{1,78}$'),
     CONSTRAINT opensea_nft_source_known CHECK (source IN ('local', 'cryptokitties', 'chain', 'fallback'))
 );
--- The hourly expiry job's `DELETE ... WHERE ctid IN (SELECT ctid ... WHERE
--- resolved_at < $1 LIMIT 1000)` (rows past twice the freshness window).
+-- On acquisition and hourly thereafter, `opensea-cache-expiry` selects rows
+-- past twice the freshness window, skipping locked rows and rechecking
+-- resolved_at on deletion. Each pass deletes up to 50 batches of 1,000.
 CREATE INDEX opensea_nft_resolved_at_idx ON explore.opensea_nft (resolved_at);
 
 -- A sparse removal outbox. Catalogue triggers preserve the place context before

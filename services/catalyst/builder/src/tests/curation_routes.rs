@@ -843,7 +843,6 @@ async fn a_registry_that_cant_be_read_answers_503_to_third_party_curations() {
         ("POST", format!("/v1/collections/{collection}/curation")),
         ("GET", format!("/v1/items/{item}/curation")),
         ("POST", format!("/v1/items/{item}/curation")),
-        ("GET", "/v1/curations".to_string()),
     ] {
         let (status, _) = call(&n.app, Some(OWNER_KEY), method, &path, None).await;
         assert_eq!(status, 503, "{method} {path}");

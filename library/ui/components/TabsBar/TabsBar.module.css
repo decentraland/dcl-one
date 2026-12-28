@@ -19,9 +19,49 @@
     background: transparent;
   }
 
+  /* Not in Figma: one bar that moves between the tabs, in place of each tab's own. */
+  /* Set from the first render, so the first measurement of the selected tab's offset is against the bar. */
+  .slideHost {
+    position: relative;
+  }
+
+  .slide > [role='tab'] {
+    --tab-bar: transparent;
+  }
+
+  .slider {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: 4px;
+    background: var(--dcl-primary-primary);
+    pointer-events: none;
+  }
+
+  /* Eased out with no overshoot: a spring's would carry the bar past the tab by a tenth of the distance. The
+     foundations have no duration or easing tokens. */
+  @media (prefers-reduced-motion: no-preference) {
+    .slider {
+      transition:
+        transform 240ms cubic-bezier(0.2, 0, 0, 1),
+        width 240ms cubic-bezier(0.2, 0, 0, 1);
+    }
+  }
+
   .pill {
     flex-wrap: wrap;
     gap: var(--dcl-space-16);
+  }
+
+  /* The row of `plain` tabs (pdp-activity's Tabs): no bar, rule or inline padding; space/8 apart, space/4 on a phone. */
+  .plain {
+    gap: var(--dcl-space-8);
+  }
+
+  @media (max-width: 767.98px) {
+    .plain {
+      gap: var(--dcl-space-4);
+    }
   }
 
   /* A row of the design system's pill-icon-text pills, space/8 apart. */

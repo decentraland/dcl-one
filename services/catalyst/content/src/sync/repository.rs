@@ -16,11 +16,28 @@ use super::{SyncError, SyncStatus, Timestamp};
 pub struct LiveDeploymentRepository {
     pool: PgPool,
     status: Arc<SyncStatus>,
+    // Standalone orchestrators constructed with new() in tests have no
+    // publisher. They still beat during bootstrap, frontier saves and polling.
+    pub(super) status_publisher: bool,
 }
 
 impl LiveDeploymentRepository {
     pub fn new(pool: PgPool, status: Arc<SyncStatus>) -> Self {
-        Self { pool, status }
+        Self {
+            pool,
+            status,
+            status_publisher: false,
+        }
+    }
+
+    /// A supervised sync term has its own fenced heartbeat publisher.
+    /// Standalone orchestrators continue to beat while processing pages.
+    pub(super) fn with_status_publisher(pool: PgPool, status: Arc<SyncStatus>) -> Self {
+        Self {
+            pool,
+            status,
+            status_publisher: true,
+        }
     }
 
     pub async fn is_entity_deployed(
@@ -106,6 +123,9 @@ impl LiveDeploymentRepository {
     }
 
     pub async fn set_sync_heartbeat(&self, timestamp: Timestamp) -> Result<(), SyncError> {
+        if self.status_publisher {
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO content.system_properties (key, value) VALUES ('sync_heartbeat', $1)
              ON CONFLICT (key) DO UPDATE SET value = $1",

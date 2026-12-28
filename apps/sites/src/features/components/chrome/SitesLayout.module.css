@@ -9,6 +9,10 @@
   line-height: 1.5;
   letter-spacing: 0.00938em;
 }
+/* The embedded sidebar also reads --site-nav-pad. Only the top bar widens. */
+@media (min-width: 1536px) {
+  .root > [data-site-layout-navigation] { --site-nav-pad: var(--dcl-space-64); }
+}
 @media (max-width: 991px) {
   .root[data-site-layout] { --site-header-h: 64px; --site-nav-pad: var(--dcl-space-16); --site-nav-bg: var(--dcl-bg-navbar-mobile); }
   .mobileOverlay > [data-site-layout-navigation] { margin-bottom: calc(-1 * var(--site-header-h)); }

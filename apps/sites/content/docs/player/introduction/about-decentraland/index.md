@@ -59,7 +59,7 @@ Nobody runs it alone. The **community** governs through the Decentraland DAO, wh
 
 The idea for Decentraland started in 2015 with a simple question: what if you could actually own your digital space? In 2020, it officially launched as the world's first fully decentralized virtual world. Since then, it's become a place where you show up, hang out with people, and come back because something's always happening. Today, thousands of creators and community members shape what Decentraland becomes.
 
-Learn more [White Paper 1.0](https://decentraland.org/whitepaper.pdf) | [White Paper 2.0](https://decentraland.org/whitepaper2.pdf)
+Learn more [White Paper 1.0](/whitepaper.pdf) | [White Paper 2.0](/whitepaper2.pdf)
 
 </details>
 

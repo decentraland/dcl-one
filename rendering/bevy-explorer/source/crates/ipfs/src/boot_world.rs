@@ -1,10 +1,11 @@
 //! A World link waits on main for the login that will enter it.
 
 use bevy::{ecs::event::EventCursor, prelude::*};
+pub use common::structs::BootWorldRefusal;
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
-    structs::{BootWorldRefusal, CurrentRealm, WorldHold},
+    structs::{CurrentRealm, WorldHold},
 };
 use wallet::Wallet;
 
@@ -92,7 +93,8 @@ fn enter_boot_world(
             }
         }
     }
-    // Wait for the initial load so it cannot overwrite a later, admitted destination.
+    // Give a refused boot link a starting realm to return to. A player's own
+    // request above can still go ahead while that realm is loading.
     if current.about_url.is_empty()
         || wallet.as_deref().and_then(Wallet::address).is_none()
         || ban.is_some_and(|status| status.ban().is_some())

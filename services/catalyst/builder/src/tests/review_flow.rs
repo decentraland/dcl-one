@@ -23,14 +23,16 @@ use super::validator::{
     verdict,
 };
 
-const CURATOR_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
-const STRANGER_KEY: &str = "0x3333333333333333333333333333333333333333333333333333333333333333";
+pub(super) const CURATOR_KEY: &str =
+    "0x2222222222222222222222222222222222222222222222222222222222222222";
+pub(super) const STRANGER_KEY: &str =
+    "0x3333333333333333333333333333333333333333333333333333333333333333";
 const MANAGER_KEY: &str = "0x4444444444444444444444444444444444444444444444444444444444444444";
 const NOT_FOUND: &str = r#"{"data":{},"error":"Not found","ok":false}"#;
 
 /// The `builder` flags document with the automated review on and the review
 /// flow holding `flow`.
-async fn set_flags(pool: &PgPool, flow: Value) {
+pub(super) async fn set_flags(pool: &PgPool, flow: Value) {
     sqlx::query("DELETE FROM explore_api.feature_flags WHERE app = 'builder'")
         .execute(pool)
         .await
@@ -45,7 +47,7 @@ async fn set_flags(pool: &PgPool, flow: Value) {
 }
 
 /// A node with the review flow on and `curator` on the committee.
-async fn flow_node() -> Option<Node> {
+pub(super) async fn flow_node() -> Option<Node> {
     flow_node_with(Options::default()).await
 }
 
@@ -105,7 +107,7 @@ async fn collection_curation(pool: &PgPool, collection: Uuid, status: &str) {
     .unwrap();
 }
 
-async fn newest(pool: &PgPool, collection: Uuid) -> (String, Option<String>) {
+pub(super) async fn newest(pool: &PgPool, collection: Uuid) -> (String, Option<String>) {
     sqlx::query_as(
         "SELECT status, reviewed_by FROM builder.collection_curations WHERE collection_id = $1 \
          ORDER BY created_at DESC LIMIT 1",
@@ -138,7 +140,13 @@ fn path(id: Uuid, route: &str) -> String {
     format!("/v1/collections/{id}/{route}")
 }
 
-async fn post(node: &Node, key: &str, id: Uuid, route: &str, body: Value) -> (u16, Value) {
+pub(super) async fn post(
+    node: &Node,
+    key: &str,
+    id: Uuid,
+    route: &str,
+    body: Value,
+) -> (u16, Value) {
     call(&node.app, Some(key), "POST", &path(id, route), Some(body)).await
 }
 
@@ -174,7 +182,7 @@ fn kept(result: &Value) -> Value {
     kept
 }
 
-async fn reject_as_curator(node: &Node, id: Uuid) {
+pub(super) async fn reject_as_curator(node: &Node, id: Uuid) {
     let (status, body) = call(
         &node.app,
         Some(CURATOR_KEY),
@@ -188,7 +196,11 @@ async fn reject_as_curator(node: &Node, id: Uuid) {
 
 /// A published collection the validator rejected: its newest review is the
 /// validator's rejection.
-async fn rejected_by_validator(node: &Node, name: &str, items: usize) -> (Uuid, Vec<Uuid>) {
+pub(super) async fn rejected_by_validator(
+    node: &Node,
+    name: &str,
+    items: usize,
+) -> (Uuid, Vec<Uuid>) {
     let (id, items) = published(node, name, items).await;
     collection_curation(&node.pool, id, "pending").await;
     let (_, claimed) = claim(node).await;
@@ -1138,7 +1150,8 @@ async fn the_timeline_reads_for_its_owner_manager_and_committee_and_is_absent_to
 
 /// While the third-party registry can't be read, nobody is known to manage a
 /// third-party collection: a stranger asking for its timeline gets what an
-/// absent collection gets and the committee still reads it.
+/// absent collection gets, its manager too, and the committee still reads it
+/// once it was submitted for review.
 #[tokio::test]
 async fn a_stranger_cannot_tell_a_third_party_timeline_from_an_absent_one_while_the_registry_is_down()
  {
@@ -1172,6 +1185,8 @@ async fn a_stranger_cannot_tell_a_third_party_timeline_from_an_absent_one_while_
         }
         statuses
     };
+    assert_eq!(answers(id).await, [404, 404, 200], "never submitted");
+    item_curation_at(&node.pool, id, "pending", "2025-06-01").await;
     assert_eq!(answers(id).await, [404, 200, 200]);
     registry.fail(true);
     node.state.third_parties.outdate();
@@ -1428,6 +1443,9 @@ async fn a_changes_submission_with_the_flow_on_waits_for_the_running_review_and_
         before,
         "refused before anything is written"
     );
+    assert_eq!(claim(&node).await.0, 204, "the edit was never sent");
+    let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
     let (_, claimed) = claim(&node).await;
     assert_eq!(
         verdict(&node, id, &result_of(&claimed, "passed")).await.0,
@@ -1831,7 +1849,8 @@ async fn the_committee_filters_by_each_collections_newest_curation() {
 
 /// A standard collection of the owner's named `name`, created at `created`
 /// (`YYYY-MM-DD`); on chain when `chain` is `Some((approved, reviewed))`,
-/// `reviewed` meaning the chain touched it after its creation.
+/// `reviewed` meaning the chain touched it after its creation, with one
+/// minted item.
 async fn listed_collection(
     pool: &PgPool,
     name: &str,
@@ -1863,6 +1882,16 @@ async fn listed_collection(
         .bind(address(OWNER_KEY))
         .bind(approved)
         .bind(if reviewed { 2_i64 } else { 1 })
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type, blockchain_item_id, created_at, updated_at) \
+             VALUES (gen_random_uuid(), $1, $2, 'Minted', 'wearable', '0', $3::date, $3::date)",
+        )
+        .bind(id)
+        .bind(address(OWNER_KEY))
+        .bind(created)
         .execute(pool)
         .await
         .unwrap();
@@ -2054,8 +2083,8 @@ async fn the_committee_sorts_the_most_relevant_collections_first() {
             "Under review",
             "Approved",
             "Rejected",
-            "Draft"
-        ]
+        ],
+        "a draft is never listed"
     );
 }
 

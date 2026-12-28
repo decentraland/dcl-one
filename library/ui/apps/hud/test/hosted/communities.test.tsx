@@ -32,6 +32,45 @@ describe('communities domain', () => {
     expect(h.session().communities.list[0].name).toBe('Builders')
   })
 
+  it('a failed read of My Communities says so, keeps the list it has and is asked again on the next open', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.toggle())
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
+    expect(h.session().communities.loaded).toBe(false)
+    act(() => h.session().communities.toggle())
+    act(() => h.session().communities.toggle())
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(2)
+    expect(h.session().communities.failed).toBe(false)
+    expect(h.session().communities.loaded).toBe(false)
+    act(() => h.driver.emit({ kind: 'communities', communities: [community] }))
+    expect(h.session().communities.failed).toBe(false)
+    expect(h.session().communities.loaded).toBe(true)
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
+    expect(h.session().communities.list.map((c) => c.name)).toEqual(['Builders'])
+    expect(h.session().communities.loaded).toBe(true)
+  })
+
+  it('a join request accepted while the page is open reads My Communities again, no longer as failed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.toggle())
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
+    act(() =>
+      h.driver.emit({
+        kind: 'notificationsNew',
+        notifications: [{ id: 'n-acc', type: 'community_request_to_join_accepted', read: false, timestamp: new Date().toISOString(), metadata: { communityId: 'c1', communityName: 'Builders' } }]
+      })
+    )
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(2)
+    expect(h.session().communities.failed).toBe(false)
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
+  })
+
   it('join / leave post the community id', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -50,8 +89,6 @@ describe('communities domain', () => {
       kind: 'communityDetail',
       id: 'c1',
       places: [],
-      events: [],
-      photos: []
     })
     expect(h.session().communities.detail?.id).toBe('c1')
   })
@@ -186,7 +223,7 @@ describe('communities domain', () => {
   it('keeps only the detail of the card asked for last', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    const detail = (id: string) => ({ kind: 'communityDetail' as const, id, members: [], places: [], events: [], photos: [] })
+    const detail = (id: string) => ({ kind: 'communityDetail' as const, id, members: [], places: [] })
     act(() => h.session().communities.loadDetail('cB'))
     act(() => h.driver.emit(detail('cA')))
     expect(h.session().communities.detail).toBeNull()
@@ -421,8 +458,10 @@ describe('communities domain', () => {
       await enterAsGuest(h)
       act(() => h.session().communities.loadBrowse('b'))
       act(() => h.driver.emit({ kind: 'communityBrowse', search: 'b', page: 1, communities: page(2), total: 2 }))
+      act(() => h.driver.emit({ kind: 'communities', communities: page(2) }))
       act(() => h.driver.emit({ kind: 'communityDeleted', id: 'b0' }))
       expect(h.session().communities.browse).toMatchObject({ total: 1, items: [{ id: 'b1' }] })
+      expect(h.session().communities.list.map((c) => c.id)).toEqual(['b1'])
       act(() => h.session().communities.update({ id: 'b1', name: 'New' }))
       act(() => h.driver.emit({ kind: 'communitySaveResult', mode: 'update', id: 'b1' }))
       expect(h.driver.last('browseCommunities')).toEqual({ kind: 'browseCommunities', search: 'b', page: 1 })

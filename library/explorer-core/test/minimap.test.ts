@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { DiscoverPlace } from '../features/places/placesApi'
-import { GENESIS_SATELLITE_VIEW, isGenesisSatelliteView } from '../features/map/atlas'
+import { GENESIS_SATELLITE_VIEW, PARCELS_PER_TILE, drawsGenesisImagery, isGenesisRealm, isGenesisSatelliteView, tileRect } from '../features/map/atlas'
 import {
   DEFAULT_VISIBLE_METERS,
   MAX_VISIBLE_METERS,
@@ -18,7 +18,7 @@ import { genesisStartParcel, minimapHomeTarget } from '../features/minimap/minim
 import { isPlacePanelHome, isStandingInHome } from '../features/map/home'
 import { jumpInLink } from '../features/map/shareLinks'
 import { DEFAULT_REALM } from '@hud-host'
-import { edgePoint, mapUnitsToMeters, offMap } from '../features/minimap/minimapLayers'
+import { edgePoint, layerBox, layerRect, mapUnitsToMeters, offMap } from '../features/minimap/minimapLayers'
 import { parcelCenter, playerMarkerPosition } from '../features/map/mapCoords'
 
 beforeEach(() => localStorage.clear())
@@ -79,6 +79,53 @@ describe('genesis satellite view', () => {
   })
 })
 
+describe('genesis realm', () => {
+  it('is the realm the engine reports as a city, whether or not it advertises a satellite map', () => {
+    // a node that advertises none is still a city
+    expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: null })).toBe(true)
+    expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+  })
+
+  it('is not a world or a project being developed, whatever map they advertise', () => {
+    expect(isGenesisRealm({ realmKind: 'world', satelliteView: null })).toBe(false)
+    expect(isGenesisRealm({ realmKind: 'world', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+    expect(isGenesisRealm({ realmKind: 'local', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+  })
+
+  it('is not known before the engine has set a realm', () => {
+    expect(isGenesisRealm({ realmKind: null, satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+  })
+
+  it('goes by the advertised map where the engine reports no kind', () => {
+    expect(isGenesisRealm({ satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(isGenesisRealm({ realmKind: undefined, satelliteView: null })).toBe(false)
+    expect(isGenesisRealm({ satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://example.com/map' } })).toBe(false)
+  })
+})
+
+describe('genesis imagery', () => {
+  it('is drawn for a city that advertises a satellite map, whatever its url', () => {
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://tiles.example/map' } })).toBe(true)
+  })
+
+  it('is not drawn for a city that advertises none, as the island and journey postures do', () => {
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: null })).toBe(false)
+  })
+
+  it('is not drawn for a world, a project or an unset realm, whatever map they advertise', () => {
+    for (const realmKind of ['world', 'local', null] as const) {
+      expect(drawsGenesisImagery({ realmKind, satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+    }
+  })
+
+  it('goes by the url of the advertised map where the engine reports no kind', () => {
+    expect(drawsGenesisImagery({ satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(drawsGenesisImagery({ satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://tiles.example/map' } })).toBe(false)
+    expect(drawsGenesisImagery({ satelliteView: null })).toBe(false)
+  })
+})
+
 describe('minimap prefs — zoom clamping', () => {
   it('clamps a stored value that outlived a change to the range', () => {
     localStorage.setItem('dcl-minimap-zoom', '4')
@@ -112,6 +159,21 @@ describe('minimap layers', () => {
     expect(edgePoint(-5, 5)).toEqual({ x: -1, y: 1 })
     expect(edgePoint(3, -6)).toEqual({ x: 0.5, y: -1 })
     expect(edgePoint(0, 0)).toEqual({ x: 0, y: 0 })
+  })
+
+  it('places every satellite tile where the base chunk of its rect sits, at its own size', () => {
+    const chunkPx = PARCELS_PER_TILE * 32
+    // the base chunk (2, 5), as the minimap always placed it: half a parcel right and up
+    expect(layerBox(tileRect({ level: 3, i: 2, j: 5 }), 32)).toEqual({ left: 2 * chunkPx + 16, top: 5 * chunkPx - 16, size: chunkPx })
+    // its top-left level-5 quarter of a quarter
+    expect(layerBox(tileRect({ level: 5, i: 8, j: 20 }), 32)).toEqual({ left: 2 * chunkPx + 16, top: 5 * chunkPx - 16, size: chunkPx / 4 })
+  })
+
+  it('reads back the parcels around a layer point by the same placement', () => {
+    const rect = tileRect({ level: 6, i: 30, j: 33 })
+    const box = layerBox(rect, 32)
+    const around = layerRect(box.left + box.size / 2, box.top + box.size / 2, box.size / 2, 32)
+    for (const side of ['xMin', 'xMax', 'yMin', 'yMax'] as const) expect(around[side]).toBeCloseTo(rect[side], 9)
   })
 })
 

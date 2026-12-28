@@ -35,3 +35,49 @@ it.each([
   expect(overflow.scale).toMatch(/^matrix\(1\.05,/);
   expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
 }, 30_000);
+
+it.each([320, 390])("should keep both long Create links centered with room for keyboard focus at %i px", async (width) => {
+  const errorStart = page.runtimeErrors.length;
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  try {
+    await page.load();
+    await page.send("Page.bringToFront");
+    for (const [href, label] of [
+      ["/places", "Events".repeat(10)],
+      ["/blog", "Read the latest community updates and news from Decentraland"],
+    ]) {
+      const link = `document.querySelector('section > a[data-arrow][href="${href}"]')`;
+      await page.until(link);
+      await page.evaluate(`(() => {
+        const link = ${link};
+        link.querySelector("span").textContent = ${JSON.stringify(label)};
+        link.previousElementSibling.querySelector("a").focus();
+      })()`);
+      for (const type of ["keyDown", "keyUp"]) {
+        await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      }
+      const result = await page.evaluate<{ focused: boolean; left: number; right: number; fits: boolean }>(`(() => {
+        const link = ${link};
+        const box = link.getBoundingClientRect();
+        const row = link.parentElement.getBoundingClientRect();
+        const css = getComputedStyle(link);
+        const extent = parseFloat(css.outlineOffset) + parseFloat(css.outlineWidth);
+        return {
+          focused: link.matches(":focus-visible") && css.outlineStyle !== "none" && extent >= 6,
+          left: box.left - row.left,
+          right: row.right - box.right,
+          fits: link.scrollWidth <= link.clientWidth &&
+            box.left - extent >= Math.max(0, row.left) &&
+            box.right + extent <= Math.min(document.documentElement.clientWidth, row.right),
+        };
+      })()`);
+      expect(result.focused).toBe(true);
+      expect(result.left).toBeGreaterThanOrEqual(16);
+      expect(result.left).toBeCloseTo(result.right, 0);
+      expect(result.fits).toBe(true);
+    }
+    expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride");
+  }
+}, 30_000);

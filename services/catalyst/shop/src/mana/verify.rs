@@ -190,11 +190,7 @@ pub async fn checks(
                 trade.checks.uses,
                 *index_ready,
             ));
-            out.push(if paid_in_mana(trade, chain) {
-                Check::pass("receivesMana", "")
-            } else {
-                Check::fail("receivesMana", "the trade is not paid in the chain's MANA")
-            });
+            out.push(paid_in_mana_check(trade, chain));
             let asset = if trade.trade_type == "bid" {
                 &trade.received
             } else {
@@ -454,7 +450,8 @@ pub async fn checks(
 
 /// The price side (what a bid sends, what an order receives) is one asset
 /// in the chain's MANA or USD-pegged MANA: LAND and every secondary sale
-/// settle in MANA.
+/// settle in MANA. Accepting a bid is stricter: `mana::actions` refuses one
+/// in dollars before this check.
 pub fn paid_in_mana(trade: &TradeIn, chain: &Chain) -> bool {
     let price = if trade.trade_type == "bid" {
         &trade.sent
@@ -464,6 +461,15 @@ pub fn paid_in_mana(trade: &TradeIn, chain: &Chain) -> bool {
     matches!(price.as_slice(), [a] if (a.asset_type == 1
         && a.contract_address.trim().parse::<Address>().ok() == Some(chain.mana))
         || a.asset_type == 2)
+}
+
+/// [`paid_in_mana`] as the `receivesMana` check of a trade's execution.
+pub fn paid_in_mana_check(trade: &TradeIn, chain: &Chain) -> Check {
+    if paid_in_mana(trade, chain) {
+        Check::pass("receivesMana", "")
+    } else {
+        Check::fail("receivesMana", "the trade is not paid in the chain's MANA")
+    }
 }
 
 /// An Estate trade binds the fingerprint it was signed with (`extra`); the
@@ -662,6 +668,8 @@ mod tests {
         let mut twice = order.clone();
         twice.received.push(twice.received[0].clone());
         assert!(!paid_in_mana(&twice, &chain), "one price asset");
+        assert_eq!(paid_in_mana_check(&bid, &chain).ok, Some(true));
+        assert_eq!(paid_in_mana_check(&foreign, &chain).ok, Some(false));
     }
 
     #[tokio::test]

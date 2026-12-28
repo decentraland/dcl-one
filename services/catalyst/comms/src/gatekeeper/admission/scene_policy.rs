@@ -335,7 +335,7 @@ pub(crate) async fn try_get_lease_holders_for_parcels(
     let fetched = state
         .caches
         .lease_holders
-        .get_or_fetch("leases".to_string(), || async {
+        .get_or_fetch_shared("leases".to_string(), || async {
             let resp = state
                 .http
                 .get(url)
@@ -437,7 +437,7 @@ pub async fn names_for(
         let name = state
             .caches
             .names
-            .get_or_fetch(addr.clone(), || read(addr.clone()))
+            .get_or_fetch_shared(addr.clone(), || read(addr.clone()))
             .await;
         out.insert(addr, name.unwrap_or_default());
     }
@@ -716,6 +716,8 @@ mod tests {
         > {
             self.single
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Give a second caller a chance to join this read.
+            tokio::task::yield_now().await;
             self.refused()?;
             Ok(crate::chain_index::names::Answer {
                 value: Arc::new(Self::held(owner)),
@@ -851,6 +853,20 @@ mod tests {
                 round
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_subgraph_name_read_falls_back_for_both_callers_and_is_retried() {
+        let source = Counting::new(false, true);
+        let state = state_with(source.clone());
+        let asked = wallets(1);
+        let (a, b) = tokio::join!(names_for(&state, &asked), names_for(&state, &asked));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 1);
+        assert!(a.values().all(String::is_empty));
+        assert_eq!(source.single.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(names_for(&state, &asked).await, a);
+        assert_eq!(source.single.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A source without publications (the subgraph) keeps its per-wallet

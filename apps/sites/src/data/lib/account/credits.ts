@@ -55,6 +55,22 @@ export async function fetchCreditsStatus(
   }
 }
 
+const EMAIL_REQUIRED = "User must be subscribed to notifications with a valid email";
+
+/** Joins the credits program. The node refuses (400) an account with no notification email. */
+export async function joinCredits(identity: AuthIdentity, opts: CreditsOptions = {}): Promise<void> {
+  const path = shopEndpointPath(ENDPOINTS.registerUser, {}, opts.mode);
+  await postJSON<unknown>(path, {}, { identity, signal: opts.signal });
+}
+
+/** The join's refusal, worded for the page; the server's own text is never shown. */
+export function joinFailureMessage(error: unknown): string {
+  if (error instanceof CatalystError && error.serverMessage && error.message === EMAIL_REQUIRED) {
+    return "Add and confirm your email in Notifications to join the program.";
+  }
+  return "Couldn't join the program right now. Please try again.";
+}
+
 const ALREADY_UNREGISTERED = "User already unregistered";
 
 /**

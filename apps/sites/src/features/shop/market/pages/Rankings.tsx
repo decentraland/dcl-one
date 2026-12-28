@@ -4,20 +4,11 @@
 
 import { EnsureQueryClient } from "../components/kit";
 import RankingsTable from "./rankings/RankingsTable";
-import "./rankings/rankingstable.css";
-
-export function RankingsView() {
-  return (
-    <div className="shop-rk">
-      <RankingsTable />
-    </div>
-  );
-}
 
 export default function Rankings() {
   return (
     <EnsureQueryClient>
-      <RankingsView />
+      <RankingsTable />
     </EnsureQueryClient>
   );
 }

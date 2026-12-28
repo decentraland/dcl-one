@@ -26,7 +26,9 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
+use crate::access::View;
 use crate::chain_state::ReadView;
+use crate::content::{JsJson, js_stringify};
 use crate::http::{ApiError, iso};
 
 const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
@@ -36,18 +38,22 @@ const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 /// wearable or emote entity this node's content holds at the item's URN (a
 /// third-party item's own, a minted one's the copy names).
 pub(crate) fn from(_view: &ReadView) -> &'static str {
-    "builder.items i \
+    FROM
+}
+
+/// [`from`] for a statement that reads no chain fact.
+pub(crate) const FROM: &str = "builder.items i \
      LEFT JOIN builder.collections c ON c.id = i.collection_id \
      LEFT JOIN shop.collections chain ON chain.network = 'matic' \
        AND chain.contract_address = lower(c.contract_address) AND c.third_party_id IS NULL \
      LEFT JOIN shop.items ci ON ci.network = 'matic' AND ci.contract_address = chain.contract_address \
        AND ci.item_id = CASE WHEN i.blockchain_item_id ~ '^[0-9]{1,78}$' THEN i.blockchain_item_id::numeric END \
-     LEFT JOIN LATERAL (SELECT d.entity_id, d.entity_metadata -> 'v' ->> 'id' AS id, \
+     LEFT JOIN LATERAL (SELECT d.id AS deployment, d.entity_id, d.entity_metadata -> 'v' AS metadata, \
+         d.entity_metadata -> 'v' ->> 'id' AS id, \
          d.entity_metadata -> 'v' -> 'merkleProof' ->> 'entityHash' AS proof \
        FROM content.active_pointers ap JOIN content.deployments d ON d.entity_id = ap.entity_id \
        WHERE ap.pointer = lower(CASE WHEN c.third_party_id IS NOT NULL THEN i.urn_suffix ELSE ci.urn END) \
-         AND d.deleter_deployment IS NULL AND d.entity_type IN ('wearable', 'emote')) cat ON true"
-}
+         AND d.deleter_deployment IS NULL AND d.entity_type IN ('wearable', 'emote')) cat ON true";
 
 /// The columns of [`ItemRow`] over [`from`] for a list: one probe of each
 /// item's curations, nothing read per collection.
@@ -60,6 +66,10 @@ pub(crate) fn columns() -> String {
        FROM builder.item_contents f WHERE f.item_id = i.id) AS contents, \
     i.local_content_hash, i.video, i.utility, i.mappings::text AS mappings, i.urn_suffix, \
     i.is_published AS submitted, \
+    i.sent_files IS NOT NULL AS unsent, i.video = ANY(i.sent_files) AS video_sent, \
+    CASE WHEN i.sent_files IS NOT NULL THEN cat.metadata::text END AS approved_metadata, \
+    CASE WHEN i.sent_files IS NOT NULL THEN (SELECT json_object_agg(f.key, f.content_hash ORDER BY f.key) \
+      FROM content.content_files f WHERE f.deployment = cat.deployment)::text END AS approved_files, \
     {} AS own_curation_mapped, \
     c.third_party_id, c.urn_suffix AS collection_urn, c.contract_address, \
     chain.creator AS chain_creator, \
@@ -72,6 +82,7 @@ pub(crate) fn columns() -> String {
     )
 }
 
+const VIDEO_PATH: &str = "video.mp4";
 const MAPPED: &str = "COALESCE(k.is_mapping_complete, false)";
 
 /// The columns of [`ItemRow`] for an item read by itself: [`columns`] and
@@ -108,6 +119,10 @@ pub(crate) struct ItemRow {
     pub mappings: Option<String>,
     pub urn_suffix: Option<String>,
     pub submitted: bool,
+    pub unsent: bool,
+    pub video_sent: Option<bool>,
+    pub approved_metadata: Option<String>,
+    pub approved_files: Option<String>,
     pub own_curation_mapped: Option<bool>,
     #[sqlx(default)]
     pub collection_curation_mapped: Option<bool>,
@@ -130,7 +145,7 @@ pub(crate) struct ItemRow {
 }
 
 /// An item's body (builder-server's `FullItem`; `PublicItem` without
-/// `local_content_hash`).
+/// `local_content_hash`), plus the node's own `unsent_changes`.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "builder/"))]
 pub struct FullItemOut {
@@ -172,6 +187,48 @@ pub struct FullItemOut {
     #[serde(rename = "isMappingComplete", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub is_mapping_complete: Option<bool>,
+    /// Present while the published item has changes nobody sent to review:
+    /// which version this body carries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unsent_changes: Option<UnsentChanges>,
+    /// The hash of the approved version's thumbnail, beside the changes of
+    /// an item approved before: an image anyone can read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_thumbnail: Option<String>,
+}
+
+/// What a body shows of an item with unsent changes: the changes themselves,
+/// to who edits the item; the approved version instead; or, never approved,
+/// its name alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "builder/"))]
+pub enum UnsentChanges {
+    Visible,
+    Approved,
+    Withheld,
+}
+
+/// An item's approved version: its entity's metadata and files.
+struct Approved {
+    metadata: JsJson,
+    files: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Approved {
+    fn data(&self) -> Option<&[(String, JsJson)]> {
+        self.metadata
+            .get("emoteDataADR74")
+            .or_else(|| self.metadata.get("data"))?
+            .as_object()
+    }
+
+    fn thumbnail(&self) -> Option<String> {
+        let file = self.metadata.get("thumbnail")?.as_str()?;
+        Some(self.files.get(file)?.as_str()?.to_string())
+    }
 }
 
 /// How builder-server reached the item: by itself (`getItem`, a save) it
@@ -181,6 +238,10 @@ pub struct FullItemOut {
 pub(crate) enum Reached {
     ById,
     InList,
+}
+
+fn document(text: &str) -> Result<JsJson, ApiError> {
+    serde_json::from_str(text).map_err(|e| ApiError::internal(format!("item JSON: {e}")))
 }
 
 fn raw(text: String) -> Result<Box<RawValue>, ApiError> {
@@ -230,23 +291,114 @@ impl ItemRow {
             .map(str::to_string)
     }
 
-    /// The body; `full` keeps what only the item's owner side reads.
-    pub(crate) fn out(
-        self,
-        network: &crate::network::Network,
-        reached: Reached,
-        full: bool,
-    ) -> Result<FullItemOut, ApiError> {
-        let third_party = self.third_party();
-        let merged = !third_party && self.chain_item_id.is_some();
-        let held = match (&self.catalyst_id, third_party) {
+    /// Whether the catalyst's entity is the item's.
+    fn held(&self) -> bool {
+        match (&self.catalyst_id, self.third_party()) {
             (Some(id), true) => self.urn_suffix.as_deref() == Some(id.as_str()),
             (Some(id), false) => self
                 .chain_urn
                 .as_deref()
                 .is_some_and(|urn| urn.eq_ignore_ascii_case(id)),
             (None, _) => false,
+        }
+    }
+
+    /// The approved version of an item with unsent changes; `None` when this
+    /// node holds none.
+    fn approved(&self) -> Result<Option<Approved>, ApiError> {
+        let Some(metadata) = self.approved_metadata.as_deref().filter(|_| self.held()) else {
+            return Ok(None);
         };
+        let files = self.approved_files.as_deref().unwrap_or("{}");
+        Ok(Some(Approved {
+            metadata: document(metadata)?,
+            files: serde_json::from_str(files)
+                .map_err(|e| ApiError::internal(format!("entity files: {e}")))?,
+        }))
+    }
+
+    /// Replaces what `view` can't read of an item with unsent changes. Tags
+    /// stay the latest, and so do `utility` and `requiredPermissions`, which
+    /// no entity holds; the video is the last one sent.
+    fn shown_to(&mut self, view: View) -> Result<Option<UnsentChanges>, ApiError> {
+        if !self.unsent {
+            return Ok(None);
+        }
+        if view == View::Team {
+            return Ok(Some(UnsentChanges::Visible));
+        }
+        let latest = document(&self.data)?;
+        let approved = self.approved()?;
+        let version = approved.as_ref().and_then(|version| {
+            let name = version.metadata.get("name")?.as_str()?;
+            Some((version, name, version.data()?))
+        });
+        let live = super::sent::LIVE_DATA
+            .into_iter()
+            .filter_map(|key| Some((key.to_string(), latest.get(key)?.clone())));
+        let Some((version, name, data)) = version else {
+            let data = live
+                .chain([("representations".to_string(), JsJson::Array(Vec::new()))])
+                .filter(|(key, _)| key != "requiredPermissions")
+                .collect();
+            self.data = js_stringify(&JsJson::Object(data));
+            self.description = None;
+            self.metrics = None;
+            self.thumbnail = None;
+            self.contents = "{}".to_string();
+            self.video = None;
+            self.utility = None;
+            self.mappings = None;
+            self.local_content_hash = None;
+            return Ok(Some(UnsentChanges::Withheld));
+        };
+        let mut fields = data.to_vec();
+        for (key, value) in live {
+            fields.retain(|(k, _)| *k != key);
+            fields.push((key, value));
+        }
+        let text = |key: &str| version.metadata.get(key)?.as_str().map(str::to_string);
+        let stored = |key: &str| {
+            let value = version.metadata.get(key)?;
+            (!value.is_null()).then(|| js_stringify(value))
+        };
+        let mut contents = version.files.clone();
+        self.video = self.video.take().filter(|_| self.video_sent == Some(true));
+        if let Some(video) = &self.video {
+            contents.insert(VIDEO_PATH.to_string(), video.clone().into());
+        }
+        self.name = name.to_string();
+        self.description = text("description");
+        self.data = js_stringify(&JsJson::Object(fields));
+        self.metrics = stored("metrics");
+        self.thumbnail = text("thumbnail");
+        self.contents = serde_json::Value::Object(contents).to_string();
+        self.mappings = stored("mappings");
+        self.local_content_hash = if self.third_party() {
+            self.catalyst_proof.clone()
+        } else {
+            self.chain_content_hash.clone().filter(|h| !h.is_empty())
+        };
+        Ok(Some(UnsentChanges::Approved))
+    }
+
+    /// The body as `view` reads it.
+    pub(crate) fn out(
+        mut self,
+        network: &crate::network::Network,
+        reached: Reached,
+        view: View,
+    ) -> Result<FullItemOut, ApiError> {
+        let unsent_changes = self.shown_to(view)?;
+        let approved_thumbnail = match unsent_changes {
+            Some(UnsentChanges::Visible) => {
+                self.approved()?.and_then(|version| version.thumbnail())
+            }
+            _ => None,
+        };
+        let third_party = self.third_party();
+        let merged = !third_party && self.chain_item_id.is_some();
+        let held = self.held();
         let dcl_urn = (!third_party
             && reached == Reached::ById
             && self.collection_id.is_some()
@@ -276,7 +428,7 @@ impl ItemRow {
             thumbnail: self.thumbnail,
             contents: raw(self.contents)?,
             total_supply: serde_json::Number::from(0),
-            local_content_hash: full.then_some(self.local_content_hash),
+            local_content_hash: (view != View::Public).then_some(self.local_content_hash),
             video: self.video,
             utility: self.utility,
             mappings: self.mappings.as_ref().map(|m| raw(m.clone())).transpose()?,
@@ -287,6 +439,8 @@ impl ItemRow {
             content_hash: None,
             catalyst_content_hash: None,
             is_mapping_complete: None,
+            unsent_changes,
+            approved_thumbnail,
         };
         if third_party {
             out.urn = self.urn_suffix;
@@ -362,6 +516,10 @@ mod tests {
             mappings: None,
             urn_suffix: None,
             submitted: false,
+            unsent: false,
+            video_sent: None,
+            approved_metadata: None,
+            approved_files: None,
             own_curation_mapped: None,
             collection_curation_mapped: None,
             third_party_id: None,
@@ -387,7 +545,7 @@ mod tests {
     fn a_minted_item_the_copy_holds_takes_the_chain_values_and_keeps_its_documents_in_order() {
         let body = serde_json::to_string(
             &row()
-                .out(&crate::network::POLYGON, Reached::InList, false)
+                .out(&crate::network::POLYGON, Reached::InList, View::Public)
                 .unwrap(),
         )
         .unwrap();
@@ -418,7 +576,7 @@ mod tests {
         let mut s = row();
         s.chain_item_id = None;
         let by_id = r
-            .out(&crate::network::POLYGON, Reached::ById, true)
+            .out(&crate::network::POLYGON, Reached::ById, View::Team)
             .unwrap();
         assert_eq!(
             by_id.urn.as_deref(),
@@ -427,7 +585,7 @@ mod tests {
         assert!(!by_id.is_published);
         assert_eq!(by_id.local_content_hash, Some(Some("bafklocal".into())));
         assert_eq!(
-            s.out(&crate::network::POLYGON, Reached::InList, true)
+            s.out(&crate::network::POLYGON, Reached::InList, View::Team)
                 .unwrap()
                 .urn,
             None
@@ -439,7 +597,7 @@ mod tests {
         let mut r = row();
         r.chain_item_id = None;
         assert_eq!(
-            r.out(&crate::network::AMOY, Reached::ById, true)
+            r.out(&crate::network::AMOY, Reached::ById, View::Team)
                 .unwrap()
                 .urn
                 .as_deref(),
@@ -455,7 +613,7 @@ mod tests {
         r.urn_suffix = Some("urn:decentraland:matic:collections-thirdparty:p:c:hat".into());
         r.mappings = Some(r#"{"mainnet":{}}"#.into());
         let out = r
-            .out(&crate::network::POLYGON, Reached::ById, true)
+            .out(&crate::network::POLYGON, Reached::ById, View::Team)
             .unwrap();
         assert_eq!(out.blockchain_item_id.as_deref(), Some("hat"));
         assert_eq!(out.price.as_deref(), Some("0"));

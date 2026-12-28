@@ -656,6 +656,14 @@ impl Session {
     /// freed and the address's last socket ends its private call.
     async fn serve(&mut self, address: &str) {
         let ctx = self.ctx().clone();
+        let membership = match ctx.enter_voice_presence(address, &self.close).await {
+            Ok(membership) => membership,
+            Err(error) => {
+                tracing::warn!(%error,"stream registration unavailable");
+                self.close.end(1013, "Please retry");
+                return;
+            }
+        };
         ctx.admission()
             .claim(address, self.close.clone(), Protocol::Stream);
         ctx.mark_online(address);
@@ -665,12 +673,8 @@ impl Session {
         }
         self.subscriptions.clear();
         ctx.admission().release(address, &self.close);
-        if ctx.mark_offline(address) {
-            let address = address.to_string();
-            crate::shared::task::spawn(async move {
-                ctx.end_private_voice_chat_on_disconnect(&address).await;
-            });
-        }
+        ctx.mark_offline(address);
+        ctx.leave_voice_presence(membership).await;
     }
 
     async fn message_loop(

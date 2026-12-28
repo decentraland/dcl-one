@@ -26,7 +26,7 @@ pub async fn get_pointer_changes(
     let state_in_fetch = state.clone();
     let body = state
         .deployments_cache
-        .get_or_fetch(cache_key, move || async move {
+        .get_or_fetch_shared(cache_key, move || async move {
             fetch_pointer_changes(&state_in_fetch, &query_string).await
         })
         .await?;

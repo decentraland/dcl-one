@@ -240,7 +240,7 @@ pub fn partial_cleanup_failed() {
     dcl_metrics::counter!(PARTIAL_UPLOAD_CLEANUP_FAILED_UPLOADS).increment(1);
 }
 
-/// One cleanup run: `success`, `deferred` (the store lock stayed busy) or `error`.
+/// One cleanup run ends with `success`, `deferred` (unavailable storage or a busy lock) or `error`.
 pub fn partial_cleanup_run(outcome: &'static str, elapsed: Duration) {
     dcl_metrics::counter!(PARTIAL_UPLOAD_CLEANUP_RUNS, "outcome" => outcome).increment(1);
     dcl_metrics::histogram!(PARTIAL_UPLOAD_CLEANUP_DURATION_SECONDS).record(elapsed.as_secs_f64());

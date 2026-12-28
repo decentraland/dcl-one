@@ -122,6 +122,10 @@ export interface SettleReport {
   settled: boolean
   /** what holds a blocked scene (`frozen`, `gltfs loading`, ...) */
   blocked?: string[]
+  /** on a scene that has stopped (failed, broken or frozen): whether the lifecycle loads it again
+   *  later, as a new instance, because its download failed for a reason that may pass. Absent on
+   *  a client that predates it */
+  loadsAgain?: boolean
   warning?: string
 }
 
@@ -165,6 +169,9 @@ export interface SceneStateReport {
   crdt: number
   javascript: number
   failed: number
+  /** the failed scenes whose failure may pass, which the lifecycle loads again if they are still
+   *  required when their wait is over. Absent on a client that predates it */
+  retrying?: number
   running: number
   blocked: number
   broken: number
@@ -1054,9 +1061,12 @@ export class Explorer {
     return until(() => this.worldState(), (state) => state.arrivals > before && state.inWorld, { timeoutMs, what })
   }
 
-  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
-  async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
-    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
+   *  A scene's `InputModifier` that disables movement fails the walk, unless
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. The engine takes that
+   *  option in preview only and fails the walk elsewhere. */
+  async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
+    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
   }
 
   /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`

@@ -43,10 +43,9 @@
 //!   owner pages that can include LAND return the `rentals-index` 503
 //!   while this publication is absent or stale. Until it publishes, a
 //!   listing keeps the status it was posted with and the rent quote
-//!   (`shop::mana`) reads the nonces on chain. The leased
-//!   `rental-listing-status` job ([`status`]) cancels expired open
-//!   listings, and, from the land-authz index while it is published, those
-//!   whose asset left the lessor or whose estate was dissolved.
+//!   (`shop::mana`) reads the nonces on chain. Readers apply offer deadlines even without a new
+//!   event. After LAND publication [`status`] checks changed assets for
+//!   transfers and dissolved estates.
 //! - `GET /v1/rentals/{address}?chainId=1`: current LAND and Estate rentals
 //!   from the published index for the requested chain. The tenant's list
 //!   ends at expiry, and the lessor's includes unclaimed expired rentals.

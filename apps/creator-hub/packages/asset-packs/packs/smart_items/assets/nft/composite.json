@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::NftShape",
@@ -7,16 +7,6 @@
         "0": {
           "json": {
             "urn": ""
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "value": ["core::NftShape", "core::VisibilityComponent"]
           }
         }
       }

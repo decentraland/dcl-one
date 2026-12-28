@@ -1,8 +1,13 @@
 # Catalyst alerts
 
+The repository structure check runs every rule suite with Prometheus 3.5.0
+when a rule file, its tests or the check's workflow changes. Each `*.rules.yml` file
+requires a corresponding `*.test.yml` file in this directory. The commands
+below run each suite locally.
+
 ## Index alerts
 
-Every `catalyst index` process starts its lag monitor and binds
+Every `catalyst index` process binds
 `127.0.0.1:5008` by default. Before deploying a second index process in the
 same network namespace, set `INDEX_METRICS_BIND` to an available loopback
 address for that instance. An occupied socket prevents startup. Scrape its `/metrics` endpoint every minute with
@@ -32,21 +37,68 @@ using the deployment's existing receiver credentials.
   receiver: operators
 ```
 
-The index worker checks the configured shop projections, LAND cursor and
-mirrors every minute. Projections in the same process that use one RPC
-endpoint share a head probe. The lag gauge measures the chain head minus the persisted last block.
+Run the additive schema migration first. Deploy the rules, then roll the index
+workers. Older workers do not populate `meta.index_head`. During mixed versions,
+silence `CatalystIndexHeadUnavailable` until an upgraded lease holder has
+recorded a verified head for every configured endpoint. A rollback can leave the new table in place.
+
+Each scrape refreshes the configured shop projections, LAND cursor and mirrors
+from PostgreSQL with a two-second deadline and a five-second cooldown. The
+lag gauge compares the latest verified raw chain height with the persisted
+last block. Indexers share observations only for the same endpoint and chain.
+Check `catalyst_index_head_age_seconds` to see how recent that height is.
+After the index interval plus three minutes without a fresh observation,
+lag becomes unknown. If all writers stop, the live distance is unknown too.
+If the head query fails or times out, cursor, quarantine and mirror metrics
+still update. Lag and head age become unknown until the next successful read.
+An unavailable comparison warns after five minutes. The critical alert after
+15 minutes requires a cursor and, for LAND, a completed fold. A missing
+cursor or an initial LAND replay remains visible through the warning. Inspect lease ownership, provider
+identity, connectivity and observation writes. Held and quarantined cursors
+are exempt from these two alerts.
+
 The threshold includes the index's confirmation depth and publication
 allowance. Rules use the most recent valid lag from the last four minutes, so a single
-missed head probe preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
+missing comparison preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
 excluded from both. A stationary block alerts while an active walk exceeds
-its lag threshold. A quarantine alerts even if the RPC is down. The published
-fold has its own height and age. Readers require a publication within
-30 minutes. A publication two hours old triggers the stale-publication
-warning. A full walk that stays near the head for
-30 minutes without a publication also alerts. The persisted full-history
-or replay flag determines whether a cursor can publish. Mirror age
-measures seconds since the last complete pass, using the freshness budget
+its lag threshold. A quarantine alerts even if the RPC is down. Publication warnings apply to full history outside a
+configured stop and quarantine. They describe the published state of each
+source and network. Check which consumers are enabled before inferring impact.
+
+- `CatalystIndexPublicationStale` warns for Shop at 25 minutes. Readers
+  requiring freshness can refuse the publication once it exceeds 30 minutes.
+  LAND warns after 330 seconds, the scene reward role limit. Public LAND
+  reads allow 10 minutes and general rights allow 30. A single warning stays
+  active across these limits until renewal or withdrawal. The evaluation
+  interval is one minute. Check the last successful fold and closing RPC
+  calls even if the cursor is current or the head comparison is unavailable.
+- `CatalystIndexPublicationLost` warns after two minutes without a previously
+  observed publication. Both its block and age must be present. Check for
+  a rewind, an expired backfill hold or missing metrics.
+  Each one-minute evaluation remembers whether the target has published
+  since it became eligible. This record survives changes in lag, loss of
+  the head comparison and missed scrapes for less than five minutes. An
+  explicit stop or quarantine clears it immediately. After a missed scrape
+  the two-minute timer starts again when the target returns. A new target
+  or a gap in evaluation history
+  can leave the prior publication unknown. In that case the first-load
+  rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
+  head without a publication. Check lag and source alerts during catch-up.
+
+Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
+
+`CatalystIndexSalesReceiptsDeferred` warns when the ten-minute rate of
+deferred individual receipt retries stays positive for 15 minutes across a
+cluster's workers on one network. The window spans the five-minute retry
+interval. Workers expose zero before competing for the sales lease, so a
+scraped standby's first deferral counts immediately. If the first scrape
+comes after a deferral, the next increase starts the timer, typically one
+retry interval later. A handover that leaves a full window without a visible
+increase resets the timer. A single burst clears before the warning fires.
+Check provider batch refusals, provider latency and the oldest unread receipt
+in `shop.sale_execution`. Receipt collection precedes the publication transaction.
+The counter covers work from cancelled and rolled-back folds.
 
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets
@@ -55,8 +107,6 @@ registry pair as well as the network. A failed database read leaves the
 sampler's timestamp at the last successful read. Disabled
 jobs have no expected series. The deployment owns target discovery, rule
 loading and receiver configuration.
-
-Run both checks from this directory.
 
 ```sh
 promtool check rules index.rules.yml
@@ -108,9 +158,42 @@ in place of `bound_ms`.
 In Postgres, a read route's backends carry
 `application_name = 'read <route template>'`.
 
-Run both checks from this directory.
-
 ```sh
 promtool check rules reads.rules.yml
 promtool test rules reads.test.yml
+```
+
+## Camera upload failures
+
+Load `camera.rules.yml` through `rule_files` before rolling out Camera writers.
+Use the `catalyst-serve` scrape and operator receiver described above. Check
+that a POST to each upload endpoint emits `dcl_http_requests_total` for
+`component="camera-reel"` and the expected route. The rule accepts either
+the component route or its mounted path.
+
+`CatalystCameraUploadFailures` evaluates multipart and JSON uploads separately
+on each instance. It warns when HTTP 500 responses exceed 5% of the combined
+2xx and 500 outcomes, with at least three estimated failures in five minutes,
+for two minutes. These starting thresholds exclude client errors and retryable
+503s. Tune them to local traffic. Check individual failures during low-volume
+canaries because the warning has a volume floor.
+
+`CatalystCameraUploadsUnavailable` warns if 503 responses exceed half of
+the combined 2xx, 500 and 503 outcomes for ten consecutive minutes. It
+checks a rolling five-minute window on each route and instance. A blocked
+route can trigger this warning even if it has never served a successful
+upload. A window without attempts interrupts the ten-minute period, so
+check individual responses on quiet routes. Check that writes reach an
+enabled writer, then inspect store
+collection and database lock waits during moderation. Clients may stop
+retrying even when the response includes `Retry-After`.
+
+Pause the rollout and inspect upload errors. Check storage failures, ranking
+writes and Credits trial receipt errors. A 500 alone cannot identify the
+failing dependency. Confirm both routes accept a new photo and its event
+commits before resuming.
+
+```sh
+promtool check rules camera.rules.yml
+promtool test rules camera.test.yml
 ```

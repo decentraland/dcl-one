@@ -56,13 +56,12 @@ pub const ALIASES: &[&str] = &[
     "GET /shop-api/v1/credit-authorizations/{salt} /credits/credits/authorize/{salt}",
     "GET /shop-api/v1/names/credit-route /credits/credits-name-route",
     "GET /shop-api/v1/credit-usage-index/status /credits/usage-index/status",
-    "POST /shop-api/v1/credit-topups/mana /credits/topup/mana",
-    "GET /shop-api/v1/credit-topups/mana/quote /credits/topup/mana/quote",
-    "GET /shop-api/v1/credit-topups/mana/config /v1/payments/config /transactions-api/v1/payments/config",
-    "GET /shop-api/v1/credit-topups/mana/nonce/{address} /v1/payments/nonce/{address} /transactions-api/v1/payments/nonce/{address}",
-    "GET /shop-api/v1/credit-topups/mana/balance/{address} /v1/payments/balance/{address} /transactions-api/v1/payments/balance/{address}",
     // Both old webhook paths stay registered with Stripe until rotated.
     "POST /shop-api/v1/stripe/webhook /credits/stripe/webhook /credits/webhook",
+    "POST /shop-api/v1/apple/webhook /credits/apple/webhook",
+    "POST /shop-api/v1/iap/quote /credits/credits/iap/quote",
+    "POST /shop-api/v1/iap/register /credits/credits/iap/register",
+    "POST /shop-api/v1/iap/verify /credits/credits/iap/verify",
     "POST /shop-api/v1/credit-quotes /credits/prices/quote",
     "GET /shop-api/v1/credit-program/seasons /credits/seasons",
     "GET /shop-api/v1/credit-program/season /credits/season",
@@ -70,7 +69,6 @@ pub const ALIASES: &[&str] = &[
     "POST /shop-api/v1/captcha /credits/captcha",
     "POST /shop-api/dev/packs/{sku}/mock-purchase /credits/packs/{sku}/mock-purchase",
     "POST /shop-api/dev/topup/mock-card /credits/topup/mock-card",
-    "POST /shop-api/admin/credits/grant /credits/admin/credits/grant",
     "POST /shop-api/admin/credits/revoke /credits/admin/credits/revoke",
     "POST /shop-api/admin/users/{address}/block /credits/admin/users/{address}/block",
     "GET /shop-api/admin/packs /credits/admin/packs",
@@ -84,6 +82,10 @@ pub const ALIASES: &[&str] = &[
     "GET /shop-api/admin/ledger-stats /credits/admin/ledger-stats",
     "GET /shop-api/admin/purchase-audit /credits/admin/purchase-audit",
     "GET /shop-api/admin/credits/reconcile /credits/admin/reconcile",
+    "POST /shop-api/admin/iap/credits /credits/credits/iap",
+    "POST /shop-api/admin/iap/refunds /credits/credits/iap/refund",
+    "POST /shop-api/admin/iap/reversals /credits/credits/iap/reversal",
+    "GET /shop-api/admin/iap/held /credits/credits/iap/held",
     "GET /shop-api/admin/studios /credits/admin/studios",
     "POST /shop-api/admin/studios /credits/admin/studios",
     "GET /shop-api/admin/studios/{studio_id} /credits/admin/studios/{studio_id}",
@@ -295,7 +297,6 @@ pub(crate) mod tests {
             credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));
@@ -428,7 +429,6 @@ pub(crate) mod tests {
             credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));

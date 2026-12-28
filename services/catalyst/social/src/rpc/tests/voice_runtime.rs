@@ -802,7 +802,10 @@ async fn voice_analytics_payloads_and_failure_isolation_match_executed_source() 
                     .await
                 }
                 "expire" => {
-                    assert_eq!(rig.ctx.expire_private_voice_chats(60_000, 8).await, 1);
+                    assert_eq!(
+                        rig.ctx.expire_private_voice_chats(60_000, 8).await.unwrap(),
+                        1
+                    );
                     Ok(())
                 }
                 value if value.starts_with("disconnect") => {

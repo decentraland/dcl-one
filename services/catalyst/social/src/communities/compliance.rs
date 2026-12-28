@@ -531,7 +531,30 @@ impl super::State {
 }
 pub fn spawn_job(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased("community-compliance-cache",crate::jobs::PeriodicCfg::every(Duration::from_secs(3600)),move|_ctx|{let pool=pool.clone();async move{sqlx::query("DELETE FROM social.community_compliance_cache WHERE expires_at<=timezone('UTC',now()) AND (model,input_hash) IN (SELECT model,input_hash FROM social.community_compliance_cache WHERE expires_at<=timezone('UTC',now()) ORDER BY expires_at LIMIT 1000)").execute(&pool).await?;Ok(())}});
+    jobs.register_expiry(
+        "community-compliance-cache",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(3600)),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                cleanup_expired(&pool).await?;
+                Ok(())
+            }
+        },
+    );
+}
+
+async fn cleanup_expired(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "DELETE FROM social.community_compliance_cache \
+         WHERE expires_at <= timezone('UTC', now()) AND (model, input_hash) IN ( \
+             SELECT model, input_hash FROM social.community_compliance_cache \
+             WHERE expires_at <= timezone('UTC', now()) \
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 #[cfg(test)]

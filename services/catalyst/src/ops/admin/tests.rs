@@ -622,7 +622,17 @@ async fn gated_writes_answer_503_until_enabled_then_land_with_their_audit_row() 
         .content
         .deployments_cache
         .insert("k".to_string(), bytes::Bytes::from_static(b"v"));
+    let mut peer = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    peer.listen("catalyst_jobs").await.unwrap();
     let (status, _, body) = send(&app, "POST", "/admin/api/content/flush-cache", &h, None).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while peer.recv().await.unwrap().payload() != "content-cache-epoch" {}
+    })
+    .await
+    .expect("the flush endpoint must signal peers after commit");
+    drop(peer);
     assert_eq!(
         (status, body["body"]["cleared"].as_bool()),
         (StatusCode::OK, Some(true))

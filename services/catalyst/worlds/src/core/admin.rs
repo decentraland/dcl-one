@@ -172,6 +172,12 @@ pub async fn garbage_collect(
             metrics::gc_run("deferred", elapsed, 0, 0);
             return Ok(gc_deferred(GC_LOCK_BUSY_MESSAGE));
         }
+        Err(catalyst_storage::gc::GcError::Store(catalyst_storage::StorageError::Unavailable)) => {
+            metrics::gc_run("deferred", elapsed, 0, 0);
+            return Ok(gc_deferred(
+                "Blob storage is unavailable. Retry after recovery.",
+            ));
+        }
         Err(catalyst_storage::gc::GcError::EmptyReferenceSet) => {
             metrics::gc_run("error", elapsed, 0, 0);
             return Err(ApiError::bad_request(

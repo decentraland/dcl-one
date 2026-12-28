@@ -704,7 +704,17 @@ async fn sale_page(
         )
     };
     let has_changes = pending.as_ref().is_some_and(|keys| !keys.is_empty());
-    let query = if pending.is_some() && !has_changes {
+    let query = if pending.is_some() && !has_changes && f.sale_type.is_some() {
+        // A rare type can exhaust both ordered category scans. Feed the small
+        // set through the same live-key merge as a pending overlay, or use the
+        // ordinary saved scans alone if the probe overflowed.
+        sales_query!(@bind nets,concat!(include_str!("seller_evidence.sql"), include_str!("category_type.sql"),
+            ", saved AS NOT MATERIALIZED (SELECT k.* FROM shop.sale_category k ", include_str!("category_filters.sql"),
+            " AND NOT (SELECT small FROM complete)),
+            fresh AS (SELECT k.* FROM typed t JOIN shop.sale_category k USING(network,block_number,log_index,ordinal) ",
+            include_str!("category_filters.sql"), " AND (SELECT small FROM complete) ",
+            include_str!("category_page.sql"), include_str!("sale_page_json.sql")))
+    } else if pending.is_some() && !has_changes {
         // Keep catalogue history and Issue evidence out of the standing page's
         // plan. Its keys already reflect those sources on this snapshot.
         sales_query!(@bind nets,concat!(include_str!("seller_evidence.sql"),

@@ -1,9 +1,10 @@
 //! The wearable validator's routes: `POST /v1/validator/claims`,
-//! `POST /v1/validator/claims/:validationId/lease` and builder-server's
+//! `POST /v1/validator/claims/:validationId/lease`,
+//! `POST /v1/validator/claims/:validationId/pictures` and builder-server's
 //! `POST /v1/collections/:id/validation-result`.
 //!
 //! Each call passes, in order: the per-source limit (60 a minute across the
-//! three, 429; a call that names no single client, which is every call
+//! four, 429; a call that names no single client, which is every call
 //! behind a gateway `HTTP_TRUSTED_PROXY_CIDRS` doesn't list, spends no
 //! budget, as every other budget here treats one — and such a gateway also
 //! loses `x-original-path`, so a call it rewrote no longer matches the path
@@ -14,7 +15,9 @@
 //! flag, and the seen-signature record that refuses a replay; every
 //! refusal among the last three is the same 401 `Unauthorized`, and none of
 //! them reads the database before the signature verifies. Then the body is
-//! parsed.
+//! parsed. A picture's bytes are stored before its transaction, and only
+//! after a read of the seen-signature record and the flag says the call may
+//! be admitted, so a replay or a call while the area is off stores nothing.
 //!
 //! Each route runs in one transaction, which the seen-signature record joins:
 //! a call the node refuses rolls it back, so the validator may make the same
@@ -42,12 +45,15 @@ use crate::shared::signed_fetch::{candidate_paths, header_str};
 use crate::shared::validator_signature::{
     SIGNATURE_HEADER, TIMESTAMP_HEADER, WINDOW_MS, timestamp_ms, verify,
 };
-use crate::validator::{self, claims};
+use crate::validator::{self, claims, pictures};
 
 /// The claim and lease bodies' cap.
 pub const SMALL_BODY: usize = 4 << 10;
 /// The verdict body's cap.
 pub const VERDICT_BODY: usize = 5 << 20;
+/// The picture body's cap: a picture of [`pictures::MAX_BYTES`] in base64,
+/// with its ids.
+pub const PICTURE_BODY: usize = 3 << 20;
 
 /// A validator call within its source's limit: its headers, method and the
 /// path it was requested at.
@@ -176,6 +182,49 @@ struct LeaseBody {
     claim_id: Uuid,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PictureBody {
+    claim_id: Uuid,
+    item_id: Uuid,
+    picture: String,
+}
+
+/// Whether a picture call is worth storing: its signature not seen before and
+/// the area on, read on a connection given back before the store is written.
+/// It decides nothing: the call's transaction admits it again, and a call
+/// this refuses stores nothing and gets that transaction's answer.
+async fn worth_storing(state: &crate::State, signed: &Signed) -> Result<bool, ApiError> {
+    let mut conn = state.items.pool().acquire().await?;
+    let seen: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM builder.validator_seen_signatures WHERE signature = $1)",
+    )
+    .bind(&signed.mac)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(!seen && validator::enabled(&mut conn, state).await?)
+}
+
+/// `body` as a picture of an item for a claim; the bytes are stored before
+/// the call's transaction so no connection waits on the store.
+async fn stored_picture(
+    state: &crate::State,
+    body: &[u8],
+) -> Result<(Uuid, Uuid, pictures::Picture), ApiError> {
+    use base64::Engine;
+    let PictureBody {
+        claim_id,
+        item_id,
+        picture,
+    } = serde_json::from_slice(body).map_err(|_| invalid_body())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .map_err(|_| ApiError::bad_request("The picture is not base64"))?;
+    let picture = pictures::Picture::parse(bytes)?;
+    pictures::store(state, &picture).await?;
+    Ok((claim_id, item_id, picture))
+}
+
 /// `POST /v1/validator/claims` (body `{}`): the oldest claimable request's
 /// manifest, or 204 when there is none.
 pub async fn claim(
@@ -254,6 +303,55 @@ pub async fn lease(
     };
     tx.commit().await?;
     Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) }))))
+}
+
+/// `POST /v1/validator/claims/:validationId/pictures` (body `{"claimId",
+/// "itemId", "picture"}`, the picture a base64 PNG): the picture's hash once
+/// recorded for the claim's item, 409 when the claim is not current.
+pub async fn picture(
+    State(state): State<SharedState>,
+    called: Called,
+    Path(validation): Path<String>,
+    body: Bytes,
+) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
+    let signature = signed(&state, &called, &body)?;
+    // a replay or a call while the area is off stores no bytes; the
+    // transaction below gives its refusal
+    let stored = if worth_storing(&state, &signature).await? {
+        stored_picture(&state, &body).await
+    } else {
+        Err(unauthorized())
+    };
+    let mut tx = state.items.pool().begin().await?;
+    match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+        Ok(Admission::Spent(refusal)) => {
+            tx.commit().await?;
+            return Err(refusal);
+        }
+        Ok(Admission::Verified(_)) => {}
+    }
+    let answer = match (stored, Uuid::parse_str(&validation)) {
+        (Err(refusal), _) => Err(refusal),
+        (Ok(_), Err(_)) => Err(ApiError::conflict("The claim is not current")),
+        (Ok((claim_id, item_id, picture)), Ok(validation)) => {
+            pictures::record(&mut tx, &state, validation, claim_id, item_id, &picture)
+                .await
+                .map(|()| picture.hash)
+        }
+    };
+    let hash = match answer {
+        Ok(hash) => hash,
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+    };
+    tx.commit().await?;
+    Ok(Json(ApiData::ok(json!({ "hash": hash }))))
 }
 
 /// `POST /v1/collections/:id/validation-result`: 204 once the verdict is

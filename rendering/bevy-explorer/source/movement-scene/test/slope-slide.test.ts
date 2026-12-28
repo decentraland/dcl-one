@@ -40,7 +40,7 @@ class SlopeAnimation {
     nextSlopeFacingX(this.slope, t.angle, t.speed ?? 5)
     const { params, jumpingOrFalling } = this.parameters.update({
       gait: this.gait, horizontalSpeed: this.horizontalSpeed, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
-      isDoubleJump: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
+      isDoubleJump: false, jumpsGivenBack: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
     }, DT)
     this.isGrounded = params.IsGrounded === true
     this.jumpingOrFalling = jumpingOrFalling
