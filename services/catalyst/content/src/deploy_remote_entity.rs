@@ -626,7 +626,7 @@ pub struct RemoteDeployment<'a> {
     pub report: Option<&'a Arc<DeploymentReport>>,
     pub retry_state: Option<(u32, u64)>,
     /// Refuse with [`SyncError::Overtaken`], before content is fetched or validated, an entity
-    /// whose file hashes to its id and that a newer active entity overtook
+    /// whose file hashes to its id and that newer active entities overtook
     /// ([`LiveSyncDeployer::is_overtaken`]).
     pub discard_overtaken: bool,
 }

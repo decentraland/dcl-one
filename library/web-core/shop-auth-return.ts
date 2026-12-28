@@ -6,7 +6,8 @@
 const RESUME_KEY = "shop:resume_after_signin";
 const MAX_AGE_MS = 15 * 60 * 1000;
 
-export type ResumeIntent = { type: "cart-checkout" } | { type: "item-buy"; path: string };
+/** `cart` is the cart and prices the buyer pressed Checkout on, as its page writes them: a sign-in may add lines the account had saved. */
+export type ResumeIntent = { type: "cart-checkout"; cart: string } | { type: "item-buy"; path: string };
 
 type StoredIntent = ResumeIntent & { at: number };
 
@@ -45,7 +46,8 @@ export function takeResumeIntent<T extends ResumeIntent["type"]>(type: T, now: n
   }
   if (!parsed || parsed.type !== type || typeof parsed.at !== "number" || now - parsed.at > MAX_AGE_MS) return null;
   if (parsed.type === "item-buy" && !isSameOriginPath(parsed.path)) return null;
-  const intent: ResumeIntent = parsed.type === "cart-checkout" ? { type: "cart-checkout" } : { type: "item-buy", path: parsed.path };
+  if (parsed.type === "cart-checkout" && typeof parsed.cart !== "string") return null;
+  const intent: ResumeIntent = parsed.type === "cart-checkout" ? { type: "cart-checkout", cart: parsed.cart } : { type: "item-buy", path: parsed.path };
   return intent as Extract<ResumeIntent, { type: T }>;
 }
 

@@ -67,12 +67,19 @@ describe('EquippedItemCard', () => {
 })
 
 describe('the Sites carousel', () => {
-  it('should turn its slide, track and hover-arrow motion off under reduced motion', () => {
-    const css = readFileSync(join(process.cwd(), 'apps/sites/shared/Carousel.module.css'), 'utf8')
+  it.each([
+    {
+      file: 'apps/sites/shared/Carousel.module.css',
+      selectors: ['.track', ".track[data-animated='true']", '.slide', '.active']
+    },
+    { file: 'components/NavArrow/NavArrow.module.css', selectors: ['.root'] }
+  ])('should disable transitions in $file under reduced motion', ({ file, selectors }) => {
+    const css = readFileSync(join(process.cwd(), file), 'utf8')
     const start = css.indexOf('@media (prefers-reduced-motion: reduce)')
     expect(start).toBeGreaterThanOrEqual(0)
     const block = css.slice(start, css.indexOf('}', start))
-    expect(block).toMatch(/\.arrow\s*\{/)
+    const rules = block.slice(block.indexOf('{') + 1, block.lastIndexOf('{'))
+    expect(rules.split(',').map((rule) => rule.trim())).toEqual(expect.arrayContaining(selectors))
     expect(motion(block)).toEqual(['transition: none'])
   })
 })

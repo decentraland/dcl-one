@@ -157,8 +157,8 @@ const MODEL_NOT_SHOWN = /could not load|not shown in time/;
 
 /** The mouse button that turns the camera while held. */
 const CAMERA_BUTTON = 2;
-/** That button's bit in `MouseEvent.buttons`. */
-const CAMERA_BUTTONS_BIT = 2;
+/** Each button's bit in `MouseEvent.buttons`, by its `MouseEvent.button` number. */
+const BUTTON_BITS = [1, 4, 2, 8, 16];
 
 const sameTransform = (a: ToolTransform, b: ToolTransform) =>
   a.position.x === b.position.x &&
@@ -442,11 +442,9 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const msg = env.msg;
     if (msg.kind !== 'tool-ray') return;
     ray = { origin: { ...msg.origin }, direction: { ...msg.direction } };
-    if (waitingDown !== null) {
-      const button = waitingDown;
-      waitingDown = null;
-      emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
-    }
+    const downs = [...waitingDown];
+    waitingDown.clear();
+    for (const button of downs) emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
     emit({ phase: 'move', ray, button: -1, modifiers: modifiersNow() });
   };
 
@@ -470,7 +468,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
   // A press that comes as the pointer enters the viewport, before the agent's first ray,
   // waits for that ray rather than being lost with its whole stroke.
-  let waitingDown: number | null = null;
+  const waitingDown = new Set<number>();
   const onDown = (event: Event) => {
     const { button } = event as MouseEvent;
     noteHeld(event);
@@ -478,27 +476,27 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     if (listeners.size === 0) return;
     pressed.add(button);
     if (!ray) {
-      waitingDown = button;
+      waitingDown.add(button);
       return;
     }
     emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
+  };
+  const onUp = (event: Event) => {
+    const { button } = event as MouseEvent;
+    if (button === CAMERA_BUTTON) setCameraHeld(false);
+    if (!pressed.delete(button)) return;
+    if (waitingDown.delete(button)) return;
+    emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: modifiersNow() });
   };
   // With another mouse button down, the browser reports a press or a release as a move that
   // names the button. Plain moves name none, so they do not bring back a hold that Esc ended.
   const onMove = (event: Event) => {
     const { button, buttons } = event as MouseEvent;
     noteHeld(event);
-    if (button === CAMERA_BUTTON) setCameraHeld((buttons & CAMERA_BUTTONS_BIT) !== 0);
-  };
-  const onUp = (event: Event) => {
-    const { button } = event as MouseEvent;
-    if (button === CAMERA_BUTTON) setCameraHeld(false);
-    if (!pressed.delete(button)) return;
-    if (waitingDown === button) {
-      waitingDown = null;
-      return;
-    }
-    emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: modifiersNow() });
+    const bit = BUTTON_BITS[button];
+    if (!bit) return;
+    if (buttons & bit) onDown(event);
+    else onUp(event);
   };
   const onCancel = () => {
     if (!pressed.has(CAMERA_BUTTON)) setCameraHeld(false);
@@ -513,7 +511,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
   const onLeave = () => {
     setCameraHeld(false);
-    waitingDown = null;
+    waitingDown.clear();
     ray = null;
     emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: modifiersNow() });
   };
@@ -650,7 +648,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       engineWindow = next;
       listenEngine(true);
       pressed.clear();
-      waitingDown = null;
+      waitingDown.clear();
       setCameraHeld(false);
       ray = null;
       held = null;

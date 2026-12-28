@@ -270,11 +270,46 @@ describe('createBevyToolSurface', () => {
       expect(events.map(e => e.phase)).toEqual(['move']);
     });
 
+    it('should hold every button pressed before any ray arrived until the first ray', () => {
+      press(engineWindow, 'pointerdown', 0, 1);
+      press(engineWindow, 'pointermove', 2, 3);
+      sendRay();
+      expect(events.map(e => [e.phase, e.button])).toEqual([
+        ['down', 0],
+        ['down', 2],
+        ['move', -1],
+      ]);
+    });
+
     it('should end a stroke released outside the viewport', () => {
       sendRay();
       press(engineWindow, 'pointerdown');
       press(hostWindow, 'pointerup');
       expect(events.map(e => e.phase)).toEqual(['move', 'down', 'up']);
+    });
+
+    it('should end a stroke whose button goes up with another one down', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown', 0, 1);
+      press(engineWindow, 'pointermove', 2, 3);
+      press(engineWindow, 'pointermove', 0, 2);
+      expect(events.filter(e => e.button === 0).map(e => e.phase)).toEqual(['down', 'up']);
+      press(engineWindow, 'pointerup', 2, 0);
+      expect(events.filter(e => e.button === 0).map(e => e.phase)).toEqual(['down', 'up']);
+    });
+
+    it('should run a stroke whose button goes down with another one down', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown', 2, 2);
+      press(engineWindow, 'pointermove', 0, 3);
+      press(engineWindow, 'pointermove', 2, 1);
+      press(engineWindow, 'pointerup', 0, 0);
+      expect(events.slice(1).map(e => [e.phase, e.button])).toEqual([
+        ['down', 2],
+        ['down', 0],
+        ['up', 2],
+        ['up', 0],
+      ]);
     });
 
     it('should end a stroke when the engine loses focus', () => {

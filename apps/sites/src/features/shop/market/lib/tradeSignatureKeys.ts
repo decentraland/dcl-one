@@ -1,7 +1,10 @@
-import { encodeAbiParameters, hashTypedData, keccak256, type Hex } from "viem";
+import { encodeAbiParameters, hashTypedData, keccak256, parseAbi, type Hex } from "viem";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, tradeDomain } from "./trades";
+
+/** Whether a trade was cancelled, by one of its keys. */
+export const CANCELLED_SIGNATURES_ABI = parseAbi(["function cancelledSignatures(bytes32) view returns (bool)"]);
 
 /**
  * The keys a Decentraland marketplace may record a trade's uses and cancellation under, one per generation of the

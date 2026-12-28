@@ -32,6 +32,8 @@ type Options = {
   token: Token | null;
   /** What is on sale on the page, or null when nothing is. */
   listing: EthereumPayListing | null;
+  /** It was reported as stolen: a purchase open on it goes no further, and says so. */
+  reported?: boolean;
   item: ShopEthereumItem;
   subject: string;
   manaQuote?: ManaWei | null;
@@ -41,7 +43,7 @@ type Options = {
 };
 
 /** `offered`: the page has something to open, a purchase to make or (`underWay`) one this browser already sent. */
-export function useEthereumPay({ token, listing, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
+export function useEthereumPay({ token, listing, reported, item, subject, manaQuote, onRead, onMyItems }: Options): { offered: boolean; underWay: boolean; open(): void; dialog: ReactNode } {
   const capable = useSendsOnEthereum(token);
   const { account } = useShopWallet();
   const [open, setOpen] = useState(false);
@@ -72,6 +74,7 @@ export function useEthereumPay({ token, listing, item, subject, manaQuote, onRea
               token={token}
               listing={last.current}
               gone={listing === null}
+              reported={reported}
               manaQuote={manaQuote}
               kept={kept}
               onClose={close}

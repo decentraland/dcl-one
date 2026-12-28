@@ -1,12 +1,9 @@
 //! `/admin/reconcile`: the invariants the ledger design rests on, asserted
 //! in SQL. `available` and `earned_available` must equal the signed ledger
 //! sums per wallet (a `FULL OUTER JOIN` of the per-address sums against
-//! `credits.wallets`), paid purchases (Stripe and App Store) must equal the
-//! granted `purchase` rows, a fulfilled checkout's total must equal its confirmed lines, and
-//! every confirmed line must have its escrow lease (`shop.usage_grants`,
-//! a local table now). Drift is never tolerated: `realign_ledger_to_balances`
-//! records it as an explicit adjustment row, walked in keyset chunks so the
-//! widest lock it ever holds is one chunk.
+//! `credits.wallets`), and paid purchases (Stripe and App Store) must equal the
+//! granted `purchase` rows. Drift is reported and logged as an error; nothing
+//! here changes the ledger to fit a balance.
 //!
 //! The CreditUsed pass ([`super::State::reconcile_report`]): the full fold
 //! of the usage index (`usage::fold` over every indexed log, not just the
@@ -17,11 +14,10 @@
 //! fold debits the ledger, so it does not run).
 
 use serde::Serialize;
-use serde_json::json;
 use sqlx::Row;
 
 use super::errors::ApiError;
-use super::store::{AuditEntry, Credits, SYSTEM_ACTOR};
+use super::store::Credits;
 
 #[derive(Debug, Serialize)]
 pub struct LedgerBalanceDiff {
@@ -74,21 +70,6 @@ pub struct ReconcileReport {
 
 const RECONCILE_LIMIT: i64 = 500;
 
-/// Wallets locked per transaction by [`Credits::realign_ledger_to_balances`].
-const REALIGN_BATCH: i64 = 500;
-
-/// `tx_ref` stamped on every adjustment row the realignment writes, so the
-/// adjustments are greppable and separable from real money movement.
-pub const REALIGN_TX_REF: &str = "reconcile:ledger-realign";
-
-#[derive(Debug, Serialize)]
-pub struct LedgerRealignment {
-    pub address: String,
-    pub bucket: String,
-    pub kind: String,
-    pub amount: String,
-}
-
 impl Credits {
     pub async fn reconcile(&self) -> Result<ReconcileReport, ApiError> {
         let (ledger_balance_mismatches, earned_balance_mismatches, purchase_grant_mismatches) = tokio::try_join!(
@@ -133,141 +114,6 @@ impl Credits {
             credit_usages_reconciled: Vec::new(),
             credit_usage_index: "unavailable",
         })
-    }
-
-    /// Records every divergence between a wallet's stored balances and its
-    /// ledger sums as an explicit adjustment row (`grant`/`consume`, tx_ref
-    /// [`REALIGN_TX_REF`]) so replay reproduces the balance: an equality
-    /// invariant with a permanent carve-out stops being an invariant.
-    /// Idempotent, batched in keyset chunks, each chunk its own transaction.
-    pub async fn realign_ledger_to_balances(
-        &self,
-        reason: &str,
-    ) -> Result<Vec<LedgerRealignment>, ApiError> {
-        self.realign_ledger_to_balances_in_batches(reason, REALIGN_BATCH)
-            .await
-    }
-
-    /// [`Self::realign_ledger_to_balances`] with an explicit chunk size, so
-    /// tests can drive the multi-chunk path without seeding thousands of wallets.
-    pub async fn realign_ledger_to_balances_in_batches(
-        &self,
-        reason: &str,
-        batch: i64,
-    ) -> Result<Vec<LedgerRealignment>, ApiError> {
-        let batch = batch.max(1);
-        let mut cursor = String::new();
-        let mut out: Vec<LedgerRealignment> = Vec::new();
-        let mut wallets_scanned: u64 = 0;
-        let mut chunks: u64 = 0;
-
-        loop {
-            let mut tx = self.pool.begin().await?;
-
-            let addresses: Vec<String> = sqlx::query_scalar(
-                "SELECT address FROM credits.wallets WHERE address > $1 ORDER BY address LIMIT $2 FOR UPDATE",
-            )
-            .bind(&cursor)
-            .bind(batch)
-            .fetch_all(&mut *tx)
-            .await?;
-
-            if addresses.is_empty() {
-                tx.rollback().await?;
-                break;
-            }
-            cursor = addresses[addresses.len() - 1].clone();
-            wallets_scanned += addresses.len() as u64;
-            chunks += 1;
-
-            let earned = sqlx::query(
-                "WITH e AS ( \
-                     SELECT u.address, \
-                            u.earned_available - COALESCE(( \
-                                SELECT SUM(CASE \
-                                    WHEN l.kind IN ('grant','refund','purchase','claim') THEN l.amount \
-                                    WHEN l.kind IN ('spend','consume','expire') THEN -l.amount \
-                                    ELSE 0 END) \
-                                FROM credits.ledger l \
-                                WHERE l.address = u.address AND l.bucket = 'earned' \
-                            ), 0) AS delta \
-                     FROM credits.wallets u WHERE u.address = ANY($2) \
-                 ) \
-                 INSERT INTO credits.ledger (address, kind, amount, tx_ref, bucket, captcha_ok) \
-                 SELECT address, CASE WHEN delta > 0 THEN 'grant' ELSE 'consume' END, abs(delta), $1, 'earned', FALSE \
-                 FROM e WHERE delta <> 0 \
-                 RETURNING address, amount::text AS amount, kind",
-            )
-            .bind(REALIGN_TX_REF)
-            .bind(&addresses)
-            .fetch_all(&mut *tx)
-            .await?;
-
-            let total = sqlx::query(
-                "WITH t AS ( \
-                     SELECT u.address, \
-                            u.available - COALESCE(( \
-                                SELECT SUM(CASE \
-                                    WHEN l.kind IN ('grant','refund','purchase','claim') THEN l.amount \
-                                    WHEN l.kind IN ('spend','consume','expire') THEN -l.amount \
-                                    ELSE 0 END) \
-                                FROM credits.ledger l \
-                                WHERE l.address = u.address \
-                            ), 0) AS delta \
-                     FROM credits.wallets u WHERE u.address = ANY($2) \
-                 ) \
-                 INSERT INTO credits.ledger (address, kind, amount, tx_ref, bucket, captcha_ok) \
-                 SELECT address, CASE WHEN delta > 0 THEN 'grant' ELSE 'consume' END, abs(delta), $1, 'paid', FALSE \
-                 FROM t WHERE delta <> 0 \
-                 RETURNING address, amount::text AS amount, kind",
-            )
-            .bind(REALIGN_TX_REF)
-            .bind(&addresses)
-            .fetch_all(&mut *tx)
-            .await?;
-
-            let mut applied_here = 0usize;
-            for (rows, bucket) in [(earned, "earned"), (total, "paid")] {
-                for r in rows {
-                    let kind: String = r.get("kind");
-                    let amount: String = r.get("amount");
-                    let address: String = r.get("address");
-                    let detail = json!({ "bucket": bucket, "kind": kind, "amount": amount, "txRef": REALIGN_TX_REF, "reason": reason });
-                    Self::audit(
-                        &mut *tx,
-                        AuditEntry {
-                            action: "ledger_realign",
-                            actor: SYSTEM_ACTOR,
-                            target: Some(&address),
-                            detail: &detail,
-                        },
-                    )
-                    .await?;
-                    applied_here += 1;
-                    out.push(LedgerRealignment {
-                        address,
-                        bucket: bucket.to_string(),
-                        kind,
-                        amount,
-                    });
-                }
-            }
-
-            tx.commit().await?;
-
-            tracing::info!(chunk = chunks, wallets_scanned, adjustments_this_chunk = applied_here, adjustments_total = out.len(), cursor = %cursor, "ledger realign progress");
-
-            if i64::try_from(addresses.len()).is_ok_and(|n| n < batch) {
-                break;
-            }
-        }
-
-        if out.is_empty() {
-            tracing::info!(wallets_scanned, chunks, reason = %reason, "ledger realign found no divergence; nothing written");
-        } else {
-            tracing::warn!(count = out.len(), wallets_scanned, chunks, reason = %reason, "ledger realigned to stored balances: adjustment rows written so replay reproduces the balance");
-        }
-        Ok(out)
     }
 
     async fn reconcile_earned_balance(&self) -> Result<Vec<LedgerBalanceDiff>, ApiError> {

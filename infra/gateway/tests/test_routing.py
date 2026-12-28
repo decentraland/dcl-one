@@ -83,6 +83,14 @@ class HostAliasTest(unittest.TestCase):
         self.assertEqual(route("gateway.example.test", "/comms-gatekeeper-local/get-scene-adapter"),
                          ("/comms-gatekeeper/get-scene-adapter", "/get-scene-adapter"))
 
+    def test_name_stats_host_reads_holdings_from_the_worlds_server(self):
+        path = "/account-holdings/0x1234567890abcdef1234567890abcdef12345678"
+        for host in ["dcl-name-stats.example.test", "worlds-content-server.example.test"]:
+            with self.subTest(host=host):
+                self.assertEqual(route(host, path), ("/worlds-content-server" + path, path))
+        self.assertEqual(route("gateway.example.test", "/dcl-name-stats" + path),
+                         ("/worlds-content-server" + path, path))
+
     def test_badges_host_carries_upstreams_whole_surface(self):
         # <node>/badges is the badges base: upstream's own /badges/... paths
         # are prefixed on this host too. The node root aliases only the
