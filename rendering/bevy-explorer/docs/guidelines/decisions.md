@@ -852,9 +852,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   peers can still move, hide or delete its entity. An untrusted state response omits VideoPlayer, so late joiners need a trusted sender to
   supply it. Filtering covers SDK envelopes 1 and 3, and 5, 7 and 9 of the SDK for an
   authoritative server. On such a server a peer's VideoPlayer edit in envelope 7 is left to the
-  scene, whose `validateBeforeChange` accepts it or sends the peer a correction. On a client it is
-  removed as in the others, because an SDK that syncs without a server takes envelope 7 from any
-  peer. Malformed recognized CRDT packets are dropped. The first byte of a binary message names
+  scene, whose `validateBeforeChange` accepts it or sends the peer a correction. A scene that sets
+  none accepts it, so one that must keep its video needs one for VideoPlayer. On a client the edit
+  is removed as in the others, because an SDK that syncs without a server takes envelope 7 from
+  any peer. Malformed recognized CRDT packets are dropped. The first byte of a binary message names
   its envelope, so a scene's own `sendBinary` format cannot start with one of these five numbers.
   Outgoing binary payloads are limited to 13,269 bytes, reserving a sender-length byte and 42
   address bytes in Unity Explorer's 13 KiB receiver frame. Incoming binary payloads retain the

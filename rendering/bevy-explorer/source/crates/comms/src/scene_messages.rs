@@ -4,10 +4,7 @@ use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use dcl_types::{scene_message_fits, CommsMessageType};
 
-use crate::{
-    scene_crdt::{filter_scene_crdt, is_for_the_servers_scene},
-    SceneRoomModeration,
-};
+use crate::{scene_crdt::filter_scene_crdt, SceneRoomModeration};
 
 /// Scene message policy and topic-routing counters, exposed together by `/scene_topics`.
 #[derive(Resource, Default)]
@@ -69,10 +66,7 @@ pub(crate) fn filter_scene_message(
     trusted: bool,
     on_server: bool,
 ) -> Option<Cow<'_, [u8]>> {
-    let judged = on_server
-        && data.first() == Some(&(CommsMessageType::Binary as u8))
-        && is_for_the_servers_scene(&data[1..]);
-    filter_message(data, trusted || judged, dcl_types::MAX_COMMS_MESSAGE_BYTES)
+    filter_message(data, trusted, on_server, dcl_types::MAX_COMMS_MESSAGE_BYTES)
 }
 
 /// Engine egress enforces the local ban and the receiver's binary framing limit.
@@ -84,7 +78,7 @@ pub fn outbound<'a>(
     if sender_banned {
         return None;
     }
-    let filtered = filter_message(data, true, dcl_types::MAX_BINARY_MESSAGE_BYTES);
+    let filtered = filter_message(data, true, false, dcl_types::MAX_BINARY_MESSAGE_BYTES);
     match &filtered {
         None => traffic.invalid += 1,
         Some(Cow::Owned(_)) => traffic.filtered_outbound += 1,
@@ -93,7 +87,12 @@ pub fn outbound<'a>(
     filtered
 }
 
-fn filter_message(data: &[u8], trusted: bool, binary_limit: usize) -> Option<Cow<'_, [u8]>> {
+fn filter_message(
+    data: &[u8],
+    trusted: bool,
+    on_server: bool,
+    binary_limit: usize,
+) -> Option<Cow<'_, [u8]>> {
     let fits = match data.split_first() {
         Some((&kind, payload)) if kind == CommsMessageType::Binary as u8 => {
             payload.len() <= binary_limit
@@ -104,7 +103,7 @@ fn filter_message(data: &[u8], trusted: bool, binary_limit: usize) -> Option<Cow
         return None;
     }
     if data[0] == CommsMessageType::Binary as u8 {
-        if let Cow::Owned(filtered) = filter_scene_crdt(&data[1..], trusted)? {
+        if let Cow::Owned(filtered) = filter_scene_crdt(&data[1..], trusted, on_server)? {
             let mut frame = Vec::with_capacity(1 + filtered.len());
             frame.push(CommsMessageType::Binary as u8);
             frame.extend(filtered);

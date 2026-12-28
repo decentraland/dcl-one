@@ -243,7 +243,7 @@ import { executeTask } from '@dcl/sdk/ecs'
 
 // Send a binary message to all peers (or a specific subset via peerData)
 executeTask(async () => {
-	const payload = new Uint8Array([1, 2, 3, 4]) // your encoded data
+	const payload = new Uint8Array([100, 2, 3, 4]) // your encoded data, after a first byte of your own
 	const response = await sendBinary({
 		data: [payload],
 		peerData: undefined, // optional: target specific peers
@@ -255,7 +255,7 @@ executeTask(async () => {
 })
 ```
 
-You are responsible for encoding/decoding the `Uint8Array` payloads yourself (e.g., with `DataView`, `TextEncoder`/`TextDecoder`, or protobuf). There's no on/emit/topic layer — `sendBinary` is a single call that both sends pending outgoing messages and returns incoming ones, so you typically drive it from a system on each tick.
+You are responsible for encoding/decoding the `Uint8Array` payloads yourself (e.g., with `DataView`, `TextEncoder`/`TextDecoder`, or protobuf). Start each one with a byte of your own that is not 1, 3, 5, 7 or 9: those name the messages of the SDK's own sync, and the client drops one it cannot read as such. There's no on/emit/topic layer — `sendBinary` is a single call that both sends pending outgoing messages and returns incoming ones, so you typically drive it from a system on each tick.
 
 ---
 
