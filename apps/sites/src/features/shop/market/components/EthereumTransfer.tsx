@@ -15,7 +15,7 @@ import { chainLabel } from "@shop/model/chain";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogWarning, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
-import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { invalidateManageCaches, patchManageCaches } from "../../seller/lib/manage-cache";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { otherChain } from "../purchase/recipient";
@@ -125,16 +125,19 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   }, [view.send]);
   const done = view.done?.kind === "transferred";
   // A completion read with the dialog open marks its token gone in the caches, once. Not the one the dialog opened on, which
-  // it reads again first (above): the token may have come back since, and marking it would drop it from the cached lists,
-  // My items › LAND included, which would then count as just read and not be read again.
-  const [openedOn] = useState(() => view.done);
-  const markedGone = useRef<object | null>(null);
+  // it reads again first (above), nor one that is unverified, learned after a reload from the account's records while
+  // its token's owner couldn't be read: the token may have come back since, and marking it would drop it from the
+  // cached lists, My items › LAND included, which would then count as just read and not be read again. Those lists are
+  // read again for an unverified one instead.
+  const handledDone = useRef(view.done);
   useEffect(() => {
-    if (!done || !view.done || view.done === openedOn || markedGone.current === view.done) return;
-    markedGone.current = view.done;
-    patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+    if (!done || !view.done || handledDone.current === view.done) return;
+    handledDone.current = view.done;
+    const target = { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId };
+    if (view.done.unverified) invalidateManageCaches(qc, target);
+    else patchManageCaches(qc, target, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-  }, [done, view.done, openedOn, qc, account, token.contractAddress, token.tokenId]);
+  }, [done, view.done, qc, account, token.contractAddress, token.tokenId]);
   // Not once it is done: an order of ETH ending then would read it again over "Transfer complete!".
   const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh() });
   const close = () => {

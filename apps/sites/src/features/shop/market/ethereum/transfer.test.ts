@@ -368,6 +368,8 @@ describe("a transfer on Ethereum", () => {
       again.start();
       await until(() => again.snapshot().done !== null);
       expect(again.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] } });
+      // Its owner read now is somebody else: it is gone for sure.
+      expect(again.snapshot().done).not.toHaveProperty("unverified");
     });
   });
 
@@ -448,6 +450,24 @@ describe("a transfer on Ethereum", () => {
       again.start();
       await until(() => again.snapshot().review !== null);
       expect(again.snapshot().done).toBeNull();
+    });
+
+    it("should say after a reload that it went through, unverified, when who holds the token now can't be read", async () => {
+      const first = store(transfer(ANA));
+      await first.refresh();
+      await first.confirm();
+      // Seen to go through: it is gone for sure.
+      expect(first.snapshot().done).toMatchObject({ kind: "transferred" });
+      expect(first.snapshot().done).not.toHaveProperty("unverified");
+      // It came back since, and its owner can't be read after the reload.
+      owner = account;
+      chain.calls.set(`${LAND}:${toFunctionSelector(READS.find((f) => f.name === "ownerOf")!)}`, () => {
+        throw new RpcError("down", null);
+      });
+      const again = store(transfer(ANA));
+      again.start();
+      await until(() => again.snapshot().done !== null);
+      expect(again.snapshot().done).toMatchObject({ kind: "transferred", unverified: true });
     });
 
     it("should make a transfer to somebody else wait for it", async () => {
@@ -607,6 +627,29 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirmFee()).toBe(true);
       expect(parseTransaction(raws.at(-1)!).gas).toBe(360_000n);
       expect([controller, owner]).toEqual([ANA, ANA]);
+    });
+
+    it("should keep a new fee the ETH is short for while it can't be read again, and review the transfer at the fee now once it is", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      chain.estimate = () => 300_000n;
+      chain.ethBalance = 360_000n * 21n * GWEI - 1n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", fee: { max: 360_000n * 21n * GWEI }, ethBalance: 360_000n * 21n * GWEI - 1n });
+      // Back from Buy ETH, the node doesn't answer the read: the new fee stays, with no balance to check it against.
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "fee-moved" }, review: null, funds: { eth: null } });
+      // Read again, the balance is known and enough: a new review at the fee now takes its place, and the transfer goes.
+      chain.estimate = () => 300_000n;
+      chain.ethBalance = 10n ** 18n;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, review: { steps: ["transfer"], fee: { max: 360_000n * 21n * GWEI } } });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirm()).toBe(true);
+      expect(owner).toBe(ANA);
     });
 
     it("should offer more than a transfer lost since the review, at its nonce", async () => {

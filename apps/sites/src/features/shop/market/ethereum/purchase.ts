@@ -117,7 +117,12 @@ export type TransferReview = { to: string; contract: boolean; onPolygon: boolean
  * `taken-back`: the Rentals contract gave the LAND back. `steps`: what was sent
  * here for it, none when nothing had to be.
  */
-export type Done = { kind: "approved" | "cancelled" | "transferred" | ActionDone; steps: readonly ShopEthereumSentStep[] };
+export type Done = {
+  kind: "approved" | "cancelled" | "transferred" | ActionDone;
+  steps: readonly ShopEthereumSentStep[];
+  /** A transfer that went through, learned from the account's records while who holds its token now couldn't be read: it may have come back since. */
+  unverified?: true;
+};
 
 type Plan = {
   venue: EthereumVenue;
@@ -1096,7 +1101,8 @@ export class EthereumPurchaseStore {
     if ((this.purchase.kind === "offer" || (this.purchase.kind === "action" && actionAgain(this.purchase.action))) && !newest) return false;
     // A transfer that went through is no answer once the token is back: it can be given again.
     const arrived = !newest && shown.some((r) => r.step === "buy" && r.outcome === "success");
-    if (this.purchase.kind === "transfer" && arrived && (await this.ownerNow()) === account.toLowerCase()) return false;
+    const ownerNow = this.purchase.kind === "transfer" && arrived ? await this.ownerNow() : undefined;
+    if (ownerNow === account.toLowerCase()) return false;
     const wentTo = this.purchase.kind === "transfer" && !newest && !arrived ? await this.whereItWent() : null;
     const lost = newest !== undefined && (await this.isLost(newest));
     // A lost step behind another one at a lower nonce can't be replaced until that one is: a new try would be refused.
@@ -1124,7 +1130,7 @@ export class EthereumPurchaseStore {
     }
     const doneKind = doneKindOf(this.purchase);
     if (buy?.outcome === "success" && doneKind) {
-      this.set({ txUrlHash: hash, replaceable: false, send: null, done: { kind: doneKind, steps: this.screenSteps() } });
+      this.set({ txUrlHash: hash, replaceable: false, send: null, done: { kind: doneKind, steps: this.screenSteps(), ...(ownerNow === null ? { unverified: true as const } : {}) } });
       return true;
     }
     if (buy?.outcome === "success") {

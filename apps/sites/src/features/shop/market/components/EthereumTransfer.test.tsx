@@ -333,10 +333,13 @@ describe("an email account's transfer on Ethereum", () => {
       dialog.rerender();
       expect(await screen.findByRole("button", { name: "Check again" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
-      // Read again, the balance is known and enough: the new fee can be confirmed.
-      show({ review: null, send: { ...feeMoved, ethBalance: 10n ** 18n } });
+      // Read again, the balance is known and enough: the store drops the refused send for a new review, at the fee now, as
+      // its read does (`transfer.test.ts`), and the transfer can be sent from it.
+      show({ review: { ...REVIEW, steps: ["transfer"] }, send: null });
       dialog.rerender();
-      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).not.toHaveAttribute("aria-disabled");
+      const review = await screen.findByTestId("shop-transfer-confirm");
+      expect(within(review).getByRole("button", { name: "Transfer" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     });
 
     describe("of an Estate", () => {
@@ -904,6 +907,34 @@ describe("an email account's transfer on Ethereum", () => {
       await waitFor(() => expect(marked.gone).toBe(1));
       expect(dialog.client.getQueryData(ownedKey)).toBeNull();
       expect(lands()).toEqual([]);
+    });
+
+    it("should read the cached lists again, and not drop the token from them, when a reload finds an unverified finished transfer", async () => {
+      marked.gone = 0;
+      const dialog = open({ category: "parcel" });
+      const account = dialog.wallet.address;
+      // The parcel came back since, and what was read of the account's tokens has it.
+      const parcel = parcelResult({ owner: account });
+      const row = { ...parcel, nft: { ...parcel.nft, contractAddress: dialog.contract, tokenId: dialog.tokenId } };
+      const asset: MyAsset = { id: "p", contractAddress: dialog.contract, tokenId: dialog.tokenId, itemId: "", name: "Thing", category: "parcel", image: "", network: "ETHEREUM", chainId: 1, isOnSale: false, openRentalId: null };
+      const ownedKey = ["owned-token", dialog.contract, dialog.tokenId, account];
+      const itemsKey = ["my-assets", account, "land"];
+      const landKey = myLandKey(account, "owned");
+      dialog.client.setQueryData(ownedKey, asset);
+      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] });
+      await toReview();
+      // After the reload, the account's records say that the transfer went through, while who holds the parcel now couldn't
+      // be read: the store restores it, unverified, once the dialog is open.
+      show({ review: null, send: null, done: { kind: "transferred", steps: [], unverified: true } });
+      dialog.rerender();
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      await waitFor(() => expect(dialog.client.getQueryState(landKey)!.isInvalidated).toBe(true));
+      expect(marked.gone).toBe(0);
+      expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
+      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
+      expect(dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results).toEqual([row]);
+      expect([ownedKey, itemsKey].map((key) => dialog.client.getQueryState(key)!.isInvalidated)).toEqual([true, true]);
     });
 
     it("should read a transfer shown as done again when the dialog opens: the token may have come back since", async () => {
