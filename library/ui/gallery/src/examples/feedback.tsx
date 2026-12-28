@@ -1840,6 +1840,7 @@ export const feedbackEntries: GalleryEntry[] = [
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <ProgressBar aria-label="Completing transaction..." indeterminate />
+            <ProgressBar aria-label="Completing transaction..." indeterminate valueLabel="1/2" />
           </div>
         )
       }

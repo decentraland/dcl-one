@@ -186,7 +186,6 @@ export type CheckoutView = {
   blocks: Blocker[];
   canConfirm: boolean;
   canResume: boolean;
-  walletNeededKeys: string[];
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
   setMethod(lineId: string, method: PaymentMethod | null): void;
   setQuantity(lineId: string, quantity: number): void;
@@ -465,7 +464,6 @@ export function useCheckout(
       !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")),
     [session.kind, views],
   );
-  const walletNeededKeys = useMemo(() => (partition?.groups ?? []).filter(needsWallet).map((g) => g.keyId), [partition, needsWallet]);
 
   // A MANA group a web2 account may pay but not now: its in-app signer pays MANA only through the relay, from a balance
   // read that covers the group. Until then the group waits with the reason, and neither a confirmation nor a resume opens
@@ -1087,7 +1085,6 @@ export function useCheckout(
     blocks,
     canConfirm,
     canResume,
-    walletNeededKeys,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {
       const available = offers[lineId]?.available ?? null;

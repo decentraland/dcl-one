@@ -124,11 +124,21 @@ describe("what holds the payment, under its buttons", () => {
     await walletSettled();
   });
 
-  it("warns when something else holds it while a payment is being confirmed", async () => {
+  it("leaves a payment that is still being confirmed to the notice over the cart, which its buttons point at", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE], checkout: SENT });
+    await screen.findByTestId("cart-unfinished");
+    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toHaveAccessibleDescription("A purchase from this cart is still being confirmed"));
+    expect(screen.getByTestId("pay-with-credits")).toBeDisabled();
+    expect(screen.queryByRole("list", REASONS)).toBeNull();
+    expect(within(screen.getByRole("complementary", { name: "Purchase summary" })).queryByRole("status")).toBeNull();
+    await walletSettled();
+  });
+
+  it("gives only what else holds it while a payment is being confirmed", async () => {
     renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT });
-    await screen.findByText("A purchase from this cart is still being confirmed.");
+    await screen.findByTestId("cart-unfinished");
     await waitFor(() => expect(drawn(/^Your wallet switched to another account/)).toEqual(["warning", "status"]));
-    expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem")).toHaveLength(1);
     await walletSettled();
   });
 
@@ -296,10 +306,9 @@ describe("the cart line, drawn as upstream's", () => {
     await walletSettled();
   });
 
-  it("signed out, the summary shows no confirmation group: there is nothing to confirm before sign-in", async () => {
+  it("signed out, the summary asks for the sign-in alone", async () => {
     renderCart({ session: "signedOut", lines: MIXED });
     await walletSettled();
-    expect(screen.queryAllByTestId("checkout-group")).toEqual([]);
     expect(screen.getByText("You'll be asked to sign in first.")).toBeTruthy();
   });
 
@@ -350,8 +359,7 @@ describe("the cart page", () => {
     expect(within(bundle).getByTestId("cart-line-payment")).toHaveAttribute("data-tone", "info");
     expect(screen.getByTestId("total-credits").textContent).toContain("12");
     expect(screen.getByTestId("total-mana-137").textContent).toMatch(/2\s*MANA on Polygon/);
-    // No group before checkout, as upstream; the bundle takes the credits rail away, so the button is Checkout.
-    expect(screen.queryAllByTestId("checkout-group")).toHaveLength(0);
+    // The bundle takes the credits rail away, so the button is Checkout.
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     // Two currencies pay it, so the button names no figure.
     expect(screen.getByTestId("pay-with-credits-topup")).toHaveAccessibleName("Checkout");
@@ -1963,12 +1971,11 @@ describe("the cart page", () => {
     };
     // MANA only, settling on Polygon: the in-app signer pays it through the relay, so no wallet is needed
     const bundle = await checkoutOf({ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" });
-    await waitFor(() => expect(bundle.result.current.walletNeededKeys).toEqual([]));
     await waitFor(() => expect(bundle.result.current.canConfirm).toBe(true));
     expect(bundle.demo.relay.posts).toHaveLength(0);
     expect(signedOrSent(bundle.demo)).toBe(0);
     const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });
-    await waitFor(() => expect(mint.result.current.walletNeededKeys).toEqual([]));
+    await waitFor(() => expect(mint.result.current.canConfirm).toBe(true));
   });
 
   it("web2 with a saved MANA choice waits for its MANA read: the cart is checking, not refusing the line, then it pays", async () => {
@@ -2155,7 +2162,8 @@ describe("the cart page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByTestId("cart-checkout")).toBeNull());
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
-    expect(drawn("A purchase from this cart didn't finish")).toEqual(["warning", "status"]);
+    expect(drawn("A purchase from this cart didn't finish")).toEqual(["error", "status"]);
+    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("You cancelled the request in your wallet.");
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     await screen.findByText("SUCCESS PAGE");
@@ -2286,9 +2294,10 @@ describe("the cart page", () => {
     });
     expect(screen.getByText("A purchase from this cart is still being confirmed")).toBeTruthy();
     await act(() => watchGaveUp);
-    // There is nothing to do but wait: neither notice warns.
+    // There is nothing to do but wait: the notice doesn't warn, and links the transaction.
     expect(drawn("A purchase from this cart is still being confirmed")).toEqual(["info", "status"]);
-    await waitFor(() => expect(drawn("A purchase from this cart is still being confirmed.")).toEqual(["info", "status"]));
+    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("Waiting for the network to confirm it. This can take a few minutes. View transaction");
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(hash));
     expect(demo.cart.getSnapshot().checkout!.groups[0]!.status).toBe("pending");
     expect(screen.queryByRole("button", { name: "Start over" }), "a broadcast group can never be discarded").toBeNull();
     demo.chain.receipts.set(hash, "success");

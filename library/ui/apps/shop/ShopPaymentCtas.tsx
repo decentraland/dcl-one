@@ -29,6 +29,8 @@ export type PaymentCtasProps = {
   /** The element that says why it cannot, which the screen draws with whatever else holds the purchase. */
   manaShortfallReasonId?: string
   busy?: boolean
+  /** The element that says why every button is off, when the screen says it away from them. */
+  busyReasonId?: string
   /** A payment the buttons started is under way: every button says so to assistive tech. */
   working?: boolean
   onPay(rail: CartRail): void
@@ -57,6 +59,7 @@ export function ShopPaymentCtas({
   manaShortfall,
   manaShortfallReasonId,
   busy = false,
+  busyReasonId,
   working = false,
   onPay
 }: PaymentCtasProps) {
@@ -78,6 +81,7 @@ export function ShopPaymentCtas({
           data-testid="pay-with-credits-topup"
           onClick={creditsFallback.onClick}
           disabled={busy}
+          aria-describedby={busyReasonId}
         >
           {creditsFallback.label} {price}
         </Button>
@@ -91,6 +95,7 @@ export function ShopPaymentCtas({
             data-testid="pay-with-credits"
             onClick={() => onPay(rail)}
             disabled={busy}
+            aria-describedby={busyReasonId}
           >
             {creditsLabel} {price}
           </Button>
@@ -103,6 +108,7 @@ export function ShopPaymentCtas({
             data-testid="pay-with-mana"
             onClick={() => onPay(rail)}
             disabled={busy}
+            aria-describedby={busyReasonId}
           >
             Buy with MANA{' '}
             <ManaPrice wei={rail.manaWei} chainId={rail.chainId} />
@@ -117,7 +123,7 @@ export function ShopPaymentCtas({
           contentLayout="center"
           data-testid="pay-with-mana-disabled"
           disabled
-          aria-describedby={manaShortfallReasonId}
+          aria-describedby={[manaShortfallReasonId, busyReasonId].filter(Boolean).join(' ') || undefined}
         >
           Buy with MANA{' '}
           <ManaPrice wei={manaShortfall.manaWei} chainId={manaShortfall.chainId} />

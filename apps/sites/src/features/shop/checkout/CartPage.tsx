@@ -23,11 +23,10 @@ import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import AuthorizeStep from "./components/AuthorizeStep";
-import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
+import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
 import CartLineRow from "./components/CartLineRow";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
-import CheckoutGroups from "./components/CheckoutGroups";
-import { unanswered, UNANSWERED_TEXT } from "./unanswered";
+import UnfinishedPurchase from "./components/UnfinishedPurchase";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
@@ -94,6 +93,7 @@ function CartCrumbs({ onBack }: { onBack: () => void }) {
 function CartScreen() {
   const navigate = useNavigate();
   const manaReasonId = useId();
+  const unfinishedId = useId();
   const location = useLocation();
   // Back as upstream's, except a cart opened first (a link, a new tab, the Explorer's memory router) goes to the
   // Shop rather than nowhere. The "default" key marks a router's first entry in both browser and memory routers.
@@ -166,10 +166,6 @@ function CartScreen() {
   }, [co.running, co.results]);
   const host = co.wallet.host;
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
-  const broadcasting = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
-  // One payment is in flight at a time (executor runGroups), so at most one waits on an answer.
-  const canSendAgain = !!services.locks;
-  const lost = unanswered(co.checkout?.groups.find((g) => unanswered(g, canSendAgain) !== null), canSendAgain);
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
   const units = co.lines.reduce((n, l) => n + lineUnitsOf(l), 0);
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
@@ -243,7 +239,9 @@ function CartScreen() {
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlocks = signedOut ? [] : co.blocks.filter((b) => b.kind !== "creditsShort");
   const progress = shownBlocks.filter((b) => b.kind === "checking" || b.kind === "running");
-  const held = shownBlocks.filter((b) => !progress.includes(b));
+  // A payment that isn't confirmed yet holds every button too: the notice over the cart says it.
+  const waiting = shownBlocks.some((b) => b.kind === "inFlight");
+  const held = shownBlocks.filter((b) => !progress.includes(b) && b.kind !== "inFlight");
   const reasons = [
     ...(balanceUnknown ? ["Your Credits balance can't be loaded right now. Try again in a moment."] : []),
     // A line the cart doesn't sell has its own reason, once signed in.
@@ -254,8 +252,6 @@ function CartScreen() {
   const manaShortfall = signedOut ? null : summaryRails.manaShortfall;
   const manaReason = manaShortfall ? (held.find((b) => b.kind === "manaHeld")?.text ?? "Your MANA balance doesn't cover this cart.") : null;
   if (manaReason && !reasons.includes(manaReason)) reasons.push(manaReason);
-  // All there is to do is wait for a payment that was sent, and whose answer isn't lost.
-  const onlyWaits = !lost && reasons.length > 0 && held.length === reasons.length && held.every((b) => b.kind === "inFlight");
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
@@ -272,7 +268,7 @@ function CartScreen() {
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
   const dialogPhase: CartCheckoutPhase | null =
     co.running && !co.approval
-      ? { kind: "processing", stage: sent ? "completing" : "preparing" }
+      ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: paymentUnderWay(co.checkout?.groups ?? []) }
       : failure
         ? { kind: "error", message: failure.message }
         : co.topUp && (topUpOpen || executorTopUp)
@@ -318,28 +314,19 @@ function CartScreen() {
               </Alert>
             ) : null}
             {inFlight && !co.running ? (
-              <Alert
-                tone={broadcasting && !lost ? "info" : "warning"}
-                title={broadcasting ? "A purchase from this cart is still being confirmed" : "A purchase from this cart didn't finish"}
-                actions={
-                  <>
-                    <Button size="sm" onClick={() => void (broadcasting ? co.checkAgain() : co.resume())} disabled={!co.account || (!broadcasting && !co.canResume)} data-testid="resume-checkout">
-                      {broadcasting ? "Check again" : "Resume"}
-                    </Button>
-                    {!broadcasting ? (
-                      <Button size="sm" variant="outline" onClick={() => void co.discardCheckout()}>
-                        Start over
-                      </Button>
-                    ) : null}
-                  </>
-                }
-              >
-                {lost
-                  ? UNANSWERED_TEXT[lost]
-                  : broadcasting
-                    ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
-                    : "Only the payments that didn't complete will run again."}
-              </Alert>
+              <UnfinishedPurchase
+                titleId={unfinishedId}
+                payments={co.checkout!.groups}
+                results={co.results}
+                lines={co.lines}
+                canSendAgain={!!services.locks}
+                managed={co.session.kind === "web2"}
+                canResume={co.canResume}
+                signedIn={!!co.account}
+                onCheckAgain={() => void co.checkAgain()}
+                onResume={() => void co.resume()}
+                onStartOver={() => void co.discardCheckout()}
+              />
             ) : null}
             {co.settlementIssues?.unsupported.length ? (
               <Alert tone="info" title="Some items finish on their own page">
@@ -397,19 +384,6 @@ function CartScreen() {
               <h2 className="shop-cart__subtitle">Purchase Summary</h2>
               <div className="shop-cart__sidebody">
                 <CartSummary partition={co.partition} units={buyableUnits} />
-                {/* Upstream shows no group until checkout: a running or interrupted one shows its progress, and a
-                    group this session cannot pay (MANA without a web3 wallet) says so before. */}
-                {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
-                  <CheckoutGroups
-                    canSendAgain={canSendAgain}
-                    groups={co.partition?.groups ?? []}
-                    lines={co.lines}
-                    progress={co.checkout?.groups ?? []}
-                    results={co.results}
-                    walletNeededKeys={co.walletNeededKeys}
-                    running={co.running}
-                  />
-                )}
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
                   creditsPrice={working ? null : creditsOnly}
@@ -418,6 +392,7 @@ function CartScreen() {
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}
                   manaShortfall={manaShortfall}
                   manaShortfallReasonId={manaReasonId}
+                  busyReasonId={waiting && !co.running ? unfinishedId : undefined}
                   // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
                   // another account holds every rail. A short balance does not: its button opens the top-up.
                   busy={working || allUnavailable || (!signedOut && (railBlockers.length > 0 || manaOnlyHeld))}
@@ -425,7 +400,7 @@ function CartScreen() {
                   onPay={rails.pay}
                 />
                 {rails.notice || reasons.length > 0 ? (
-                  <Alert tone={onlyWaits ? "info" : "warning"}>
+                  <Alert tone="warning">
                     {rails.notice ? <span className="shop-cart__repriced" data-testid="cart-repriced">{rails.notice}</span> : null}
                     {reasons.length > 0 ? (
                       // The Alert's message is a paragraph, which takes no list element.

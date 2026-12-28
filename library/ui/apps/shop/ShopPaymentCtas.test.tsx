@@ -88,6 +88,42 @@ describe('ShopPaymentCtas', () => {
     expect(onPay).not.toHaveBeenCalled()
   })
 
+  it('should describe every button that is off by the reason said elsewhere', () => {
+    const { rerender } = render(
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[{ method: 'credits' }, { method: 'mana', manaWei: MANA, chainId: 137 }]}
+          busy
+          busyReasonId="busy"
+          onPay={vi.fn()}
+        />
+        <p id="busy">A purchase is still being confirmed</p>
+      </>
+    )
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAccessibleDescription('A purchase is still being confirmed')
+    }
+    rerender(
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[]}
+          creditsFallback={{ label: 'Checkout', onClick: vi.fn() }}
+          manaShortfall={{ manaWei: MANA, chainId: 1 }}
+          manaShortfallReasonId="why"
+          busy
+          busyReasonId="busy"
+          onPay={vi.fn()}
+        />
+        <p id="why">It isn't enough.</p>
+        <p id="busy">A purchase is still being confirmed</p>
+      </>
+    )
+    expect(screen.getByTestId('pay-with-credits-topup')).toHaveAccessibleDescription('A purchase is still being confirmed')
+    expect(screen.getByTestId('pay-with-mana-disabled')).toHaveAccessibleDescription("It isn't enough. A purchase is still being confirmed")
+  })
+
   it('should disable every rail while busy and mark the group busy while working', () => {
     const onPay = vi.fn()
     const { container } = render(
