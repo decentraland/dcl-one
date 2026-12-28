@@ -105,6 +105,10 @@ across workers:
   buffer and both layouts stay the same. The first downsample pass binds the
   current scene texture separately each frame. Drop this patch on upgrade and
   keep the mip view reuse above.
+- A general mesh slab tracks at most 16K ranges (`MAX_SLAB_ALLOCATIONS`) and the skin allocator
+  32K (`MAX_SKIN_ALLOCATIONS`). `Allocator::new` reserves room for 128K, 4 MiB of CPU memory each,
+  and upstream still uses it at v0.20.1. A slab out of ranges counts as full, so its next mesh goes
+  to another slab.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
@@ -380,6 +384,9 @@ across workers:
   weights still sum to 1. The tests in `transition.rs` cover each case.
 - `bevy_text`: faces of removed `Font` assets are evicted from the cosmic font system;
   `TextFont` is `PartialEq`.
+- **Throwaway** (Bevy 0.19, where `Font::data` is a `parley` `Blob`): `Font::data` is an
+  `Arc<dyn AsRef<[u8]> + Send + Sync>`, so a font compiled into the binary is not copied to the
+  heap.
 - `bevy_winit`: modifier transitions reported only via `ModifiersChanged` are synthesised as key
   events, so a modifier swallowed by an OS chord doesn't stick; `UpdateMode::Reactive` timing
   fix.

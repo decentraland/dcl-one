@@ -640,7 +640,8 @@ pub(crate) mod tests {
 
     /// The weight class and the italic flag of a built-in face.
     fn style(name: FontName, weight: WeightName) -> (u16, bool) {
-        let face = ttf_parser::Face::parse(&face(name, weight).data, 0).expect("a font file");
+        let face =
+            ttf_parser::Face::parse((*face(name, weight).data).as_ref(), 0).expect("a font file");
         (face.weight().to_number(), face.is_italic())
     }
 
