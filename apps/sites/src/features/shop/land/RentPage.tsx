@@ -134,14 +134,21 @@ export default function RentPage(props: RentPageProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
   // An email account that can send on Ethereum rents from its own address (`EthereumRent`), with no wallet to ask for.
   const byEmail = useSendsOnEthereum(land ? { chainId: land.network.chainId, contractAddress } : null) && wallet.session.kind === "web2";
-  const [renting, setRenting] = useState<EthereumRentProps["rent"] | null>(null);
-  // A rent this browser sent and hasn't seen end: the page opens its dialog on it, once, with the LAND it has read.
-  const resumed = useRef(false);
+  // The rent its dialog is open on, with the account it was opened for: another account signing in closes it, as a
+  // purchase's dialog closes, so what the first one chose (its operator first) never goes in the other's name.
+  const [rentingFor, setRentingFor] = useState<{ rent: EthereumRentProps["rent"]; account: string } | null>(null);
+  const renting = rentingFor && rentingFor.account === wallet.account ? rentingFor.rent : null;
+  const setRenting = (rent: EthereumRentProps["rent"] | null) => setRentingFor(rent && wallet.account ? { rent, account: wallet.account } : null);
+  // A rent this browser sent and hasn't seen end: the page opens its dialog on it, with the LAND it has read, once each time
+  // an account signs in. So an account that signs out or switches and comes back finds that rent open again, as on a reload,
+  // and never the dialog it left.
+  const resumedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (resumed.current || !byEmail || !wallet.account || !land || !asset.data) return;
-    resumed.current = true;
+    if (resumedFor.current !== wallet.account) resumedFor.current = null;
+    if (!byEmail || !wallet.account || resumedFor.current !== null || !land || !asset.data) return;
+    resumedFor.current = wallet.account;
     const kept = keptRent(wallet.account, { chainId: land.network.chainId, contractAddress, tokenId }, rentItem(asset.data), props.ethereumEnv?.records);
-    if (kept) setRenting(kept);
+    setRentingFor(kept ? { rent: kept, account: wallet.account } : null);
   }, [byEmail, wallet.account, land, asset.data, contractAddress, tokenId, props.ethereumEnv]);
   const now = (props.now ?? Date.now)();
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
