@@ -134,8 +134,11 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
         && (count.is_some() || until.is_some());
     let mut dates = vec![start];
     // `futureRecurrentDates` (`utils.ts:204-211`): a rule that already ended
-    // expands to nothing and the series falls back to the start.
-    let ended = until.is_some_and(|until| until < now || until < start);
+    // expands to nothing and the series falls back to the start. An occurrence
+    // that starts by `until` can still be under way after it.
+    let ended = until.is_some_and(|until| {
+        until < start || finish_at_of(until, duration).is_some_and(|finish| finish < now)
+    });
     if recurrent && !ended {
         let mut rule = format!(
             "DTSTART:{}\nRRULE:FREQ={};INTERVAL={interval}",
@@ -495,6 +498,25 @@ mod tests {
         assert_eq!(raw["recurrent_dates"].as_array().unwrap().len(), 3);
     }
 
+    /// The last occurrence starts before `until` and ends after it. The series
+    /// is whole until then, and falls back to its start once it is over.
+    #[test]
+    fn a_series_is_whole_while_its_last_occurrence_is_live() {
+        let nightly = json!({"start_at":"2099-12-21T23:00:00Z", "duration":7200000, "recurrent":true, "recurrent_frequency":"DAILY", "recurrent_until":"2099-12-28T23:59:59Z"});
+        let at = |now: &str| {
+            let mut raw = nightly.as_object().unwrap().clone();
+            recompute(&mut raw, parse_rfc3339(now).unwrap()).unwrap();
+            raw
+        };
+        let before = at("2099-12-28T23:50:00Z");
+        assert_eq!(before["recurrent_dates"].as_array().unwrap().len(), 8);
+        assert_eq!(before["next_start_at"], "2099-12-28T23:00:00.000Z");
+        assert_eq!(before["finish_at"], "2099-12-29T01:00:00.000Z");
+        assert_eq!(at("2099-12-29T00:10:00Z"), before);
+        let over = at("2099-12-30T00:00:00Z");
+        assert_eq!(over["recurrent_dates"], json!(["2099-12-21T23:00:00.000Z"]));
+    }
+
     #[test]
     fn invalid_frequencies_are_rejected_and_long_rules_are_bounded() {
         let mut raw = event();
@@ -844,10 +866,11 @@ mod tests {
             .execute(&mut *editor)
             .await
             .unwrap();
-        let changed = tokio::time::timeout(std::time::Duration::from_secs(5), run_once(&pool, now))
-            .await
-            .unwrap()
-            .unwrap();
+        let changed =
+            tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, run_once(&pool, now))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(changed, 1);
         assert!(due_series(&pool, now).await.unwrap().is_empty());
         editor.rollback().await.unwrap();

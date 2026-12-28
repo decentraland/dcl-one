@@ -2,31 +2,19 @@
 //       (item, token and NAME successes). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 //       Supersedes v2 ui3/src/marketplace/pages/MkSuccessPage.tsx.
 import type { ComponentType, ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
+import { JumpInCTA } from '../../components/JumpInCTA/JumpInCTA'
 import { Spinner } from '../../components/Spinner/Spinner'
-import { formatCredits } from '../../../shop/checkout/lib/currency'
-import { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
-import { ShopCreditMark } from './ShopCreditMark'
-import { ShopManaText } from './ShopManaText'
+import checkCircle from './assets/check-circle.svg'
+import { ShopCreditsAdded } from './credits/ShopCreditsAdded'
+import { ShopConfetti } from './ShopCelebration'
 import styles from './ShopPurchaseReceipt.module.css'
 
-const CheckMark = () => (
-  <svg viewBox="0 0 18 18" width="12" height="12" aria-hidden="true">
-    <path
-      d="M4 9l3.5 3.5L14 5"
-      fill="none"
-      stroke="var(--dcl-neutrals-white)"
-      strokeWidth="2.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-)
-
-function Receipts({ links, confirmed }: { links: readonly string[]; confirmed?: boolean }) {
+function Receipts({ links }: { links: readonly string[] }) {
   if (links.length === 0) return null
   return (
-    <div className={styles.links} data-receipt={confirmed ? '' : undefined}>
+    <div className={styles.links}>
       {links.map((url, i) => (
         <a
           key={url}
@@ -48,36 +36,32 @@ function itemCount(n: number): string {
 
 export type ShopPurchaseReceiptProps = {
   settlement: 'pending' | 'indexing' | 'confirmed' | 'failed' | 'timed-out'
-  items: readonly {
-    name: string
-    href?: string
-    thumbnail?: string
-    quantity: number
-    method: 'credits' | 'mana'
-    credits?: number
-    /** Where its MANA was paid, when known: the mark before "MANA". */
-    manaNetwork?: 'ethereum' | 'polygon'
-    creator?: string
-  }[]
+  /** What was bought. The states before the confirmation name it. */
+  items: readonly { name: string }[]
+  /** Each item's card in its list item, once the purchase is confirmed. */
+  children: ReactNode
   creditsAdded?: number
+  /** The picture of the pack that grants `creditsAdded`. */
+  creditsImage?: string
   receiptLinks: readonly string[]
   iap: boolean
   onDone: () => void
   launchHref: string
   Link: ComponentType<{ to: string; children: ReactNode; className?: string }>
-  CreatorBadge: ComponentType<{ address: string; prefix?: boolean; textOnly?: boolean }>
 }
 
+/** The page a cart's purchase ends on. Confirmed, it is Figma "Purchase completed": the notice, a card for each thing, and what to do next. */
 export function ShopPurchaseReceipt({
   settlement,
   items,
+  children,
   creditsAdded,
+  creditsImage,
   receiptLinks,
   iap,
   onDone,
   launchHref,
-  Link,
-  CreatorBadge
+  Link
 }: ShopPurchaseReceiptProps) {
   const subject = items.length === 1 ? <strong>{items[0]!.name}</strong> : itemCount(items.length)
 
@@ -151,117 +135,36 @@ export function ShopPurchaseReceipt({
     <main className={styles.root} aria-labelledby="shop-success-title">
       <ShopConfetti className={styles.confetti} />
       <section className={styles.done} data-testid="success-done">
-        <div className={styles.banner} role="status">
-          <span className={styles.bannerCheck} aria-hidden="true">
-            <svg viewBox="0 0 60 60" width="60" height="60">
-              <circle cx="30" cy="30" r="30" fill="var(--dcl-feedback-success)" />
-              <path
-                d="M18 31l8 8 16-18"
-                fill="none"
-                stroke="var(--dcl-neutrals-white)"
-                strokeWidth="4.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </span>
-          <p className={styles.bannerText}>
-            <b id="shop-success-title">Your purchase was successful!</b>{' '}
-            {iap
-              ? 'You can find your items in your backpack.'
-              : 'You can find your item in the My Items tab.'}
-          </p>
-        </div>
+        <Alert tone="success" size="lg" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
+          <strong id="shop-success-title">Your purchase was successful!</strong>{' '}
+          {iap
+            ? 'You can find your items in your backpack.'
+            : 'You can find your item in the My Items tab.'}
+        </Alert>
 
         <ul className={styles.list}>
           {creditsAdded ? (
-            <li className={styles.credits} data-testid="success-credits">
-              <span className={styles.check} aria-hidden="true">
-                <CheckMark />
-              </span>
-              <ShopCreditMark size={30} />
-              <p className={styles.creditsText}>
-                <span className={styles.creditsAmount}>
-                  {creditsAdded.toLocaleString('en-US')} Credits
-                </span>{' '}
-                <span>added</span>
-              </p>
+            <li>
+              <ShopCreditsAdded credits={creditsAdded} image={creditsImage} data-testid="success-credits" />
             </li>
           ) : null}
-          {items.map((item, i) => (
-            <li key={`${item.name}-${i}`} className={styles.item}>
-              {i > 0 ? <span className={styles.divider} aria-hidden="true" /> : null}
-              <div className={styles.row}>
-                <span className={styles.thumb} data-thumb aria-hidden="true">
-                  {item.thumbnail ? <img src={item.thumbnail} alt="" /> : null}
-                  <span className={styles.check}>
-                    <CheckMark />
-                  </span>
-                </span>
-                <div className={styles.info} data-info>
-                  <div className={styles.name} title={item.name}>
-                    {item.href ? <Link to={item.href}>{item.name}</Link> : item.name}
-                    {item.quantity > 1 ? (
-                      <span className={styles.qty}> × {item.quantity}</span>
-                    ) : null}
-                  </div>
-                  {item.creator ? (
-                    <span className={styles.creator}>
-                      <CreatorBadge address={item.creator} prefix textOnly />
-                    </span>
-                  ) : null}
-                </div>
-                <div className={styles.paid} data-price data-method={item.method}>
-                  {item.method === 'credits' ? <ShopCreditMark size={22} /> : null}
-                  {item.method === 'credits' && typeof item.credits === 'number' ? (
-                    <span className={styles.amount} aria-label={`${item.credits} Credits`}>
-                      {formatCredits(item.credits)}
-                    </span>
-                  ) : (
-                    <span>
-                      {item.method === 'credits' ? (
-                        'Paid with Credits'
-                      ) : (
-                        <>Paid with {item.manaNetwork ? <ShopManaText network={item.manaNetwork} /> : 'MANA'}</>
-                      )}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </li>
-          ))}
+          {children}
         </ul>
 
-        <Receipts links={receiptLinks} confirmed />
-
         <div className={styles.ctas}>
+          <Button size="lg" variant="secondaryLight" className={styles.cta} onClick={onDone}>
+            {iap ? 'Done' : 'My Items'}
+          </Button>
           {iap ? (
-            <>
-              <Button variant="inverse" className={styles.cta} onClick={onDone}>
-                Done
-              </Button>
-              <Button variant="primary" className={styles.cta} href={launchHref}>
-                Go to backpack
-              </Button>
-            </>
+            <Button size="lg" className={styles.cta} href={launchHref}>
+              Go to backpack
+            </Button>
           ) : (
-            <>
-              <Button variant="inverse" className={styles.cta} onClick={onDone}>
-                My Items
-              </Button>
-              <Button
-                variant="primary"
-                className={styles.cta}
-                href={launchHref}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Try in World
-                <ShopJumpInIcon />
-              </Button>
-            </>
+            <JumpInCTA size="lg" className={styles.cta} label="Try in world" href={launchHref} target="_blank" rel="noreferrer" />
           )}
         </div>
+
+        <Receipts links={receiptLinks} />
       </section>
     </main>
   )

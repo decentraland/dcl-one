@@ -1,5 +1,5 @@
-// The parcels of Genesis City. The city is not square: two strips of extra parcels sit along its
-// north and east edges.
+// The parcels of Genesis City. The city is not square: three blocks of extra parcels sit along its
+// north and east edges. The service holds the same ranges (services/catalyst/shared/src/parcel.rs).
 
 interface ParcelRect {
   xMin: number
@@ -11,7 +11,8 @@ interface ParcelRect {
 const CITY_PARCEL_RECTS: ParcelRect[] = [
   { xMin: -150, yMin: -150, xMax: 150, yMax: 150 },
   { xMin: 62, yMin: 151, xMax: 162, yMax: 158 },
-  { xMin: 151, yMin: 59, xMax: 163, yMax: 150 }
+  { xMin: 151, yMin: 144, xMax: 162, yMax: 150 },
+  { xMin: 151, yMin: 59, xMax: 163, yMax: 143 }
 ]
 
 /** Whether Genesis City has this parcel. */

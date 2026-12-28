@@ -26,6 +26,7 @@ import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
 import { forgetPlaceVotes } from '../../places/PlaceActions'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
+import { FailedList } from './FailedList'
 import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
 import { pressedWith, releasePointerFocus, useMenuOpener } from '../../../lib/pressedWith'
@@ -115,16 +116,21 @@ function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: Ev
 
 function EventsTab({ place, referrer, onOpenEvent, onJumpInEvent }: { place: DiscoverPlace; referrer: string | undefined; onOpenEvent: (event: EventData) => void; onJumpInEvent: (event: EventData) => void }): React.JSX.Element {
   const [events, setEvents] = useState<EventData[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  // reads again when a like or a favourite changes the place; if that fails, the events listed stay
   useEffect(() => {
     let live = true
+    setFailed(false)
     const parcels = place.positions.map(parseParcel).filter((p): p is Vec2 => p != null)
     fetchEventsAt(parcels, false)
       .then((list) => live && setEvents(list))
-      .catch(() => live && setEvents([]))
+      .catch(() => live && setFailed(true))
     return () => {
       live = false
     }
-  }, [place])
+  }, [place, attempt])
+  if (events == null && failed) return <FailedList what="events" onRetry={() => setAttempt((n) => n + 1)} />
   if (events == null) {
     return (
       <ul className={styles.eventList} aria-busy="true" aria-label="Loading events">
@@ -154,20 +160,19 @@ function EventsTab({ place, referrer, onOpenEvent, onJumpInEvent }: { place: Dis
 function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (count: number) => void; onOpen: (photos: PlacePhoto[], index: number) => void }): React.JSX.Element {
   const [photos, setPhotos] = useState<PlacePhoto[] | null>(null)
   const [total, setTotal] = useState(0)
+  const [failed, setFailed] = useState(false)
   const loading = useRef(false)
   const load = (offset: number): void => {
     if (loading.current) return
     loading.current = true
+    setFailed(false)
     fetchPlacePhotos(placeId, offset)
       .then((page) => {
         setTotal(page.total)
         onCount(page.total)
         setPhotos((prev) => (offset === 0 ? page.images : [...(prev ?? []), ...page.images]))
       })
-      .catch(() => {
-        onCount(0)
-        setPhotos((prev) => prev ?? [])
-      })
+      .catch(() => setFailed(true))
       .finally(() => {
         loading.current = false
       })
@@ -178,6 +183,7 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placeId])
 
+  if (photos == null && failed) return <FailedList what="photos" onRetry={() => load(0)} />
   if (photos == null) return <div className={styles.tabEmpty} aria-busy="true" />
   if (photos.length === 0) {
     return (
@@ -192,7 +198,7 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
       onScroll={(e) => {
         const el = e.currentTarget
         // read on once fewer than a dozen photos remain below
-        if (photos.length < total && photos.length % PHOTOS_PAGE_SIZE === 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 12 * 324) load(photos.length)
+        if (!failed && photos.length < total && photos.length % PHOTOS_PAGE_SIZE === 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 12 * 324) load(photos.length)
       }}
     >
       {photos.map((p, i) => (
@@ -202,6 +208,11 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
           </button>
         </li>
       ))}
+      {failed && (
+        <li>
+          <FailedList what="photos" onRetry={() => load(photos.length)} />
+        </li>
+      )}
     </ul>
   )
 }
