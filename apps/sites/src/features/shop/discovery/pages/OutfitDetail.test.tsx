@@ -136,7 +136,7 @@ describe("an outfit", () => {
     expect(twin).toHaveAttribute("data-state", "unavailable");
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
     // The button says what the one it adds costs. The outfit has no price: not all of it is sold.
-    expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(new RegExp(`to cart\\D*${STORE_EMOTE.priceCredits}Credits$`));
+    expect(within(screen.getByTestId("outfit-detail-cta")).getByText(`${STORE_EMOTE.priceCredits} Credits`)).toBeTruthy();
     expect(screen.queryByTestId("outfit-total")).toBeNull();
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
@@ -148,9 +148,8 @@ describe("an outfit", () => {
     outfit({ [`/v1/outfits/${OUTFIT.id}`]: { outfit: aliases } });
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
     // The outfit's total counts it once too: the price the button adds.
-    const total = screen.getByTestId("outfit-total").textContent!;
-    expect(total).toMatch(/\d/);
-    expect(screen.getByTestId("outfit-detail-cta").textContent).toContain(total);
+    const total = screen.getByTestId("outfit-total").textContent!.match(/^\d+/)![0];
+    expect(within(screen.getByTestId("outfit-detail-cta")).getByText(`${total} Credits`)).toBeTruthy();
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).not.toHaveTextContent("Adding"));

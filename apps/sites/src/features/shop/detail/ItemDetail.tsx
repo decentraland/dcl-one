@@ -797,7 +797,8 @@ export default function ItemDetail() {
   // the item then, couldn't. A token with no row of its own may still be named by its resale.
   const identityError = isTokenRoute ? (tokenQ.error ?? (current.name || identityReading ? null : identityReads.find((q) => q.error)?.error) ?? null) : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
-  const stillResolving = (isTokenRoute ? identityReading : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  // With no row of its own, a token may still be named by its resale, which is read once the Marketplace's access is known.
+  const stillResolving = (isTokenRoute ? identityReading || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const retryIdentity = () => (isTokenRoute ? identityReads.filter((q) => q.error).forEach((q) => q.refetch()) : (listingQ.refetch(), metaQ.refetch()));
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });

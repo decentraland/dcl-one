@@ -80,7 +80,7 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean>; contract?: string } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> | null; contract?: string } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
@@ -1031,6 +1031,35 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": resales } });
       expect(within(await screen.findByTestId("item-error")).getByRole("button", { name: "Try again" })).toBeEnabled();
       expect(resales.mock.calls.filter(([url]) => Number(url.searchParams.get("skip") ?? 0) >= 1000)).toHaveLength(1);
+    });
+
+    it.each([
+      ["and then shows it from its resale", true],
+      ["and then says it isn't", false],
+    ] as const)("should not say a token with no row isn't available while the rollout hasn't answered, %s", async (_, on) => {
+      let answerFlags = (): void => undefined;
+      const flags = new Promise<Response>((resolve) => (answerFlags = () => resolve(Response.json({ flags: { "dapps-shop-marketplace-features": on }, variants: {} }))));
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => (String(input).endsWith("/dapps.json") ? flags : Promise.resolve(new Response("[]", { status: 200 })))));
+      let tokenReads = 0;
+      tokenPage({
+        session: "web3",
+        remoteFlags: null,
+        overrides: {
+          "/v1/nfts": () => {
+            tokenReads++;
+            return { data: [], total: 0 };
+          },
+          "/v1/items": { data: [], total: 0 },
+          "/v3/catalog/unified": (url: URL) => (url.searchParams.get("listingType") === "secondary" ? { data: [{ ...catalogFixtures.RESALE_WEARABLE, tokenId: TOKEN_ID, tradeId: "trade-mine" }], total: 1 } : { data: [], total: 0 }),
+        },
+      });
+      await waitFor(() => expect(tokenReads).toBeGreaterThan(0));
+      await act(() => new Promise((r) => setTimeout(r, 100)));
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      expect(screen.queryByTestId("item-error")).toBeNull();
+      await act(async () => answerFlags());
+      if (on) expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(catalogFixtures.RESALE_WEARABLE.name);
+      else expect(await screen.findByTestId("item-not-found")).toHaveTextContent("This item isn't available");
     });
 
     it.each(["item's", "token's own"] as const)("should wait for the %s resale read before it says a token with no row isn't available, and read it again if it fails", async (which) => {
