@@ -169,6 +169,9 @@ async function store(
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
     if (!current()) return null
+    if (kept.namesForExtraSlots.length === 0 && kept.outfits.some((o) => o.slot >= FREE_SLOTS)) {
+      throw new Error('Extra outfits require an owned NAME')
+    }
     await BevyApi.deployOutfits(address, toDeploy(kept))
   }
   known.set(address.toLowerCase(), kept)
@@ -220,7 +223,18 @@ async function currentMetadata(address: string, shown: OutfitsMetadata): Promise
   if (sameSlots(slots, shown.outfits)) return shown
   const latest = await getJson<OutfitEntity>(`${base}/lambdas/outfits/${address}`)
   if (latest?.id !== active.id) throw new Error('Waiting for the latest outfits')
-  return normalizedMetadata(latest.metadata)
+  const filtered = normalizedMetadata(latest.metadata)
+  // Losing the last NAME hides the extra row in the list even while its slots
+  // are still active. Keep the row the player can confirm deleting.
+  const extras = shown.outfits.filter((o) => o.slot >= FREE_SLOTS)
+  if (extras.length && !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)) {
+    const held = slots.filter((o) => o.slot >= FREE_SLOTS)
+    if (held.length) {
+      if (!sameSlots(held, extras)) throw new Error('The hidden outfit row changed')
+      filtered.outfits.push(...extras)
+    }
+  }
+  return filtered
 }
 
 function sameSlots(a: OutfitsMetadata['outfits'], b: OutfitsMetadata['outfits']): boolean {

@@ -14242,7 +14242,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "06f54a4967248dc1ac086cfc219158892d416f2646c333dbe6628557420f93bb"
+      "sha256": "994e3dc8416632ff969458179876495b1bcc5629db1327b24f201a4cb7a18a72"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14582,7 +14582,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "a9b6da5bed0b1be52a2e959d5d3a3b76c7fa08b8272b072e237e81a94b2cbd78"
+      "sha256": "d56632e75b8f40671cb0f904d0ad9e34810fb6c29379d31139b19d6638f74a80"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
