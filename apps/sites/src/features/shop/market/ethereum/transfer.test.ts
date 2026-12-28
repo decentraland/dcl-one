@@ -1227,6 +1227,27 @@ describe("a transfer on Ethereum", () => {
       expect(kept()).toBeNull();
     });
 
+    it("should keep the record that went and the transfer that was turned down, with its fee, when Try again ends in a refusal", async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        status = isRecord(raw) ? 1 : 0;
+        return broadcast(raw);
+      };
+      expect(await s.confirm()).toBe(false);
+      chain.broadcast = broadcast;
+      status = 1;
+      const turnedDown = s.snapshot().send;
+      expect(turnedDown).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed", fee: expect.any(BigInt) }] });
+      // Read again, the recipient now takes more gas than a transfer may: no new try goes.
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "cannot-receive", steps: turnedDown!.kind === "failed" ? turnedDown!.steps : [] });
+      expect(raws).toHaveLength(2);
+    });
+
     it("should say after a reload that only the record went, and go on from there", async () => {
       const first = store(name());
       await first.refresh();

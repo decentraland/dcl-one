@@ -1326,6 +1326,22 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when a failure that cleared an authorization is read again", () => {
+    it("should keep the authorization that was cleared and not replaced when the read ends in a refusal", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1" };
+      records.write(signer.address, [{ ...base, step: "reset", attempt: "a1", hash: `0x${"02".repeat(32)}`, nonce: 2, sentAt: clock - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - 3500 }]);
+      const s = store();
+      s.start();
+      for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
+      const cleared = [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { step: "register", state: "waiting" }];
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: cleared });
+      // Someone else registered it since: it can't be bought, and the clearing still cost its fee.
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: cleared });
+    });
+  });
+
   describe("when the account signs out or changes between two steps", () => {
     it("should write nothing to its records once its store ended, even what it had already read", async () => {
       const step: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };

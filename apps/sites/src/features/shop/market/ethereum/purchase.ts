@@ -381,13 +381,15 @@ export class EthereumPurchaseStore {
   }
 
   /**
-   * The steps of the try on screen that Ethereum confirmed, the rest as not sent, when one was: a failure read again keeps
-   * them, so it never says that nothing was sent or charged after a NAME's record, or an approval, went.
+   * The steps of the try on screen that reached Ethereum, the rest as not sent, when one did: a failure read again keeps
+   * them, so it never says that nothing was sent or charged after a NAME's record or an approval went, a step was turned
+   * down (its fee paid), or an authorization was cleared and not replaced.
    */
   private confirmedOnScreen(): ShopEthereumSentStep[] {
     const send = this.view.send;
     const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : [];
-    return steps.some((step) => step.state === "confirmed") ? steps.map((step) => (step.state === "confirmed" ? step : { step: step.step, state: "waiting" as const })) : [];
+    const went = (step: ShopEthereumSentStep) => step.state === "confirmed" || step.state === "failed" || step.cleared === true;
+    return steps.some(went) ? steps.map((step) => (went(step) ? step : { step: step.step, state: "waiting" as const })) : [];
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
