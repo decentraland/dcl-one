@@ -32,9 +32,9 @@ function useLandLink(search: string) {
 
 function OwnedLand({ address }: { address: string }) {
   const browse = useLandLink("");
-  const { query, current, skeletons, pager } = usePagedList(myLandKey(address, "owned"), "LAND pages", (page) => fetchOwnedLandPage(address, page, { client: shopClient() }));
+  const { query, failed, current, skeletons, pager } = usePagedList(myLandKey(address, "owned"), "LAND pages", (page) => fetchOwnedLandPage(address, page, { client: shopClient() }));
   const land = () => {
-    if (query.isError && !query.data) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
+    if (failed) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
     if (!current) return <ShopInventorySkeleton label="Loading your LAND…" count={skeletons} />;
     if (current.results.length === 0) return <ShopNoOwnedLand browse={browse} />;
     return (

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { concat, decodeFunctionData, encodeAbiParameters, keccak256, recoverTypedDataAddress, toBytes, type Hex } from "viem";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -44,7 +44,7 @@ import {
 import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, prepareImportRow, RelistFailedError, type ImportItem } from "./import";
-import { patchManageCaches } from "./manage-cache";
+import { patchManageCaches, type ManagePatch } from "./manage-cache";
 import { parcelResult, saleOrder } from "../../land/fixtures";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
@@ -891,7 +891,6 @@ describe("capabilities and caches", () => {
     patchManageCaches(qc, target, { kind: "gone" });
     expect(listed()).toEqual({ results: [kept], total: 1 });
     expect(qc.getQueryData(myLandKey(BOOK.buyer, "rented"))).toBe(rented);
-    expect(qc.getQueryState(own)!.isInvalidated).toBe(false);
   });
 
   it.each([["held by the list", true], ["of another kind", false]])("leaves the LAND it had yet to read again still to be read, after a token is gone: %s", (_, held) => {
@@ -937,8 +936,47 @@ describe("capabilities and caches", () => {
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "1" }, { kind: "gone" });
     expect(qc.getQueryData([...own, 0])).toEqual({ results: [land[1]], total: 2 });
     expect(qc.getQueryData([...mine, 0])).toEqual({ items: [asset("2")], total: 2 });
-    // Written to, they would count as just read.
+    // They are read again when they open, as the page that had it: an item of each moved one place up.
+    expect([[...own, 0], [...own, 1], [...mine, 0], [...mine, 1]].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true]);
     expect([[...own, 1], [...mine, 1]].map((key) => [qc.getQueryData(key), qc.getQueryState(key)!.dataUpdatedAt])).toEqual([[second, 1], [last, 1]]);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is put on sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }],
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("has On Sale and Not for Sale read again the next time they open, and not before, after a token %s", async (_, patch) => {
+    const qc = new QueryClient();
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const list = (address: string, status: string) => ["my-assets", address, "wearables", status, 0];
+    const mine = [list(BOOK.buyer, "on_sale"), list(BOOK.buyer, "not_for_sale")];
+    const theirs = list(BOOK.creator, "on_sale");
+    const read = vi.fn(async () => ({ items: [asset], total: 1 }));
+    const open = mine.map((queryKey) => new QueryObserver(qc, { queryKey, queryFn: read, staleTime: 60_000 }).subscribe(() => {}));
+    qc.setQueryData(theirs, { items: [], total: 0 });
+    await vi.waitFor(() => expect(mine.every((key) => qc.getQueryState(key)!.status === "success")).toBe(true));
+    read.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
+    expect([...mine, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, false]);
+    expect(read).not.toHaveBeenCalled();
+    for (const close of open) close();
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("has a page of the account's LAND that doesn't hold the token read again the next time it opens, and not before, after it %s", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const queryKey = [...myLandKey(BOOK.buyer, "owned"), 1];
+    const read = vi.fn(async () => ({ results: [land], total: 49 }));
+    const close = new QueryObserver(qc, { queryKey, queryFn: read, staleTime: 60_000 }).subscribe(() => {});
+    onTestFinished(close);
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("success"));
+    read.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: `${land.nft.tokenId}9` }, patch);
+    expect(qc.getQueryState(queryKey)!.isInvalidated).toBe(true);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("reads the account's LAND again once a new listing is up, and nobody else's", () => {

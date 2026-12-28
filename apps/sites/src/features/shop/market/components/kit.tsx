@@ -134,8 +134,8 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-/** `valueClassName`: styles the figure alone, such as a price that wraps. */
-export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. `tip={false}`: a total of both networks, whose mark names neither. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals, tip }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number; tip?: boolean }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
@@ -143,6 +143,7 @@ export function ManaAmount({ wei, network = "polygon", className, valueClassName
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
+      tip={tip}
     />
   );
 }

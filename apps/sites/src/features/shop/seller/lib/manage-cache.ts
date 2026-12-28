@@ -33,8 +33,8 @@ function applyToAsset(asset: MyAsset, patch: ManagePatch): MyAsset {
 const same = (a: { contractAddress: string; tokenId: string }, contractAddress: string, tokenId: string) => a.contractAddress.toLowerCase() === contractAddress.toLowerCase() && a.tokenId === tokenId;
 
 /**
- * The same over My items › LAND, whose rows are the node's own: a new listing is read from it, as it holds it by then. Writing
- * to a list makes it count as just read: one without the token isn't written to, and one that was to be read again still is.
+ * The same over My items › LAND, whose rows are the node's own: a new listing is read from it, as it holds it by then. A list
+ * without the token isn't written to, and one that was being read, or to be read again, still is.
  */
 function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
   const lists = address ? { queryKey: myLandKey(address, "owned") } : { predicate: isMyLand };
@@ -55,11 +55,12 @@ function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: Man
     );
     if (stale) void qc.invalidateQueries({ queryKey, exact: true });
   }
+  void qc.invalidateQueries({ ...lists, refetchType: "none" });
 }
 
 /**
  * Reads again what `patchManageCaches` writes, without writing to it: for a change that isn't known for sure, which a
- * patch would make count as just read.
+ * patch would show as done.
  */
 export function invalidateManageCaches(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget): void {
   if (!contractAddress || !tokenId) return;
@@ -69,12 +70,17 @@ export function invalidateManageCaches(qc: QueryClient, { address, contractAddre
   void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
 }
 
-/** Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. */
+/**
+ * Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. The account's
+ * lists are read again the next time they open: the change may have moved the token between On Sale and Not for Sale, whose pages
+ * and totals count it, or the items after it one place up.
+ */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId } = target;
   if (!contractAddress || !tokenId) return;
   const key = `${contractAddress.toLowerCase()}-${tokenId}`;
   const gone = patch.kind === "gone";
+  const assets = address ? ["my-assets", address] : ["my-assets"];
 
   void qc.cancelQueries({ queryKey: ["owned-token", contractAddress, tokenId] });
   void qc.cancelQueries({ queryKey: ["secondary-sale-state"] });
@@ -85,13 +91,14 @@ export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: 
     return gone ? null : applyToAsset(prev, patch);
   });
 
-  qc.setQueriesData<MyAssetsPage>({ queryKey: address ? ["my-assets", address] : ["my-assets"] }, (page) => {
+  qc.setQueriesData<MyAssetsPage>({ queryKey: assets }, (page) => {
     const rows = page?.items?.filter((a) => same(a, contractAddress, tokenId)).length;
-    // Written to, a page counts as just read: one without the token isn't.
     if (!page || !rows) return undefined;
     if (gone) return { items: page.items.filter((a) => !same(a, contractAddress, tokenId)), total: Math.max(0, page.total - rows) };
     return { ...page, items: page.items.map((a) => (same(a, contractAddress, tokenId) ? applyToAsset(a, patch) : a)) };
   });
+
+  void qc.invalidateQueries({ queryKey: assets, refetchType: "none" });
 
   patchMyLand(qc, { address, contractAddress, tokenId }, patch);
 

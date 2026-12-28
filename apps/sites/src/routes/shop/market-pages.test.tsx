@@ -427,6 +427,57 @@ describe("My items", () => {
       expect(screen.queryByText("Nothing here... yet!")).toBeNull();
     });
 
+    it("reads a page before it says that it is no more, however recent the count it had", async () => {
+      const state: State = { count: 48 };
+      const m = open("/shop/my-items?page=2", state);
+      m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+      expect(await screen.findByText("wearable 0")).toBeInTheDocument();
+      expect(m.address()).toBe("");
+      // One more item, which page 1 alone knows of: page 2 was read a moment ago.
+      state.count = 49;
+      await act(() => m.client.refetchQueries({ queryKey: ["my-assets"], type: "active" }));
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(await screen.findByRole("button", { name: "2" }));
+      const loading = await screen.findByRole("status", { name: "Loading your wearables…" });
+      expect(within(loading).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+      expect([m.address(), m.skips().at(-1)]).toEqual(["?page=2", "48"]);
+      expect(pager().getByRole("button", { name: "2" })).toHaveAttribute("aria-current", "page");
+      answer();
+      expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+      expect(m.address()).toBe("?page=2");
+    });
+
+    it("says that a page couldn't be read when only an earlier count says that it is no more", async () => {
+      const state: State = { count: 48 };
+      const m = open("/shop/my-items?page=2", state);
+      await screen.findByText("wearable 0");
+      state.count = 49;
+      await act(() => m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+      const second = await screen.findByRole("button", { name: "2" });
+      state.down = true;
+      fireEvent.click(second);
+      expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+      expect(m.address()).toBe("?page=2");
+      state.down = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+    });
+
+    it("keeps the space typed after a word that was searched meanwhile", async () => {
+      const m = open("/shop/my-items", { count: 3 });
+      await screen.findByText("wearable 0");
+      const box = screen.getByRole("searchbox", { name: "Search your items" });
+      fireEvent.change(box, { target: { value: "red " } });
+      await waitFor(() => expect(m.address()).toBe("?search=red"));
+      expect(box).toHaveValue("red ");
+      fireEvent.change(box, { target: { value: "red hat" } });
+      await waitFor(() => expect(m.address()).toBe("?search=red+hat"));
+      // Another search, from the address, takes its place.
+      await act(async () => void (await m.router.navigate("/shop/my-items?search=blue")));
+      expect(box).toHaveValue("blue");
+    });
+
     it("says that a page couldn't be read, and still leads to the others", async () => {
       const state = { count: 60, down: false };
       open("/shop/my-items", state);

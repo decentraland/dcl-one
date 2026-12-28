@@ -152,12 +152,12 @@ function OwnedGrid({
   filtered: boolean;
   onClear: () => void;
 }) {
-  const { query, current, skeletons } = owned;
+  const { query, failed, current, skeletons } = owned;
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
   const what = SECTION_LABEL[section].toLowerCase();
-  if (query.isError && !query.data) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
+  if (failed) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
   if (!current) return <ShopInventorySkeleton label={`Loading your ${what}…`} count={skeletons} />;
   return (
     <ShopInventoryGrid

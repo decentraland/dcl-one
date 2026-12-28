@@ -160,6 +160,17 @@ describe("My items › LAND", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("says so too when only an earlier count says that the page is no more", async () => {
+    const all = nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 })));
+    const m = sixty("/shop/my-items?section=land", { ...all, reply: (request) => (request.url.searchParams.get("skip") === "48" ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    await screen.findAllByTestId("land-card");
+    const [owned] = m.client.getQueryCache().findAll({ predicate: isMyLand });
+    m.client.setQueryData([...owned!.queryKey.slice(0, -1), 1], { results: [], total: 48 }, { updatedAt: 1 });
+    fireEvent.click(pager().getByRole("button", { name: "2" }));
+    expect(await screen.findByText("We couldn't load your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(m.router.state.location.search).toBe("?section=land&page=2");
+  });
+
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {
     let down = false;
     const failing = (route: FakeRoute): FakeRoute => ({ ...route, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : route.reply(request)) });
