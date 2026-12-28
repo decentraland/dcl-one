@@ -854,10 +854,11 @@ fn settled_lines(
 }
 
 impl Credits {
-    /// One log's settlement in one transaction: the authorization row is
-    /// locked, the kind decided from the settlements already recorded, the
-    /// status flipped to `consumed` (so its own pledge no longer counts as
-    /// held against the debit), the debit made under an idempotency key, the
+    /// One log's settlement in one transaction: the wallet row and then the
+    /// authorization row are locked, in a reservation's order, the kind
+    /// decided from the settlements already recorded, the status flipped to
+    /// `consumed` (so its own pledge no longer counts as held against the
+    /// debit), the debit made under an idempotency key, the
     /// settlement row inserted and the revocation queued. A concurrent
     /// pass loses on the settlement PK and moves nothing.
     async fn settle_usage(
@@ -868,14 +869,21 @@ impl Credits {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
-        // The settlement facts are read in their own statements once the lock
-        // is held, at a pinned READ COMMITTED: a statement that waited for
-        // the lock still reads from the snapshot it started with, so a count
+        // The settlement facts are read in their own statements once the locks
+        // are held, at a pinned READ COMMITTED: a statement that waited for
+        // a lock still reads from the snapshot it started with, so a count
         // taken alongside the lock could miss the settlement the previous
         // holder just committed, and two passes would both settle a purchase.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "SELECT 1 FROM credits.wallets WHERE address = \
+                 (SELECT address FROM credits.authorizations WHERE id = $1) FOR UPDATE",
+        )
+        .bind(&c.salt)
+        .execute(&mut *tx)
+        .await?;
         let row = sqlx::query(
             "SELECT address, usd_cents, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
@@ -894,7 +902,7 @@ impl Credits {
         // A later log of an already consumed credit (a remainder) moves no pledge.
         let newly_consumed = status != "consumed";
         let trade_id: Option<String> = row.get("trade_id");
-        // Another pass settled this log while this one waited for the lock.
+        // Another pass settled this log while this one waited for the locks.
         if let Some(recorded) = sqlx::query(
             "SELECT kind, debited_credits::text AS debited FROM credits.usage_settlements \
              WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
@@ -1021,6 +1029,9 @@ impl Credits {
         } else {
             paid_as
         };
+        // A credit's first use pays with the price it held; a remainder, or a
+        // use after the hold ended, holds nothing.
+        let was_held = settled == 0 && newly_consumed && !recovered;
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
         // the one being paid, not a hold against it. A refused debit rolls
@@ -1031,7 +1042,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let spent = match self
-            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key))
+            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key), was_held)
             .await
         {
             Ok(spent) => spent,

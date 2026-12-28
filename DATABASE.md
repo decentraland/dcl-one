@@ -8110,7 +8110,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
-    so the fold's retries add nothing;
+    so the fold's retries add nothing. The first use of a credit that still
+    held its price is measured against the balance alone, any other debit
+    against the balance net of live pledges;
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
@@ -8978,7 +8980,9 @@ the reservation first reads the live `authorized` pledge of this request's own
 signed request arriving again never moves a binding. Failing that, it reads
 the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
-its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
+its lines by `authorization_id`), taking it `FOR UPDATE`. A usage settlement
+(`settlement.rs`, `settle_usage`) locks in the same order: the wallet, then the
+authorization. A pledge that still
 holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
 this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
@@ -9705,9 +9709,16 @@ catalogue row bearing its UUID, including a retired identity. Eligible identitie
 also resolve to their original catalogue IDs in the requested World, preserving
 uppercase and `urn:uuid:` spellings for photos whose `place_id` retains them.
 An alias cannot bypass the identity's eligibility checks. The World-name
-aggregate is not a scene. Listing visibility does not control photo eligibility.
-Canonical scene resolution excludes blocked Worlds and disabled scenes or
-parents through `explore.place_moderation` and catalogue state.
+aggregate is not a scene, but Places answers a World lookup with its id, the
+lowercase name, and the Explorers store that id as the photo's `place_id`. The
+name is therefore one of the resolved IDs while the World has an eligible scene.
+Such a photo does not say which scene it was taken in, so disabling one scene of
+a World with others keeps it listed.
+Listing visibility does not control photo eligibility.
+A blocked World (`worlds.worlds.blocked_since`), or one disabled through
+`explore.place_moderation` or its aggregate row, resolves to no IDs, whether or
+not its scenes have a `world_scene_place` identity. Disabled scenes are excluded
+through the same moderation and catalogue state.
 
 These are read-only shared SQL edges through the existing pool. The active
 identity index's World-name prefix, deployment key and moderation primary keys

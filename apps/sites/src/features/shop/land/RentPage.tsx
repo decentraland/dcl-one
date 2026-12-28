@@ -135,7 +135,7 @@ export default function RentPage(props: RentPageProps) {
 
   const seenPeriods = useRef<string | null>(null);
   const seenRevision = useRef(wallet.revision);
-  const [revalidation, setRevalidation] = useState<"checking" | "current" | "changed" | "failed" | null>(null);
+  const [revalidation, setRevalidation] = useState<"checking" | "changed" | null>(null);
   useEffect(() => {
     if (wallet.revision !== seenRevision.current) {
       seenRevision.current = wallet.revision;
@@ -146,10 +146,10 @@ export default function RentPage(props: RentPageProps) {
   useEffect(() => {
     const key = rental ? JSON.stringify([rental.status, rental.periods, rental.nonces]) : null;
     if (asset.status === "ready") {
-      if (revalidation === "checking") setRevalidation(seenPeriods.current === null || seenPeriods.current === key ? "current" : "changed");
+      if (revalidation === "checking") setRevalidation(seenPeriods.current === null || seenPeriods.current === key ? null : "changed");
       seenPeriods.current = key;
     } else if (asset.status === "error" && revalidation === "checking") {
-      setRevalidation("failed");
+      setRevalidation(null);
     }
   }, [asset.status, rental, revalidation]);
 
