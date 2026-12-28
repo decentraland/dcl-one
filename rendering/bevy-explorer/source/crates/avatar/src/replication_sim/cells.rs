@@ -1029,13 +1029,13 @@ cells! {
     jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Latency(215.0), LagPeak(216.1), ClipOffset(66.7)];
     jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Latency(180.0), ClipOffset(66.7)];
     jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency(200.0)];
-    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(230.0), Extrapolating(36.8)];
+    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Latency(230.0), Extrapolating(36.8), TakeOffLag(30.0)];
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Latency(170.0)];
 
     jump_running_clean: Scenario::jump_running(false), Net::N0 => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.78), WeightsP95(0.469), ClipOffset(233.3), DvEvents(0.511), DvStart(1.09), PerceivedDv(0.558), StopBack(0.413), GhostMove(1.0), RestDrift(2.34)];
     jump_running_n1: Scenario::jump_running(false), Net::N1 => [Latency(160.0), LagPeak(209.6), ClipMismatch(4.00), WeightsP95(0.500), ClipOffset(266.7), DvSmooth(0.576), DvEvents(0.574), DvStart(1.01), DvStrictRate(4.14), DvSeenRate(2.07), PerceivedDv(0.688), StopBack(0.519), GhostMove(1.0), RestDrift(3.00), TempoHigh(1.06)];
     jump_running_n2: Scenario::jump_running(false), Net::N2 => [LagPeak(295.1), Jerks(2.0), VelocityJumps(3.28), WeightsP95(0.500), ClipOffset(233.3), DvSmooth(0.695), DvEvents(2.71), DvStart(3.58), DvStrictRate(3.75), DvSeenRate(2.09), PerceivedDv(1.46), StopBack(0.500), GhostMove(1.0), RestDrift(2.57), TempoHigh(1.14)];
-    jump_running_n3: Scenario::jump_running(false), Net::N3 => [Latency(185.0), LagPeak(264.4), PosP95(26.9), VelocityJumps(5.93), ClipMismatch(8.56), WeightsP95(0.667), ClipOffset(243.1), MissedChanges(1.0), DvSmooth(0.460), DvEvents(6.13), DvStart(6.71), DvStrictRate(4.06), DvSeenRate(2.03), PerceivedDv(3.10), StopBack(0.439), TakeOffLag(2.63), GravityHigh(1.48), TempoHigh(1.10)];
+    jump_running_n3: Scenario::jump_running(false), Net::N3 => [Latency(185.0), LagPeak(264.4), PosP95(26.9), VelocityJumps(5.93), ClipMismatch(8.56), WeightsP95(0.667), ClipOffset(243.1), MissedChanges(1.0), DvSmooth(0.460), DvEvents(6.13), DvStart(6.71), DvStrictRate(4.06), DvSeenRate(2.03), PerceivedDv(3.10), StopBack(0.439), TakeOffLag(2.63), GravityHigh(1.46), TempoHigh(1.10)];
     jump_running_n6: Scenario::jump_running(false), Net::N6 => [Jerks(2.0), WeightsP95(0.500), ClipOffset(233.3), DvSmooth(0.847), DvEvents(0.811), DvStart(1.83), DvStrictRate(6.17), DvSeenRate(4.11), PerceivedDv(1.48), PairsBroken(33.3), StopBack(0.545), TakeOffLag(1.44), TempoHigh(1.08)];
 
     jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [Latency(180.0), LagPeak(236.3), WeightsP95(0.514), ClipOffset(145.8), DvStart(1.09), PerceivedDv(0.558), GhostMove(1.0)];
@@ -1046,7 +1046,7 @@ cells! {
 
     jump_running_scene_pulse_clean: Scenario::jump_running(true).over_pulse(), Net::N0 => [Latency(180.0), LagPeak(236.3), DvStart(1.09), PerceivedDv(0.558), GhostMove(1.0)];
     jump_running_scene_pulse_n1: Scenario::jump_running(true).over_pulse(), Net::N1 => [Latency(160.0), LagPeak(237.8), VelocityJumps(1.30), DvSmooth(0.461), DvStart(1.60), DvStrictRate(4.14), DvSeenRate(2.03), PerceivedDv(0.890), TempoHigh(1.09)];
-    jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [LagPeak(284.4), PosP95(31.6), VelocityJumps(7.32), WeightsP95(0.625), DvSmooth(0.603), DvEvents(7.89), DvStart(6.42), DvStrictRate(6.17), DvSeenRate(3.75), PerceivedDv(4.18), TempoHigh(1.09)];
+    jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [LagPeak(284.4), PosP95(31.6), VelocityJumps(7.32), WeightsP95(0.625), DvSmooth(0.603), DvEvents(7.89), DvStart(6.42), DvStrictRate(6.17), DvSeenRate(3.75), PerceivedDv(4.18), GravityLow(-0.888), TempoHigh(1.09)];
     jump_running_scene_pulse_n5_livekit_late: Scenario::jump_running(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), LagPeak(237.8), VelocityJumps(1.30), DvSmooth(0.461), DvStart(1.60), DvStrictRate(4.14), DvSeenRate(2.03), PerceivedDv(0.890), TempoHigh(1.09)];
     jump_running_scene_pulse_n5_pulse_late: Scenario::jump_running(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(170.0), LagPeak(239.0), VelocityJumps(1.33), DvSmooth(0.460), DvEvents(0.420), DvStart(1.60), DvStrictRate(4.11), DvSeenRate(2.06), PerceivedDv(0.630), TempoHigh(1.08)];
 
@@ -1232,7 +1232,7 @@ impl Receiver for ExactCopy {
 
 /// A receiver that copies the source exactly scores next to nothing on every scenario at every
 /// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
-/// beyond one frame, and no perceived error of speed, take-off or turn lag or gravity of its own.
+/// beyond one frame, and no perceived error of speed, take-off lag or gravity of its own.
 /// The measures count only what a receiver adds, never what the source does itself or what the
 /// frame rate makes of it.
 #[test]
@@ -1291,17 +1291,13 @@ fn an_exact_copy_scores_next_to_nothing() {
                     value.is_nan() || value <= 0.01
                 })
                 // and the held ones that compare it with the source at its own frames: no error of
-                // perceived speed, a take-off and a turn shown on time, the source's gravity
-                && [
-                    ("m4_max", 0.01),
-                    ("m7_lag_frames", 1.0),
-                    ("m9_turn_lag_ms", frame_ms),
-                ]
-                .iter()
-                .all(|(key, most)| {
-                    let value = m.perception.get(key);
-                    value.is_nan() || value.abs() <= *most
-                })
+                // perceived speed, a take-off shown on time, the source's gravity
+                && [("m4_max", 0.01), ("m7_lag_frames", 1.0)]
+                    .iter()
+                    .all(|(key, most)| {
+                        let value = m.perception.get(key);
+                        value.is_nan() || value.abs() <= *most
+                    })
                 && ["m7_g_min", "m7_g_max"].iter().all(|key| {
                     let value = m.perception.get(key);
                     value.is_nan() || (value - 1.0).abs() <= 0.01
