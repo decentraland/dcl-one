@@ -25,9 +25,10 @@ import {
 } from '../../../foundations/icons'
 
 import { ProfileMoreActions } from './ProfileMoreActions'
+import { useProfileCopy, type ReferralsCopy } from './profile-copy'
 import styles from './ProfileReferrals.module.css'
 
-type ReferralRarity = 'epic' | 'legendary' | 'exotic' | 'mythic' | 'swag'
+type ReferralRarity = keyof ReferralsCopy['rarities']
 type ReferralTier = { invites: number; reward: string; rarity: ReferralRarity }
 type Journey = {
   accepted: number
@@ -52,29 +53,8 @@ const TIER_IMAGES: Readonly<Record<number, string>> = {
   100: tier9
 }
 
-const RARITY_LABEL: Record<ReferralRarity, string> = {
-  epic: 'Epic',
-  legendary: 'Legendary',
-  exotic: 'Exotic',
-  mythic: 'Mythic',
-  swag: 'IRL Swag Pack'
-}
-
-const STEPS = [
-  {
-    text: 'Invite friends to hang out in-world by sharing your referral link.',
-    image: envelopeImage
-  },
-  {
-    text: 'Your friends download Decentraland and jump in on 3 separate days.',
-    image: logoPointerImage
-  },
-  { text: 'You earn exclusive rewards for helping grow our community!', image: medalImage }
-]
-
-function friendsJoined(count: number): string {
-  return count === 1 ? '1 Friend Joined' : `${count} Friends Joined`
-}
+/** The pictures of the program's three steps, in the order of the copy's `steps`. */
+const STEP_IMAGES = [envelopeImage, logoPointerImage, medalImage] as const
 
 /** The invite link with its copy and share actions, and the three steps of the program. */
 function ReferralHero({
@@ -90,19 +70,20 @@ function ReferralHero({
   const [stepsOpen, setStepsOpen] = useState(false)
   const [termsOpen, setTermsOpen] = useState(false)
   const termsId = useId()
+  const { linkCopyFailed, referrals: copy, placeDetail } = useProfileCopy()
   return (
     <section className={styles.hero} aria-labelledby={`${stepsId}-title`}>
       <img className={styles.envelope} src={envelopeImage} alt="" />
       <div className={styles.heroBody}>
         <h2 id={`${stepsId}-title`} className={styles.heroTitle}>
-          Decentraland is Better With Friends
+          {copy.heroTitle}
         </h2>
         <div className={styles.subtitle}>
-          <p className={styles.heroSubtitle}>Invite yours and get rewards!</p>
+          <p className={styles.heroSubtitle}>{copy.heroSubtitle}</p>
           <Button
             variant="iconOnly"
             size="sm"
-            aria-label="Referral program details"
+            aria-label={copy.programDetails}
             aria-expanded={termsOpen}
             aria-controls={termsId}
             onClick={() => setTermsOpen((open) => !open)}
@@ -110,50 +91,50 @@ function ReferralHero({
             <GeneralInfoButton size={16} aria-hidden="true" />
           </Button>
           <p id={termsId} className={styles.terms} hidden={!termsOpen}>
-            Invitees must be new to Decentraland and must jump in-world on 3 separate days to count
-            toward reward goals. See{' '}
+            {copy.termsBefore}
             <a
               className={styles.termsLink}
               href={termsHref}
               target="_blank"
               rel="noopener noreferrer"
             >
-              Terms &amp; Conditions
+              {copy.termsLink}
             </a>
-            .
+            {copy.termsAfter}
           </p>
         </div>
         <CopyFeedback
           as="div"
           value={inviteUrl}
-          successAnnouncement="Link copied successfully"
-          errorAnnouncement="Couldn't copy the link"
+          copiedLabel={placeDetail.copied}
+          successAnnouncement={copy.linkCopied}
+          errorAnnouncement={linkCopyFailed}
         >
-          {(copy) => (
+          {(copyLink) => (
             <div className={styles.invite}>
               <div className={styles.inviteField}>
                 <InputWebCreatorTools
                   className={styles.inviteInput}
-                  label="Your invite link"
+                  label={copy.inviteLink}
                   labelHidden
                   value={inviteUrl}
                   readOnly
                   onFocus={(event) => event.currentTarget.select()}
                 />
-                <Button variant="iconOnly" size="sm" aria-label="Copy link" onClick={copy}>
+                <Button variant="iconOnly" size="sm" aria-label={copy.copyLink} onClick={copyLink}>
                   <GeneralCopy size={18} aria-hidden="true" />
                 </Button>
               </div>
               <ProfileMoreActions
-                label="Share"
+                label={copy.share}
                 actions={[
                   {
-                    label: 'Copy link',
+                    label: copy.copyLink,
                     icon: <GeneralCopy size={18} aria-hidden="true" />,
-                    onSelect: copy
+                    onSelect: copyLink
                   },
                   {
-                    label: 'Share on X',
+                    label: copy.shareOnX,
                     icon: <SocialX size={18} aria-hidden="true" />,
                     onSelect: () => window.open(shareHref, '_blank', 'noopener,noreferrer')
                   }
@@ -176,16 +157,16 @@ function ReferralHero({
           }
           onClick={() => setStepsOpen((open) => !open)}
         >
-          How it works
+          {copy.howItWorks}
         </Button>
         <ol id={stepsId} className={styles.steps} hidden={!stepsOpen}>
-          {STEPS.map((step, index) => (
-            <li key={step.text} className={styles.step}>
+          {copy.steps.map((text, index) => (
+            <li key={index} className={styles.step}>
               <span className={styles.stepNumber} aria-hidden="true">
                 {index + 1}
               </span>
-              <span className={styles.stepText}>{step.text}</span>
-              <img className={styles.stepImage} src={step.image} alt="" loading="lazy" />
+              <span className={styles.stepText}>{text}</span>
+              <img className={styles.stepImage} src={STEP_IMAGES[index]} alt="" loading="lazy" />
             </li>
           ))}
         </ol>
@@ -206,16 +187,17 @@ function RewardCard({
   unlocked: boolean
   isNew: boolean
 }) {
+  const copy = useProfileCopy().referrals
   return (
     <li className={styles.tier} data-unlocked={unlocked || undefined}>
       <p className={styles.tierInvites}>
         {tier.invites}
-        <span className={styles.visuallyHidden}> invites</span>
+        <span className={styles.visuallyHidden}>{copy.invitesSuffix}</span>
       </p>
       <div className={styles.card} data-rarity={tier.rarity} data-unlocked={unlocked || undefined}>
         <div className={styles.cardHeader}>
           <span className={styles.rarity} data-rarity={tier.rarity}>
-            {RARITY_LABEL[tier.rarity]}
+            {copy.rarities[tier.rarity]}
           </span>
           <span className={styles.lockState}>
             {unlocked ? (
@@ -223,11 +205,11 @@ function RewardCard({
             ) : (
               <GeneralLock size={16} aria-hidden="true" />
             )}
-            <span className={styles.visuallyHidden}>{unlocked ? 'Unlocked' : 'Locked'}</span>
+            <span className={styles.visuallyHidden}>{unlocked ? copy.unlocked : copy.locked}</span>
           </span>
         </div>
         <img className={styles.cardImage} src={image} alt={tier.reward} loading="lazy" />
-        {isNew ? <span className={styles.newMark}>New</span> : null}
+        {isNew ? <span className={styles.newMark}>{copy.isNew}</span> : null}
       </div>
     </li>
   )
@@ -243,18 +225,16 @@ function ReferralJourney({ progress, onShown }: { progress: Journey; onShown: ()
   const [viewedAtOpen] = useState(progress.viewed)
   // The cached answer still holds the count seen before this visit; now that the tiers are shown, it is the node's.
   useEffect(() => onShown(), [onShown, progress.accepted, progress.viewed])
-  const joined = friendsJoined(progress.accepted)
+  const copy = useProfileCopy().referrals
+  const joined = copy.friendsJoined(progress.accepted)
   const toNext = progress.remaining
-  const nextText =
-    toNext > 0
-      ? `${toNext} more ${toNext === 1 ? 'friend' : 'friends'} for your next reward`
-      : 'Every reward unlocked'
+  const nextText = toNext > 0 ? copy.nextReward(toNext) : copy.allUnlocked
 
   return (
     <section className={styles.journey} aria-labelledby={titleId}>
       <div className={styles.journeyHeader}>
         <h2 id={titleId} className={styles.journeyTitle}>
-          Your Reward Journey
+          {copy.journeyTitle}
         </h2>
         <p className={styles.joined}>
           <GeneralFavoritesFilled size={18} aria-hidden="true" /> {joined}
@@ -264,7 +244,7 @@ function ReferralJourney({ progress, onShown }: { progress: Journey; onShown: ()
       <div className={styles.scroller}>
         <div className={styles.lane}>
           <ProgressBar
-            aria-label="Reward journey"
+            aria-label={copy.journeyLabel}
             value={progress.accepted}
             max={progress.goal}
             fraction={progress.fraction}
@@ -310,6 +290,8 @@ export function ProfileReferrals({
   retrying: boolean
   onRetry: () => void
 }) {
+  const text = useProfileCopy()
+  const copy = text.referrals
   return (
     <div className={styles.root}>
       {journey ? (
@@ -318,18 +300,18 @@ export function ProfileReferrals({
           <ReferralJourney key={profileAddress} progress={journey} onShown={onShown} />
         </>
       ) : requireSignIn ? (
-        <p className={styles.note}>Sign in to invite friends and unlock rewards.</p>
+        <p className={styles.note}>{copy.signIn}</p>
       ) : failed ? (
         <div className={styles.note} role="alert">
-          <p className={styles.noteText}>Referral rewards are unavailable right now.</p>
+          <p className={styles.noteText}>{copy.unavailable}</p>
           <Button variant="secondary" size="md" loading={retrying} onClick={onRetry}>
-            Try again
+            {text.tryAgain}
           </Button>
         </div>
       ) : (
         <p className={styles.note} role="status">
           <Spinner variant="light" aria-hidden="true" />
-          <span className={styles.visuallyHidden}>Loading referral rewards</span>
+          <span className={styles.visuallyHidden}>{copy.loading}</span>
         </p>
       )}
     </div>

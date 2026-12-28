@@ -1,7 +1,9 @@
 import { useState } from 'react'
 
+import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import styles from './ProfileBadges.module.css'
+import { profileCopy, type ProfileCopy } from './profile-copy'
 
 export type ProfileBadgeItem = {
   id: string
@@ -23,10 +25,12 @@ type ProfileBadgesProps = {
    * read as "no badges". The caller passes it only when there is no data to show.
    */
   errorText?: string
+  /** The heading, loading and count text; English unless given, so other callers keep their text. */
+  copy?: Pick<ProfileCopy, 'badges' | 'loadingBadges' | 'badgeCount'>
 }
 
-/** The widest the tip's text gets before it wraps: with the tip's 8px padding on each side, a 240px tip. */
-const TIP_MAX_WIDTH = 224
+/** The widest the tip gets, padding included: the 240px it had before the dark-bold surface. */
+const TIP_MAX_WIDTH = 240
 
 function Badge({ badge }: { badge: ProfileBadgeItem }) {
   // The slot is the tip's anchor, so the open tip describes the focused slot itself.
@@ -36,7 +40,7 @@ function Badge({ badge }: { badge: ProfileBadgeItem }) {
       <Tooltip
         anchor={slot}
         side="top"
-        gap={8}
+        surface="dark-bold"
         keepInViewport
         maxWidth={TIP_MAX_WIDTH}
         tipClassName={styles.tip}
@@ -63,22 +67,40 @@ function Badge({ badge }: { badge: ProfileBadgeItem }) {
   )
 }
 
+const LOADING_BADGES = 5
+
 /** The member's badges, each with its name, tier, blurb and unlock date on hover or focus. */
-export function ProfileBadges({ badges, loading, emptyText, errorText }: ProfileBadgesProps) {
+export function ProfileBadges({
+  badges,
+  loading,
+  emptyText,
+  errorText,
+  copy = profileCopy.en
+}: ProfileBadgesProps) {
   const listed = !loading && !errorText && badges.length > 0
   return (
     <div className={styles.root}>
-      <h2 className={styles.title}>Badges</h2>
+      <h2 className={styles.title}>{copy.badges}</h2>
       {/* One live region, always mounted, so a screen reader hears how the loading ended. */}
-      <p className={listed ? styles.loaded : loading ? styles.status : styles.empty} role="status">
+      <p className={listed || loading ? styles.loaded : styles.empty} role="status">
         {loading
-          ? 'Loading badges…'
+          ? copy.loadingBadges
           : errorText
             ? errorText
             : badges.length > 0
-              ? `${badges.length} ${badges.length === 1 ? 'badge' : 'badges'}`
+              ? copy.badgeCount(badges.length)
               : emptyText}
       </p>
+      {loading ? (
+        // Figma's loading Overview: five badge slots, as the badges will fill them.
+        <ul className={styles.row} aria-hidden="true">
+          {Array.from({ length: LOADING_BADGES }, (_, index) => (
+            <li key={index} className={styles.slot}>
+              <Skeleton className={styles.badgeSkeleton} data-testid="profile-badge-skeleton" />
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {listed ? (
         <ul className={styles.row}>
           {badges.map((badge) => (

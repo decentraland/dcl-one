@@ -2,11 +2,15 @@ import type { DehydratedState } from "@tanstack/react-query";
 import { RouterContextProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { fetchDestinations } from "@/data/lib/catalyst/places/destinations";
+import { fetchDestinations, type DestinationPage } from "@/data/lib/catalyst/places/destinations";
 import { resetDappsFlags } from "@/data/lib/feature-flags.server";
 
-import { loader } from "./places";
+import { canonicalHrefs, rootMatches, tagContent } from "../lib/social-meta.test-utils";
+import { loader, meta } from "./places";
+
+vi.mock("@/data/lib/catalyst/jump/place-lookup", () => ({ loadJumpPlace: vi.fn() }));
 
 vi.mock("@/data/lib/catalyst/places/destinations", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/places/destinations")>()),
@@ -33,8 +37,8 @@ function serveFlags(answer: () => Promise<Response>) {
   );
 }
 
-async function run(url: string, userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)") {
-  const request = new Request(url, { headers: { "user-agent": userAgent } });
+async function run(url: string, userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", signal?: AbortSignal) {
+  const request = new Request(url, { signal, headers: { "user-agent": userAgent } });
   const result = (await loader({ request, params: {}, context: new RouterContextProvider() } as never)) as unknown as { data: Payload; init: ResponseInit | null };
   return { payload: result.data, status: result.init?.status ?? 200 };
 }
@@ -49,6 +53,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -111,8 +116,47 @@ describe("when the /places document loads", () => {
       expect(result.payload.unavailable).toBe(true);
     });
 
+    it("should read the feed once and leave Live Now to the browser", () => {
+      expect(fetchDestinations).toHaveBeenCalledTimes(1);
+      expect(keys(result.payload.dehydratedState)).toEqual([]);
+    });
+
     it("should dehydrate no failed query", () => {
       expect(result.payload.dehydratedState.queries.filter((query) => query.state.status !== "success")).toEqual([]);
+    });
+  });
+
+  describe("and the grid shows every place", () => {
+    const rows = Array.from({ length: 48 }, (_, i) => destination({ id: `place-${i}` }));
+
+    beforeEach(async () => {
+      vi.mocked(fetchDestinations).mockResolvedValue({ data: rows, total: 90, received: 48, copy: null });
+      result = await run("http://localhost/places");
+    });
+
+    it("should read the feed once", () => {
+      expect(fetchDestinations).toHaveBeenCalledTimes(1);
+    });
+
+    it("should hand Live Now the grid's first 40 rows, the same objects, which the document writes once", () => {
+      const read = (kind: string) => result.payload.dehydratedState.queries.find((query) => query.queryKey[1] === kind)!.state.data;
+      const grid = (read("browse") as { pages: DestinationPage[] }).pages[0]!.data;
+      const live = (read("live") as DestinationPage).data;
+      expect(live).toHaveLength(40);
+      live.forEach((place, i) => expect(place).toBe(grid[i]));
+    });
+  });
+
+  describe("and the grid shows one category", () => {
+    beforeEach(async () => {
+      vi.mocked(fetchDestinations).mockImplementation(async (params) => ({ data: [destination({ id: params?.limit === 40 ? "live" : "music" })], total: 1, received: 1, copy: null }));
+      result = await run("http://localhost/places?category=music");
+    });
+
+    it("should read Live Now by itself, over every category", () => {
+      expect(fetchDestinations).toHaveBeenCalledWith({ limit: 40, offset: 0 }, expect.anything());
+      const live = result.payload.dehydratedState.queries.find((query) => query.queryKey[1] === "live")!.state.data as DestinationPage;
+      expect(live.data.map((place) => place.id)).toEqual(["live"]);
     });
   });
 
@@ -122,7 +166,7 @@ describe("when the /places document loads", () => {
         if (params?.limit === 40) throw new Error("timeout");
         return { data: [destination()], total: 1, received: 1, copy: null };
       });
-      result = await run("http://localhost/places");
+      result = await run("http://localhost/places?category=music");
     });
 
     it("should still answer 200", () => {
@@ -130,7 +174,7 @@ describe("when the /places document loads", () => {
     });
 
     it("should render with Live Now missing", () => {
-      expect(keys(result.payload.dehydratedState)).toEqual([["places", "browse", "all", ""]]);
+      expect(keys(result.payload.dehydratedState)).toEqual([["places", "browse", "music", ""]]);
     });
   });
 
@@ -177,7 +221,7 @@ describe("when the visitor disconnects during the document read", () => {
         }),
     );
     const controller = new AbortController();
-    const request = new Request("http://localhost/places", { signal: controller.signal });
+    const request = new Request("http://localhost/places?category=music", { signal: controller.signal });
     const pending = loader({ request, params: {}, context: new RouterContextProvider() } as never);
     await vi.waitFor(() => expect(signals).toHaveLength(2));
     controller.abort();
@@ -228,5 +272,92 @@ describe("when the document reads Live Now's head count", () => {
     // Not a read: the browser reads the flags on its first client navigation instead of keeping 0.
     expect(payload.liveMinUsers).toBeNull();
     expect(keys(payload.dehydratedState)).toEqual(expect.arrayContaining([["places", "live"]]));
+  });
+});
+
+describe("the public Places card", () => {
+  const base = "https://dcl.test";
+  const head = (loaderData: unknown) => meta({ loaderData, matches: rootMatches(base) } as never);
+  const row = {
+    title: "Genesis Plaza", description: "Explore the plaza", image: "https://images.test/plaza.png", base_position: "0,0",
+    owner: null, contact_name: null, user_count: null, world: false, world_name: null,
+  };
+
+  beforeEach(() => {
+    vi.mocked(fetchDestinations).mockResolvedValue(EMPTY);
+  });
+
+  it("keeps simultaneous parcel and World previews separate and drops tracking", async () => {
+    vi.mocked(loadJumpPlace).mockImplementation(async ({ realm }) => realm ? { ...row, world: true, world_name: realm, title: "Sky Chaser" } : row);
+    const [parcel, world] = await Promise.all([run(base + "/places?position=0,0&utm_source=x"), run(base + "/places?world=SkyChaser.dcl.eth")]);
+    const tags = head(parcel.payload);
+    expect(tagContent(tags, "og:title")).toEqual(["Genesis Plaza | Decentraland"]);
+    expect(tagContent(tags, "og:description")).toEqual([row.description]);
+    expect(tagContent(tags, "twitter:image")).toEqual([row.image]);
+    expect(canonicalHrefs(tags)).toEqual([base + "/places"]);
+    expect(tagContent(head(world.payload), "og:title")).toEqual(["Sky Chaser | Decentraland"]);
+    expect(tagContent(tags, "og:url")).toEqual([base + "/places?position=0,0"]);
+    expect(canonicalHrefs(head(world.payload))).toEqual([base + "/places"]);
+    expect(tagContent(head(world.payload), "og:url")).toEqual([base + "/places?world=skychaser.dcl.eth"]);
+    expect(loadJumpPlace).toHaveBeenCalledTimes(2);
+    expect(canonicalHrefs(head({ liveMinUsers: 1 }))).toEqual([base + "/places"]);
+  });
+
+  it.each(["", "position=", "position=0,0&world=a.eth", "position=2,3&position=1,2", "position=1000,0", "world=.",
+    "world=https://a.eth", "world=a..eth", "world=" + "a".repeat(252) + ".eth"])("skips ambiguous or invalid selectors (%s)", async (query) => {
+    const { payload } = await run(base + "/places?" + query);
+    expect(loadJumpPlace).not.toHaveBeenCalled();
+    expect(canonicalHrefs(head(payload))).toEqual([base + "/places"]);
+  });
+
+  it.each(["position=-1.2", "position=999,999", "world=" + "a".repeat(251) + ".eth"])("falls back on catalogue misses (%s)", async (query) => {
+    vi.mocked(loadJumpPlace).mockResolvedValue(null);
+    const { payload } = await run(base + "/places?" + query);
+    expect(loadJumpPlace).toHaveBeenCalledOnce();
+    expect(canonicalHrefs(head(payload))).toEqual([base + "/places"]);
+  });
+
+  it.each([200, 503])("bounds a stalled lookup without changing browse status %s", async (status) => {
+    if (status === 503) vi.mocked(fetchDestinations).mockRejectedValue(new Error("unavailable"));
+    vi.useFakeTimers();
+    vi.mocked(loadJumpPlace).mockImplementation(() => new Promise(() => {}));
+    const pending = run(base + "/places?world=sky.eth");
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await pending;
+    expect(loadJumpPlace).toHaveBeenCalledOnce();
+    expect(result.status).toBe(status);
+    expect(canonicalHrefs(head(result.payload))).toEqual([base + "/places"]);
+  });
+
+  it("shares normalized World reads until expiry", async () => {
+    vi.useFakeTimers();
+    vi.mocked(loadJumpPlace).mockResolvedValue(row);
+    await Promise.all([run(base + "/places?world=Brai"), run(base + "/places?world=brai.dcl.eth")]);
+    await run(base + "/places?world=brai");
+    expect(loadJumpPlace).toHaveBeenCalledOnce();
+    expect(loadJumpPlace).toHaveBeenCalledWith({ realm: "brai.dcl.eth", lookup: undefined }, expect.anything());
+    await vi.advanceTimersByTimeAsync(60001);
+    await run(base + "/places?world=brai");
+    expect(loadJumpPlace).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a parcel after a failed lookup and reuses the recovered preview", async () => {
+    vi.mocked(loadJumpPlace).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(row);
+    const url = base + "/places?position=5,6";
+    await run(url);
+    await run(url);
+    const { payload } = await run(url);
+    expect(tagContent(head(payload), "og:title")).toEqual(["Genesis Plaza | Decentraland"]);
+    expect(loadJumpPlace).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates caller cancellation", async () => {
+    const controller = new AbortController();
+    vi.mocked(loadJumpPlace).mockImplementation(async (_target, opts) => {
+      controller.abort();
+      opts?.signal?.throwIfAborted();
+      return null;
+    });
+    await expect(run(base + "/places?position=2,2", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 });

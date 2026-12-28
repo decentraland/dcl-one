@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
-import Text from '@ui/atoms/Text';
+import Alert from '/@/atoms/Alert';
+import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
@@ -129,7 +130,11 @@ function Deployment({
             <Text variant="h5">{title}</Text>
           </div>
           {error && (
-            <span className={styles.error}>
+            <Alert
+              severity="error"
+              role="note"
+              className={styles.error}
+            >
               {error.message}
               {error.cause && (
                 <ExpandMore
@@ -137,7 +142,7 @@ function Deployment({
                   text={error.cause}
                 />
               )}
-            </span>
+            </Alert>
           )}
           <div className={styles.meta}>
             <span>{formatDate(lastUpdated)}</span>

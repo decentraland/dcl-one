@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { env } from '#preload';
 
+import dcl2 from '../config/env/dcl2.json';
+
 const CONFIGS = {
   dev: {
     ENVIRONMENT: 'development',
@@ -13,6 +15,13 @@ const CONFIGS = {
     JUMP_URL: 'https://decentraland.org/jump',
     WORLDS_CONTENT_SERVER_URL: 'https://worlds-content-server.decentraland.org',
   },
+  'dcl-one': {
+    ENVIRONMENT: 'production',
+    JUMP_URL: 'https://dcl.dev/jump',
+    PEER_URL: 'https://dcl.dev',
+    WORLDS_CONTENT_SERVER_URL: 'https://dcl.dev/worlds-content-server',
+  },
+  dcl2,
 };
 let current: Record<string, string> = CONFIGS.dev;
 
@@ -46,6 +55,7 @@ describe('parseContact', () => {
 describe('jump-in web URLs', () => {
   describe('when the config is dev', () => {
     beforeEach(() => {
+      vi.mocked(env.getEnv).mockReturnValue('dev' as never);
       current = CONFIGS.dev;
     });
 
@@ -84,6 +94,30 @@ describe('jump-in web URLs', () => {
   });
 });
 
+describe('when the app runs against dcl2', () => {
+  const REALM = 'https://dcl2.dev/worlds-content-server/world/example-world.dcl.eth';
+
+  beforeEach(() => {
+    current = CONFIGS.dcl2;
+    vi.mocked(env.getEnv).mockReturnValue('dcl2' as never);
+  });
+
+  it('should jump on the web to the World by its name', () => {
+    expect(getJumpInUrl('example-world.dcl.eth')).toBe(
+      'https://dcl2.dev/jump?realm=example-world.dcl.eth',
+    );
+  });
+
+  it('should send the desktop client to that server, in the testnet environment', () => {
+    expect(getSceneJumpInDeeplink({ world: 'example-world.dcl.eth', x: 2, y: 1 })).toBe(
+      `decentraland://?realm=${encodeURIComponent(REALM)}&dclenv=zone`,
+    );
+    expect(getSceneJumpInDeeplink({ x: 23, y: -14 })).toBe(
+      `decentraland://?realm=${encodeURIComponent('https://dcl2.dev')}&position=23,-14&dclenv=zone`,
+    );
+  });
+});
+
 describe('getSceneJumpInDeeplink', () => {
   describe('when the scene is in Genesis City', () => {
     it('should jump to its position', () => {
@@ -110,6 +144,35 @@ describe('getSceneJumpInDeeplink', () => {
       expect(
         getSceneJumpInDeeplink({ world: 'example-world.dcl.eth', x: 2, y: 1 }, { position: true }),
       ).toBe('decentraland://?realm=example-world.dcl.eth&position=2,1&dclenv=org');
+    });
+  });
+
+  describe('when the app runs against dcl-one', () => {
+    const DCL_ONE_REALM = encodeURIComponent(
+      'https://dcl.dev/worlds-content-server/world/example-world.dcl.eth',
+    );
+
+    beforeEach(() => {
+      current = CONFIGS['dcl-one'];
+      vi.mocked(env.getEnv).mockReturnValue('dcl-one' as never);
+    });
+
+    it('should jump to the World on the dcl-one Worlds server', () => {
+      expect(getSceneJumpInDeeplink({ world: 'example-world.dcl.eth', x: 2, y: 1 })).toBe(
+        `decentraland://?realm=${DCL_ONE_REALM}&dclenv=org`,
+      );
+    });
+
+    it('should jump to a Genesis City position on the dcl-one catalyst', () => {
+      expect(getSceneJumpInDeeplink({ x: 23, y: -14 })).toBe(
+        `decentraland://?realm=${encodeURIComponent('https://dcl.dev')}&position=23,-14&dclenv=org`,
+      );
+    });
+
+    it('should jump to the scene on the dcl-one Worlds server when asked for its position', () => {
+      expect(
+        getSceneJumpInDeeplink({ world: 'example-world.dcl.eth', x: 2, y: 1 }, { position: true }),
+      ).toBe(`decentraland://?realm=${DCL_ONE_REALM}&position=2,1&dclenv=org`);
     });
   });
 });

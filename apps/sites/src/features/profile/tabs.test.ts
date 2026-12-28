@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { profileCopy } from "@dcl/one-ui";
+
 import { isLegacyTabSegment, isOwnProfile, profileHref, profileTabs, readProfileTab } from "./tabs";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 
-const tabIds = (own: boolean, referral?: boolean) => profileTabs(own, { referral }).map((tab) => tab.id);
+const tabIds = (own: boolean, referral?: boolean) => profileTabs(own, { referral }, profileCopy.en.tabs).map((tab) => tab.id);
 
 describe("profileTabs", () => {
   describe("when the profile is another member's", () => {
     it("should list the tabs in the source order", () => {
-      expect(profileTabs(false).map((tab) => tab.id)).toEqual(["overview", "creations", "communities", "places", "photos"]);
+      expect(tabIds(false)).toEqual(["overview", "creations", "communities", "places", "photos"]);
     });
 
     describe("and the referral flag is on", () => {
@@ -22,7 +24,7 @@ describe("profileTabs", () => {
   describe("when the profile is the member's own", () => {
     describe("and the referral flag is on", () => {
       it("should list the tabs in the source order, ending with Referral Rewards", () => {
-        expect(profileTabs(true, { referral: true }).map((tab) => tab.id)).toEqual([
+        expect(tabIds(true, true)).toEqual([
           "overview",
           "assets",
           "communities",
@@ -188,5 +190,37 @@ describe("isOwnProfile", () => {
     it("should not call the profile the member's own", () => {
       expect(isOwnProfile("", "")).toBe(false);
     });
+  });
+});
+
+describe("the owner's tab and menu names", () => {
+  it("follows the full screen frames on the tabs and the phone frames on the menu rows", () => {
+    const tabs = profileTabs(true, { referral: true }, profileCopy.en.tabs);
+    expect(tabs.map((tab) => tab.label)).toEqual(["Overview", "My Assets", "Communities", "Places", "Photos", "Referral Rewards"]);
+    expect(tabs.map((tab) => tab.menuLabel ?? tab.label)).toEqual([
+      "Overview",
+      "My Assets",
+      "My Communities",
+      "My Places",
+      "Photos",
+      "Referral Rewards",
+    ]);
+  });
+
+  it("names the tabs and menu rows in the language it is given", () => {
+    const tabs = profileTabs(true, { referral: true }, profileCopy.es.tabs);
+    expect(tabs.map((tab) => tab.label)).toEqual([
+      "Resumen",
+      "Mis activos",
+      "Comunidades",
+      "Lugares",
+      "Fotos",
+      "Recompensas por referidos",
+    ]);
+    expect(tabs.map((tab) => tab.menuLabel ?? tab.label)).toContain("Mis lugares");
+  });
+
+  it("gives another member's tabs no separate menu names", () => {
+    expect(profileTabs(false, {}, profileCopy.en.tabs).every((tab) => tab.menuLabel === undefined)).toBe(true);
   });
 });

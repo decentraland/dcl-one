@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockBroker, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -122,6 +122,26 @@ async fn a_used_credit_its_wallet_cannot_cover_is_alerted_once() {
         );
     }
     assert_eq!(auth_status(&pool, &pledge).await, "expired");
+    let unused = salt();
+    authorization(&pool, &unused, &wallet.address, 600, "expired", earlier).await;
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract, asset_item_id) \
+         SELECT unnest($1::text[]), 0, 600, 600, 'primary_mint', 'wearable', 137, '0xcccccccccccccccccccccccccccccccccccccccc', 7",
+    )
+        .bind(vec![pledge.clone(), unused.clone()])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let history = credits
+        .purchases_history(&wallet.address, true, 200, 0)
+        .await
+        .unwrap();
+    let read = |id: &str| history.purchases.iter().find(|p| p.salt == id).unwrap();
+    assert_eq!(
+        (read(&pledge).status, read(&unused).status),
+        ("PENDING", "EXPIRED"),
+        "used on chain and not debited yet, against never used"
+    );
     let unpaid = alerts_of(&pool, alerts::UNPAID_CONSUMPTION).await;
     assert_eq!(unpaid.len(), 1, "{unpaid:?}");
     let (key, payload, _) = &unpaid[0];
@@ -194,7 +214,7 @@ async fn submit(pool: &PgPool, id: &str, tx_hash: &str) {
 }
 
 /// The sweep alerts a submitted credit that expired with no use indexed,
-/// only where the CreditUsed index bounds it: not one never submitted, not
+/// once the CreditUsed index has read past it: not one never submitted, not
 /// one with a use indexed, not one whose transaction went through by another
 /// credit of the same wallet (another wallet's credit in it does not count),
 /// and once.
@@ -207,12 +227,14 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let earlier = now() - chrono::Duration::minutes(10);
     let later = now() + chrono::Duration::minutes(10);
-    // Without the index the sweep runs on the clock: nothing is alerted.
+    // Without the index nothing has read the chain past any expiry: the
+    // sweep releases no pledge and alerts nothing.
     let unindexed = salt();
     authorization(&pool, &unindexed, &wallet, 500, "authorized", earlier).await;
     submit(&pool, &unindexed, &salt()).await;
-    let clock_only = Credits::new(pool.clone());
-    assert_eq!(clock_only.expire_stale_authorizations().await.unwrap(), 1);
+    let no_index = Credits::new(pool.clone());
+    assert_eq!(no_index.expire_stale_authorizations().await.unwrap(), 0);
+    assert_eq!(auth_status(&pool, &unindexed).await, "authorized");
     assert!(
         alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED)
             .await
@@ -256,12 +278,12 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     .await
     .unwrap();
 
-    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 5);
+    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 6);
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 0);
     let submitted = alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED).await;
     let mut keys: Vec<&str> = submitted.iter().map(|(key, _, _)| key.as_str()).collect();
     keys.sort_unstable();
-    let mut expected = [alone.as_str(), other_wallets.as_str()];
+    let mut expected = [alone.as_str(), other_wallets.as_str(), unindexed.as_str()];
     expected.sort_unstable();
     assert_eq!(keys, expected, "{submitted:?}");
     let (_, payload, _) = submitted.iter().find(|(key, _, _)| key == &alone).unwrap();
@@ -372,10 +394,10 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockBroker::configured()),
         None,
     );
-    let worker = state.outbox_worker();
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let credits = state.credits.clone().with_usage_index(137);
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let contract = format!("0x{}", "a".repeat(40));
     let minutes = chrono::Duration::minutes;
@@ -398,7 +420,23 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    worker.run_once().await.unwrap();
+    let jobs = crate::jobs::Jobs::new();
+    super::maintenance::spawn(credits.clone(), &jobs, std::time::Duration::from_secs(60));
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert_eq!(auth_status(&pool, &slow_newest).await, "expired");
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await
@@ -433,10 +471,10 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     assert_eq!(published[0].1["item"], collection);
     assert_eq!(published[0].1["attempts"], 3);
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     assert_eq!(of(&wallet).await.len(), 1);
     attempt(&pool, &wallet, &contract, 7, "authorized", minutes(1)).await;
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     let repeated = of(&wallet).await;
     assert_eq!(repeated.len(), 2, "{repeated:?}");
     assert_eq!(repeated[1].1["attempts"], 4);
@@ -923,7 +961,6 @@ fn the_alerts_webhook_must_be_a_public_https_endpoint() {
     let parse = |url: &str| {
         Settings::parse(RawSettings {
             writes_enabled: true,
-            require_purchase_intent: false,
             mana_price_max_staleness_secs: 3600,
             credits_usd_pegged_feed_max_age_secs: 3_600,
             alerts_slack_webhook: Some(url.into()),
@@ -1048,5 +1085,40 @@ async fn settled_purchases_share_a_message_and_its_outcome() {
     );
     assert_eq!(hook.bodies.lock().unwrap().len(), 3, "one post for both");
     drop(conn);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_committed_alert_survives_a_missing_maintenance_wake() {
+    use std::time::Duration;
+    let Some(db) = OwnDatabase::create("alerts_timer_recovery").await else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    alerts::spawn(
+        &jobs,
+        Credits::new(db.pool.clone()),
+        Delivery::new(None, SHOP, Outbound::for_tests()),
+        true,
+    );
+    jobs.start_notification_dispatcher();
+    let wait_for_pass = async |pass| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !jobs.delivery_reports().iter().any(|r| r.passes >= pass) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_pass(1).await;
+    // Simulate expiry committing just before cancellation, with no hint.
+    queue_one(&db.pool).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    wait_for_pass(2).await;
+    assert_eq!(alert_row(&db.pool).await.0, "skipped");
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
     db.drop().await;
 }

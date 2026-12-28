@@ -8,9 +8,10 @@ import {
   type ReactNode,
 } from 'react';
 import { cx } from '/@/lib/cx';
-import Button from '@ui/atoms/Button';
-import Popover from '@ui/atoms/Popover';
+import Button from '/@/atoms/Button';
+import Popover from '/@/atoms/Popover';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { ChevronDownIcon } from '../Icons';
 
@@ -44,6 +45,7 @@ function withTooltip(
   if (!title || disabled) return button;
   return (
     <Tooltip
+      {...LIGHT_REGULAR_TOOLTIP}
       label={title}
       side="bottom"
       portal

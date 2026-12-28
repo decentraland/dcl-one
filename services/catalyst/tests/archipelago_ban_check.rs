@@ -218,7 +218,7 @@ fn armed_gatekeeper() -> catalyst::comms::gatekeeper::SharedState {
 }
 
 #[tokio::test]
-async fn the_ban_sweep_evicts_the_banned_peer_and_leaves_the_clean_one() {
+async fn the_ban_check_evicts_the_banned_peer_and_leaves_the_clean_one() {
     let Some(scratch) = db::scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -232,16 +232,19 @@ async fn the_ban_sweep_evicts_the_banned_peer_and_leaves_the_clean_one() {
         ban,
         Arc::clone(&registry),
     );
+    let mixed = BANNED.to_uppercase();
+    let (_mixed_link, mut mixed_events, _) = registry.on_peer_connected(&mixed, "0xs3");
     let (_banned_link, mut banned_events, _) = registry.on_peer_connected(BANNED, "0xs1");
     let (_clean_link, mut clean_events, _) = registry.on_peer_connected(CLEAN, "0xs2");
 
     peers.set_island(BANNED, "island-test");
     peers.set_island(CLEAN, "island-test");
 
-    peers.ban_sweep_once().await;
+    peers.check_connected_bans().await.unwrap();
 
     assert!(peers.island_of(BANNED).is_none(), "banned peer evicted");
     assert!(peers.island_of(CLEAN).is_some(), "clean peer survives");
+    assert!(matches!(mixed_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(matches!(banned_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(
         clean_events.try_recv().is_err(),
@@ -251,13 +254,13 @@ async fn the_ban_sweep_evicts_the_banned_peer_and_leaves_the_clean_one() {
 }
 
 #[tokio::test]
-async fn the_ban_sweep_with_a_permissive_policy_keeps_everyone() {
+async fn the_ban_check_with_a_permissive_policy_keeps_everyone() {
     let ban = archipelago::allow_ban_checker();
     let registry = PeersRegistry::new();
     let (_link, _events, _) = registry.on_peer_connected(BANNED, "session");
     let peers = Enforcement::new(ClusterConfig::default(), armed_gatekeeper(), ban, registry);
     peers.set_island(BANNED, "island-test");
-    peers.ban_sweep_once().await;
+    peers.check_connected_bans().await.unwrap();
     assert!(peers.island_of(BANNED).is_some());
 }
 

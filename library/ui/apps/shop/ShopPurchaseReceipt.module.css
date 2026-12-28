@@ -1,0 +1,169 @@
+/* from: shop@2d3bf62:app/src/pages/Success.styles.ts. Scoped to .root. */
+.root,
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
+.root {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 895px;
+  min-height: 72vh;
+  margin: 0 auto;
+  padding: 32px 12px 64px;
+  color: var(--dcl-neutrals-snow);
+}
+
+.root p {
+  margin: 0;
+}
+
+.status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  text-align: center;
+}
+
+.title {
+  margin: 20px 0 8px;
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.root .sub {
+  margin: 0 0 22px;
+  color: var(--dcl-neutrals-pearl);
+  font-size: 18px;
+}
+
+.sub a {
+  color: var(--dcl-neutrals-snow);
+}
+
+.links {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin: 0 0 20px;
+}
+
+.receipt {
+  display: inline-block;
+  color: var(--dcl-neutrals-snow);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.receipt:hover {
+  text-decoration: underline;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 160px;
+  height: 46px;
+  padding: 0 22px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+
+.btn[data-variant='purple'] {
+  background: linear-gradient(180deg, var(--dcl-brand-lavender) 0%, var(--dcl-brand-purple) 100%);
+  color: var(--dcl-neutrals-snow);
+}
+
+.btn[data-variant='purple']:hover {
+  background: var(--dcl-brand-purple);
+}
+
+.btn[data-variant='ghost'] {
+  border: 1px solid color-mix(in srgb, var(--dcl-neutrals-snow) 60%, transparent);
+  color: var(--dcl-neutrals-snow);
+}
+
+/* Figma "Purchase completed": the notice, the cards 12px apart and the buttons, 36px between them (24px on a phone). */
+.done {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  width: 100%;
+}
+
+.done .links {
+  margin: -12px 0 0;
+}
+
+.confetti {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ctas {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* Two buttons of one width, 56px high, 46px on a phone, whichever component draws them. */
+.cta {
+  --button-height: 56px;
+  --cta-padding: 12px;
+  --cta-icon: 22px;
+  height: 56px;
+  padding-inline: 12px;
+}
+
+@media (max-width: 767px) {
+  .root {
+    padding-inline: 16px;
+  }
+
+  .done {
+    gap: 24px;
+  }
+
+  .ctas {
+    gap: 8px;
+  }
+
+  .cta {
+    --button-height: 46px;
+    --cta-icon: 24px;
+    height: 46px;
+    font-size: 13px;
+  }
+}

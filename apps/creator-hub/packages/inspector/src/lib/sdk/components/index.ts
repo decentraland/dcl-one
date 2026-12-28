@@ -97,6 +97,11 @@ export type CustomAssetComponent = {
   assetId: string;
 };
 
+export type SmartItemComponent = {
+  assetId: string;
+  version: number;
+};
+
 export type EditorComponentsTypes = {
   Selection: { gizmo: GizmoType };
   Scene: SceneComponent;
@@ -114,6 +119,7 @@ export type EditorComponentsTypes = {
   Ground: GroundComponent;
   Tile: TileComponent;
   CustomAsset: CustomAssetComponent;
+  SmartItem: SmartItemComponent;
   AdminTools: AdminTools;
   VideoScreen: VideoScreen;
   Rewards: Rewards;
@@ -141,6 +147,7 @@ export type EditorComponents = {
   Ground: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Ground']>;
   Tile: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Tile']>;
   CustomAsset: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['CustomAsset']>;
+  SmartItem: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['SmartItem']>;
   AdminTools: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['AdminTools']>;
   VideoScreen: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['VideoScreen']>;
   Rewards: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Rewards']>;
@@ -156,7 +163,10 @@ export type SdkComponents = {
   AudioSource: ReturnType<typeof components.AudioSource>;
   AudioStream: ReturnType<typeof components.AudioStream>;
   AvatarAttach: ReturnType<typeof components.AvatarAttach>;
+  AvatarLocomotionSettings: ReturnType<typeof components.AvatarLocomotionSettings>;
   AvatarModifierArea: ReturnType<typeof components.AvatarModifierArea>;
+  AvatarShape: ReturnType<typeof components.AvatarShape>;
+  InputModifier: ReturnType<typeof components.InputModifier>;
   Billboard: ReturnType<typeof components.Billboard>;
   CameraModeArea: ReturnType<typeof components.CameraModeArea>;
   GltfContainer: ReturnType<typeof components.GltfContainer>;
@@ -186,7 +196,10 @@ export function createComponents(engine: IEngine): SdkComponents {
   const AudioSource = components.AudioSource(engine);
   const AudioStream = components.AudioStream(engine);
   const AvatarAttach = components.AvatarAttach(engine);
+  const AvatarLocomotionSettings = components.AvatarLocomotionSettings(engine);
   const AvatarModifierArea = components.AvatarModifierArea(engine);
+  const AvatarShape = components.AvatarShape(engine);
+  const InputModifier = components.InputModifier(engine);
   const Billboard = components.Billboard(engine);
   const CameraModeArea = components.CameraModeArea(engine);
   const GltfContainer = components.GltfContainer(engine);
@@ -218,7 +231,10 @@ export function createComponents(engine: IEngine): SdkComponents {
     AudioSource,
     AudioStream,
     AvatarAttach,
+    AvatarLocomotionSettings,
     AvatarModifierArea,
+    AvatarShape,
+    InputModifier,
     Billboard,
     CameraModeArea,
     GltfContainer,
@@ -290,6 +306,7 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
     Ground: inspectorComponents['inspector::Ground'],
     Tile: inspectorComponents['inspector::Tile'],
     CustomAsset: inspectorComponents['inspector::CustomAsset'],
+    SmartItem: inspectorComponents['inspector::SmartItem'],
     ActionTypes: ActionTypes as unknown as LastWriteWinElementSetComponentDefinition<
       EditorComponentsTypes['ActionTypes']
     >,

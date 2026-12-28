@@ -1,19 +1,24 @@
 //! `GET`/`HEAD /v1/storage/contents/{hash}` and its `exists` check: an item
-//! file by hash, to anyone once published and to its signers before.
+//! file by hash, to anyone once published and to its signers before;
+//! `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}`, the same file to
+//! the holder of a preview grant ([`crate::preview_grant`]); and the
+//! validator's pictures of a collection's reviews, to its review readers.
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::SharedState;
 use crate::access::{self, FileRead};
-use crate::auth::MaybeSigned;
+use crate::auth::{MaybeSigned, Signed};
 use crate::content::formatters::{ParsedRange, parse_range_header};
+use crate::drafts::OpenedFile;
 use crate::http::ApiError;
-use crate::storage::OpenedContent;
+use crate::preview_grant;
 
 const PUBLIC: &str = "public,max-age=31536000,immutable";
 const PRIVATE: &str = "private, no-store";
@@ -72,6 +77,11 @@ fn refused() -> Response {
     (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, NO_STORE)]).into_response()
 }
 
+/// A granted path no file route matches.
+pub async fn granted_not_found() -> Response {
+    refused()
+}
+
 /// `GET` and `HEAD /v1/storage/contents/:hash`: a file [`access::read_file`]
 /// grants, streamed from the node's blob store, with `Range`. The type comes
 /// from the file's bytes, never from its upload; a type that isn't a media
@@ -92,7 +102,7 @@ pub async fn get_storage_content(
         Err(error) => return error.into_response(),
     };
     match state.items.open_file(&read).await {
-        Ok(Some(opened)) => serve(opened, &read, &method, &headers)
+        Ok(Some(opened)) => serve(&state, opened, &read, &method, &headers)
             .await
             .unwrap_or_else(IntoResponse::into_response),
         Ok(None) => refused(),
@@ -100,15 +110,103 @@ pub async fn get_storage_content(
     }
 }
 
+/// `GET` and `HEAD /v1/collections/:id/pictures/:hash`, signed: a picture
+/// the validator rendered for a review of the collection
+/// ([`access::read_picture`]) while the review flow is on, answered as a
+/// signed file read is.
+pub async fn get_validation_picture(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path((id, hash)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refusal) = crate::limits::spend_review(&state, signer.as_str(), true) {
+        return refusal.into_response();
+    }
+    if let Err(refusal) = super::review::flow_on(&state).await {
+        return refusal.into_response();
+    }
+    let read = match access::read_picture(&state, &signer, &id, &hash).await {
+        Ok(Some(read)) => read,
+        Ok(None) => return refused(),
+        Err(error) => return error.into_response(),
+    };
+    match state.items.open_file(&read).await {
+        Ok(Some(opened)) => serve(&state, opened, &read, &method, &headers)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+        Ok(None) => refused(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// The path prefix of [`get_granted_content`] inside either mount.
+const GRANTED_PREFIX: &str = "/v1/storage/preview/";
+
+/// `GET` and `HEAD /v1/storage/preview/:grant/contents/:hash`: a file
+/// [`access::read_granted_file`] opens for the grant's signer; a grant that
+/// doesn't verify answers 401 whatever the hash.
+pub async fn get_granted_content(
+    State(state): State<SharedState>,
+    Path((token, hash)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let grant = match preview_grant::verify(&token, state.now()) {
+        Ok(grant) => grant,
+        Err(preview_grant::Refusal::Expired) => {
+            return ApiError::unauthenticated("Expired grant").into_response();
+        }
+        Err(preview_grant::Refusal::Invalid) => {
+            return ApiError::unauthenticated("Invalid grant").into_response();
+        }
+    };
+    if let Err(error) = crate::limits::spend_wallet(&state, grant.signer(), &method) {
+        return error.into_response();
+    }
+    let read = match access::read_granted_file(&state, &grant, &hash).await {
+        Ok(Some(read)) => read,
+        Ok(None) => return refused(),
+        Err(error) => return error.into_response(),
+    };
+    match state.items.open_file(&read).await {
+        Ok(Some(opened)) => serve(&state, opened, &read, &method, &headers)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+        Ok(None) => refused(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Every answer on the granted route, the router's and the source limiter's
+/// included, is kept by no cache and sends no referrer: its URL carries the
+/// grant.
+pub async fn granted_headers(request: Request, next: Next) -> Response {
+    let granted = request.uri().path().starts_with(GRANTED_PREFIX);
+    let mut response = next.run(request).await;
+    if granted {
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(PRIVATE));
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+    }
+    response
+}
+
 async fn serve(
-    mut opened: OpenedContent,
+    state: &crate::State,
+    mut opened: OpenedFile,
     read: &FileRead,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let total = opened.size;
+    let total = opened.content.size;
     let internal = |e: crate::storage::StorageError| ApiError::internal(e.to_string());
     let head = opened
+        .content
         .read_range(0, SNIFF_BYTES - 1)
         .await
         .map_err(internal)?;
@@ -135,7 +233,14 @@ async fn serve(
             let body = if head_only {
                 Body::empty()
             } else {
-                opened.into_range_body(start, end).await.map_err(internal)?
+                let body =
+                    state
+                        .items
+                        .file_body(read, opened, bytes::Bytes::new(), Some((start, end)));
+                match body.await? {
+                    Some(body) => body,
+                    None => return Ok(refused()),
+                }
             };
             let mut response = (StatusCode::PARTIAL_CONTENT, body).into_response();
             let headers = response.headers_mut();
@@ -150,7 +255,10 @@ async fn serve(
             let body = if head_only {
                 Body::empty()
             } else {
-                opened.into_body(head)
+                match state.items.file_body(read, opened, head, None).await? {
+                    Some(body) => body,
+                    None => return Ok(refused()),
+                }
             };
             let mut response = Response::new(body);
             response

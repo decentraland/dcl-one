@@ -2,27 +2,26 @@
 //! and the same at `/explorer/{address}/...`. Three legs, merged, filtered,
 //! sorted (UCA order, rarest or newest first) and paged in Rust exactly as
 //! the old handler did: the base wearables (content entities), the owner's
-//! on-chain copies (the `nft` index, `owned_items`, plus the active escrow
-//! grants of `shop.usage_grants` where the operator turns
-//! `EXPLORER_ESCROW_GRANTS_ENABLED` on; the item type from the `items`
-//! mirror, the definitions from the content entities) and the third-party
+//! on-chain copies (the `nft` index, `owned_items`; the item type from the
+//! `items` mirror, the definitions from the content entities) and the third-party
 //! wearables (`third_party`). Until the index is published and recent and
 //! the items mirror has completed a pass, a read with the on-chain leg
 //! answers the unavailable envelope (`nft-index`), as the other ownership
 //! lambdas do.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::Row;
 
 use crate::content::queries::{active_entity_docs_by_pointers, retain_non_denylisted};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 use crate::shared::query_params::{
     JsPagination, MAX_PAGE_SIZE as SHARED_MAX_PAGE_SIZE, parse_pagination_js, parse_query_string,
     qs_get_array, qs_get_string,
@@ -31,23 +30,21 @@ use crate::shared::query_params::{
 use super::definitions::{
     default_sort_direction, locale_cmp, rarity_rank, validate_rarity, validate_sort,
 };
-use super::graph;
 use super::lambdas_catalog::cached_base_wearables;
-use super::third_party::collection_provider;
-use super::third_party::{FetchFailure, OnFailure, TpwElement, fetch_all_third_party_wearables};
+use super::third_party::{
+    FetchFailure, OnFailure, TpwElement, fetch_all_third_party_wearables, resolve_provider,
+};
 use super::{MarketplaceState, SharedState, bad_request};
 
 const EXPLORER_CACHE_TTL: Duration = Duration::from_secs(30);
 const EXPLORER_CACHE_MAX_ENTRIES: usize = 50_000;
+/// The heap the backpacks may hold (`DATABASE.md`, "Response memo bounds").
+const EXPLORER_CACHE_BYTES: usize = 256 << 20;
 
-/// `(address, sort, direction, collection types, category, filters)`.
-/// `(address, sort, direction, collection types, category, filters,
-/// publications)`: the publications of the nft index the on-chain leg was
-/// read under (none without that leg), so a page of another publication is
-/// never served.
+/// `(address, collection types, category, filters, publications)`: the
+/// publications of the nft index the on-chain leg was read under (none without
+/// that leg), so a page of another publication is never served.
 pub type ExplorerKey = (
-    String,
-    String,
     String,
     String,
     &'static str,
@@ -55,8 +52,58 @@ pub type ExplorerKey = (
     super::owned_items::Publications,
 );
 
-pub fn explorer_cache() -> TtlMap<ExplorerKey, Value> {
+/// Every order [`validate_sort`] accepts.
+const ORDERS: [(&str, &str); 6] = [
+    ("rarity", "ASC"),
+    ("rarity", "DESC"),
+    ("name", "ASC"),
+    ("name", "DESC"),
+    ("date", "ASC"),
+    ("date", "DESC"),
+];
+
+/// One query's whole backpack. A page of it, in any order, trimmed or not, is
+/// rendered for each answer.
+pub struct BackpackItems {
+    items: Vec<Arc<OwnedItem>>,
+    /// The positions of `items` in each of [`ORDERS`], sorted when first asked.
+    orders: [OnceLock<Vec<u32>>; ORDERS.len()],
+}
+
+pub type Backpack = Arc<BackpackItems>;
+
+impl BackpackItems {
+    fn new(items: Vec<Arc<OwnedItem>>) -> Self {
+        Self {
+            items,
+            orders: Default::default(),
+        }
+    }
+
+    fn in_order(&self, sort: &str, direction: &str) -> impl ExactSizeIterator<Item = &OwnedItem> {
+        let order = ORDERS.iter().position(|order| *order == (sort, direction));
+        let positions = self.orders[order.unwrap_or_default()]
+            .get_or_init(|| sorted_positions(&self.items, sort, direction));
+        positions.iter().map(|&at| &*self.items[at as usize])
+    }
+}
+
+pub fn explorer_cache() -> TtlMap<ExplorerKey, Backpack> {
     TtlMap::bounded(EXPLORER_CACHE_TTL, EXPLORER_CACHE_MAX_ENTRIES)
+        .max_bytes(EXPLORER_CACHE_BYTES, backpack_bytes)
+}
+
+/// The heap one entry holds, with every order sorted. A base wearable is the
+/// copy every entry shares, so it weighs the pointer to it.
+fn backpack_bytes((address, types, _, filters, _): &ExplorerKey, backpack: &Backpack) -> usize {
+    let key = [address, types, filters];
+    let items = &backpack.items;
+    let own = items.iter().filter(|item| !item.is_base);
+    2 * key.map(String::capacity).iter().sum::<usize>()
+        + size_of::<BackpackItems>()
+        + items.capacity() * size_of::<Arc<OwnedItem>>()
+        + items.len() * ORDERS.len() * size_of::<u32>()
+        + own.map(|item| item.bytes()).sum::<usize>()
 }
 
 const MAX_PAGE_SIZE: i64 = SHARED_MAX_PAGE_SIZE as i64;
@@ -76,8 +123,8 @@ struct ExplorerQuery {
     is_smart_wearable: bool,
     /// `network=ETHEREUM|MATIC` (wearables only); any other value is ignored.
     network: Option<&'static str>,
-    /// `thirdPartyCollectionId`, each value as given.
-    third_party_collection_ids: Vec<String>,
+    /// Absent selects all providers. An explicit filter can resolve to none.
+    providers: Option<Vec<String>>,
 }
 
 /// Validated in lamb2's order (decentraland/lamb2:src/controllers/handlers/explorer-handler.ts:174-195):
@@ -142,7 +189,7 @@ fn parse_query(
         include_amount: flag("includeAmount"),
         is_smart_wearable: flag("isSmartWearable"),
         network,
-        third_party_collection_ids,
+        providers: third_party_providers(&third_party_collection_ids),
     })
 }
 
@@ -164,22 +211,52 @@ impl ExplorerQuery {
     }
 }
 
-struct OwnedItem {
-    urn: String,
+#[derive(Debug)]
+pub struct OwnedItem {
+    pub(super) urn: String,
     individual_data: Vec<Value>,
     rarity: String,
     item_type: Option<String>,
     amount: i64,
-    name: String,
-    category: String,
+    pub(super) name: String,
+    pub(super) category: String,
     min_transferred_at: f64,
     max_transferred_at: f64,
-    entity: Value,
+    pub(super) entity: Value,
     is_base: bool,
     is_third_party: bool,
 }
 
 impl OwnedItem {
+    /// A base wearable, which every account has.
+    pub(super) fn base(urn: String, name: String, category: String, entity: Value) -> Self {
+        Self {
+            individual_data: vec![json!({ "id": urn })],
+            urn,
+            rarity: String::new(),
+            item_type: None,
+            amount: 1,
+            name,
+            category,
+            min_transferred_at: 0.0,
+            max_transferred_at: 0.0,
+            entity,
+            is_base: true,
+            is_third_party: false,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let texts = [&self.urn, &self.rarity, &self.name, &self.category];
+        let copies = self.individual_data.capacity() * size_of::<Value>();
+        size_of::<Self>()
+            + texts.map(String::capacity).iter().sum::<usize>()
+            + self.item_type.as_ref().map_or(0, String::capacity)
+            + copies
+            + self.individual_data.iter().map(json_bytes).sum::<usize>()
+            + json_bytes(&self.entity)
+    }
+
     /// lamb2's `hasDate`: both transfer times present and non-zero
     /// (decentraland/lamb2:src/logic/sorting.ts:58-60).
     fn has_date(&self) -> bool {
@@ -199,12 +276,11 @@ type CopyRow = (
     Option<String>,
 );
 
-/// The owner's copies of `category` (the `nft` index) and their active
-/// escrow grants, newest first, grouped by URN in first-seen order.
+/// The owner's copies of `category` (the `nft` index), newest first,
+/// grouped by URN in first-seen order.
 async fn fetch_owned_items(
     state: &MarketplaceState,
     copies: &[super::owned_items::OwnedCopy],
-    owner: &str,
     category: &str,
 ) -> Result<Vec<OwnedItem>, String> {
     let mut rows: Vec<CopyRow> = copies
@@ -221,35 +297,6 @@ async fn fetch_owned_items(
             )
         })
         .collect();
-    // lamb2 lists chain-owned tokens only (explorer-handler.ts:74-104):
-    // `EXPLORER_ESCROW_GRANTS_ENABLED` adds escrow grants, off unless the
-    // operator opts in.
-    let grants = if state.settings.explorer_escrow_grants {
-        sqlx::query(
-            "SELECT urn, COALESCE(token_id, '') AS token_id, extract(epoch FROM granted_at)::bigint AS granted_at \
-             FROM shop.usage_grants WHERE grantee_address = $1 AND status = 'active' AND category = $2 AND unlock_at > $3 \
-             ORDER BY granted_at DESC LIMIT 1000",
-        )
-        .bind(owner.to_lowercase())
-        .bind(category)
-        .bind(Utc::now().naive_utc())
-        .fetch_all(&state.pool)
-        .await
-        .map_err(|e| format!("usage grants: {e}"))?
-    } else {
-        Vec::new()
-    };
-    for g in &grants {
-        rows.push((
-            graph::normalize_urn(&g.get::<String, _>("urn")),
-            g.get("token_id"),
-            g.get("granted_at"),
-            None,
-            None,
-            None,
-            None,
-        ));
-    }
     rows.sort_by_key(|row| std::cmp::Reverse(row.2));
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -339,7 +386,7 @@ async fn fetch_owned_items(
         };
         // The category is the source item's, as lamb2 spreads the fetched
         // element (a v0 emote's entity has none); the entity's when the
-        // subgraph has none (an escrow grant).
+        // subgraph has none.
         let (name, cat) = extract_name_category(entity, category);
         item.name = name;
         if item.category.is_empty() {
@@ -403,60 +450,55 @@ fn extract_name_category(entity: &Value, category: &str) -> (String, String) {
     (name, cat)
 }
 
-fn sort_items(items: &mut [OwnedItem], sort: &str, direction: &str) {
+fn sorted_positions(items: &[Arc<OwnedItem>], sort: &str, direction: &str) -> Vec<u32> {
+    let mut positions: Vec<u32> = (0..).take(items.len()).collect();
+    let item = |at: &u32| &*items[*at as usize];
+    positions.sort_by(|a, b| compare_items(item(a), item(b), sort, direction));
+    positions
+}
+
+fn compare_items(a: &OwnedItem, b: &OwnedItem, sort: &str, direction: &str) -> Ordering {
     let by_urn = |a: &OwnedItem, b: &OwnedItem| locale_cmp(&a.urn, &b.urn);
     match (sort, direction) {
         ("rarity", dir) => {
-            items.sort_by(|a, b| {
-                // lamb2's `rarestOptional`: any non-empty rarity is rated, an
-                // unknown one ranking below `common`
-                // (decentraland/lamb2:src/logic/sorting.ts:38-52).
-                let cmp = match (!a.rarity.is_empty(), !b.rarity.is_empty()) {
-                    (true, true) => rarity_rank(&b.rarity)
-                        .cmp(&rarity_rank(&a.rarity))
-                        .then_with(|| by_urn(a, b)),
-                    (false, false) => by_urn(a, b),
-                    (true, false) => std::cmp::Ordering::Less,
-                    (false, true) => std::cmp::Ordering::Greater,
-                };
-                if dir == "ASC" { cmp.reverse() } else { cmp }
-            });
+            // lamb2's `rarestOptional`: any non-empty rarity is rated, an
+            // unknown one ranking below `common`
+            // (decentraland/lamb2:src/logic/sorting.ts:38-52).
+            let cmp = match (!a.rarity.is_empty(), !b.rarity.is_empty()) {
+                (true, true) => rarity_rank(&b.rarity)
+                    .cmp(&rarity_rank(&a.rarity))
+                    .then_with(|| by_urn(a, b)),
+                (false, false) => by_urn(a, b),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+            };
+            if dir == "ASC" { cmp.reverse() } else { cmp }
         }
         ("name", dir) => {
-            items.sort_by(|a, b| {
-                let cmp = locale_cmp(&a.name, &b.name).then_with(|| by_urn(a, b));
-                if dir == "DESC" { cmp.reverse() } else { cmp }
-            });
+            let cmp = locale_cmp(&a.name, &b.name).then_with(|| by_urn(a, b));
+            if dir == "DESC" { cmp.reverse() } else { cmp }
         }
-        ("date", dir) => {
-            items.sort_by(|a, b| {
-                use std::cmp::Ordering;
-                if dir == "DESC" {
-                    match (a.has_date(), b.has_date()) {
-                        (true, true) => b
-                            .max_transferred_at
-                            .partial_cmp(&a.max_transferred_at)
-                            .unwrap_or(Ordering::Equal)
-                            .then_with(|| by_urn(a, b)),
-                        (false, false) => by_urn(a, b),
-                        (true, false) => Ordering::Less,
-                        (false, true) => Ordering::Greater,
-                    }
-                } else {
-                    match (a.has_date(), b.has_date()) {
-                        (true, true) => a
-                            .min_transferred_at
-                            .partial_cmp(&b.min_transferred_at)
-                            .unwrap_or(Ordering::Equal)
-                            .then_with(|| by_urn(b, a)),
-                        (false, false) => by_urn(a, b),
-                        (true, false) => Ordering::Greater,
-                        (false, true) => Ordering::Less,
-                    }
-                }
-            });
-        }
-        _ => {}
+        ("date", "DESC") => match (a.has_date(), b.has_date()) {
+            (true, true) => b
+                .max_transferred_at
+                .partial_cmp(&a.max_transferred_at)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| by_urn(a, b)),
+            (false, false) => by_urn(a, b),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+        },
+        ("date", _) => match (a.has_date(), b.has_date()) {
+            (true, true) => a
+                .min_transferred_at
+                .partial_cmp(&b.min_transferred_at)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| by_urn(b, a)),
+            (false, false) => by_urn(a, b),
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+        },
+        _ => Ordering::Equal,
     }
 }
 
@@ -609,25 +651,11 @@ fn item_to_trimmed_value(item: &OwnedItem, category: &str, include_amount: bool)
     Value::Object(obj)
 }
 
-async fn fetch_base_items(state: &MarketplaceState) -> Vec<OwnedItem> {
-    cached_base_wearables(state)
+async fn fetch_base_items(state: &MarketplaceState) -> Result<Vec<Arc<OwnedItem>>, FetchFailure> {
+    let base = cached_base_wearables(state)
         .await
-        .iter()
-        .map(|bw| OwnedItem {
-            individual_data: vec![json!({ "id": bw.urn })],
-            urn: bw.urn.clone(),
-            rarity: String::new(),
-            item_type: None,
-            amount: 1,
-            name: bw.name.clone(),
-            category: bw.category.clone(),
-            min_transferred_at: 0.0,
-            max_transferred_at: 0.0,
-            entity: bw.entity.clone(),
-            is_base: true,
-            is_third_party: false,
-        })
-        .collect()
+        .map_err(|()| FetchFailure::Fetch("base wearables lookup failed".to_owned()))?;
+    Ok(base.iter().map(|wearable| wearable.item.clone()).collect())
 }
 
 fn third_party_item(e: TpwElement) -> OwnedItem {
@@ -656,31 +684,45 @@ fn third_party_item(e: TpwElement) -> OwnedItem {
 /// one provider list its wearables twice and the response grows with the
 /// number of values; here a provider is listed once, which keeps the
 /// uncapped value list from multiplying the answer.
-fn third_party_providers(collection_ids: &[String]) -> Vec<&str> {
+fn third_party_providers(collection_ids: &[String]) -> Option<Vec<String>> {
+    if collection_ids.is_empty() {
+        return None;
+    }
     let mut seen = HashSet::new();
-    collection_ids
-        .iter()
-        .filter_map(|id| collection_provider(id))
-        .filter(|provider| seen.insert(*provider))
-        .collect()
+    Some(
+        collection_ids
+            .iter()
+            .filter_map(|id| resolve_provider(id).ok())
+            .filter(|provider| seen.insert(provider.clone()))
+            .collect(),
+    )
 }
 
 /// The third-party leg: every provider's wearables, or with
 /// `thirdPartyCollectionId` only the providers it names
 /// ([`third_party_providers`]); a name no approved provider has is
 /// `Third Party not found`.
+///
+/// A node with the registry index off holds no third-party leg to read, so
+/// an unnamed leg is empty and the backpack keeps its base and on-chain
+/// items; `thirdPartyCollectionId` asks for that leg alone and answers the
+/// index's own 503, as the dedicated third-party routes do.
 async fn fetch_third_party_items(
     state: &MarketplaceState,
     owner: &str,
-    collection_ids: &[String],
+    providers: Option<&[String]>,
     on_failure: OnFailure,
 ) -> Result<Vec<OwnedItem>, FetchFailure> {
-    if collection_ids.is_empty() {
-        let found = fetch_all_third_party_wearables(state, owner, None, on_failure).await?;
+    let Some(providers) = providers else {
+        let found = match fetch_all_third_party_wearables(state, owner, None, on_failure).await {
+            Ok(found) => found,
+            Err(FetchFailure::RegistryDisabled) => return Ok(Vec::new()),
+            Err(failure) => return Err(failure),
+        };
         return Ok(found.into_iter().map(third_party_item).collect());
-    }
+    };
     let mut items = Vec::new();
-    for provider in third_party_providers(collection_ids) {
+    for provider in providers {
         let found =
             fetch_all_third_party_wearables(state, owner, Some(provider), on_failure).await?;
         items.extend(found.into_iter().map(third_party_item));
@@ -736,51 +778,51 @@ async fn explorer_items(
     ct_sorted.sort();
     let mut cats_sorted = q.categories.clone();
     cats_sorted.sort();
-    let filter_key = format!(
-        "name={}|cats={}|rarity={}|trimmed={}|amount={}|smart={}|network={}|tp={}",
-        q.name.as_deref().unwrap_or(""),
-        cats_sorted.join(","),
-        q.rarity.as_deref().unwrap_or(""),
-        q.trimmed,
-        q.include_amount,
+    // As JSON, so that each way of filtering has its own entry: an empty category matches nothing,
+    // and one with a comma is not two.
+    let providers = q.providers.as_ref().map(|providers| {
+        let mut names: Vec<_> = providers.iter().collect();
+        names.sort_unstable();
+        names
+    });
+    let filter_key = json!([
+        q.name,
+        cats_sorted,
+        q.rarity,
         q.is_smart_wearable,
-        q.network.unwrap_or(""),
-        if q.third_party_collection_ids.is_empty() {
-            String::new()
-        } else {
-            let mut names = third_party_providers(&q.third_party_collection_ids);
-            names.sort_unstable();
-            json!(names).to_string()
-        },
-    );
+        q.network,
+        providers
+    ])
+    .to_string();
     let cache_key: ExplorerKey = (
         addr_lc.clone(),
-        q.sort.clone(),
-        q.direction.clone(),
         ct_sorted.join(","),
         category,
         filter_key,
         publications,
     );
-    let pagination = q.pagination;
+    let (pagination, trimmed, include_amount) = (q.pagination, q.trimmed, q.include_amount);
+    let (sort, direction) = (q.sort.clone(), q.direction.clone());
     let valid: Vec<&'static str> = valid_collection_types.to_vec();
-    let result = state
-        .explorer_cache
-        .get_or_fetch(cache_key, || {
-            compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid)
-        })
-        .await;
-    match result {
-        Ok(v) => {
-            let total = v.get("totalAmount").cloned().unwrap_or_else(|| json!(0));
-            let page: Vec<Value> = v
-                .get("elements")
-                .and_then(|e| e.as_array())
-                .map(|all| {
-                    let (start, end) = pagination.slice_range(all.len());
-                    all[start..end].to_vec()
+    let compute =
+        || compute_explorer_items(state, &addr_lc, copies.as_deref(), q, category, &valid);
+    let backpack = state.explorer_cache.get_or_fetch_shared(cache_key, compute);
+    match backpack.await {
+        Ok(backpack) => {
+            let items = backpack.in_order(&sort, &direction);
+            let total = crate::market::casts::len_i64(items.len());
+            let (start, end) = pagination.slice_range(items.len());
+            let page: Vec<Value> = items
+                .skip(start)
+                .take(end - start)
+                .map(|item| {
+                    if trimmed {
+                        item_to_trimmed_value(item, category, include_amount)
+                    } else {
+                        item_to_value(item, category == "wearable")
+                    }
                 })
-                .unwrap_or_default();
+                .collect();
             Json(json!({ "elements": page, "totalAmount": total, "pageNum": pagination.page_num, "pageSize": pagination.page_size })).into_response()
         }
         Err(e) => {
@@ -797,7 +839,7 @@ async fn compute_explorer_items(
     q: ExplorerQuery,
     category: &'static str,
     valid_collection_types: &[&'static str],
-) -> Result<Value, FetchFailure> {
+) -> Result<Backpack, FetchFailure> {
     let item_types = if category == "wearable" {
         q.item_types()
     } else {
@@ -814,12 +856,12 @@ async fn compute_explorer_items(
         if base_allowed {
             fetch_base_items(state).await
         } else {
-            Vec::new()
+            Ok(Vec::new())
         }
     };
     let owned_leg = async {
         if let Some(copies) = copies {
-            let mut owned = fetch_owned_items(state, copies, addr, category).await?;
+            let mut owned = fetch_owned_items(state, copies, category).await?;
             if let Some(types) = item_types {
                 owned.retain(|it| it.item_type.as_deref().is_some_and(|t| types.contains(&t)));
             }
@@ -832,36 +874,30 @@ async fn compute_explorer_items(
         if third_party_allowed {
             // With the NFT worker, lamb2's path, a holdings read that fails is
             // its 502 (decentraland/lamb2:src/adapters/elements-fetcher.ts:265-274);
-            // the chain path, which lamb2 has no twin of, leaves out the
-            // contract it could not read and serves the rest.
+            // the chain path, which lamb2 has no twin of and which reads every
+            // provider's items for every wallet, leaves out the contract or
+            // the provider it could not read and serves the rest.
             let on_failure = if state.settings.nft_worker_base_url.is_some() {
                 OnFailure::Fail
             } else {
                 OnFailure::Skip
             };
-            fetch_third_party_items(state, addr, &q.third_party_collection_ids, on_failure).await
+            fetch_third_party_items(state, addr, q.providers.as_deref(), on_failure).await
         } else {
             Ok(Vec::new())
         }
     };
-    let (mut items, owned, third_party) = tokio::join!(base_leg, owned_leg, third_party_leg);
-    items.extend(owned.map_err(FetchFailure::Fetch)?);
-    items.extend(third_party?);
+    let (base, owned, third_party) = tokio::join!(base_leg, owned_leg, third_party_leg);
+    let mut items = base?;
+    items.extend(
+        owned
+            .map_err(FetchFailure::Fetch)?
+            .into_iter()
+            .map(Arc::new),
+    );
+    items.extend(third_party?.into_iter().map(Arc::new));
     items.retain(|it| passes_filters(it, &q));
-    sort_items(&mut items, &q.sort, &q.direction);
-    let total = crate::market::casts::len_i64(items.len());
-    let include_item_type = category == "wearable";
-    let elements: Vec<Value> = items
-        .iter()
-        .map(|it| {
-            if q.trimmed {
-                item_to_trimmed_value(it, category, q.include_amount)
-            } else {
-                item_to_value(it, include_item_type)
-            }
-        })
-        .collect();
-    Ok(json!({ "elements": elements, "totalAmount": total }))
+    Ok(Arc::new(BackpackItems::new(items)))
 }
 
 /// `GET /lambdas/explorer/{address}/wearables`, `/explorer/{address}/wearables`.
@@ -912,8 +948,35 @@ mod tests {
         }
     }
 
-    fn urns(items: &[OwnedItem]) -> Vec<&str> {
-        items.iter().map(|i| i.urn.as_str()).collect()
+    /// The URNs in one order, sorted twice from one entry: kept the second time.
+    fn urns<'a>(backpack: &'a BackpackItems, sort: &str, direction: &str) -> Vec<&'a str> {
+        let read = || backpack.in_order(sort, direction).map(|i| i.urn.as_str());
+        assert!(read().eq(read()));
+        read().collect()
+    }
+
+    #[test]
+    fn third_party_filters_resolve_registry_networks_and_deduplicate_decoded_names() {
+        assert_eq!(third_party_providers(&[]), None);
+        for network in [
+            "ethereum", "goerli", "sepolia", "arbitrum", "mainnet", "polygon", "unknown",
+        ] {
+            let id = format!("urn:decentraland:{network}:collections-thirdparty:tp");
+            assert_eq!(third_party_providers(&[id]), Some(vec![]), "{network}");
+        }
+        let ids = [
+            "urn:decentraland:matic:collections-thirdparty:first",
+            "urn:decentraland:AMOY:collections-thirdparty:second:c1",
+            "urn:decentraland:mumbai:collections-thirdparty:third",
+            "urn:decentraland:ma%74ic:collections-thirdparty:f%69rst:c2",
+            "urn:decentraland:matic:collections-thirdparty:%E0%A4",
+            "urn:decentraland:off-chain:base-avatars:eyes_00",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            third_party_providers(&ids).unwrap(),
+            ["first", "second", "third"]
+        );
     }
 
     #[test]
@@ -926,42 +989,48 @@ mod tests {
 
     #[test]
     fn sort_rarity_rarest_optional_has_before_hasnot() {
-        let mut items = vec![
+        let items = [
             owned("urn:base_b", "B", "", false, 0.0),
             owned("urn:onchain_a", "A", "common", true, 0.0),
             owned("urn:onchain_c", "C", "legendary", true, 0.0),
             owned("urn:base_a", "A", "", false, 0.0),
-        ];
-        sort_items(&mut items, "rarity", "DESC");
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
         assert_eq!(
-            urns(&items),
+            urns(&items, "rarity", "DESC"),
             vec!["urn:onchain_c", "urn:onchain_a", "urn:base_a", "urn:base_b"]
         );
     }
 
     #[test]
     fn sort_rarity_asc_reverses() {
-        let mut items = vec![
+        let items = [
             owned("urn:onchain_a", "A", "common", true, 0.0),
             owned("urn:base_a", "A", "", false, 0.0),
             owned("urn:onchain_c", "C", "legendary", true, 0.0),
-        ];
-        sort_items(&mut items, "rarity", "ASC");
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
         assert_eq!(
-            urns(&items),
+            urns(&items, "rarity", "ASC"),
             vec!["urn:base_a", "urn:onchain_a", "urn:onchain_c"]
         );
     }
 
     #[test]
     fn sort_date_newest_optional() {
-        let mut items = vec![
+        let items = [
             owned("urn:base", "Base", "", false, 0.0),
             owned("urn:old", "Old", "common", true, 5.0),
             owned("urn:new", "New", "common", true, 9.0),
-        ];
-        sort_items(&mut items, "date", "DESC");
-        assert_eq!(urns(&items), vec!["urn:new", "urn:old", "urn:base"]);
+        ]
+        .map(Arc::new);
+        let items = BackpackItems::new(items.to_vec());
+        assert_eq!(
+            urns(&items, "date", "DESC"),
+            vec!["urn:new", "urn:old", "urn:base"]
+        );
     }
 
     #[test]
@@ -1064,7 +1133,7 @@ mod tests {
             &VALID_COLLECTION_TYPES,
         )
         .unwrap_or_else(|_| panic!("parse"));
-        assert_eq!(q.third_party_collection_ids, ["urn:a", "urn:b"]);
+        assert_eq!(q.providers, Some(vec![]));
         assert!(q.include_amount);
     }
 }

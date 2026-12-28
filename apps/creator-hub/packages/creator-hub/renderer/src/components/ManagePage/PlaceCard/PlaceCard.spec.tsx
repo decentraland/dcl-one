@@ -237,6 +237,34 @@ describe('PlaceCard', () => {
     });
   });
 
+  describe('when the card is at rest', () => {
+    const kebabOf = () =>
+      screen.getByRole('button', { name: /^Options for / }).closest('[data-pinned]');
+
+    it('should leave a published LAND menu to show on hover', () => {
+      renderCard();
+
+      expect(kebabOf()).toBeNull();
+    });
+
+    it('should leave an unpublished World menu to show on hover', () => {
+      renderCard({
+        name: 'plaza.dcl.eth',
+        place: { kind: 'world', domain: 'plaza.dcl.eth' },
+        status: 'unpublished',
+        scenesCount: 0,
+      });
+
+      expect(kebabOf()).toBeNull();
+    });
+
+    it('should keep an unpublished LAND menu showing', () => {
+      renderCard({ status: 'unpublished', scenesCount: 0 });
+
+      expect(kebabOf()).toBeTruthy();
+    });
+  });
+
   describe('when nothing is published on the LAND', () => {
     it('should keep its name as its one link', () => {
       renderCard({ status: 'unpublished', scenesCount: 0, to: '/manage/land/96%2C15/details' });

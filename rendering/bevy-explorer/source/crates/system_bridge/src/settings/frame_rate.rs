@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use common::structs::{AppConfig, UNCAPPED_FPS};
+use common::structs::{AppConfig, ConfigField, UNCAPPED_FPS};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -36,6 +36,56 @@ impl AppSetting for FpsTargetSetting {
 
     fn load(config: &AppConfig) -> Self {
         Self(config.graphics.fps_target)
+    }
+
+    /// Rests while a `--fps` launch flag, `/fps` or the host sets it for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Fps)
+    }
+
+    fn category() -> super::SettingCategory {
+        super::SettingCategory::Performance
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RunInBackground(bool);
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl EnumAppSetting for RunInBackground {
+    fn variants() -> Vec<Self> {
+        vec![Self(false), Self(true)]
+    }
+
+    fn name(&self) -> String {
+        if self.0 { "On" } else { "Off" }.to_owned()
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl AppSetting for RunInBackground {
+    type Param = ();
+
+    fn title() -> String {
+        "Run in Background".to_owned()
+    }
+
+    fn description(&self) -> String {
+        "Keep playing at up to 10 FPS when this tab is hidden. Uses more CPU, GPU and battery."
+            .to_owned()
+    }
+
+    fn save(&self, config: &mut AppConfig) {
+        config.graphics.run_in_background = self.0;
+    }
+
+    fn load(config: &AppConfig) -> Self {
+        Self(config.graphics.run_in_background)
+    }
+
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::RunInBackground)
     }
 
     fn category() -> super::SettingCategory {

@@ -253,6 +253,16 @@ impl ContractsComponent {
         Ok(Catalogued::Known(row.get("found")))
     }
 
+    /// Whether `address` is a catalogued collection running recorded
+    /// Decentraland code; an address only on the allowlist is not.
+    pub async fn is_collection(&self, address: &str) -> Result<bool, ApiError> {
+        let addr = address.trim().to_lowercase();
+        Ok(matches!(
+            self.mirror_membership(&addr).await?,
+            Catalogued::Known(true)
+        ) && self.runs_collection_code(&addr).await?)
+    }
+
     /// Whether a mirrored collection is a factory proxy over recorded
     /// Decentraland code (always, without a chain: see the module doc). An
     /// RPC failure is a 503, never a verdict about the address.
@@ -286,6 +296,7 @@ impl ContractsComponent {
             anchor = %anchor.map(|a| format!("{a:#x}")).unwrap_or_else(|| "not a proxy".into()),
             "economy: the collections mirror lists an address that does not run Decentraland collection code"
         );
+        super::metrics::validation("untrusted_collection_code");
         Ok(false)
     }
 
@@ -293,7 +304,7 @@ impl ContractsComponent {
         let addr = address.to_lowercase();
         let addresses = self
             .cache
-            .get_or_fetch((), || self.fetch_whitelist())
+            .get_or_fetch_shared((), || self.fetch_whitelist())
             .await?;
         if addresses.is_empty() {
             // An empty list is never trusted past this call.
@@ -303,6 +314,12 @@ impl ContractsComponent {
     }
 
     async fn fetch_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
+        let result = self.read_whitelist().await;
+        super::metrics::refresh("address_list", result.is_ok());
+        result
+    }
+
+    async fn read_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
         let Some(url) = self.addresses_url.as_deref() else {
             let json: Value = serde_json::from_slice(ADDRESSES_JSON)
                 .map_err(|e| ApiError::Internal(format!("addresses.json: {e}")))?;
@@ -397,6 +414,44 @@ mod tests {
         assert_eq!(name, "accept");
         assert_ne!(name, "content-type");
         assert_eq!(value, "application/json");
+    }
+
+    #[test]
+    fn manager_handover_preserves_registry_domain_and_typed_routes() {
+        use crate::credits::settlement::HANDOVER_MANAGER;
+        use crate::policy_entry::{is_credits_manager, manager_routes};
+        use crate::types::ChainId;
+        let json: Value = serde_json::from_slice(ADDRESSES_JSON).unwrap();
+        let manager: Address = json["matic"]["CreditsManager"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(manager, HANDOVER_MANAGER);
+        assert!(is_credits_manager(ChainId::POLYGON, manager));
+        assert!(!is_credits_manager(ChainId::AMOY, manager));
+        assert_eq!(
+            super::super::meta_tx::audited_domain_for(137, manager).map(|d| d.label),
+            Some("CreditsManager")
+        );
+        let routes = manager_routes(ChainId::POLYGON).unwrap();
+        assert_eq!(routes.chain_id, ChainId::POLYGON);
+        assert_eq!(
+            routes.collection_store,
+            json["matic"]["CollectionStore"]
+                .as_str()
+                .unwrap()
+                .parse::<Address>()
+                .unwrap()
+        );
+        assert_eq!(
+            routes.mana,
+            json["matic"]["MANAToken"]
+                .as_str()
+                .unwrap()
+                .parse::<Address>()
+                .unwrap()
+        );
     }
 
     /// A `CreditsManager_DCL_ONE` this map admits to the relay is, on that chain, a

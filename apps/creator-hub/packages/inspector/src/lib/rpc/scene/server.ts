@@ -1,6 +1,6 @@
 import { ScreenshotTools, Vector3 } from '@babylonjs/core';
 import type { Entity, IEngine } from '@dcl/ecs';
-import { EntityState, Name as NameEngine } from '@dcl/ecs';
+import { Name as NameEngine } from '@dcl/ecs';
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
@@ -18,6 +18,7 @@ import {
 import * as debugLogStore from '../../logic/debug-log-store';
 import * as mobileDebugStore from '../../logic/mobile-debug-store';
 import { publishSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { requestSmartItemUpdate } from '../../logic/smart-item-update-requests';
 import { setFeatureFlags } from '../../../redux/feature-flags';
 import { type EnumEntity } from '../../sdk/enum-entity';
 import {
@@ -29,8 +30,11 @@ import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata
 import { getViewportRect, type ViewportRect } from '../../logic/viewport-rect';
 import {
   ANIMATED_PREVIEW_PATH,
+  COMPOSITE_PATH,
+  getVersionedCompositePath,
   fetchLatestCatalog,
   getAssetById,
+  getAssetFolderName,
   getBuiltInEmote,
   isFileOnly,
 } from '../../logic/catalog';
@@ -41,16 +45,27 @@ import {
 } from '../../../redux/data-layer';
 import { updateCanSave } from '../../../redux/app';
 import { getConfig } from '../../logic/config';
+import { forgetRiggedModels } from '../../logic/rigged-model-cache';
 import { withAssetDir } from '../../data-layer/host/fs-utils';
 import type { SessionRecorder } from '../../recorder';
 import { isSdkTooOld } from '../../sdk/operations/add-asset/compatibility';
 import { getSdkRequirement } from '../../sdk/operations/add-asset/scene-sdk';
+import { hasOutdatedCopies } from '../../sdk/smart-item-updates';
 import {
   fromSceneSpawnPoint,
   isSceneSpawnAxis,
   toSceneSpawnPoint,
   type SceneJsonSpawnPoint,
 } from '../../data-layer/host/utils/component';
+import { clearRollbackMark, markNextUpdateAsRollback } from '../../sdk/connect-stream';
+import { requireEntity, requireEntityName, resolveComponent } from './entity-args';
+import {
+  applyCreateEntities,
+  type CreateEntitiesEntry,
+  type CreatedEntity,
+  planCreateEntities,
+} from './create-entities';
+import { notifyHistoryApplied } from '../../tools/history';
 
 enum Method {
   TOGGLE_COMPONENT = 'toggle_component',
@@ -82,6 +97,7 @@ enum Method {
   // provided (always, when embedded). They run the inspector's real operations layer on
   // the live engine, so the viewport updates and undo/redo + autosave come for free.
   CREATE_ENTITY = 'create_entity',
+  CREATE_ENTITIES = 'create_entities',
   REMOVE_ENTITY = 'remove_entity',
   SET_PARENT = 'set_parent',
   SET_COMPONENT = 'set_component',
@@ -97,6 +113,7 @@ enum Method {
   SET_SCENE_SETTINGS = 'set_scene_settings',
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
+  UPDATE_SMART_ITEMS = 'update_smart_items',
   SET_RECORDING = 'set_recording',
 }
 
@@ -139,8 +156,10 @@ type Params = {
     }[];
   };
   [Method.NOTIFY_SCENE_BUILD]: SceneBuildEvent;
-  [Method.NOTIFY_ASSETS_CHANGED]: Record<string, never>;
+  /** `paths`: the changed files, relative to the project; omitted when unknown. */
+  [Method.NOTIFY_ASSETS_CHANGED]: { paths?: string[] };
   [Method.CREATE_ENTITY]: { name?: string; parent?: number };
+  [Method.CREATE_ENTITIES]: { entities: CreateEntitiesEntry[] };
   [Method.REMOVE_ENTITY]: { entity: number };
   [Method.SET_PARENT]: { entity: number; parent: number };
   [Method.SET_COMPONENT]: { entity: number; component: string; value: Record<string, unknown> };
@@ -161,6 +180,7 @@ type Params = {
   [Method.SET_SCENE_SETTINGS]: Record<string, unknown>;
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
+  [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -186,6 +206,7 @@ type Result = {
   [Method.NOTIFY_SCENE_BUILD]: void;
   [Method.NOTIFY_ASSETS_CHANGED]: void;
   [Method.CREATE_ENTITY]: { entity: number };
+  [Method.CREATE_ENTITIES]: { entities: CreatedEntity[] };
   [Method.REMOVE_ENTITY]: { entity: number };
   [Method.SET_PARENT]: { entity: number; parent: number };
   [Method.SET_COMPONENT]: { entity: number; component: string };
@@ -205,43 +226,9 @@ type Result = {
   [Method.SET_SCENE_SETTINGS]: { settings: Record<string, unknown> };
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
+  [Method.UPDATE_SMART_ITEMS]: void;
   [Method.SET_RECORDING]: { ok: true };
 };
-
-// Validate an AI-supplied entity id before branding it as an Entity. The id comes from the
-// model, so a hallucinated number would otherwise corrupt the CRDT or throw deep in the ECS;
-// this turns it into a readable tool error instead. RootEntity (0) is always valid.
-function requireEntity(engine: IEngine, id: number): Entity {
-  const entity = id as Entity;
-  if (entity === engine.RootEntity) return entity;
-  if (engine.getEntityState(entity) === EntityState.UsedEntity) return entity;
-  throw new Error(`No entity with id ${id} exists in the scene.`);
-}
-
-// Resolve a component by its full registered name ("core::Transform"), its short name
-// ("Transform", as scene_state reports), or a numeric id string. Returns null if not
-// registered — the handler turns that into a readable error for the assistant.
-function resolveComponent(engine: IEngine, nameOrId: string) {
-  try {
-    return engine.getComponent(nameOrId);
-  } catch {
-    /* not an exact registered name — fall through */
-  }
-  const asNum = Number(nameOrId);
-  if (Number.isFinite(asNum)) {
-    try {
-      return engine.getComponent(asNum);
-    } catch {
-      /* not a valid id */
-    }
-  }
-  for (const comp of engine.componentsIter()) {
-    if (comp.componentName === nameOrId || comp.componentName.split('::').pop() === nameOrId) {
-      return comp;
-    }
-  }
-  return null;
-}
 
 const isParcelCoords = (value: unknown): value is { x: number; y: number } =>
   !!value &&
@@ -402,10 +389,12 @@ export class SceneServer extends RPC<Method, Params, Result> {
       }
     });
 
-    // A file landed in the project's assets/ tree from outside the editor. Re-list the
-    // catalog; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
+    // A file landed in the project from outside the editor. Re-list the catalog and the
+    // project files; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
     // (pure redux dispatch), so it runs under Babylon and Bevy alike.
-    this.handle('notify_assets_changed', async () => {
+    this.handle('notify_assets_changed', async ({ paths }) => {
+      // What was read from those files is stale too; a host that names no files drops it all.
+      forgetRiggedModels(paths);
       store.dispatch(getAssetCatalog());
     });
 
@@ -423,6 +412,10 @@ export class SceneServer extends RPC<Method, Params, Result> {
       await dataLayer.save({});
       store.dispatch(updateCanSave({ dirty: false }));
     });
+
+    // Only asks for the update: it can wait on the creator and on downloads, far past the host's
+    // request timeout, so how it goes is told with `notify_smart_items`.
+    this.handle('update_smart_items', async () => requestSmartItemUpdate());
 
     // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
@@ -445,9 +438,25 @@ export class SceneServer extends RPC<Method, Params, Result> {
       this.handle('create_entity', async ({ name, parent }) => {
         const parentEntity =
           parent === undefined ? engine.RootEntity : requireEntity(engine, parent);
-        const entity = operations.addChild(parentEntity, name ?? 'Entity');
+        const entity = operations.addChild(parentEntity, requireEntityName(name ?? 'Entity'));
         await operations.dispatch();
         return { entity: entity as number };
+      });
+
+      this.handle('create_entities', async ({ entities }) => {
+        const plan = planCreateEntities(engine, entities);
+        try {
+          return { entities: applyCreateEntities(engine, operations, plan) };
+        } catch (e) {
+          markNextUpdateAsRollback(engine);
+          throw e;
+        } finally {
+          try {
+            await operations.dispatch();
+          } finally {
+            clearRollbackMark(engine);
+          }
+        }
       });
 
       this.handle('remove_entity', async ({ entity }) => {
@@ -466,6 +475,12 @@ export class SceneServer extends RPC<Method, Params, Result> {
         const target = requireEntity(engine, entity);
         const comp = resolveComponent(engine, component);
         if (comp === null) throw new Error(`Unknown component "${component}".`);
+        if (comp.componentName === NameEngine.componentName) {
+          if (typeof value.value !== 'string') {
+            throw new Error('A Name value is { value: string }.');
+          }
+          requireEntityName(value.value);
+        }
         if (comp.has(target)) {
           operations.updateValue(comp as never, target, value);
         } else {
@@ -535,6 +550,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // spawn it through the real addAsset (which owns id allocation + {assetPath}/{self}/
       // sync-component/trigger placeholder resolution — see repo CLAUDE.md).
       this.handle('place_smart_item', async ({ assetId, name, position }) => {
+        if (name !== undefined) requireEntityName(name);
         if (enumEntity === undefined) {
           throw new Error('Smart items are unavailable in this session.');
         }
@@ -571,14 +587,19 @@ export class SceneServer extends RPC<Method, Params, Result> {
 
         // Fetch the asset's files from the content server and import them under
         // assets/asset-packs/<pkg>/… (the same layout the drag-and-drop path uses).
-        const pkg = asset.name.trim().replaceAll(' ', '_').toLowerCase();
+        const pkg = getAssetFolderName(asset);
+        const keepsComposite = await hasOutdatedCopies(engine, dataLayer, asset);
         const contentBase = getConfig().contentUrl;
         const content = new Map<string, Uint8Array>();
         for (const [rel, hash] of Object.entries(asset.contents)) {
           if (rel === ANIMATED_PREVIEW_PATH) continue;
           const res = await fetch(`${contentBase}/contents/${hash}`);
           if (!res.ok) throw new Error(`Failed to fetch "${rel}" (HTTP ${res.status}).`);
-          content.set(rel, new Uint8Array(await res.arrayBuffer()));
+          const path =
+            keepsComposite && rel === COMPOSITE_PATH && asset.version !== undefined
+              ? getVersionedCompositePath(asset.version)
+              : rel;
+          content.set(path, new Uint8Array(await res.arrayBuffer()));
         }
         await dataLayer.importAsset({
           content,
@@ -609,6 +630,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // caller can serialize repeated undos.
       this.handle('undo', async () => {
         await getDataLayerInterface()?.undo({});
+        notifyHistoryApplied();
         store.dispatch(refreshUndoRedoState());
         return { ok: true as const };
       });

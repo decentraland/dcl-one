@@ -1,12 +1,12 @@
-// Toast — the HUD's queue of transient notices at the top of the screen (friend blocked, "X is online", a
-// failed action), each drawn by the shared Toast. Imperative like the popups: showToast() from anywhere,
+// Toast — the HUD's queue of transient notices at the top of the screen (friend blocked, a failed action),
+// each drawn by the shared Toast. Imperative like the popups: showToast() from anywhere,
 // <ToastHost/> mounted once. Unlike a popup it holds no input focus and never counts as an open popup.
 //
 // A keyed toast is one notice that changes: showing it again under the same key replaces it in
 // place (a progress count), and dismissToast(key) takes it down. One can stay until dismissed
 // (`duration: null`), offer one action and a Dismiss button; only those toasts take pointer input.
 
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { ControlButton } from './ControlButton'
 import { Close } from './Glyphs'
 import styles from './Toast.module.css'
@@ -31,8 +31,18 @@ export interface ToastOptions {
   action?: ToastAction
   /** A Dismiss button. */
   dismissible?: boolean
+  /** The Dismiss button's accessible name when "Dismiss" alone is ambiguous (default: Dismiss). */
+  dismissLabel?: string
+  /** Runs when the player presses the Dismiss button, after the toast is taken down. */
+  onDismiss?: () => void
   /** The text is still changing (a progress count): assistive tech waits for the settled text. */
   busy?: boolean
+  /**
+   * Shown over what it is about, out of the stack at the top: where the notice's centre goes, in canvas px. `y` is
+   * from the screen's top edge and `dx` from its middle (0 unset). Notices already on that row keep it, and this
+   * one sits under them.
+   */
+  at?: { y: number; dx?: number }
 }
 
 interface ToastItem extends ToastOptions {
@@ -69,6 +79,11 @@ export function showToast(content: ReactNode, options: ToastOptions = {}): void 
   if (duration != null) timers.set(id, setTimeout(() => remove(id), duration))
 }
 
+/** Whether a toast is shown under `key`. */
+export function isToastShown(key: string): boolean {
+  return items.some((t) => t.key === key)
+}
+
 /** Take down the toast shown under `key`, if any. */
 export function dismissToast(key: string): void {
   const item = items.find((t) => t.key === key)
@@ -81,47 +96,86 @@ const subscribe = (cb: () => void): (() => void) => {
 }
 const getSnapshot = (): ToastItem[] => items
 
+const STACK_GAP = 8
+
 export function ToastHost(): React.JSX.Element {
   const list = useSyncExternalStore(subscribe, getSnapshot)
+  const slots = useRef(new Map<number, HTMLDivElement>())
+  // Placed notices on one row stack downwards from it, as the notices at the top do: the first is centred on the
+  // row and each next one sits under the one before.
+  useLayoutEffect(() => {
+    const nextTop = new Map<number, number>()
+    for (const t of list) {
+      const slot = slots.current.get(t.id)
+      if (slot == null) continue
+      if (t.at == null) {
+        slot.style.removeProperty('--toast-shift')
+        continue
+      }
+      const top = nextTop.get(t.at.y) ?? -slot.offsetHeight / 2
+      slot.style.setProperty('--toast-shift', `${top}px`)
+      nextTop.set(t.at.y, top + slot.offsetHeight + STACK_GAP)
+    }
+  }, [list])
   return (
     <div className={styles.host} aria-live="polite">
       {list.map((t) => (
-        <Toast
+        // Every notice keeps the same element around it, placed or not, so one that moves to the stack at the top
+        // (a progress count outliving its page) is not shown and announced again.
+        <div
           key={t.id}
-          appearance="hud"
-          placement="inline"
-          variant={t.tone === 'error' ? 'error' : 'text'}
-          duration={0}
-          icon={t.icon}
-          aria-busy={t.busy === true ? true : undefined}
-          action={
-            t.action != null || t.dismissible === true ? (
-              <>
-                {t.action != null && (
-                  <Button
-                    appearance="hud"
-                    variant="secondary"
-                    size="sm"
-                    aria-label={t.action.ariaLabel}
-                    onClick={() => {
-                      remove(t.id)
-                      t.action?.onClick()
-                    }}
-                  >
-                    {t.action.label}
-                  </Button>
-                )}
-                {t.dismissible === true && (
-                  <ControlButton size="sm" shape="circle" aria-label="Dismiss" aria-pressed={undefined} onClick={() => remove(t.id)}>
-                    <Close size={14} />
-                  </ControlButton>
-                )}
-              </>
-            ) : undefined
-          }
+          ref={(el) => {
+            if (el != null) slots.current.set(t.id, el)
+            else slots.current.delete(t.id)
+          }}
+          className={t.at != null ? `${styles.slot} ${styles.placed}` : styles.slot}
+          style={t.at != null ? ({ '--toast-y': `${t.at.y}px`, '--toast-dx': `${t.at.dx ?? 0}px` } as CSSProperties) : undefined}
         >
-          {t.content}
-        </Toast>
+          <Toast
+            appearance="hud"
+            placement="inline"
+            variant={t.tone === 'error' ? 'error' : 'text'}
+            duration={0}
+            icon={t.icon}
+            aria-busy={t.busy === true ? true : undefined}
+            action={
+              t.action != null || t.dismissible === true ? (
+                <>
+                  {t.action != null && (
+                    <Button
+                      appearance="hud"
+                      variant="secondary"
+                      size="sm"
+                      aria-label={t.action.ariaLabel}
+                      onClick={() => {
+                        remove(t.id)
+                        t.action?.onClick()
+                      }}
+                    >
+                      {t.action.label}
+                    </Button>
+                  )}
+                  {t.dismissible === true && (
+                    <ControlButton
+                      size="sm"
+                      shape="circle"
+                      aria-label={t.dismissLabel ?? 'Dismiss'}
+                      aria-pressed={undefined}
+                      onClick={() => {
+                        remove(t.id)
+                        t.onDismiss?.()
+                      }}
+                    >
+                      <Close size={14} />
+                    </ControlButton>
+                  )}
+                </>
+              ) : undefined
+            }
+          >
+            {t.content}
+          </Toast>
+        </div>
       ))}
     </div>
   )

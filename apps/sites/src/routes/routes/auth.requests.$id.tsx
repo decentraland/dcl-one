@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { data, useLoaderData } from "react-router";
 
+import { readStoredReferrer } from "@/core/lib/referrer";
+import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
 import { getIdentity } from "@/data/lib/auth/session";
@@ -8,7 +10,7 @@ import { magicApiKey } from "@/data/lib/auth/magic-config";
 import { hasMagicSession, magicClient } from "@/data/lib/auth/magic-session";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
 import { getThirdwebSession, makeInAppSigner } from "@/data/lib/auth/thirdweb";
-import { MetaTransactionError } from "@/data/lib/creators/chain/metaTransaction";
+import { MetaTransactionError, RelayRefusedError } from "@/data/lib/creators/chain/metaTransaction";
 import {
   connectWallet,
   getConnectedAddress,
@@ -79,6 +81,7 @@ import {
   recoverAuthRequest,
   type LoadResult,
   type ReadyRequest,
+  type RelayView,
 } from "../lib/auth-request-recovery";
 import styles from "../lib/auth-request.module.css";
 import {
@@ -95,8 +98,9 @@ import {
   TOO_LARGE_FOR_PAGE,
   WalletConnectPanel,
 } from "../lib/auth-request-views";
+import { deploymentShopConfig } from "@web-core/shop-chain-env";
 import { isDecentralandCollection, relayChainFor, trustedRpc } from "../lib/auth-relay-contracts";
-import { relayReviewedCall } from "../lib/auth-request-relay";
+import { relayReviewedCall, RELAY_IN_FLIGHT, REQUEST_ANSWERED } from "../lib/auth-request-relay";
 import type { SubmissionOwner } from "../lib/auth-relayed-owner";
 import {
   canAnswerRelayedRequests,
@@ -236,6 +240,16 @@ class SubmissionTaken extends Error {}
 /** The wallet gave its signature after the request expired: the call isn't sent, and the request shows as expired. */
 class SignedAfterExpiry extends Error {}
 
+/**
+ * Checked again right before the signature, the request's call was already with the node's relay, from another device:
+ * nothing is signed, and that call is shown instead.
+ */
+class RelayedElsewhere extends Error {
+  constructor(readonly relay: RelayView) {
+    super("This request's transaction is already being sent from another device.");
+  }
+}
+
 /** The request was answered, expired or couldn't be looked up when it was checked again, right before the signature. */
 class RequestNotPending extends Error {
   constructor(readonly status: Exclude<LoadResult, { kind: "ok" }>) {
@@ -261,6 +275,10 @@ type Phase =
   | "unconfirmed"
   // Another page of this browser is submitting the request's relayed call: its answer is waited for.
   | "submitting_elsewhere"
+  // The node's relay is sending a call another device posted for the request: it is followed until it settles.
+  | "relaying_elsewhere"
+  // That call was still being sent when the page stopped following it: checked again on request.
+  | "still_relaying_elsewhere"
   // That page still hadn't recorded an answer when the wait ended, and still holds the request: checked again on request.
   | "still_submitting"
   // This browser started answering the request and kept no outcome, and without Web Locks it can't tell whether the page
@@ -395,6 +413,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   const authApi = useMemo(() => authApiClient(loaded.authApiUrl), [loaded.authApiUrl]);
   const rpc = useMemo(() => trustedRpc(), []);
   const relayChainId = relayChainFor(loaded.host);
+  // A deployed Shop can settle Credits on a different chain from the gift and tip relay.
+  const purchaseChain = Number(deploymentShopConfig()?.shopChainId ?? relayChainId);
   const { disconnect } = useAuth();
   // Whether the page signs this request for the site's own email or social account: read again on each tick of the
   // request's countdown, so a session that ends while the card is open stops saying so.
@@ -435,6 +455,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     markDeliveryFailed,
     own,
     followSubmission,
+    followRelay,
     answerRequest,
     keepDirectAnswer,
     deliverDirectAnswer,
@@ -470,7 +491,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           ),
         // A typed-data request aimed at the Credits contract is signed only when it is exactly a purchase's.
         checkSignature: (method, params) => {
-          checkCreditsMetaTransaction(params[1], String(params[0]), relayChainId, method);
+          checkCreditsMetaTransaction(params[1], String(params[0]), purchaseChain, method);
         },
         route: (params) =>
           routeTransaction(params, {
@@ -491,7 +512,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               : null;
           const purchase =
             outcome.route === null
-              ? await creditsReview(outcome.request.method, outcome.request.params, outcome.request.sender ?? null, relayChainId, {
+              ? await creditsReview(outcome.request.method, outcome.request.params, outcome.request.sender ?? null, purchaseChain, {
                   identity: buyerSession(outcome.request.sender ?? outcome.request.params[0]),
                   isCollection: (address, chainId) => isDecentralandCollection(address, chainId, rpc),
                   isWithoutCode: async (address, chainId) => (await rpc(chainId, "eth_getCode", [address, "latest"])) === "0x",
@@ -526,7 +547,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           setRequest(outcome.request);
           setMustValidate(outcome.needsValidation);
           setUnverifiable(outcome.unverifiable);
-          // Still pending, but this browser already handed its relayed call to the relayer: the app wasn't told what
+          // Still pending, but this browser already claimed the transaction: the app wasn't told what
           // became of it. Only that is delivered again; nothing is offered to sign or relay a second time.
           if (readRelayedSubmission(loaded.id)) {
             void followSubmission(outcome.request.sender ?? "");
@@ -538,6 +559,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         case "rejected":
           setRejection(outcome.rejection);
           setPhase("unsupported");
+          return;
+        case "relayed":
+          // The node's relay took a call for this request: nothing is offered to sign, and its outcome is the node's to
+          // tell the app.
+          void followRelay(outcome.relay);
           return;
         case "error":
           setError(outcome.message);
@@ -551,7 +577,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => {
       cancelled = true;
     };
-  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, attempt, followSubmission]);
+  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, purchaseChain, attempt, followSubmission, followRelay]);
 
   useEffect(() => {
     if (!request) return;
@@ -600,14 +626,14 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
     await runExclusive(isApprovingRef, async () => {
       setError(null);
-      // Another tab may have submitted this relayed call since the request was loaded.
-      if (route?.kind === "relayed" && readRelayedSubmission(loaded.id)) {
+      // Another tab may have submitted this transaction since the request was loaded.
+      if (route && readRelayedSubmission(loaded.id)) {
         await followSubmission(request.sender ?? "");
         return;
       }
       // Nothing in this browser could keep the call to one tab: no wallet is asked, and no phone is paired.
       if (
-        route?.kind === "relayed" &&
+        route &&
         !canAnswerRelayedRequests(loaded.id, request.sender ?? ANY_ACCOUNT, Date.parse(request.expiration))
       ) {
         setError(RELAYED_NEEDS_LOCKS);
@@ -766,16 +792,32 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         }
 
         let executed = false;
-        // The owner of this attempt's claim on the request's relayed call (auth-relayed-owner.ts): taken right before the
-        // call is posted, it records the relayer's answer, tells the app, and lets go of the lock, whether or not this
-        // page is still shown by then.
+        // Claim immediately before the irreversible step, whether the wallet or the relay sends the call.
         const submission: { owner: SubmissionOwner | null } = { owner: null };
+        const claimTransaction = async () => {
+          const claim = await claimRelayedSubmission(loaded.id, sender, Date.parse(request.expiration));
+          if (claim === "taken") throw new SubmissionTaken();
+          if (claim === "expired") throw new SignedAfterExpiry();
+          if (claim === "unavailable") throw new Error(SUBMISSION_NOT_RECORDED);
+          submission.owner = own(claim, sender);
+        };
         try {
+          if (route?.kind === "wallet" && signer.kind === "browser") {
+            await claimTransaction();
+            if (!mountedRef.current || !isReviewedRef.current || pairingAborted?.aborted || expired()) {
+              submission.owner?.abandon();
+              if (mountedRef.current && expired()) setPhase("expired");
+              return;
+            }
+          }
           const result =
             route?.kind === "relayed"
               ? await relayReviewedCall(route, sender, {
                   provider,
                   rpc,
+                  // Named to the node's relay, which claims the request for this call before sending it: of the
+                  // posts for one request, from any device, at most one is sent.
+                  requestId: loaded.id,
                   // The relay reads the nonce and the account's code before it asks for the signature: the review, its
                   // lifetime and the wallet's account are checked again at that moment. An account the page signs for
                   // checks its own session in its provider, and a WalletConnect session is its own account.
@@ -793,7 +835,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                     // pending: answered from another device, say, or expired.
                     if (readRelayedSubmission(loaded.id)) throw new SubmissionTaken();
                     const status = await authApi.loadRequest(loaded.id);
+                    // The app already read an outcome, and the node still shows a relayed call for it: that call is shown.
+                    if (status.kind === "fulfilled" && status.relay) throw new RelayedElsewhere(status.relay);
                     if (status.kind !== "ok") throw new RequestNotPending(status);
+                    // Another device's call for it is already with the node's relay: nothing is signed here.
+                    if (status.request.relay) throw new RelayedElsewhere(status.request.relay);
                   },
                   // The signature is in and goes to the relayer now. A Cancel, or the page leaving, that came first ended
                   // the approval: nothing is sent. Nor is it unless this page claims the request's submission: its lock,
@@ -803,11 +849,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   onSigned: async () => {
                     if (pairingAborted?.aborted) throw new WalletError(REQUEST_CHANGED, 4100);
                     // The claim checks the request's expiry under the lock: a wallet may answer long after it was asked.
-                    const claim = await claimRelayedSubmission(loaded.id, sender, Date.parse(request.expiration));
-                    if (claim === "taken") throw new SubmissionTaken();
-                    if (claim === "expired") throw new SignedAfterExpiry();
-                    if (claim === "unavailable") throw new Error(SUBMISSION_NOT_RECORDED);
-                    submission.owner = own(claim, sender);
+                    await claimTransaction();
                     if (pairingAborted?.aborted) throw new WalletError(REQUEST_CHANGED, 4100);
                     // And again right before the post, which follows in this same turn.
                     if (expired()) throw new SignedAfterExpiry();
@@ -816,8 +858,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   },
                 })
               : await provider.request(wallet.request);
+          if (submission.owner && route?.kind === "wallet" && (typeof result !== "string" || !/^0x[0-9a-f]{64}$/i.test(result))) {
+            throw new Error("Missing transaction hash");
+          }
           executed = true;
-          // A relayed call's hash goes to its owner before anything else here can throw: the owner records it, tells the
+          // A transaction's hash goes to its owner before anything else here can throw: the owner records it, tells the
           // app, and lets go of the lock (a report that doesn't get through is delivered again, from this page or after
           // a reload, and never by relaying the call a second time).
           submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" });
@@ -845,7 +890,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         } catch (err) {
           if (executed) {
             console.error("Error delivering the outcome of an executed wallet interaction", err);
-            // A relayed call's owner tells the app on its own, and shows how that went.
+            // The transaction's owner tells the app on its own, and shows how that went.
             if (!submission.owner) markDeliveryFailed();
             return;
           }
@@ -853,6 +898,31 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // cause, and carries the code the app is told.
           const cause = err instanceof MetaTransactionError && err.cause !== undefined ? err.cause : err;
           const owner = submission.owner;
+          if (owner && route?.kind === "wallet") {
+            // A disconnected wallet may already have broadcast. Only an explicit refusal proves otherwise.
+            const denied = isUserRejection(err);
+            owner.settle(denied ? DECLINED : { outcome: unconfirmedOutcome(null), ending: "unknown" });
+            if (mountedRef.current) setPhase(denied ? "denied" : "unconfirmed");
+            return;
+          }
+          if (owner && err instanceof MetaTransactionError && err.code === RELAY_IN_FLIGHT) {
+            // The node's relay holds the request for another device's call, still being sent: this one was not sent, and
+            // the request's outcome is the node's to tell the app. This page lets go of its claim without recording or
+            // telling anything, and follows that call at the node; a deadline leaves it to Check again, never to an
+            // outcome.
+            owner.abandon();
+            void followRelay({ state: "in_flight" });
+            return;
+          }
+          // Only the relay's explicit refusal (`not_sent`) proves this call wasn't sent: the same code on an answer without
+          // it may come from anywhere, and stays indeterminate below.
+          if (owner && err instanceof RelayRefusedError && err.code === REQUEST_ANSWERED) {
+            // The request was answered without a relayed call (declined on another device, say): this call was not sent,
+            // and the request's answer isn't this page's to give.
+            owner.abandon("answered");
+            if (mountedRef.current) setPhase("fulfilled");
+            return;
+          }
           if (owner) {
             // The relayer has the signed call, or may have, and nothing says it wasn't sent: it may still land. Neither a
             // failure nor a fresh approval would be true to that, so the app is told the outcome is unknown, which also
@@ -885,6 +955,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               return;
             }
             await followSubmission(sender);
+            return;
+          }
+          // Another device's call for the request reached the node's relay first: nothing was signed here, and that call
+          // is shown instead.
+          if (cause instanceof RelayedElsewhere) {
+            void followRelay(cause.relay);
             return;
           }
           // The signature came back after the request expired: nothing was sent, and the request can't be answered.
@@ -951,6 +1027,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     markDelivering,
     markDeliveryFailed,
     followSubmission,
+    followRelay,
     callbackAcknowledged,
     phase,
     mustValidate,
@@ -969,19 +1046,19 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     if (!request || isApprovingRef.current) return;
 
     await runExclusive(isDenyingRef, async () => {
-      const relayed = route?.kind === "relayed";
-      // A relayed request this browser already answered, or is answering: what became of it is shown instead.
-      if (relayed && readRelayedSubmission(loaded.id)) {
+      const transaction = route !== null;
+      // A transaction request this browser already answered, or is answering: what became of it is shown instead.
+      if (transaction && readRelayedSubmission(loaded.id)) {
         await followSubmission(request.sender ?? "");
         return;
       }
-      if (!relayed) setPhase("denied");
+      if (!transaction) setPhase("denied");
       const signer = approvalSignerFor(request.sender ?? null, sessionFacts());
       const connected = signer.kind === "browser" ? await getConnectedAddress().catch(() => null) : signer.account;
       const sender = denialSender(request, connected);
       // Through the request's lock and record, as any other answer to it: a page submitting its call, or one that
       // answered first, wins, and this one follows it.
-      if (relayed && sender) {
+      if (transaction && sender) {
         await answerRequest(sender, DECLINED, () => setPhase("denied"));
         return;
       }
@@ -1068,6 +1145,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       });
 
       if (outcome.kind === "ok") {
+        const referrer = readStoredReferrer();
+        // Not awaited: it never throws, and the app opens after a countdown.
+        if (referrer) void attributeInvitedSignIn(current, referrer);
         setIdentityId(outcome.identityId);
         setPhase("continue_in_app");
       } else {
@@ -1273,7 +1353,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <Terminal
         title="You declined the request"
-        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
+        action={route && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
       >
         Nothing was signed or sent. You can close this tab.
       </Terminal>
@@ -1296,7 +1376,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <Terminal
         title="The request couldn't be completed"
-        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
+        action={route && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
       >
         {error ?? "The wallet reported an error."}
       </Terminal>
@@ -1307,8 +1387,29 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     const what = transfer?.kind === "tip" ? "This tip" : transfer?.kind === "gift" ? "This gift" : "This request";
     return (
       <Terminal title={`${what} is being sent from another tab`}>
-        Another tab of this browser handed it to Decentraland and is waiting for the answer. This page shows what became
-        of it as soon as that tab hears back. Nothing more needs approving.
+        {route?.kind === "wallet"
+          ? "Another tab is waiting for your wallet to respond. Nothing more needs approving."
+          : "Another tab of this browser handed it to Decentraland and is waiting for the answer. This page shows what became of it as soon as that tab hears back. Nothing more needs approving."}
+      </Terminal>
+    );
+  }
+
+  if (phase === "relaying_elsewhere") {
+    const what = transfer?.kind === "tip" ? "This tip" : transfer?.kind === "gift" ? "This gift" : "This request";
+    return (
+      <Terminal title={`${what} is being sent from another device`}>
+        It was approved on another device, and Decentraland is sending it now. This page shows what became of it as soon as
+        Decentraland knows. Nothing more needs approving.
+      </Terminal>
+    );
+  }
+
+  if (phase === "still_relaying_elsewhere") {
+    const what = transfer?.kind === "tip" ? "This tip" : transfer?.kind === "gift" ? "This gift" : "This request";
+    return (
+      <Terminal title={`${what} is still being sent`} action={<CheckAgain onCheck={onFollowSubmission} />}>
+        It was approved on another device, and Decentraland hasn&#x2019;t said yet whether it went out. Check again in a
+        moment. Nothing more needs approving.
       </Terminal>
     );
   }
@@ -1317,8 +1418,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     const what = transfer?.kind === "tip" ? "This tip" : transfer?.kind === "gift" ? "This gift" : "This request";
     return (
       <Terminal title={`${what} is still being sent from another tab`} action={<CheckAgain onCheck={onFollowSubmission} />}>
-        Another tab of this browser handed it to Decentraland and hasn&#x2019;t heard back yet. That tab may be asleep: open
-        it, or check again here in a moment. Nothing more needs approving.
+        {route?.kind === "wallet"
+          ? "Check your wallet and the other tab, or check again here in a moment. Nothing more needs approving."
+          : "Another tab of this browser handed it to Decentraland and hasn't heard back yet. That tab may be asleep: open it, or check again here in a moment. Nothing more needs approving."}
       </Terminal>
     );
   }
@@ -1341,8 +1443,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         title={`We couldn't confirm ${what} was sent`}
         action={delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
       >
-        Your wallet signed it and it went to Decentraland to be sent, but Decentraland couldn&#x2019;t say whether it went
-        out, so it may still go through. Check your wallet&#x2019;s activity before you try again, so it isn&#x2019;t sent twice.
+        {route?.kind === "wallet"
+          ? "Your wallet may have sent this transaction. Check your wallet’s activity before trying again to avoid sending it twice."
+          : "Your wallet signed it and it went to Decentraland to be sent, but Decentraland couldn't say whether it went out, so it may still go through. Check your wallet's activity before you try again, so it isn't sent twice."}
       </Terminal>
     );
   }

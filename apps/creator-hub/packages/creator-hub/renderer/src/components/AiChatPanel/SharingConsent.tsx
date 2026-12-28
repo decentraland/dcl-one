@@ -1,15 +1,16 @@
 import { useId, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
-import Popover from '@ui/atoms/Popover';
-import Toggle from '@ui/atoms/Toggle';
+import Button from '/@/atoms/Button';
+import IconButton from '/@/atoms/IconButton';
+import Popover from '/@/atoms/Popover';
+import Toggle from '/@/atoms/Toggle';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 import {
   ChevronRightIcon,
   CloseIcon,
   ExpandMoreIcon,
   ThumbUpAltIcon,
-} from '@ui/atoms/icons-material';
+} from '/@/atoms/icons-material';
 
 import type { AiSharingView } from '/shared/types/ai';
 
@@ -45,7 +46,10 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
     >
       <div className={styles.cardHeader}>
         <span className={chatStyles.billingTitle}>{t('editor.ai.sharing.card_title')}</span>
-        <Tooltip label={t('editor.ai.sharing.not_now')}>
+        <Tooltip
+          {...LIGHT_REGULAR_TOOLTIP}
+          label={t('editor.ai.sharing.not_now')}
+        >
           <IconButton
             size="small"
             className={styles.close}
@@ -299,6 +303,7 @@ export function TurnRating({
         const pressed = rating === value;
         return (
           <Tooltip
+            {...LIGHT_REGULAR_TOOLTIP}
             key={value}
             label={label}
           >

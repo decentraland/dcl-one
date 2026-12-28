@@ -9,6 +9,7 @@ import {
   finishMagicSignIn,
   isConsumedSession,
   mobileSignInFromState,
+  referrerFromState,
   returnFromState,
   socialMethodFromState,
   startMagicSignIn,
@@ -142,6 +143,17 @@ describe("social sign-in through Magic", () => {
     expect(returnFromState(btoa(JSON.stringify({ customData: "{}" })))).toBeNull();
   });
 
+  it("carries a validated referrer in OAuth state and recovers it on return", async () => {
+    const inviter = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+    await startMagicSignIn("pk_example123", "google", "/download", null, inviter);
+    const customData = (sdk.state.loginWithRedirect[0] as { customData: string }).customData;
+    expect(JSON.parse(customData)).toMatchObject({ referrer: inviter.toLowerCase() });
+    expect(referrerFromState(btoa(JSON.stringify({ customData })))).toBe(inviter.toLowerCase());
+    expect(referrerFromState(btoa(JSON.stringify({ customData: JSON.stringify({ referrer: "not-an-address" }) })))).toBeNull();
+    expect(referrerFromState(null)).toBeNull();
+    expect(referrerFromState("%%%")).toBeNull();
+  });
+
   it("signs a month-long session with Magic's account and keeps the email for profile setup", async () => {
     const before = Date.now();
     const identity = await finishMagicSignIn("pk_example123");
@@ -180,7 +192,7 @@ describe("social sign-in through Magic", () => {
     localStorage.clear();
     await expect(finishMagicSignIn("pk_example123")).rejects.toThrow("Could not connect to your account");
     // Magic holds a session even though nothing was signed: sign-out must still end it.
-    expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
+    expect(localStorage.getItem("dcl:auth:magic-session")).toMatch(/./);
   });
 
   it("refuses Magic's existing session for the mobile app's sign-in: only this return's own result counts", async () => {

@@ -3,7 +3,8 @@ use common::{
     debug_panic,
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
-    structs::MicState,
+    runtime_analytics::RuntimeAnalytics,
+    structs::{AudioSettings, MicState},
 };
 use dcl_component::proto_components::kernel::apis::{
     VideoTrackSourceType, VideoTracksActiveStreamsData, VideoTracksActiveStreamsResponse,
@@ -11,11 +12,9 @@ use dcl_component::proto_components::kernel::apis::{
 use input_manager::{InputManager, InputPriority};
 use livestream_manager::{livekit_track_url, ActiveTransmitter, LIVEKIT_CURRENT_STREAM};
 use system_bridge::SystemApi;
-use tokio::{sync::mpsc, task::JoinHandle};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
-    common::structs::AudioSettings,
     kira::{
         manager::{AudioManager, AudioManagerSettings, DefaultBackend},
         track::TrackBuilder,
@@ -26,7 +25,6 @@ use {
 #[cfg(feature = "room_debug")]
 use crate::livekit::room_debug::RoomDebugPlugin;
 use crate::{
-    global_crdt::NetworkUpdate,
     livekit::{
         mic::MicPlugin,
         participant::{plugin::LivekitParticipantPlugin, HostingParticipants, LivekitParticipant},
@@ -36,7 +34,7 @@ use crate::{
             plugin::LivekitTrackPlugin, Camera as LivekitSourceCamera, LivekitTrack, Publishing,
             ScreenshareVideo as LivekitSourceScreenshare, Video,
         },
-        ConnectionAvailability, LivekitRuntime, LivekitTransport, StartLivekit,
+        ConnectionAvailability, LivekitTransport, StartLivekit,
     },
     voice_chat::{state::Input as VoiceInput, CallMic, VoiceInputs},
     SceneRoom, Transport, TransportType,
@@ -46,10 +44,7 @@ pub struct LivekitPlugin;
 
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(not(target_arch = "wasm32"))]
-        app.init_resource::<PlayerUpdateTasks>();
-        #[cfg(target_arch = "wasm32")]
-        app.init_non_send_resource::<PlayerUpdateTasks>();
+        app.add_event::<RuntimeAnalytics>();
         app.init_state::<ConnectionAvailability>();
 
         #[cfg(target_arch = "wasm32")]
@@ -77,14 +72,7 @@ impl Plugin for LivekitPlugin {
         app.add_plugins(LivekitParticipantPlugin);
         app.add_plugins(LivekitTrackPlugin);
 
-        app.add_systems(
-            Update,
-            (
-                reset_identity_policy,
-                start_livekit,
-                verify_player_update_tasks,
-            ),
-        );
+        app.add_systems(Update, (reset_identity_policy, start_livekit));
         // on the web the page plays voice (livekit-client), and the engine worker has no audio
         // output; a headless app plays nothing, so opens no audio device
         #[cfg(not(target_arch = "wasm32"))]
@@ -120,21 +108,6 @@ fn reset_identity_policy(
         *identity = wallet.address();
         availability.set(ConnectionAvailability::Available);
     }
-}
-
-/// Holds [`LivekitRuntime`]s, so on the web it is non-send like them (see `runtime.rs`).
-#[derive(Default, Deref, DerefMut)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(Resource))]
-pub(super) struct PlayerUpdateTasks(Vec<PlayerUpdateTask>);
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) type PlayerUpdateTasksMut<'w> = ResMut<'w, PlayerUpdateTasks>;
-#[cfg(target_arch = "wasm32")]
-pub(super) type PlayerUpdateTasksMut<'w> = NonSendMut<'w, PlayerUpdateTasks>;
-
-pub(super) struct PlayerUpdateTask {
-    pub runtime: LivekitRuntime,
-    pub task: JoinHandle<Result<(), mpsc::error::SendError<NetworkUpdate>>>,
 }
 
 fn start_livekit(
@@ -216,37 +189,6 @@ mod stale_start_tests {
     }
 }
 
-fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
-    let mut done = vec![];
-    for (
-        i,
-        PlayerUpdateTask {
-            runtime,
-            ref mut task,
-        },
-    ) in player_update_tasks.iter_mut().enumerate()
-    {
-        if task.is_finished() {
-            done.push(i);
-            let res = runtime.block_on(task);
-            match res {
-                Ok(res) => {
-                    if let Err(err) = res {
-                        debug_panic!("Failed to send PlayerUpdate due to {err}.");
-                    }
-                }
-                Err(err) => {
-                    debug_panic!("Failed to pull PlayerUpdateTask due to '{err}'.");
-                }
-            }
-        }
-    }
-
-    while let Some(i) = done.pop() {
-        player_update_tasks.remove(i);
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn build_kira_audio_manager(mut commands: Commands, audio_settings: Option<Res<AudioSettings>>) {
     let (streaming, voice) = audio_settings
@@ -294,7 +236,8 @@ const CALL_MIC_HOLD_SECS: f64 = 0.5;
 
 /// A mic key press, from key-down to its release.
 enum MicKeyPress {
-    /// The scene blocks nearby voice: the press opened nothing and its release closes nothing.
+    /// Nearby voice is off (the scene blocks it, or the player turned hearing off): the press
+    /// opened nothing and its release closes nothing.
     Refused,
     Nearby,
     Call {
@@ -315,7 +258,7 @@ impl MicKeyPress {
     ) {
         match self {
             MicKeyPress::Refused => (),
-            MicKeyPress::Nearby => mic_state.enabled = false,
+            MicKeyPress::Nearby => mic_state.key_up(),
             MicKeyPress::Call {
                 pressed_at,
                 was_open,
@@ -335,9 +278,11 @@ fn handle_input(
     input_manager: InputManager,
     time: Res<Time<Real>>,
     mut mic_state: ResMut<MicState>,
+    audio: Res<AudioSettings>,
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let now = time.elapsed_secs_f64();
     let call_mic_open = match (&call_mic, &voice_inputs) {
@@ -375,8 +320,13 @@ fn handle_input(
             mic_state.refuse();
             MicKeyPress::Refused
         }
+        // hearing is off: no refusal is counted, so nothing tells the player
+        None if !audio.hear_nearby_voice => MicKeyPress::Refused,
         None => {
-            mic_state.enabled = true;
+            if mic_state.available && !mic_state.enabled && !release_pending {
+                analytics.write(RuntimeAnalytics::NearbyVoicePtt);
+            }
+            mic_state.key_down();
             MicKeyPress::Nearby
         }
     };
@@ -402,7 +352,10 @@ fn respond_to_system_api(
             SystemApi::GetMicState(rpc_result_sender) => {
                 rpc_result_sender.send(mic.gated_by_client_window_focus(focus.get()));
             }
-            SystemApi::SetMicEnabled(enabled) => {
+            // with hearing off an open does nothing, unless the scene refuses it first
+            SystemApi::SetMicEnabled(enabled)
+                if !*enabled || focus.hears_nearby_voice() || mic.scene_blocked() =>
+            {
                 mic.request_enabled(*enabled);
             }
             _ => (),
@@ -506,8 +459,10 @@ mod mic_key_tests {
             .init_resource::<InputPriorities>()
             .init_resource::<Time<Real>>()
             .init_resource::<MicState>()
+            .init_resource::<AudioSettings>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
+            .add_event::<RuntimeAnalytics>()
             .add_systems(Update, handle_input);
         app
     }
@@ -611,6 +566,58 @@ mod mic_key_tests {
         assert_eq!(mic_state.refusals, 1);
         assert!(!mic_state.enabled);
         assert!(call_mic_switches(&mut app).is_empty());
+    }
+
+    #[test]
+    fn hearing_off_press_opens_nothing_and_refuses_nothing() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        frame(&mut app, FRAME_SECS, true, false);
+        assert!(!nearby_open(&app));
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert_eq!(mic_state.refusals, 0);
+        assert!(!mic_state.enabled && !mic_state.key_held());
+    }
+
+    #[test]
+    fn hearing_off_press_in_a_scene_that_blocks_nearby_voice_is_the_scenes_refusal() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.world_mut()
+            .resource_mut::<MicState>()
+            .set_scene_disabled(true);
+        frame(&mut app, FRAME_SECS, true, false);
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert_eq!(mic_state.refusals, 1);
+        assert!(!mic_state.enabled && !mic_state.key_held());
+    }
+
+    #[test]
+    fn hearing_off_leaves_the_call_mic_to_the_key() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        set_call(&mut app, true, false);
+        frame(&mut app, FRAME_SECS, true, false);
+        assert_eq!(call_mic_switches(&mut app), [true]);
+    }
+
+    #[test]
+    fn nearby_press_is_held_until_release_and_marks_the_mic_as_opened_by_the_key() {
+        let mut app = app();
+        frame(&mut app, FRAME_SECS, true, false);
+        let mic_state = app.world().resource::<MicState>();
+        assert!(mic_state.key_held() && mic_state.opened_by_key());
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert!(!mic_state.key_held() && mic_state.opened_by_key());
     }
 
     #[test]

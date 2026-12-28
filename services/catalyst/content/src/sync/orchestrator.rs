@@ -556,8 +556,11 @@ impl Drop for HeartbeatGuard {
     }
 }
 
-fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> HeartbeatGuard {
-    HeartbeatGuard(tokio::spawn(async move {
+fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> Option<HeartbeatGuard> {
+    if repo.status_publisher {
+        return None;
+    }
+    Some(HeartbeatGuard(tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         loop {
             tick.tick().await;
@@ -565,7 +568,7 @@ fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> HeartbeatGuard {
                 .set_sync_heartbeat(chrono::Utc::now().timestamp_millis())
                 .await;
         }
-    }))
+    })))
 }
 
 fn backoff(ms: f64, exponent: f64, max_ms: u64) -> f64 {
@@ -843,7 +846,6 @@ impl SyncOrchestratorRefs {
         };
         if caught_up {
             self.save_frontier().await;
-            self.resolve_deleters().await;
             self.start_steady_state_sync().await?;
         }
         Ok(())
@@ -869,7 +871,6 @@ impl SyncOrchestratorRefs {
             true,
         )
         .await?;
-        self.resolve_deleters().await;
         Ok(())
     }
 
@@ -910,9 +911,6 @@ impl SyncOrchestratorRefs {
         self.bootstrap_from_pointer_changes(peers, allow, true)
             .await?;
         self.save_frontier().await;
-
-        info!("Resolving deleter_deployment for overwritten entities");
-        self.resolve_deleters().await;
         self.check_stopped()?;
 
         self.start_steady_state_sync().await
@@ -982,21 +980,9 @@ impl SyncOrchestratorRefs {
         self.bootstrap_from_pointer_changes(peers, self.config.entity_types.as_ref(), true)
             .await?;
         self.save_frontier().await;
-
-        info!("Phase 6: Resolving deleter_deployment for overwritten entities");
-        self.resolve_deleters().await;
         self.check_stopped()?;
 
         self.start_steady_state_sync().await
-    }
-
-    async fn resolve_deleters(&self) {
-        if let Ok(Err(e)) = self
-            .until_stopped(self.deployment_repo.resolve_deleter_deployments())
-            .await
-        {
-            warn!(error = %e, "Failed to resolve deleter_deployment");
-        }
     }
 
     async fn save_frontier(&self) {

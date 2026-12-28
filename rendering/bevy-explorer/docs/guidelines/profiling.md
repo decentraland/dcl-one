@@ -48,9 +48,10 @@ numbers.
   carries the windows of its sampled time summed (`snapshot.hudMainThreadCost`, `null` when none
   arrived).
 - **Hiccup threshold.** The larger of 50 ms and two target frame times: 50 ms at 60 FPS and
-  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the session override
-  (`/session_graphics fps`), else the configured one, capped at the monitor's refresh rate under
-  vsync.
+  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the configured one, or the run's
+  override (`--fps`, `/fps`, `/session_graphics fps`), capped at the monitor's refresh rate under
+  vsync. A field has one override: the debug panel's 30 FPS limit shows and ends whichever fps
+  override is in force, a launch flag's included, and ending it gives the player's target back.
 - **Frame time breakdown.** Where the previous frame's wall time went, smoothed: the main world's
   schedules (`First` through `Last`), the scene loop until its deadline, the frame limiter's sleep
   (native), the render world's CPU time from `ExtractCommands` on (extraction and the swapchain wait
@@ -113,11 +114,11 @@ cap frame time did not change. With the feature on, macOS rendering is broken wh
 table records, as it is in a `tracy` build. Turn it on with
 `--features performance-profiler` natively (`tracy` turns it on too), `python3
 apps/bevy-explorer/build-web.py --performance-profiler` or
-`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web
-Bevy's `tracing-wasm` layer, which writes the engine's log to the browser console, also marks and
-measures every span on the page's performance timeline, entries nothing clears: in a web build
-with the feature, the page's memory and main-thread time grow over the session, and the table's
-times include that cost. With the feature, a native session-log line
+`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web, the
+console layer sends log events to the browser console. It skips span callbacks and disables
+event timings so the browser does not retain a mark and a measure for each span and event.
+The in-app profiler records scopes independently of this layer.
+With the feature, a native session-log line
 logged inside a system carries its spans (`schedule{name=Update}:system{name=...}:`).
 
 A row is one scope since the last reset: its kind (`ecs_system`, `schedule`, `render_graph_node`,
@@ -146,10 +147,31 @@ current use so the pressure tiers and the cache trimming they drive can be exerc
 
 ## The issue signal
 
-While sampling, a frame of a second or more, or a completed sample whose mean frame rate is under
-15 FPS, logs one line at warn level under the target `perf`, with the frame-time breakdown and the
-bottleneck. One per sample. A warning is not a benchmark exception; an e2e run greps its log for
-`[perf]` to catch a regression.
+While sampling, one frame of a second or more (a freeze), or a completed performance sample (15 s
+of sampled time) whose mean frame rate is under 15 FPS, is a performance issue
+(`src/perf/performance_issue.rs`). It reads the same frames as the sample: frames outside sampling
+and frames of a minute or more (a suspend) are not sampled. Each slow sample logs at most one line
+at warn level under the target `perf`, with the frame-time breakdown and the bottleneck (and the
+sample's p99 for a low frame rate). A warning is not a benchmark exception; an e2e run greps its log
+for `[perf]` to catch a regression.
+
+The HUD offers the player to report an issue: a toast with **Report** and "Don't show this again",
+not shown while a popup is open or on an unattended run. One offer per episode: after an issue
+nothing is offered until a sample completes at 15 FPS or more, and after the player answers an
+offer (Report or Dismiss) the HUD shows none for 10 minutes.
+
+A low frame rate waits for Auto Graphics: while it is still working (a descent under way, no
+reading yet, or the last reading kept a rung above the lowest; `working` in
+`/auto_graphics_state`), a slow sample is logged but not offered and the episode stays open, so
+the next slow sample after it finishes is offered. The 10th slow sample of an episode (150 s of
+sampled time, a new Auto Graphics run's full descent) is offered whatever Auto Graphics is doing.
+Freezes do not wait. A frame that completes a sample is read as a freeze before its sample is
+read as a low frame rate.
+
+The Performance section shows the detector's episode latch (or the slow samples held for Auto
+Graphics) and the last issue offered.
+**Simulate a freeze** (`/simulate_freeze`) feeds it a 2.5 s frame, whatever the latch; that issue
+is logged at info level, never as a `perf` warning.
 
 ## Tracy
 
@@ -161,11 +183,14 @@ to the same spans the in-app profiler reads:
 just native-tracy --realm <realm>
 ```
 
+The runtime log filter (`/log_filter`) filters Tracy and the scope profiler too: keep `bevy`
+and `webgpu_build` at their startup levels or above while profiling, or the frame marks and
+spans disappear.
+
 Tracy shows the main thread's schedules and systems, the task pool's systems, the render world's
 nodes and, on Vulkan and DX12, GPU zones per pass (`bevy_render`'s `tracy_gpu`); each frame ends
 at Bevy's frame mark after present. `trace_tracy_memory` (a Bevy feature, add it to the `tracy`
-feature list to use it) attributes allocations. For a Chrome-format trace instead, build with
-Bevy's `trace_chrome` and set `TRACE_CHROME=<file>`; open it in `chrome://tracing`.
+feature list to use it) attributes allocations.
 
 ## The benchmark's numbers
 

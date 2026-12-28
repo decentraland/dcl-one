@@ -7,7 +7,7 @@
 
 A fleet-wide job runs in one process at a time under a PostgreSQL session advisory lock (`catalyst-jobs`, `Leases`). The lock says who may start a pass. It does not stop a pass that is already running: cancellation is cooperative, a process notices a lost lease session only at its next keeper pass, and many passes run to their end. While that pass finishes, another process can hold the lease and run its own.
 
-Some jobs already fence their writes: the chain index projections compare `shop.chain_cursor.owner_generation` ([chain index cursor ownership](2026-11-20-chain-index-cursor-ownership.md)), the map grid and the snapshot acknowledgement write on the lease session, and Pulse carries its epoch ([Pulse generation fencing](2026-11-16-pulse-generation-fencing.md)). Every other leased job had nothing, and each fence was built per table.
+Some jobs already fence their writes: the chain index projections compare `shop.chain_cursor.owner_generation` ([chain index cursor ownership](2026-11-20-chain-index-cursor-ownership.md)), the map grid and the snapshot acknowledgement wrote on the lease session before they took this fence, and Pulse carries its epoch ([Pulse generation fencing](2026-11-16-pulse-generation-fencing.md)). Every other leased job had nothing, and each fence was built per table.
 
 ## Decision
 
@@ -32,7 +32,7 @@ Some jobs already fence their writes: the chain index projections compare `shop.
 
 - **A generation column per job table.** That is the state this replaces: each job needs its own schema and its own claim, and most never got one.
 - **Writing on the lease session.** It proves the holder for small control statements, but every job shares that one session, and a slow statement on it delays the keeper for all of them.
-- **A session per lease.** About a hundred connections per process that runs fleet jobs.
+- **A session per lease.** About a hundred connections per process that runs fleet jobs. Only the [connector role](2026-12-11-connector-role-lease.md) has its own, because losing it disconnects players.
 
 ## Validation
 

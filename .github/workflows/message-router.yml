@@ -44,7 +44,7 @@ jobs:
     services:
       # A disposable cluster for the scratch databases the tests create.
       postgres:
-        image: postgres:18
+        image: public.ecr.aws/docker/library/postgres:18
         env:
           POSTGRES_PASSWORD: router-ci
         ports:

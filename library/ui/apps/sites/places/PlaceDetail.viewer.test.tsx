@@ -14,6 +14,7 @@ type Props = ComponentProps<typeof PlaceDetail>
 type Write = Mock<(id: string, value: boolean | null) => Promise<void>>
 const place = {
   id: 'plaza',
+  live: true,
   title: 'Genesis Plaza',
   coords: '-3,-2',
   description: '',
@@ -62,11 +63,11 @@ describe('PlaceDetail rating and saving', () => {
     })
 
     it("should show the place's approval", () => {
-      expect(live).toHaveTextContent('87% likes')
+      expect(screen.getByLabelText('Like rate')).toHaveTextContent('87%')
     })
 
     it("should show the place's favorites", () => {
-      expect(live).toHaveTextContent('1,135 favorites')
+      expect(screen.getByText('1.1K')).toBeInTheDocument()
     })
   })
 
@@ -85,24 +86,18 @@ describe('PlaceDetail rating and saving', () => {
     })
 
     it("should show the place's favorites", () => {
-      expect(card).toHaveTextContent('1,135 favorites')
+      expect(screen.getByText('1.1K')).toBeInTheDocument()
     })
   })
 
   describe('when nobody rated the place and one visitor saved it', () => {
-    let group: HTMLElement
-
     beforeEach(() => {
       mount({ place: { ...place, approval: null, favorites: 1 } })
-      group = screen.getByRole('group', { name: 'Rate and save this place' })
     })
 
-    it('should show no approval', () => {
-      expect(group).not.toHaveTextContent('%')
-    })
-
-    it('should show a singular favorite', () => {
-      expect(group).toHaveTextContent(/1 favorite$/)
+    it('should show the saved count and leave the unrated percentage empty', () => {
+      expect(screen.queryByLabelText('Like rate')).toBeNull()
+      expect(screen.getByLabelText('Favorites')).toHaveTextContent('1')
     })
   })
 
@@ -239,11 +234,20 @@ describe('PlaceDetail rating and saving', () => {
 
   describe("when the account's saved state is known only after the first render", () => {
     beforeEach(() => {
-      ;({ rerender } = mount({ account: '0xa' }))
+      ;({ rerender } = mount({ account: '0xa', viewerLoading: true }))
     })
 
-    it('should press nothing before it arrives', () => {
-      expect(pressed()).toEqual(['false', 'false', 'false'])
+    it('should mark all toggles unavailable before their states arrive', () => {
+      expect(
+        screen.getByRole('group', { name: 'Rate and save this place', busy: true })
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('progressbar', { name: 'Loading saved place actions' })
+      ).toBeInTheDocument()
+      expect(pressed()).toEqual([null, null, null])
+      for (const name of ['Like', 'Dislike', 'Favorite']) {
+        expect(button(name)).toHaveAttribute('aria-disabled', 'true')
+      }
     })
 
     describe('and the account liked and saved the place', () => {
@@ -270,13 +274,17 @@ describe('PlaceDetail rating and saving', () => {
   describe('when the visitor pressed a button before the saved state arrived', () => {
     beforeEach(async () => {
       onLike = vi.fn(saved)
-      ;({ rerender } = mount({ account: '0xa', onLike }))
+      onFavorite = vi.fn(saved)
+      ;({ rerender } = mount({ account: '0xa', onLike, onFavorite }))
       await user.click(button('Favorite'))
-      rerender(page({ account: '0xa', onLike, viewer: { liked: true, favorite: false } }))
+      rerender(
+        page({ account: '0xa', onLike, onFavorite, viewer: { liked: true, favorite: false } })
+      )
     })
 
-    it("should keep the visitor's choice and let the others follow the account", () => {
-      expect(pressed()).toEqual(['true', 'false', 'true'])
+    it("should show the account's saved state and ignore the early press", () => {
+      expect(pressed()).toEqual(['true', 'false', 'false'])
+      expect(onFavorite).not.toHaveBeenCalled()
     })
 
     it('should not write the buttons that followed the account', () => {

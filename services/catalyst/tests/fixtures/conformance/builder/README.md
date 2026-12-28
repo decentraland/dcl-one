@@ -46,7 +46,8 @@ capture that answers a running review carries `validation_of`, the
 collection whose review it answers: the capture sends that collection's
 newest start's `validationId` and records the body as written, with its
 signature over that body, and the replay sends the node's open request of
-that collection and the claim it holds instead. A capture whose request made upstream
+that collection and the claim it holds instead, and writes the capture's
+`validationId` back in place of the node's in what the node posts to Slack. A capture whose request made upstream
 forward a subscription to the newsletter service carries `newsletter`: each
 call's `method`, `path`, `authorization`, `accept`, `content_type` and JSON
 `body`, in arrival order; the replay forwards the node's to a fake newsletter
@@ -219,13 +220,13 @@ contract answers). The capture serves `chain` from its fake subgraph and its
 fake Polygon JSON-RPC to upstream; the replay writes the same collections and
 items into the node's copy of that subgraph (`shop.collections` and
 `shop.items`), records a fresh complete pass of both mirrors in
-`shop.mirror_state`, and serves the committee (as the accounts marked
-`isCommitteeMember`) and the rarities to the node's readers from a loopback
-fake subgraph, and
-the oracle prices, Polygon's chain id, code at each `chain`
-collection's contract and that contract's item count from a loopback fake
-JSON-RPC, so a collection is published, a wallet is on the committee and a
-rarity has its prices on both sides exactly when `chain` says so. The node's
+`shop.mirror_state`, writes the committee into the node's committee index
+(`shop.committee_event` with a current `committee` cursor), and serves the
+rarities-with-oracle contract's `raritiesCount()`, `rarities(i)` and
+`getRarityByName`, Polygon's chain id, code at each `chain` collection's
+contract and that contract's item count from a loopback fake JSON-RPC, so a
+collection is published, a wallet is on the committee and a rarity has its
+prices on both sides exactly when `chain` says so. The node's
 clock, which sets and compares a collection's lock, is the capture's fixed
 clock.
 

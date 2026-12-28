@@ -246,6 +246,22 @@ describe('quitAndInstall', () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalled();
   });
 
+  test('joins a second call made while the first is still cleaning up', async () => {
+    let finishCleanup!: () => void;
+    mockBeforeQuitCleanup.mockReturnValue(new Promise<void>(res => (finishCleanup = res)));
+
+    const first = quitAndInstall('5.0.0', mockBeforeQuitCleanup);
+    const second = quitAndInstall('5.0.0', mockBeforeQuitCleanup);
+    expect(second).toBe(first);
+
+    await vi.waitFor(() => expect(mockBeforeQuitCleanup).toHaveBeenCalled());
+    finishCleanup();
+    await Promise.all([first, second]);
+
+    expect(mockBeforeQuitCleanup).toHaveBeenCalledTimes(1);
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
   test('should call beforeQuitCleanup before quitAndInstall', async () => {
     const callOrder: string[] = [];
     mockBeforeQuitCleanup.mockImplementation(() => {

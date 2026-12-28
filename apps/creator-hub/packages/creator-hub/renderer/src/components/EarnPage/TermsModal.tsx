@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import Checkbox from '@ui/atoms/Checkbox';
-import Dialog from '@ui/atoms/Dialog';
-import IconButton from '@ui/atoms/IconButton';
+import Button from '/@/atoms/Button';
+import Checkbox from '/@/atoms/Checkbox';
+import Dialog from '/@/atoms/Dialog';
+import IconButton from '/@/atoms/IconButton';
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
@@ -121,17 +121,13 @@ export function TermsModal(props: TermsModalProps) {
     props.onAccept(terms.data.version);
   }, [props, terms.data]);
 
-  const heading =
-    variant === 'reaccept'
-      ? t('earn.reaccept.title')
-      : (terms.data?.title ?? t('earn.terms.region'));
+  const heading = variant === 'reaccept' ? t('earn.reaccept.title') : t('earn.terms.title');
   const subtitle =
     variant === 'reaccept'
       ? t('earn.reaccept.subtitle')
       : terms.data &&
         t('earn.terms.updated_line', {
           date: formatUpdatedAt(terms.data.published_at, locale),
-          version: terms.data.version,
         });
 
   return (

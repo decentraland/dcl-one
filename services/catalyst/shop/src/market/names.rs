@@ -92,6 +92,7 @@ fn failed(e: sqlx::Error) -> NamesError {
 }
 
 fn failed_reading(what: &str, e: sqlx::Error) -> NamesError {
+    crate::db::read_scope::observe(&e);
     if crate::chain_index::names::transient_fault(&e) {
         NamesError::Transient(format!("{what}: {e}"))
     } else {
@@ -103,7 +104,8 @@ fn failed_reading(what: &str, e: sqlx::Error) -> NamesError {
 /// every row carrying it: its columns, and `names_walked`, whether the walk
 /// holds an event of the registrar (`registrar`, a bind placeholder) past
 /// the published fold. A pass commits its walked events with its
-/// `last_block`, so the statement's snapshot sees both or neither.
+/// `last_block`, so the statement's snapshot sees both or neither. With
+/// nothing walked past the fold (between passes) no event is read.
 fn cursor_select(registrar: &str) -> String {
     let columns = CURSOR_COLUMNS
         .split(", ")
@@ -111,9 +113,20 @@ fn cursor_select(registrar: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{columns}, EXISTS (SELECT 1 FROM shop.nft_event e \
+        "{columns}, (c.last_block > c.folded_block AND EXISTS (SELECT 1 FROM shop.nft_event e \
              WHERE e.network = 'ethereum' AND e.contract_address = {registrar} \
-               AND e.block_number > c.folded_block AND e.block_number <= c.last_block) AS names_walked"
+               AND e.block_number > c.folded_block AND e.block_number <= c.last_block)) AS names_walked"
+    )
+}
+
+/// [`cursor_select`] as the statement's one-row `c` (`indexer` a bind
+/// placeholder). `MATERIALIZED`: joined in place, the planner asks
+/// `names_walked` again for every NAME returned.
+fn cursor_once(registrar: &str, indexer: &str) -> String {
+    format!(
+        "WITH c AS MATERIALIZED (SELECT {cursor} FROM shop.chain_cursor c \
+             WHERE c.indexer = {indexer} AND c.network = 'ethereum')",
+        cursor = cursor_select(registrar)
     )
 }
 
@@ -163,14 +176,19 @@ pub(crate) async fn check(
 /// now (unix ms): minted spelling, the price of the token's open, unexpired
 /// legacy order when its seller still holds it, and the subgraph's order key
 /// (by NFT id, `<contract>-<token id>` as text). One statement for
-/// [`owned_on`], [`owned_of_on`] and [`read_owned_names_of`].
+/// [`owned_on`], [`owned_of_on`] and [`read_owned_names_of`]. It states
+/// `nft_owner_items_idx`'s predicate (`transferred_block >= 0`, which every
+/// row meets: the fold writes a block number), so each owner is probed by
+/// `(owner, 'ethereum', registrar)` on that index rather than through all its
+/// tokens on `nft_owner_idx`.
 const OWNED_NAMES_SQL: &str = "\
 SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
        o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
 FROM shop.nft n \
 LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
     AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
-WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.ens_subdomain IS NOT NULL";
+WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.transferred_block >= 0 \
+  AND n.ens_subdomain IS NOT NULL";
 
 fn owned_name(r: &PgRow) -> Option<OwnedName> {
     Some(OwnedName {
@@ -190,21 +208,20 @@ async fn owned_on(
     purpose: Purpose,
 ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
     let now = Utc::now();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {cursor}, x.name, x.name_contract, x.name_token, x.price \
-         FROM shop.chain_cursor c \
-         LEFT JOIN LATERAL ({OWNED_NAMES_SQL}) x ON true \
-         WHERE c.indexer = $4 AND c.network = 'ethereum' \
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{cursor} SELECT c.*, x.name, x.name_contract, x.name_token, x.price \
+         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
          ORDER BY x.sort_key",
-        cursor = cursor_select("$2")
+        cursor = cursor_once("$2", "$4")
     )))
     .bind(vec![owner.to_lowercase()])
     .bind(catalogue.registrar())
     .bind(now.timestamp_millis())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     Ok(Answer {
         value: Arc::new(rows.iter().filter_map(owned_name).collect()),
@@ -222,23 +239,22 @@ async fn holders_on(
     purpose: Purpose,
 ) -> Result<(Observation, HashMap<String, Vec<String>>), NamesError> {
     let now = Utc::now();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {cursor}, h.label, h.holder \
-         FROM shop.chain_cursor c \
-         LEFT JOIN LATERAL ( \
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{cursor} SELECT c.*, h.label, h.holder \
+         FROM c LEFT JOIN ( \
              SELECT DISTINCT lower(n.ens_subdomain) AS label, n.owner AS holder FROM shop.nft n \
              WHERE lower(n.ens_subdomain) = ANY($1) AND n.ens_subdomain IS NOT NULL \
                AND n.network = 'ethereum' AND n.contract_address = $2 AND n.owner IS NOT NULL \
-         ) h ON true \
-         WHERE c.indexer = $3 AND c.network = 'ethereum'",
-        cursor = cursor_select("$2")
+         ) h ON true",
+        cursor = cursor_once("$2", "$3")
     )))
     .bind(labels)
     .bind(catalogue.registrar())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.holders", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for r in &rows {
@@ -262,14 +278,14 @@ pub(crate) async fn read_owned_names_of(
     owners: &[String],
 ) -> Result<HashMap<String, Vec<OwnedName>>, sqlx::Error> {
     let owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT x.* FROM ({OWNED_NAMES_SQL}) x ORDER BY x.owner, x.sort_key"
     )))
     .bind(&owners)
     .bind(catalogue.registrar())
     .bind(Utc::now().timestamp_millis())
-    .fetch_all(conn)
-    .await?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned_for_profiles", read).await?;
     Ok(group_by_owner(&rows))
 }
 
@@ -286,21 +302,20 @@ async fn owned_of_on(
     let mut owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
     owners.sort_unstable();
     owners.dedup();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {cursor}, x.owner, x.name, x.name_contract, x.name_token, x.price \
-         FROM shop.chain_cursor c \
-         LEFT JOIN LATERAL ({OWNED_NAMES_SQL}) x ON true \
-         WHERE c.indexer = $4 AND c.network = 'ethereum' \
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{cursor} SELECT c.*, x.owner, x.name, x.name_contract, x.name_token, x.price \
+         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
          ORDER BY x.owner, x.sort_key",
-        cursor = cursor_select("$2")
+        cursor = cursor_once("$2", "$4")
     )))
     .bind(&owners)
     .bind(catalogue.registrar())
     .bind(now.timestamp_millis())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned_many", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     let mut grouped = group_by_owner(&rows);
     Ok(Answer {
@@ -316,7 +331,7 @@ async fn owned_of_on(
 }
 
 /// [`OWNED_NAMES_SQL`] rows (in owner, then subgraph order) grouped by the
-/// lowercased owner; a row without a NAME (an empty lateral) is skipped.
+/// lowercased owner; a row without a NAME is skipped.
 fn group_by_owner(rows: &[PgRow]) -> HashMap<String, Vec<OwnedName>> {
     let mut out: HashMap<String, Vec<OwnedName>> = HashMap::new();
     for r in rows {
@@ -531,6 +546,142 @@ mod tests {
         publish(&db.pool, &[ChainNet::Ethereum], false, Duration::ZERO).await;
         let names = IndexNames::new(db.pool.clone());
         Some((db, names))
+    }
+
+    /// The statement before it stated `nft_owner_items_idx`'s predicate.
+    const OLD_OWNED_NAMES_SQL: &str = "\
+SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
+       o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
+FROM shop.nft n \
+LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
+    AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
+WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.ens_subdomain IS NOT NULL";
+
+    /// With 20,000 NAMEs over 4,000 owners who also hold other tokens, the
+    /// many-owners NAME read of 100 owners probes `nft_owner_items_idx` by
+    /// owner, Ethereum and the registrar, and answers what the statement
+    /// without its predicate answered.
+    #[tokio::test]
+    async fn the_names_read_probes_the_owner_items_index() {
+        let Some(db) = OwnDb::create("namesplan").await else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'matic', '0x00000000000000000000000000000000000000c1', g, '0x' || lpad(to_hex(g % 4000), 40, '0'), g % 3, \
+                 1, 0, g, 0, 0 FROM generate_series(1, 40000) g; \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'ethereum', '{DCL_REGISTRAR}', g, '0x' || lpad(to_hex(g % 4000), 40, '0'), 'name' || g, 1, 0, g, 0, 0 \
+             FROM generate_series(1, 20000) g; \
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, \
+                 price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'ethereum', '{DCL_REGISTRAR}', g, 'o' || g, '0x00000000000000000000000000000000000000d1', 'open', \
+                 '0x' || lpad(to_hex(g % 4000), 40, '0'), 1000 + g, 9999999999999, 0, 0, 1, 0 \
+             FROM generate_series(1, 20000, 7) g; \
+             ANALYZE shop.nft, shop.nft_order;"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let owners: Vec<String> = (0..100).map(|k| format!("0x{:0>40x}", k * 3)).collect();
+        let now = Utc::now().timestamp_millis();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let read = |statement: &str| {
+            format!("SELECT x.* FROM ({statement}) x ORDER BY x.owner, x.sort_key")
+        };
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (COSTS OFF) {}",
+            read(OWNED_NAMES_SQL)
+        )))
+        .bind(&owners)
+        .bind(DCL_REGISTRAR)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("nft_owner_items_idx"), "{plan}");
+        assert!(!plan.contains("nft_owner_idx "), "{plan}");
+        let rows = |statement: String| {
+            let owners = owners.clone();
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, String, Option<String>, String)>(
+                    sqlx::AssertSqlSafe(statement),
+                )
+                .bind(owners)
+                .bind(DCL_REGISTRAR)
+                .bind(now)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+            }
+        };
+        let select = |statement: &str| {
+            format!(
+                "SELECT owner, name, name_token, price, sort_key FROM ({}) y",
+                read(statement)
+            )
+        };
+        let new = rows(select(OWNED_NAMES_SQL)).await;
+        assert_eq!(new, rows(select(OLD_OWNED_NAMES_SQL)).await);
+        // Each owner holds five NAMEs (g = o + 4000k).
+        assert_eq!(new.len(), 500);
+        assert!(new.iter().any(|r| r.3.is_some()), "an open order's price");
+        drop(tx);
+        db.drop().await;
+    }
+
+    /// A read asks once whether the walk is past the fold, however many
+    /// NAMEs it returns, and reads no event while it is not.
+    #[tokio::test]
+    async fn a_read_of_many_names_checks_the_walk_once() {
+        let Some((db, _)) = published().await else {
+            return;
+        };
+        let pool = &db.pool;
+        let labels: Vec<String> = (1..=5).map(|token| format!("name{token}")).collect();
+        for (token, label) in (1..).zip(&labels) {
+            mint(pool, token, A, label).await;
+        }
+        walked(pool, 15, DCL_REGISTRAR, 1).await;
+        async fn event_scans(tx: &mut PgConnection) -> i64 {
+            sqlx::query_scalar(
+                "SELECT (seq_scan + idx_scan)::int8 FROM pg_stat_xact_user_tables \
+                 WHERE relid = 'shop.nft_event'::regclass",
+            )
+            .fetch_one(tx)
+            .await
+            .unwrap()
+        }
+        for (last, expected) in [(10, 0), (20, 1)] {
+            cursor_at(pool, last, 10).await;
+            let mut tx = pool.begin().await.unwrap();
+            let (names, show) = (Catalogue::Mainnet, Purpose::Display);
+            let start = event_scans(&mut tx).await;
+            let owned = owned_on(names, &mut tx, A, show).await.unwrap();
+            assert_eq!(owned.value.len(), 5);
+            let one = event_scans(&mut tx).await;
+            let (_, holders) = holders_on(names, &mut tx, &labels, show).await.unwrap();
+            assert_eq!(holders.len(), 5);
+            let labelled = event_scans(&mut tx).await;
+            let owners = [A.to_owned(), B.to_owned()];
+            let many = owned_of_on(names, &mut tx, &owners, show).await.unwrap();
+            assert_eq!(many.value[A].len(), 5);
+            let end = event_scans(&mut tx).await;
+            assert_eq!(
+                [one - start, labelled - one, end - labelled],
+                [expected; 3],
+                "walked to {last}, folded to 10"
+            );
+        }
+        db.drop().await;
     }
 
     /// A held publication holds back the walker: a cursor update (a fold's

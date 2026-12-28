@@ -11,7 +11,7 @@ use bevy::{
     ecs::{
         query::Has,
         schedule::{ExecutorKind, ScheduleLabel},
-        system::SystemParam,
+        system::{ScheduleSystem, SystemParam},
     },
     math::{FloatOrd, Vec3A, Vec3Swizzles},
     platform::collections::{HashMap, HashSet},
@@ -23,12 +23,13 @@ use bevy::{
     winit::WinitWindows,
 };
 
+use bevy_console::PrintConsoleLine;
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
     sets::{SceneLoopSets, SceneSets},
     structs::{
         AppConfig, AppError, CurrentRealm, DebugInfo, EditorMode, NoRenderApp, PreviewMode,
-        PrimaryCamera, PrimaryUser, SessionGraphics, TimeOfDay,
+        PrimaryCamera, PrimaryUser, TimeOfDay,
     },
     util::{dcl_assert, TryPushChildrenEx},
 };
@@ -94,6 +95,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;
@@ -112,7 +114,7 @@ pub struct SceneUpdates {
     pub eligible_jobs: usize,
     pub loop_end_time: Instant,
     /// The frame length `run_scene_loop` last targeted (vsync refresh rate or the fps target,
-    /// with the session override); None when the target is uncapped (fps 0).
+    /// a run's override included); None when the target is uncapped (fps 0).
     pub frame_target: Option<Duration>,
     pub scene_queue: VecDeque<(Entity, FloatOrd)>,
     /// Engine frames since startup (one per `update_scene_priority` run).
@@ -170,6 +172,13 @@ pub struct CrdtSnapshotEvent {
 pub struct EntityAllocatedEvent {
     pub scene_entity: Entity,
     pub results: Vec<Result<dcl_component::SceneEntityId, dcl_types::AllocError>>,
+}
+
+/// Carries the response to a [`RendererResponse::Profile`] request.
+#[derive(Event)]
+pub struct SceneProfileEvent {
+    pub scene_entity: Entity,
+    pub profile: Result<dcl_types::SceneProfile, String>,
 }
 
 // event which can be sent from anywhere to trigger replacing the current scene with the one specified
@@ -276,7 +285,7 @@ pub struct SceneLoopTiming {
     /// Scenes still eligible for a tick when the loop ended.
     pub eligible_scene_jobs_left_count: u32,
     /// The monitor's refresh rate in whole hertz, rounded up past it (60 Hz gives 61), when winit
-    /// reports one (native only). See [`SessionGraphics::paced_fps`].
+    /// reports one (native only). See [`AppConfig::paced_fps`].
     pub refresh_hz: Option<usize>,
 }
 
@@ -291,6 +300,21 @@ impl Default for SceneLoopSchedule {
         Self {
             schedule: Schedule::new(SceneLoopLabel),
         }
+    }
+}
+
+impl SceneLoopSchedule {
+    /// Adds systems to every pass of the scene loop; give each one a `SceneLoopSets` set.
+    ///
+    /// Call it while building a plugin, after `SceneRunnerPlugin` has inserted this resource.
+    /// `run_scene_loop` takes the schedule out for the frame and puts it back afterwards, so
+    /// systems added while the loop runs are lost.
+    pub fn add_systems<M>(
+        &mut self,
+        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+    ) -> &mut Self {
+        self.schedule.add_systems(systems);
+        self
     }
 }
 
@@ -399,7 +423,7 @@ impl Plugin for SceneRunnerPlugin {
         app.init_resource::<HudFocus>();
         // shared by pointer results, trigger areas and the avatar crate — owned here so
         // trigger areas keep working when the pointer-result systems are skipped
-        app.init_resource::<update_scene::pointer_results::AvatarColliders>();
+        app.add_plugins(update_scene::pointer_results::AvatarColliderSetsPlugin);
         app.init_resource::<update_scene::pointer_results::PointerRay>();
         // Default false; the app entry overrides it from the --editor arg / boot param.
         app.init_resource::<EditorMode>();
@@ -425,6 +449,7 @@ impl Plugin for SceneRunnerPlugin {
         app.add_event::<AppError>();
         app.add_event::<CrdtSnapshotEvent>();
         app.add_event::<EntityAllocatedEvent>();
+        app.add_event::<SceneProfileEvent>();
 
         app.configure_sets(
             Update,
@@ -532,14 +557,12 @@ fn run_scene_loop(world: &mut World) {
         .ok()
         .and_then(|window_ent| winit_windows.and_then(|ww| ww.get_window(window_ent)))
         .and_then(|window| window.current_monitor())
-        .and_then(|monitor| monitor.refresh_rate_millihertz());
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        // a Wayland output can report 0 for "not known"
+        .filter(|rr| *rr > 0);
     // TODO this should use video mode if we add fullscreen video modes
     let refresh_hz = refresh_rate.map(|rr| ((rr as f64 + 999.0) / 1000.0).ceil() as usize);
-    let fps = SessionGraphics::paced_fps(
-        world.get_resource::<SessionGraphics>(),
-        world.resource::<AppConfig>(),
-        refresh_hz,
-    ) as f64;
+    let fps = world.resource::<AppConfig>().paced_fps(refresh_hz) as f64;
     let scene_threads = world.resource::<AppConfig>().scene_threads;
     let mut loop_schedule = world.resource_mut::<SceneLoopSchedule>();
     let mut schedule = std::mem::take(&mut loop_schedule.schedule);
@@ -1320,6 +1343,102 @@ mod player_scenes_tests {
 }
 
 #[cfg(test)]
+mod unsupported_scene_tests {
+    use super::*;
+
+    /// A scene the engine cannot read all of runs on, and the player is told once, however
+    /// often that is said of it.
+    #[test]
+    fn a_scene_the_engine_cannot_read_all_of_runs_and_the_player_is_told_once() {
+        let mut app = App::new();
+        app.init_resource::<CrdtExtractors>();
+        let world = app.world_mut();
+        world.insert_resource(scene_spawn_slice::tests::scene_updates(None));
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Toasts>();
+        world.init_resource::<Time>();
+        world.init_resource::<Events<RpcCallEvent>>();
+        world.init_resource::<Events<CrdtSnapshotEvent>>();
+        world.init_resource::<Events<EntityAllocatedEvent>>();
+        world.init_resource::<Events<SceneProfileEvent>>();
+        world.init_resource::<Events<PrintConsoleLine>>();
+
+        let root = world.spawn(DeletedSceneEntities::default()).id();
+        let mut context = RendererSceneContext::new(
+            SceneId(root),
+            String::new(),
+            String::new(),
+            false,
+            0,
+            "Somewhere".to_owned(),
+            IVec2::ZERO,
+            Default::default(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        context.state = SceneState::Live {
+            handle: SceneThreadHandle {
+                sender: tokio::sync::mpsc::unbounded_channel().0,
+                kill_guard: None,
+                wake: SceneWake::default(),
+            },
+            in_flight: true,
+        };
+        world.entity_mut(root).insert(context);
+
+        let receive = world.register_system(receive_scene_updates);
+        let sender = world.resource::<SceneUpdates>().sender.clone();
+        for _ in 0..2 {
+            sender
+                .try_send((SceneId(root), SceneResponse::Unsupported("why".to_owned())))
+                .unwrap();
+            world.run_system(receive).unwrap();
+        }
+
+        let context = world.get::<RendererSceneContext>(root).unwrap();
+        assert!(!context.broken());
+        let mut lines = world.resource_mut::<Events<PrintConsoleLine>>();
+        let lines = lines
+            .drain()
+            .map(|line| line.line.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("\"Somewhere\" may not look or work as it should"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_title_is_told_quoted_on_one_line_and_short() {
+        assert_eq!(as_told(" Somewhere "), "\"Somewhere\"");
+        // nothing that ends the line or turns it round, and no run of spaces
+        for title in [
+            "Some\nwhere",
+            " Some\nwhere\u{7}\t",
+            "Some\r\nwhere",
+            "Some\u{2028}where",
+            "Some\u{202E}where",
+        ] {
+            assert_eq!(as_told(title), "\"Some where\"", "{title:?}");
+        }
+        assert_eq!(
+            as_told("\u{202E}\n\u{2066}"),
+            format!("\"{}\"", initialize_scene::UNTITLED)
+        );
+        let long = "x".repeat(100);
+        assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
+    }
+}
+
+#[cfg(test)]
 mod get_ray_tests {
     use super::*;
     use crate::initialize_scene::PointerResult;
@@ -1786,6 +1905,10 @@ mod dispatch_dt_tests {
     }
 }
 
+/// Advance this scene by a fixed interval per dispatch during offline capture.
+#[derive(Component)]
+pub struct FixedCaptureClock;
+
 fn send_scene_updates(
     mut scenes: Query<(
         Entity,
@@ -1793,6 +1916,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
+        Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
@@ -1862,7 +1986,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them
@@ -1883,7 +2007,8 @@ fn send_scene_updates(
 
     updates.scene_queue.pop_front();
 
-    let (_, mut context, scene_transform, is_super, traffic) = scenes.get_mut(ent).unwrap();
+    let (_, mut context, scene_transform, is_super, traffic, capture) =
+        scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
     let Some(sender) = context.sender().cloned() else {
@@ -2028,7 +2153,11 @@ fn send_scene_updates(
     // add engine info, only for the scene actually being sent
     buf.clear();
     DclWriter::new(buf).write(&PbEngineInfo {
-        frame_number: engine_info.frame.0,
+        frame_number: if capture {
+            context.tick_number
+        } else {
+            engine_info.frame.0
+        },
         total_runtime: context.total_runtime as f32,
         tick_number: context.tick_number,
         scene_hidden: engine_info.scene_hidden(),
@@ -2051,7 +2180,12 @@ fn send_scene_updates(
     };
 
     let now = time.elapsed_secs_f64();
-    let dt = dispatch_dt(context.tick_number, context.last_sent, now);
+    let dt = if capture && context.tick_number > SCENE_FIRST_DISPATCH_TICK {
+        // The guest clock advances independently of asset I/O.
+        1.0 / 30.0
+    } else {
+        dispatch_dt(context.tick_number, context.last_sent, now)
+    };
 
     let crdt = context.crdt_store.take_updates();
     if let Some(mut traffic) = traffic {
@@ -2073,6 +2207,22 @@ fn send_scene_updates(
     updates.eligible_jobs -= 1;
 }
 
+/// A scene's title as a line of the engine's own in the chat has it: quoted, on one line, and
+/// at most `TOLD_TITLE` characters of it.
+fn as_told(title: &str) -> String {
+    const TOLD_TITLE: usize = 40;
+    use common::text::{capped, unbroken};
+    let title = title.chars().map(unbroken).collect::<String>();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // one with nothing to show is named as one with no title
+    let title = if title.is_empty() {
+        initialize_scene::UNTITLED.to_owned()
+    } else {
+        title
+    };
+    format!("\"{}\"", capped(&title, TOLD_TITLE, |c| c))
+}
+
 // system to run the current active script
 fn receive_scene_updates(
     mut commands: Commands,
@@ -2084,7 +2234,11 @@ fn receive_scene_updates(
     mut toaster: Toaster,
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
+    mut profile_events: EventWriter<SceneProfileEvent>,
+    mut console_lines: EventWriter<PrintConsoleLine>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
+    // the scenes the player has been told the engine cannot read all of, by hash
+    mut told: Local<HashSet<std::sync::Arc<str>>>,
 ) {
     loop {
         let maybe_completed_job = match updates.receiver().try_recv() {
@@ -2101,6 +2255,13 @@ fn receive_scene_updates(
                     entity_allocated_events.write(EntityAllocatedEvent {
                         scene_entity: scene_id.0,
                         results,
+                    });
+                    None
+                }
+                SceneResponse::Profile(profile) => {
+                    profile_events.write(SceneProfileEvent {
+                        scene_entity: scene_id.0,
+                        profile,
                     });
                     None
                 }
@@ -2126,7 +2287,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::CompareSnapshot(compare) => {
                     debug!("[{scene_id:?}] requested snapshot");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,
@@ -2150,6 +2315,29 @@ fn receive_scene_updates(
                         });
                     }
                     Some(root)
+                }
+                SceneResponse::Unsupported(why) => {
+                    if let Ok(mut context) = scenes.get_mut(scene_id.0) {
+                        warn!(
+                            "[{scene_id:?}] {} ({}): the engine cannot read all that its SDK writes: {why}",
+                            context.title, context.hash
+                        );
+                        let timestamp = context.total_runtime;
+                        context.log(SceneLogMessage {
+                            timestamp,
+                            level: SceneLogLevel::SceneError,
+                            message: format!(
+                                "the engine cannot read all that this scene's SDK writes: {why}"
+                            ),
+                        });
+                        if told.insert(context.hash.clone()) {
+                            console_lines.write(PrintConsoleLine::new(format!(
+                                "{} may not look or work as it should: this version of Decentraland doesn't support everything in the SDK it was built with.",
+                                as_told(&context.title)
+                            )));
+                        }
+                    }
+                    None
                 }
                 SceneResponse::Ok(census, mut crdt, runtime, messages, rpc_calls) => {
                     // scene ids are the scene root entity
@@ -2234,7 +2422,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
                     debug!("[{scene_id:?}] immediate rpc: {call:?}");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,

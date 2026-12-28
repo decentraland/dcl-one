@@ -415,7 +415,7 @@ fn web_extensions() -> [Extension; 3] {
 }
 
 // main scene processing thread - constructs an isolate and runs the scene
-pub(crate) fn scene_thread(
+pub fn scene_thread(
     initial_crdt_store: CrdtStore,
     scene_context: CrdtContext,
     storage_root: String,
@@ -594,7 +594,7 @@ pub(crate) fn scene_thread(
             let array_buffer_bytes = guard
                 .try_borrow::<std::sync::Arc<array_buffers::ArrayBufferBudget>>()
                 .map_or(0, |budget| budget.used() as u64);
-            let outstanding = fetch::outstanding_calls(&guard);
+            let outstanding = fetch::outstanding_calls(&*guard);
             let open = websocket::open_sockets(&guard);
             let counters = guard.borrow_mut::<SceneResourceCounters>();
             counters.heap_used = heap.used_heap_size() as u64;
@@ -678,7 +678,7 @@ pub(crate) fn scene_thread(
 /// tick), so wall time would count idle waiting as script time; thread CPU time
 /// only advances while JS actually executes. Non-unix targets fall back to wall
 /// time.
-fn thread_cpu_us() -> u64 {
+pub(crate) fn thread_cpu_us() -> u64 {
     #[cfg(unix)]
     {
         let mut ts = libc::timespec {
@@ -1014,10 +1014,13 @@ mod tests {
                 Some(hash) => serde_json::json!({ "hashPayload": hash }),
                 None => serde_json::json!({}),
             };
-            request.response.send(Ok(vec![(
-                "x-identity-metadata".into(),
-                metadata.to_string(),
-            )]));
+            assert!(!request.takes_performed);
+            request
+                .response
+                .send(Ok(common::rpc::SignReply::Headers(vec![(
+                    "x-identity-metadata".into(),
+                    metadata.to_string(),
+                )])));
         }
         rt.block_on(runtime.run_event_loop(Default::default()))
             .unwrap();
@@ -1041,6 +1044,140 @@ mod tests {
                 format!(r#"{{"hashPayload":"{UNICODE_HASH}"}}"#)
             ]])
         );
+    }
+
+    /// An oversized message in a `sendBinary` batch is dropped alone: the call still resolves,
+    /// sends the rest, and subscribes to the bus to receive.
+    #[test]
+    fn send_binary_drops_only_the_oversized_message() {
+        let (mut runtime, _) = create_runtime(false, false, "test-send-binary", Default::default());
+        let op_state = runtime.op_state();
+        {
+            let mut state = op_state.borrow_mut();
+            state.put(context(false));
+            state.put(dcl_types::RpcCalls::default());
+            state.put(dcl_types::SceneResourceCounters::default());
+            state.put(dcl_types::SceneElapsedTime(0.0));
+            state.put(Vec::<dcl_types::SceneLogMessage>::default());
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let script = format!(
+            r#"
+            const big = new Uint8Array({});
+            require('~system/CommunicationsController')
+                .sendBinary({{
+                    data: [new Uint8Array([1]), big, new Uint8Array([2])],
+                    peerData: [{{ address: [], data: [big, new Uint8Array([3])] }}],
+                }})
+                .then((r) => `resolved ${{r.data.length}}`, (e) => `rejected ${{e}}`)
+                .then((s) => globalThis.__outcome = s);
+            "#,
+            dcl_types::MAX_BINARY_MESSAGE_BYTES + 1
+        );
+        runtime.execute_script("<test>", script).unwrap();
+        rt.block_on(runtime.run_event_loop(Default::default()))
+            .unwrap();
+        let outcome = runtime
+            .execute_script("<test>", ascii_str!("String(globalThis.__outcome)"))
+            .unwrap();
+        let outcome = {
+            deno_core::scope!(scope, runtime);
+            deno_core::v8::Local::new(scope, outcome).to_rust_string_lossy(scope)
+        };
+        assert_eq!(outcome, "resolved 0");
+        let calls =
+            std::mem::take(&mut **op_state.borrow_mut().borrow_mut::<dcl_types::RpcCalls>());
+        let mut sent = Vec::new();
+        let mut subscribed = false;
+        for call in calls {
+            match call {
+                common::rpc::RpcCall::SendMessageBus { data, .. } => sent.push(data),
+                common::rpc::RpcCall::SubscribeBinaryBus { .. } => subscribed = true,
+                _ => (),
+            }
+        }
+        let binary = dcl_types::CommsMessageType::Binary as u8;
+        assert_eq!(sent, [vec![binary, 1], vec![binary, 2], vec![binary, 3]]);
+        assert!(subscribed);
+    }
+
+    /// Once the send budget runs out mid-batch, `sendBinary` stops calling the op and counts the
+    /// rest as dropped in one go; it still resolves and receives.
+    #[test]
+    fn send_binary_counts_the_rest_once_the_budget_is_used_up() {
+        let (mut runtime, _) = create_runtime(false, false, "test-send-binary", Default::default());
+        let op_state = runtime.op_state();
+        {
+            let mut state = op_state.borrow_mut();
+            state.put(context(false));
+            state.put(dcl_types::RpcCalls::default());
+            state.put(dcl_types::SceneResourceCounters::default());
+            state.put(dcl_types::SceneElapsedTime(0.0));
+            state.put(Vec::<dcl_types::SceneLogMessage>::default());
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let script = format!(
+            r#"
+            const small = Array.from({{ length: 300 }}, () => new Uint8Array([1]));
+            require('~system/CommunicationsController')
+                .sendBinary({{
+                    data: [],
+                    peerData: [
+                        {{
+                            address: [
+                                '0x1111111111111111111111111111111111111111',
+                                '0x2222222222222222222222222222222222222222',
+                            ],
+                            data: small,
+                        }},
+                        {{ address: [], data: [new Uint8Array({})] }},
+                    ],
+                }})
+                .then((r) => `resolved ${{r.data.length}}`, (e) => `rejected ${{e}}`)
+                .then((s) => globalThis.__outcome = s);
+            "#,
+            dcl_types::MAX_BINARY_MESSAGE_BYTES + 1
+        );
+        runtime.execute_script("<test>", script).unwrap();
+        rt.block_on(runtime.run_event_loop(Default::default()))
+            .unwrap();
+        let outcome = runtime
+            .execute_script("<test>", ascii_str!("String(globalThis.__outcome)"))
+            .unwrap();
+        let outcome = {
+            deno_core::scope!(scope, runtime);
+            deno_core::v8::Local::new(scope, outcome).to_rust_string_lossy(scope)
+        };
+        assert_eq!(outcome, "resolved 0");
+        let state = op_state.borrow();
+        let calls = state.borrow::<dcl_types::RpcCalls>();
+        let sent = calls
+            .iter()
+            .filter(|call| matches!(call, common::rpc::RpcCall::SendMessageBus { .. }))
+            .count();
+        let max = dcl_js::comms::MAX_SEND_MESSAGES_PER_TICK;
+        assert_eq!(sent, max);
+        assert!(calls
+            .iter()
+            .any(|call| matches!(call, common::rpc::RpcCall::SubscribeBinaryBus { .. })));
+        assert_eq!(
+            state
+                .borrow::<dcl_types::SceneResourceCounters>()
+                .comms_msgs_dropped,
+            (601 - max) as u64
+        );
+        // the oversized message after the budget ran out never reached the op
+        let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0].message.contains("messages this tick"));
     }
 
     /// The scene bundle shares a realm with the runtime, so anything left on the global
@@ -1430,5 +1567,73 @@ mod tests {
     #[test]
     fn client_follows_redirects() {
         assert_eq!(fetch_redirect_outcome(false), "200 arrived");
+    }
+
+    const PROXY_CHILD: &str = "DCL_DENO_PROXY_CHILD";
+
+    /// Scene requests ignore the system proxy variables: a proxy resolves the target itself,
+    /// out of reach of the scene address policy. Runs in a child process, so the variables
+    /// never reach the clients other tests build.
+    #[test]
+    fn scene_fetch_ignores_system_proxy_variables() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        if std::env::var_os(PROXY_CHILD).is_some() {
+            assert_eq!(fetch_redirect_outcome(false), "200 arrived");
+            println!("scene-fetch-proxy-check-complete");
+            return;
+        }
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        let proxied = Arc::new(AtomicUsize::new(0));
+        let counter = proxied.clone();
+        std::thread::spawn(move || {
+            for stream in proxy.incoming() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied",
+                );
+            }
+        });
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "js::tests::scene_fetch_ignores_system_proxy_variables",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PROXY_CHILD, "1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+        for name in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            child.env(name, &proxy_url);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("scene-fetch-proxy-check-complete"),
+            "{}:\n{stdout}\n{stderr}",
+            output.status
+        );
+        assert_eq!(
+            proxied.load(Ordering::SeqCst),
+            0,
+            "a scene request went through the proxy"
+        );
     }
 }

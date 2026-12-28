@@ -4,7 +4,11 @@ import {
   generateFeededComposite,
   generateMinimalComposite,
 } from '../../../client/feeded-local-fs';
-import { buildNodesHierarchy } from './build-nodes-hierarchy';
+import { Engine } from '@dcl/ecs';
+import type { Entity } from '@dcl/ecs';
+import { createComponents, createEditorComponents } from '../../../../sdk/components';
+import { buildNodesHierarchy, buildNodesHierarchyIfNotExists } from './build-nodes-hierarchy';
+import { addNodesComponentsToPlayerAndCamera } from './add-nodes-to-player-and-camera';
 
 const scene: Scene = {
   main: '',
@@ -78,5 +82,48 @@ describe('Migration: Build Node component hierarchy', () => {
       { entity: engine.PlayerEntity, children: [] },
       { entity: engine.CameraEntity, children: [] },
     ]);
+  });
+
+  describe('when the composite has no Nodes and the editor components come later', () => {
+    it('should still build a hierarchy with the root', async () => {
+      const engine = Engine();
+      const core = createComponents(engine);
+      const item = engine.addEntity();
+      core.Transform.create(item, {});
+      // The host runs the migrations right after loading such a composite...
+      buildNodesHierarchyIfNotExists(engine);
+      addNodesComponentsToPlayerAndCamera(engine);
+      // ...and registers the editor components after them.
+      const { Nodes } = createEditorComponents(engine);
+      await engine.update(1);
+
+      const value = Nodes.get(engine.RootEntity).value;
+      expect(value.find(n => n.entity === engine.RootEntity)?.children).toEqual([item]);
+      expect(value.some(n => n.entity === engine.PlayerEntity)).toBe(true);
+      expect(value.some(n => n.entity === engine.CameraEntity)).toBe(true);
+    });
+  });
+
+  describe('when the saved Nodes lack the root', () => {
+    it('should add it back with the entities no node lists', async () => {
+      const engine = Engine();
+      createComponents(engine);
+      const { Nodes } = createEditorComponents(engine);
+      const terrain = 512 as Entity;
+      const chunk = 513 as Entity;
+      Nodes.create(engine.RootEntity, {
+        value: [
+          { entity: engine.PlayerEntity, children: [] },
+          { entity: engine.CameraEntity, children: [] },
+          { entity: terrain, children: [chunk] },
+          { entity: chunk, children: [] },
+        ],
+      });
+      buildNodesHierarchyIfNotExists(engine);
+      await engine.update(1);
+      const value = Nodes.get(engine.RootEntity).value;
+      expect(value[0]).toEqual({ entity: engine.RootEntity, open: true, children: [terrain] });
+      expect(value).toHaveLength(5);
+    });
   });
 });

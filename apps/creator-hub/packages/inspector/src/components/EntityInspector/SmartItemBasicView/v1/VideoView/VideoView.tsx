@@ -6,7 +6,6 @@ import { withSdk, type WithSdkProps } from '../../../../../hoc/withSdk';
 import { useHasComponent } from '../../../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../../../hooks/sdk/useComponentInput';
 import { type LocalAssetDrop, getNode } from '../../../../../lib/sdk/drag-drop';
-import { withAssetDir } from '../../../../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../../../../redux/hooks';
 import { selectAssetCatalog } from '../../../../../redux/app';
 import { Block } from '../../../../Block';
@@ -53,7 +52,7 @@ export default React.memo(
           if (monitor.didDrop()) return;
           const node = context.tree.get(value)!;
           const model = getNode(node, context.tree, isVideo);
-          if (model) void handleDrop(withAssetDir(model.asset.src));
+          if (model) void handleDrop(model.asset.src);
         },
         canDrop: ({ value, context }: LocalAssetDrop) => {
           const node = context.tree.get(value)!;

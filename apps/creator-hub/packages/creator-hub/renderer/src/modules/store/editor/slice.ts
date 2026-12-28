@@ -3,10 +3,15 @@ import { captureException } from '@sentry/electron/renderer';
 import type { Scene } from '@dcl/schemas';
 import { createAsyncThunk } from '/@/modules/store/thunk';
 
-import { supportsMcp, supportsMultiInstance, supportsUiDesigner } from '/shared/flags';
+import {
+  supportsBevyRenderer,
+  supportsMcp,
+  supportsMultiInstance,
+  supportsUiDesigner,
+} from '/shared/flags';
 import type { DeployOptions } from '/shared/types/deploy';
 import { isProjectError, ProjectError, type Project } from '/shared/types/projects';
-import { type PreviewOptions } from '/shared/types/settings';
+import type { PreviewOptions, PreviewStartOptions } from '/shared/types/settings';
 import { isWorkspaceError } from '/shared/types/workspace';
 
 import { editor } from '#preload';
@@ -22,6 +27,7 @@ import { t } from '/@/modules/store/translation/utils';
 import { actions as deploymentActions } from '../deployment';
 import { registerDeployServer } from '../deployment/deploy-api';
 import { actions as workspaceActions } from '../workspace';
+import { hasOutdatedDependencies } from '../workspace/utils';
 
 // actions
 export const fetchVersion = createAsyncThunk('editor/fetchVersion', editor.getVersion);
@@ -29,7 +35,7 @@ export const install = createAsyncThunk('editor/install', editor.install);
 export const startInspector = createAsyncThunk('editor/startInspector', editor.startInspector);
 export const runScene = createAsyncThunk(
   'editor/runScene',
-  async ({ path, mobile, ...opts }: PreviewOptions & { path: string; mobile?: boolean }) => {
+  async ({ path, mobile, ...opts }: PreviewStartOptions & { path: string; mobile?: boolean }) => {
     await editor.runScene({ path, opts, mobile });
   },
 );
@@ -288,6 +294,8 @@ export type EditorState = {
   supportsMultiInstance: boolean;
   supportsMcp: boolean;
   supportsUiDesigner: boolean;
+  // Whether the open scene's SDK can run the Bevy editor; null until its version is read.
+  supportsBevyRenderer: boolean | null;
   project?: Project;
   capabilityPath: string | null;
   // The scene last asked to open. Set as soon as it starts opening, unlike `project`.
@@ -318,6 +326,7 @@ const initialState: EditorState = {
   supportsMultiInstance: false,
   supportsMcp: false,
   supportsUiDesigner: false,
+  supportsBevyRenderer: null,
   capabilityPath: null,
   inspectorPort: 0,
   publishPort: 0,
@@ -353,6 +362,7 @@ export const slice = createSlice({
       state.supportsMultiInstance = false;
       state.supportsMcp = false;
       state.supportsUiDesigner = false;
+      state.supportsBevyRenderer = null;
       state.capabilityPath = action.meta.arg.path;
       state.error = null;
     });
@@ -361,6 +371,12 @@ export const slice = createSlice({
       state.supportsMultiInstance = supportsMultiInstance(action.payload.version);
       state.supportsMcp = supportsMcp(action.payload.version);
       state.supportsUiDesigner = supportsUiDesigner(action.payload.version);
+      state.supportsBevyRenderer = supportsBevyRenderer(action.payload.version);
+    });
+    // A version that can't be read opens the scene in Babylon rather than waiting forever.
+    builder.addCase(workspaceActions.fetchSdkCommandsVersion.rejected, (state, action) => {
+      if (state.capabilityPath !== null && action.meta.arg !== state.capabilityPath) return;
+      state.supportsBevyRenderer = false;
     });
     builder.addCase(workspaceActions.runProject.fulfilled, (state, action) => {
       state.project = action.payload;
@@ -504,6 +520,16 @@ export const slice = createSlice({
           event: 'install-dependencies',
         },
       });
+      state.isInstallingProject = false;
+    });
+    // An update reads the installed versions before it installs: the scene counts as installing from
+    // the start, so no second update begins meanwhile. The install itself clears the flag.
+    builder.addCase(workspaceActions.updatePackages.pending, (state, { meta }) => {
+      if (hasOutdatedDependencies(meta.arg.dependencyAvailableUpdates)) {
+        state.isInstallingProject = true;
+      }
+    });
+    builder.addCase(workspaceActions.updatePackages.rejected, state => {
       state.isInstallingProject = false;
     });
     builder.addCase(workspaceActions.saveAndGetThumbnail.fulfilled, (state, action) => {

@@ -78,6 +78,7 @@ impl axum::serve::Listener for Listener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (io, address) = axum::serve::Listener::accept(&mut self.0).await;
+        let _ = io.set_nodelay(true);
         (AcceptedIo::new(io, Signal::default()), address)
     }
 
@@ -209,7 +210,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for AcceptedIo<S> {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use futures::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -638,7 +639,7 @@ mod tests {
         }
     }
 
-    async fn scripted_upgrade() -> (
+    pub(in super::super) async fn scripted_upgrade() -> (
         axum::extract::ws::WebSocket,
         tokio::io::DuplexStream,
         Signal,
@@ -812,5 +813,15 @@ mod tests {
             clock_guard.abort();
             task.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn accepted_sockets_enable_tcp_nodelay() {
+        let mut listener = Listener(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+        let client = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
+        let (accepted, _) = axum::serve::Listener::accept(&mut listener).await;
+        assert!(accepted.inner.nodelay().unwrap());
+        drop(client.await.unwrap());
     }
 }

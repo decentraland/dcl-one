@@ -67,7 +67,7 @@ import {
   useDiscountFlags
 } from '../../hooks/useCollectionDiscounts'
 import { useFeatureFlag } from '../../hooks/useFeatureFlag'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { useMediaQuery } from '@dcl/one-ui'
 import { useItemSyncs } from '../../hooks/useItemSync'
 import {
   useCollectionValidation,
@@ -812,7 +812,10 @@ const CollectionDetailPage = () => {
                 <CollectionActionsMenu
                   collection={collection}
                   address={address}
-                  onPreviewInWorld={hasItems ? () => previewCollectionFromDetail(collection.id, total) : undefined}
+                  onPreviewInWorld={
+                    // Only for who edits the items: a minter just sends copies of what is already approved.
+                    hasItems && canManage ? () => previewCollectionFromDetail(collection.id, total) : undefined
+                  }
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}
                   commentAs={commentAs}

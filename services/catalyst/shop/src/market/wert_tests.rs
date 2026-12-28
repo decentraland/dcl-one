@@ -51,7 +51,7 @@ fn settings_with_policy(
         api_url: api_url.to_owned(),
         api_key: "wert-api-key-example".to_owned(),
         policy: Arc::new(policy),
-        signer_budget: Arc::new(RateLimiter::new(requests_per_minute.get(), SIGN_WINDOW)),
+        signer_budget: Arc::new(signer_budget(requests_per_minute)),
     }
 }
 
@@ -666,6 +666,70 @@ async fn it_refuses_as_upstream_before_calling_wert() {
     );
 }
 
+/// The legacy order of a reported parcel is not signed for a card payment;
+/// the same order of another parcel is.
+#[tokio::test]
+async fn a_reported_token_is_not_bought_by_card() {
+    use alloy_sol_types::SolCall as _;
+    let (url, fake) = fake_wert(StatusCode::OK, json!({ "sessionId": "session-example" })).await;
+    let app = app_with(Some(test_settings(&url)));
+    let reported = crate::reported::a_reported_parcel();
+    for (parcel, status) in [
+        (reported.as_str(), StatusCode::FORBIDDEN),
+        ("1", StatusCode::OK),
+    ] {
+        let call = crate::evm::abi::executeOrderCall {
+            nftAddress: crate::land_authz::LAND_MAINNET
+                .land_registry
+                .parse()
+                .unwrap(),
+            assetId: parcel.parse().unwrap(),
+            price: alloy_primitives::U256::from(5),
+        };
+        let mut sent = request_body(None);
+        sent["message"]["sc_input_data"] = json!(format!("0x{}", hex::encode(call.abi_encode())));
+        let headers = signed_headers("post", PATH, MARKETPLACE, true).await;
+        let (got, body) = post(app.clone(), PATH, headers, sent).await;
+        assert_eq!(got, status, "{parcel}: {body}");
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["message"], Refusal::Reported.to_string());
+            assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
+        }
+    }
+}
+
+/// Data the rule can't read is not signed.
+#[tokio::test]
+async fn a_call_that_does_not_decode_is_not_bought_by_card() {
+    use alloy_sol_types::SolCall as _;
+    let (url, fake) = fake_wert(StatusCode::OK, json!({ "sessionId": "session-example" })).await;
+    let app = app_with(Some(test_settings(&url)));
+    let order = crate::evm::abi::executeOrderCall {
+        nftAddress: crate::land_authz::LAND_MAINNET
+            .land_registry
+            .parse()
+            .unwrap(),
+        assetId: crate::reported::a_reported_parcel().parse().unwrap(),
+        price: alloy_primitives::U256::from(5),
+    }
+    .abi_encode();
+    for data in [
+        format!("0x{}", hex::encode(&order[..order.len() - 1])),
+        "0xnothex".to_string(),
+    ] {
+        let mut sent = request_body(None);
+        sent["message"]["sc_input_data"] = json!(data);
+        let headers = signed_headers("post", PATH, MARKETPLACE, true).await;
+        let (status, body) = post(app.clone(), PATH, headers, sent).await;
+        assert_eq!(
+            (status, body["message"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Invalid message")),
+            "{data}"
+        );
+    }
+    assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
+}
+
 #[tokio::test]
 async fn a_session_wert_does_not_create_is_a_502_without_its_reply() {
     for (status, reply) in [
@@ -804,7 +868,18 @@ async fn the_configured_budget_refills_and_reports_the_token_wait() {
     let budget = wert.signer_budget.clone();
     let app = app_with(Some(wert));
     let auth = signed_headers("post", PATH, MARKETPLACE, true).await;
-    drop(budget.reserve(&address(), requests.get() - 1).unwrap());
+    // No database here: the spend falls back to this process's own bucket,
+    // the one the route then reads.
+    let nowhere = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+        .unwrap();
+    drop(
+        budget
+            .reserve(&nowhere, &address(), requests.get() - 1)
+            .await
+            .unwrap(),
+    );
     let (status, body) = post(app.clone(), PATH, auth.clone(), request_body(None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, headers, body) =
@@ -845,4 +920,35 @@ async fn the_pending_router_no_longer_claims_the_route() {
         (status, body["source"].as_str()),
         (StatusCode::SERVICE_UNAVAILABLE, Some("wert"))
     );
+}
+
+/// Two processes over one database give a wallet one signing budget between
+/// them: each limiter here is a process's own, built as the settings build it.
+#[tokio::test]
+async fn two_processes_share_one_signing_budget() {
+    let Some(pool) = crate::db::scratch::pool(2).await else {
+        eprintln!("SKIP: the shared signing budget needs CATALYST_TEST_DATABASE_URL");
+        return;
+    };
+    let budget = DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE;
+    // An hour's window, so no token returns while the test runs.
+    let process = || FleetLimiter::new(SIGN_SCOPE, budget.get(), Duration::from_secs(3600));
+    let processes = [process(), process()];
+    let wallet = format!(
+        "{:#x}",
+        random_key().parse::<PrivateKeySigner>().unwrap().address()
+    );
+    let mut admitted = 0;
+    for attempt in 0..2 * budget.get() as usize {
+        if processes[attempt % 2].allow(&pool, &wallet).await {
+            admitted += 1;
+        }
+    }
+    assert_eq!(admitted, budget.get(), "the budget, not twice it");
+    // The settings spend that scope.
+    let settings = signer_budget(NonZeroU32::new(budget.get() * 60).unwrap());
+    assert!(matches!(
+        settings.reserve(&pool, &wallet, 1).await,
+        Err(RateLimitDenial::RetryAfter(_))
+    ));
 }

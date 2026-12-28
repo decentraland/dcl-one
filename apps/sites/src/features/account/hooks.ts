@@ -11,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
-import { optOutOfCredits } from "@/data/lib/account/credits";
 import {
   confirmEmail,
   putEmail,
@@ -22,7 +21,6 @@ import {
 import {
   ACCOUNT_STALE_MS,
   accountKeys,
-  creditsStatusQuery,
   subscriptionQuery,
 } from "@/data/lib/account/queries";
 
@@ -107,30 +105,21 @@ export function useUpdateSubscription() {
  */
 export function useSetEmail() {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: ({ identity, email }: { identity: AuthIdentity; email: string }) =>
-      putEmail(identity, email),
+  const subscriptionReadCount = (signer: string) =>
+    client.getQueryState(accountKeys.subscription(signer))?.dataUpdateCount ?? 0;
+  const mutation = useMutation({
+    mutationFn: async ({ identity, email }: { identity: AuthIdentity; email: string }) => {
+      await putEmail(identity, email);
+      // Count reads from acceptance: a concurrent read before the PUT completed cannot confirm it.
+      return subscriptionReadCount(identity.signer);
+    },
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.subscription(identity.signer) }),
   });
-}
-
-export function useCreditsStatus(identity: AuthIdentity | null) {
-  return useQuery(
-    identity
-      ? creditsStatusQuery(identity)
-      : { queryKey: accountKeys.creditsStatus(""), queryFn: skipToken, staleTime: ACCOUNT_STALE_MS },
-  );
-}
-
-/** The DELETE has no reply body, so the status is read again rather than written from the browser. */
-export function useOptOutOfCredits() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: ({ identity }: { identity: AuthIdentity }) => optOutOfCredits(identity),
-    onSuccess: (_result, { identity }) =>
-      client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
-  });
+  return {
+    ...mutation,
+    awaitingRead: mutation.isSuccess && subscriptionReadCount(mutation.variables.identity.signer) === mutation.data,
+  };
 }
 
 /** Unsigned: the emailed link names the account, which this browser may not be signed in as. */

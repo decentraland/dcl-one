@@ -2,7 +2,12 @@ import type { Scene } from '@dcl/schemas';
 import { getProjectWorldName } from '/@/lib/project-world';
 import { captureException } from '@sentry/electron/renderer';
 
-import { FORCE_UPDATE_SDK_VERSIONS, FORCE_UPDATE_TAG, shouldUpdateDependencies } from './utils';
+import {
+  FORCE_UPDATE_SDK_VERSIONS,
+  FORCE_UPDATE_TAG,
+  LATEST_TAG,
+  shouldUpdateDependencies,
+} from './utils';
 import { actions } from './index';
 import { fs, npm, pkg, scene, settings, skills, workspace } from '#preload';
 
@@ -84,6 +89,17 @@ const installForcedSdkUpdate = async (path: string) => {
   }
 };
 
+const updateUnguardedProtocol = async (path: string) => {
+  try {
+    await npm.updateUnguardedProtocol(path);
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'workspace', event: 'protocol-update' },
+      extra: { path },
+    });
+  }
+};
+
 export const installProject = createAsyncThunk(
   'npm/install',
   async ({ path, packages }: { path: string; packages?: string[] }, { dispatch }) => {
@@ -96,7 +112,10 @@ export const installProject = createAsyncThunk(
       });
       throw error;
     }
-    if (!packages) await installForcedSdkUpdate(path);
+    if (!packages) {
+      await installForcedSdkUpdate(path);
+      await updateUnguardedProtocol(path);
+    }
     await npm.getContextFiles(path);
     await dispatch(fetchSdkCommandsVersion(path));
   },
@@ -119,14 +138,38 @@ export const createProjectAndInstall = createAsyncThunk(
     dispatch(installProject({ path }));
   },
 );
+// Resolves with the updates it made, read from the scene before and after the install: an update can
+// ask for a dist-tag, and what the outdated check found can be older than the last install.
 export const updatePackages = createAsyncThunk(
   'workspace/updatePackages',
-  async (project: Project, { dispatch }) => {
-    const latestPackages = Object.entries(project.dependencyAvailableUpdates).map(
-      ([pkg, { latest }]) => `${pkg}@${latest}`,
+  async (project: Project, { dispatch }): Promise<DependencyState> => {
+    const updates = Object.entries(project.dependencyAvailableUpdates);
+    if (updates.length === 0) return {};
+    const packages = updates.map(([name, { latest }]) => `${name}@${latest}`);
+    const readVersions = () =>
+      Promise.all(updates.map(([name]) => pkg.getPackageVersion(project.path, name)));
+    const before = await readVersions();
+    await dispatch(installProject({ path: project.path, packages })).unwrap();
+    const after = await readVersions();
+    return Object.fromEntries(
+      updates.map(([name, { current, latest }], idx) => [
+        name,
+        { current: before[idx] ?? current, latest: after[idx] ?? latest },
+      ]),
     );
-    if (latestPackages.length === 0) return;
-    await dispatch(installProject({ path: project.path, packages: latestPackages })).unwrap();
+  },
+);
+// Updates a scene whose SDK is known to be too old for the Bevy editor. The SDK is always part of
+// the install, beside whatever else the outdated check reported: that check can time out or skip a
+// commit build, and the scene still needs a newer SDK. A version the check found for the SDK wins.
+export const updateSdk = createAsyncThunk(
+  'workspace/updateSdk',
+  async (project: Project, { dispatch }) => {
+    const dependencyAvailableUpdates: DependencyState = {
+      [PACKAGES.SDK_PACKAGE]: { current: '', latest: LATEST_TAG },
+      ...project.dependencyAvailableUpdates,
+    };
+    await dispatch(updatePackages({ ...project, dependencyAvailableUpdates })).unwrap();
   },
 );
 export const updateAvailableDependencyUpdates = createAsyncThunk(
@@ -197,8 +240,12 @@ export const runProject = createAsyncThunk(
     let dependencyAvailableUpdates: DependencyState = {};
 
     try {
-      if (hasNodeModules) await installForcedSdkUpdate(project.path);
-      else await dispatch(installProject({ path: project.path })).unwrap();
+      if (hasNodeModules) {
+        await installForcedSdkUpdate(project.path);
+        await updateUnguardedProtocol(project.path);
+      } else {
+        await dispatch(installProject({ path: project.path })).unwrap();
+      }
       dependencyAvailableUpdates = await workspace.getOutdatedPackages(project.path);
     } catch (error) {
       console.warn(

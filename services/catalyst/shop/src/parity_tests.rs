@@ -401,8 +401,8 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
-    let (status, body) = call(
+    // Who picked an item is not served; its count is, pickedByUser only when signed.
+    let (status, _) = call(
         app(),
         "GET",
         &format!("/v1/picks/{item}"),
@@ -410,15 +410,7 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["results"][0]["userAddress"].as_str(),
-            body["data"]["total"].as_i64(),
-            body["data"]["pages"].as_i64()
-        ),
-        (Some(other.as_str()), Some(1), Some(1))
-    );
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let (status, body) = get(app(), &format!("/v1/picks/{item}/stats")).await;
     assert_eq!(
         (
@@ -709,7 +701,7 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     let app = || market_router(state.clone());
     let admin = || shop_admin_router(state.clone());
     let path = format!("/v1/admin/campaigns/{id}");
-    let body = json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "tags": [format!("tag-{}", &t[..8]), "extra"], "enabled": true, "banner": { "desktopTitle": "Season" } });
+    let body = json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "tags": [format!("tag-{}", &t[..8]), "extra"], "enabled": true, "label": { "en": "Season", "es": "Temporada" } });
 
     let (status, out) = call(app(), "PUT", &path, HeaderMap::new(), Some(body.clone())).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no bearer: {out}");
@@ -731,6 +723,14 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
             out["data"]["collections"].as_array().map(Vec::len)
         ),
         (Some(id.as_str()), Some(true), Some(0))
+    );
+    assert_eq!(
+        (
+            out["data"]["label"]["es"].as_str(),
+            out["data"]["tabName"].as_str()
+        ),
+        (Some("Temporada"), Some("Season")),
+        "the label per locale, its English one as the tab name: {out}"
     );
     let (status, out) = call(
         admin(),
@@ -756,6 +756,32 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &path,
+        bearer("campaign-token"),
+        Some(json!({ "name": "Season", "mainTag": format!("tag-{}", &t[..8]), "banner": { "desktopTitle": "Season" } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an untyped banner is refused: {out}"
+    );
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &path,
+        HeaderMap::new(),
+        Some(json!({ "banner": { "desktopTitle": "Season" } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the bearer before the body: {out}"
+    );
 
     let (status, out) = get(app(), &format!("/v1/campaigns/{id}")).await;
     assert_eq!(
@@ -825,6 +851,81 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
         "{out}"
     );
 
+    // Items: only items of approved collections; the campaign reads them back.
+    let items_path = format!("/v1/admin/campaigns/{id}/items");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "items": [format!("{unapproved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        HeaderMap::new(),
+        Some(json!({ "items": [format!("{approved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "items": vec!["x".repeat(64); 400] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "past the items body cap: {out}"
+    );
+    // A body the client stops sending is not one too large.
+    let cut_short = Body::from_stream(futures::stream::iter([
+        Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{\"items\":[")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri(&items_path)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bearer("campaign-token").iter() {
+        req = req.header(k, v);
+    }
+    let resp = app().oneshot(req.body(cut_short).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a body cut short");
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "nope": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
+        admin(),
+        "PUT",
+        &format!("/admin/campaigns/{id}/items"),
+        bearer("campaign-token"),
+        Some(json!({ "items": [format!("{approved}-0")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let (_, out) = get(app(), &format!("/v1/campaigns/{id}")).await;
+    assert_eq!(
+        (
+            out["data"]["items"][0]["contractAddress"].as_str(),
+            out["data"]["items"][0]["itemId"].as_str()
+        ),
+        (Some(approved.as_str()), Some("0")),
+        "{out}"
+    );
+
     // A window in the past is not active; delete ends it.
     let (status, out) = call(app(), "PUT", &path, bearer("campaign-token"), Some(json!({ "name": "Over", "mainTag": format!("tag-{}", &t[..8]), "enabled": true, "startsAt": 1_000, "endsAt": 2_000 }))).await;
     assert_eq!(
@@ -860,18 +961,20 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
 }
 
 fn item_order_json(signer: &str, contract: &str, item_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "5000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
 }
 
 fn token_order_json(signer: &str, contract: &str, token_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_nft_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 3, "contractAddress": "{contract}", "tokenId": "{token_id}", "extra": "0x"}} ],
              "received": [ {{"assetType": 2, "contractAddress": "0x2222222222222222222222222222222222222222", "amount": "2500000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -1027,7 +1130,11 @@ async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_sh
     state.refresh_feature_flags().await.unwrap();
     assert!(!state.marketplace_features(), "absent reads off");
 
-    assert_eq!(stored().await, before, "the shared dapps row is Social's");
+    assert_eq!(
+        stored().await,
+        before,
+        "only the shared publisher writes the dapps row"
+    );
     state.set_marketplace_features(true);
 }
 
@@ -1039,6 +1146,7 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     };
     let pool = state.pool.clone();
     let _rows = MIRROR_STATE_LOCK.lock().await;
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
     let t = tag();
     let contract = contract_of(&t, 4);
     let creator = sf::address().to_lowercase();
@@ -1096,9 +1204,15 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
         "0x{}",
         hex::encode(sf::wallet().sign_hash_sync(&hash).unwrap().as_bytes())
     );
-    let old_id = listings::create_trade(&pool, None, &trade, &creator, 1_000)
-        .await
-        .unwrap();
+    let old_id = listings::create_trade(
+        &pool,
+        None,
+        &trade,
+        &creator,
+        *listings::test_support::NOW_MS,
+    )
+    .await
+    .unwrap();
     let (status, body) = call(
         app(),
         "POST",

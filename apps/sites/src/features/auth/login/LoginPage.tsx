@@ -6,10 +6,12 @@
 // browser and phone wallets directly; every session lasts a month, as upstream's. Upstream's Fortmatic option goes
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
-import { dclLogoUrl as logo, DesktopLogin, Button } from "@dcl/one-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { profileTarget } from "./profile-target";
+import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
 
+import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
 import { checkClockSync } from "@/data/lib/auth/clock-sync";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
@@ -113,14 +115,22 @@ function Backdrop() {
   );
 }
 
-function Tip({ text, large, arrow, children }: { text: string; large?: boolean; arrow?: boolean; children: React.ReactNode }) {
+// Mounted on hover or keyboard focus, so the closed tip is not read with the option, and Escape closes it. While open
+// it describes the option, unless it only repeats the option's name (`names`).
+function Tip({
+  text,
+  names = false,
+  children,
+}: {
+  text: string;
+  names?: boolean;
+  children: (anchor: (node: HTMLButtonElement | null) => void) => ReactNode;
+}) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return (
-    <span className={styles.tip}>
-      {children}
-      <span className={styles.tipText} role="tooltip" data-size={large ? "large" : undefined} data-arrow={arrow}>
-        {text}
-      </span>
-    </span>
+    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} keepInViewport anchor={anchor} labelChild={names}>
+      {children(setAnchor)}
+    </Tooltip>
   );
 }
 
@@ -128,12 +138,17 @@ type OptionProps = { option: ConnectionOption; busy: boolean; metamask: boolean;
 
 function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
-  const button = (
+  const button = (ref?: (node: HTMLButtonElement | null) => void) => (
     <button
+      ref={ref}
       type="button"
       className={`${styles.button} ${styles.primary}`}
-      disabled={busy || missingMetaMask}
-      onClick={() => onConnect(option)}
+      // Without the extension the option stays focusable, so a keyboard reaches the tip that says why it is off.
+      disabled={busy}
+      aria-disabled={missingMetaMask || undefined}
+      onClick={() => {
+        if (!missingMetaMask) onConnect(option);
+      }}
       data-testid={`primary-${option}-button`}
     >
       <span className={styles.primaryIcon} aria-hidden="true">
@@ -144,29 +159,29 @@ function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
       <span>{t("connection.continue_with", { provider: OPTION_TITLES[option] })}</span>
     </button>
   );
-  return missingMetaMask ? (
-    <Tip text={t("connection.metamask_not_installed")} large arrow>
-      {button}
-    </Tip>
-  ) : (
-    button
-  );
+  return missingMetaMask ? <Tip text={t("connection.metamask_not_installed")}>{button}</Tip> : button();
 }
 
 function GridOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
   return (
-    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]}>
-      <button
-        type="button"
-        className={`${styles.button} ${styles.option}`}
-        disabled={busy || missingMetaMask}
-        aria-label={OPTION_TITLES[option]}
-        onClick={() => onConnect(option)}
-        data-testid={`more-${option}-button`}
-      >
-        <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
-      </button>
+    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]} names={!missingMetaMask}>
+      {(ref) => (
+        <button
+          ref={ref}
+          type="button"
+          className={`${styles.button} ${styles.option}`}
+          disabled={busy}
+          aria-disabled={missingMetaMask || undefined}
+          aria-label={OPTION_TITLES[option]}
+          onClick={() => {
+            if (!missingMetaMask) onConnect(option);
+          }}
+          data-testid={`more-${option}-button`}
+        >
+          <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
+        </button>
+      )}
     </Tip>
   );
 }
@@ -229,6 +244,8 @@ export type LoginPageProps = {
   walletSwitch?: boolean;
   /** A link for someone without an account yet: the title asks them to create one, until they say they have one. */
   newUser?: boolean;
+  /** Valid invite referrer carried from `/invite/:referrer` or `/play?referrer=`. */
+  referrer?: string | null;
   /**
    * The mobile app's sign-in (/auth/mobile): the page signs the player in as usual, with a session of `sessionMs`, then
    * hands it to `onSignedIn` instead of going on to the site. A signed-in visitor is not sent on, and a social sign-in
@@ -261,6 +278,7 @@ export default function LoginPage({
   loginMethod = null,
   walletSwitch = false,
   newUser = false,
+  referrer = null,
   handoff,
   authApiUrl = null,
 }: LoginPageProps) {
@@ -268,13 +286,12 @@ export default function LoginPage({
   const [isNewUser, setIsNewUser] = useState(newUser);
   const auth = useAuth();
   const tracker = useAuthTracker();
-  // A session made: onboarding's checkpoint 2, and the funnel's success. For the app's handoff the success waits until
+  // A session made: count the funnel's success. For the app's handoff the success waits until
   // the app has the session, and carries the method, as upstream's mobile flow does (MobileHandoff); on the website the
   // click carries the method.
   const handedOver = useRef<{ type: LoginType; method: ConnectionOption } | null>(null);
   const signedIn = useCallback(
     (identity: AuthIdentity, type: LoginType, method: ConnectionOption) => {
-      tracker.checkpointReached(identity.signer, method);
       if (handoff) handedOver.current = { type, method };
       else tracker.loginSuccess(identity.signer, type);
     },
@@ -292,6 +309,8 @@ export default function LoginPage({
   const walletConnect = useRef<AbortController | null>(null);
   // Each sign-in attempt's number; closing the modal or starting another makes an older attempt's answers stale.
   const attempt = useRef(0);
+  // Once signed in, only leaving the page cancels the profile check.
+  const redirect = useRef<AbortController | null>(null);
 
   // The phone's own option set and the browser's wallet are the browser's to report: they settle after hydration, so
   // the server's markup and the first client render agree.
@@ -305,17 +324,28 @@ export default function LoginPage({
     });
   }, []);
   useEffect(() => () => {
+    redirect.current?.abort();
+    redirect.current = null;
     attempt.current++;
     walletConnect.current?.abort();
   }, []);
-  // A reader who is already signed in goes straight on, as upstream sends them.
+  useEffect(() => {
+    if (referrer) storeReferrer(referrer);
+  }, [referrer]);
+  // A returning session follows the same profile check as a newly signed one.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
     // The mobile app's sign-in wants a session of its own, whatever this browser holds.
     if (handoff) return;
     const identity = getIdentity();
     if (identity && !isIdentityExpired(identity)) {
-      window.location.replace(safeRedirectTarget(redirectTo, new URL(window.location.href)));
+      const next = safeRedirectTarget(redirectTo, new URL(window.location.href));
+      const controller = new AbortController();
+      redirect.current = controller;
+      setModal({ state: "redirecting", detail: null, pairing: null });
+      void profileTarget(identity, next, { signal: controller.signal }).then(path => {
+        if (!controller.signal.aborted) window.location.replace(path);
+      });
     }
     // Only the session the page opens with counts: a sign-in made here navigates on its own.
   }, []);
@@ -331,7 +361,6 @@ export default function LoginPage({
   );
 
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
-  const returnToSite = useCallback(() => window.location.assign(target()), [target]);
   const metamask = client?.metamask ?? false;
   // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
   const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
@@ -349,9 +378,19 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "redirecting", detail: null, pairing: null });
-      returnToSite();
+      const active = identity ?? getIdentity();
+      const inviter = referrer ?? readStoredReferrer();
+      const controller = new AbortController();
+      redirect.current = controller;
+      const returnToSite = async () => {
+        if (controller.signal.aborted) return;
+        const next = target();
+        const destination = active ? await profileTarget(active, next, { inviter, signal: controller.signal }) : next;
+        if (!controller.signal.aborted) window.location.assign(destination);
+      };
+      void returnToSite();
     },
-    [handoff, returnToSite],
+    [handoff, referrer, target],
   );
 
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
@@ -383,6 +422,7 @@ export default function LoginPage({
 
   const connect = useCallback(
     async (option: ConnectionOption | null, walletRdns?: string) => {
+      if (redirect.current) return;
       if (option === "email") {
         const input = document.getElementById("dcl-email-input");
         input?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -403,7 +443,12 @@ export default function LoginPage({
         }
         setModal({ state: "redirecting", detail: null, pairing: null });
         try {
-          await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null);
+          const inviter = !handoff ? (referrer ?? readStoredReferrer()) : null;
+          if (inviter) {
+            await startMagicSignIn(magicApiKey, option, target(), null, inviter);
+          } else {
+            await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null);
+          }
         } catch (err) {
           tracker.loginError(err, "Social sign-in");
           if (live()) setModal({ state: "error-generic", detail: err instanceof Error ? err.message : null, pairing: null });
@@ -482,14 +527,14 @@ export default function LoginPage({
         }
       }
     },
-    [auth, finish, handoff, magicApiKey, sessionMs, signedIn, target, tracker],
+    [auth, finish, handoff, magicApiKey, referrer, sessionMs, signedIn, target, tracker],
   );
 
   // The method picked in the Explorer, started once, as its button would; one the layout doesn't offer, or
   // one that fails or is closed, leaves the page's own options.
   const requested = useRef(false);
   useEffect(() => {
-    if (requested.current || client == null || client.desktopShell) return;
+    if (redirect.current || requested.current || client == null || client.desktopShell) return;
     requested.current = true;
     const signer = walletSwitch ? getSuspendedWalletSigner() : null;
     const walletRdns = signer && browserWalletRdnsFor(signer);
@@ -507,6 +552,7 @@ export default function LoginPage({
 
   const sendCode = useCallback(
     async (email: string) => {
+      if (redirect.current) return;
       setEmailBusy(true);
       setEmailError(null);
       tracker.loginClick("email", "web2");
@@ -588,7 +634,7 @@ export default function LoginPage({
               <div className={styles.content}>
                 <h1 className={styles.title}>{t(isNewUser ? "connection.title_new_user" : "connection.title")}</h1>
                 {client?.desktopShell ? (
-                  <DesktopLogin beginSignIn={beginShellBrowserSignIn} onSignedIn={returnToSite} />
+                  <DesktopLogin beginSignIn={beginShellBrowserSignIn} onSignedIn={() => goOn(getIdentity())} />
                 ) : (
                   <>
                     <EmailInput busy={emailBusy} error={emailError} onSubmit={(email) => void sendCode(email)} onChange={() => setEmailError(null)} />

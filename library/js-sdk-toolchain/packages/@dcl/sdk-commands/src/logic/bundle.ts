@@ -165,7 +165,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
   // are baked into the engine at compile time (the entity counter initializer reads it)
   let maxCompositeEntity = 0
   if (!options.ignoreComposite) {
-    const composites = await getAllComposites(components, options.workingDirectory)
+    const composites = await getAllComposites(components, options.workingDirectory, { watch: options.watch })
     maxCompositeEntity = composites.maxCompositeEntity
   }
 
@@ -294,17 +294,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
     const root = path.resolve(options.workingDirectory)
     const outputFile = path.resolve(options.outputFile)
     const watcher = watch(root, {
-      ignored: (file: string) => {
-        const absolute = path.resolve(root, file)
-        const parts = path.relative(root, absolute).split(path.sep)
-        return (
-          parts.includes('node_modules') ||
-          parts.includes('dist') ||
-          absolute.endsWith('.crdt') ||
-          absolute.endsWith('.d.ts') ||
-          absolute === outputFile
-        )
-      },
+      ignored: bundleWatchIgnored(root, outputFile),
       ignoreInitial: true
     })
 
@@ -466,10 +456,13 @@ export function compositeLoader(components: BundleComponents, options: SinglePro
             compositeData = await getAllComposites(
               components,
               // we pass the build.initialOptions.absWorkingDir to build projects with multiple roots at once
-              build.initialOptions.absWorkingDir ?? options.workingDirectory
+              build.initialOptions.absWorkingDir ?? options.workingDirectory,
+              { watch: options.watch }
             )
 
-            if (compositeData.withErrors) {
+            if (compositeData.mainCrdtKept) {
+              printWarning(components.logger, i18next.t('warnings.bundle.main_crdt_kept'))
+            } else if (compositeData.withErrors) {
               printWarning(
                 components.logger,
                 'Some composites are not included because of errors while compiling them. There can be unexpected behavior in the scene, check the errors and try to fix them.'
@@ -504,7 +497,8 @@ export function compositeLoader(components: BundleComponents, options: SinglePro
         if (!compositeData && !options.ignoreComposite) {
           compositeData = await getAllComposites(
             components,
-            build.initialOptions.absWorkingDir ?? options.workingDirectory
+            build.initialOptions.absWorkingDir ?? options.workingDirectory,
+            { watch: options.watch }
           )
         }
 
@@ -755,4 +749,35 @@ export async function generateInitializeScriptsModule(
   )
 
   return { contents, watchFiles: scriptData.watchFiles }
+}
+
+/**
+ * Folders that version control, editors and coding agents keep in a scene. The bundle watcher
+ * skips them: no scene code lives there, and tools that sync into them, such as the agent skills
+ * Creator Hub links into `.claude/skills` and `.agents/skills`, would otherwise rebuild the scene
+ * on every sync. Other dot-named folders stay watched, since scene code may import from them.
+ */
+export const BUNDLE_WATCH_IGNORED_FOLDERS: ReadonlySet<string> = new Set(['.git', '.claude', '.agents', '.editor'])
+
+/**
+ * The bundle watcher's `ignored` test: dependencies, build output, generated files and the
+ * tool folders in `BUNDLE_WATCH_IGNORED_FOLDERS`, judged on the path relative to the scene root.
+ */
+export function bundleWatchIgnored(root: string, outputFile: string) {
+  return (file: string) => {
+    const absolute = path.resolve(root, file)
+    const relative = path.relative(root, absolute)
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      return false
+    }
+    const parts = relative.split(path.sep)
+    return (
+      parts.includes('node_modules') ||
+      parts.includes('dist') ||
+      parts.some((part) => BUNDLE_WATCH_IGNORED_FOLDERS.has(part)) ||
+      absolute.endsWith('.crdt') ||
+      absolute.endsWith('.d.ts') ||
+      absolute === outputFile
+    )
+  }
 }

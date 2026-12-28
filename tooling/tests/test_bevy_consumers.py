@@ -50,6 +50,16 @@ class ConsumerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.consumer_ready(jobs, 'headless')
 
+    def test_the_optional_arm64_lane_never_decides_headless_publication(self):
+        required = [job(name) for name in ci.HEADLESS_JOBS] + [job(ci.PRODUCERS['headless'])]
+        for outcome in ('success', 'failure', 'cancelled'):
+            with self.subTest(outcome=outcome):
+                self.assertTrue(ci.consumer_ready(required + [job(ci.HEADLESS_ARM64_JOB, outcome)], 'headless'))
+        with self.assertRaises(ValueError):
+            ci.consumer_ready(required + [job(ci.HEADLESS_ARM64_JOB)] * 2, 'headless')
+        with self.assertRaises(ValueError):
+            ci.consumer_ready(required[1:] + [job(ci.HEADLESS_ARM64_JOB)], 'headless')
+
     def test_callback_requires_all_expected_nonexpired_artifacts(self):
         run = {'id': 42, 'head_sha': 'a' * 40, 'run_attempt': 1}
         artifacts = [{'name': f'apis-sites-{kind}-{arch}', 'expired': False}
@@ -64,6 +74,21 @@ class ConsumerTests(unittest.TestCase):
             with patch.object(ci, 'api', return_value={'total_count': 4, 'artifacts': artifacts}):
                 self.assertTrue(ci.consumer_source(run, 'example/repo', 'images')['build'])
 
+    def test_headless_artifacts_need_the_required_platforms_and_take_arm64_when_built(self):
+        run = {'id': 42, 'head_sha': 'a' * 40, 'run_attempt': 1}
+        artifact = lambda platform: {'name': f'bevy-headless-{platform}-{"a" * 40}', 'expired': False}
+        required = [artifact(p) for p in ('linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64')]
+        jobs = [job(name) for name in ci.HEADLESS_JOBS] + [job(ci.PRODUCERS['headless'])]
+        with patch.object(ci, 'run_jobs', return_value=jobs):
+            for good in (required, required + [artifact('linux-arm64')]):
+                with self.subTest(artifacts=good), patch.object(ci, 'api', return_value={
+                        'total_count': len(good), 'artifacts': good}):
+                    self.assertTrue(ci.consumer_source(run, 'example/repo', 'headless')['build'])
+            for bad in (required[1:] + [artifact('linux-arm64')], required + [artifact('linux-arm64')] * 2):
+                with self.subTest(artifacts=bad), patch.object(ci, 'api', return_value={
+                        'total_count': len(bad), 'artifacts': bad}), self.assertRaises(ValueError):
+                    ci.consumer_source(run, 'example/repo', 'headless')
+
 
 class PlatformPackageTests(unittest.TestCase):
     def setUp(self):
@@ -75,12 +100,44 @@ class PlatformPackageTests(unittest.TestCase):
         self.launcher.write_text(json.dumps(self.package))
         self.names = list(self.package['optionalDependencies'])
 
-    def archive(self, name, version='0.1.0-42.commit-aaaaaaa', filename=None):
-        body = json.dumps({'name': name, 'version': version}).encode()
+    def archive(self, name, version='0.1.0-42.commit-aaaaaaa', filename=None, *,
+                cpu=None, declared_os=None, missing=None, mode=0o755, sidecar='file'):
+        os_name, arch = name.rsplit('-', 2)[1:]
+        body = json.dumps({'name': name, 'version': version, 'os': [declared_os or os_name], 'cpu': [cpu or arch]}).encode()
         with tarfile.open(self.root / (filename or name.split('/')[-1] + '.tgz'), 'w:gz') as tar:
             member = tarfile.TarInfo('package/package.json')
             member.size = len(body)
             tar.addfile(member, io.BytesIO(body))
+            for binary in ('headless', 'dcl_deno_ipc'):
+                if binary != missing:
+                    suffix = '.exe' if os_name == 'win32' else ''
+                    member = tarfile.TarInfo(f'package/bin/{binary}{suffix}')
+                    member.size = 1
+                    member.mode = 0o644 if os_name == 'win32' else mode
+                    if binary == 'dcl_deno_ipc' and sidecar == 'empty':
+                        member.size = 0
+                    if binary == 'dcl_deno_ipc' and sidecar == 'symlink':
+                        # Keep a nonzero header size to exercise the type check independently.
+                        member.type = tarfile.SYMTYPE
+                        member.linkname = 'headless'
+                        tar.addfile(member)
+                        continue
+                    tar.addfile(member, io.BytesIO(b'x'))
+
+    def test_invalid_arm64_archive_never_pins_the_launcher(self):
+        before = self.launcher.read_bytes()
+        arm64 = self.package['name'] + '-linux-arm64'
+        for name in self.names:
+            if name != arm64:
+                self.archive(name)
+        for error in ({'cpu': 'x64'}, {'declared_os': 'darwin'}, {'missing': 'headless'},
+                      {'missing': 'dcl_deno_ipc'}, {'mode': 0o644}, {'sidecar': 'empty'}, {'sidecar': 'symlink'}):
+            with self.subTest(error=error):
+                self.launcher.write_bytes(before)
+                self.archive(arm64, **error)
+                with self.assertRaises(ValueError):
+                    packages.pin_launcher(self.root, self.launcher, "a" * 40)
+                self.assertEqual(self.launcher.read_bytes(), before)
 
     def test_uses_built_version_instead_of_callback_revision(self):
         for name in self.names:
@@ -98,16 +155,39 @@ class PlatformPackageTests(unittest.TestCase):
             packages.pin_launcher(self.root, self.launcher, 'b' * 40)
         self.assertEqual(self.launcher.read_text(), before)
 
+    def test_a_missing_arm64_package_is_left_out_of_the_launcher(self):
+        arm64 = self.package['name'] + '-linux-arm64'
+        for name in self.names:
+            if name != arm64:
+                self.archive(name)
+        packages.pin_launcher(self.root, self.launcher, "a" * 40)
+        result = json.loads(self.launcher.read_text())
+        self.assertEqual(set(result['optionalDependencies']), set(self.names) - {arm64})
+
+    def test_an_unpublished_arm64_package_is_left_out_of_the_launcher(self):
+        arm64 = self.package['name'] + '-linux-arm64'
+        for name in self.names:
+            self.archive(name)
+        packages.pin_launcher(self.root, self.launcher, "a" * 40)
+        pinned = self.launcher.read_text()
+        with self.assertRaises(ValueError):
+            packages.pin_launcher(self.root, self.launcher, "a" * 40, [self.package['name'] + '-linux-x64'])
+        self.assertEqual(self.launcher.read_text(), pinned)
+        packages.pin_launcher(self.root, self.launcher, "a" * 40, [arm64])
+        result = json.loads(self.launcher.read_text())
+        self.assertEqual(result['optionalDependencies'],
+                         {name: '0.1.0-42.commit-aaaaaaa' for name in self.names if name != arm64})
+
     def test_partial_mixed_or_duplicate_archives_never_modify_launcher(self):
         original = self.launcher.read_text()
-        for name in self.names[:3]:
+        for name in self.names[:-1]:
             self.archive(name)
         with self.assertRaises(ValueError):
             packages.pin_launcher(self.root, self.launcher, "a" * 40)
-        self.archive(self.names[3], '0.1.0-other')
+        self.archive(self.names[-1], '0.1.0-other')
         with self.assertRaises(ValueError):
             packages.pin_launcher(self.root, self.launcher, "a" * 40)
-        self.archive(self.names[3])
+        self.archive(self.names[-1])
         self.archive(self.names[0], filename='duplicate.tgz')
         with self.assertRaises(ValueError):
             packages.pin_launcher(self.root, self.launcher, "a" * 40)

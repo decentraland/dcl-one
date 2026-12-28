@@ -54,6 +54,22 @@ pub(super) const USER_DISLIKE_SQL: &str =
 
 pub(super) const SHOW_IN_PLACES_CLAUSE: &str = "(world IS FALSE OR COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true) IS TRUE)";
 
+/// The SDK filter for `7`, the major the Explorer asks for, around the
+/// expression its indexes store (`schemas/10_explore.sql`). The values are
+/// fixed text: PostgreSQL never matches a bound one to an index expression.
+pub(super) const SDK7_CLAUSE: &str = "(raw->>'sdk' = '7' OR raw->>'sdk' LIKE '7.%') IS TRUE";
+
+/// The request names the rows it lists, so they are few and come from an index
+/// of their own. The statistics of `place_sdk7_idx` would have PostgreSQL join
+/// whole tables for them, so these lists filter by the SDK with bound values.
+fn names_its_rows(f: &PlaceListFilters) -> bool {
+    f.creator_address.is_some()
+        || f.owner_filtered
+        || f.viewer_favorites_only
+        || !f.ids.is_empty()
+        || !f.positions.is_empty()
+}
+
 pub(crate) const EXCLUDE_FROM_RANKING_SQL: &str =
     "COALESCE(NULLIF(raw->'exclude_from_ranking', 'null'::jsonb) = 'true'::jsonb, false)";
 
@@ -246,12 +262,46 @@ pub(super) enum Bind {
     TextArray(Vec<String>),
     UuidArray(Vec<uuid::Uuid>),
     JsonbArray(Vec<serde_json::Value>),
-    Int(i32),
+    Json(serde_json::Value),
 }
 
 /// The request's own-rows restriction (`copies::OwnRowsOnly`), if any.
 pub(super) fn own_rows_sql() -> impl Iterator<Item = &'static str> {
     crate::copies::origin::place_rows_sql().into_iter()
+}
+
+/// The reads a `creator_address` filter matches, each served by an index of
+/// its own (schemas/10_explore.sql; a test pins them): the row's column (the
+/// creator a derived place's scene names, else its signed deployer; a
+/// mirrored place's owner, else its creator), `metadata_creator` (the creator
+/// a derived place's scene names, null when it names none) and the document's
+/// own `creator_address` (a mirrored place's creator; a derived document
+/// repeats its column). None reads the `raw.deployer` key.
+pub(super) const CREATOR_FILTER_EXPRS: [&str; 3] = [
+    SERVED_CREATOR_EXPR,
+    "LOWER(raw->>'metadata_creator')",
+    "LOWER(raw->>'creator_address')",
+];
+
+/// The column a row serves as `creator_address` (rows.rs `place_columns`),
+/// lowercased as its index (`place_creator_idx`) is.
+const SERVED_CREATOR_EXPR: &str = "LOWER(creator_address)";
+
+/// `CREATOR_FILTER_EXPRS` against the lowercased bind `$idx`, a BitmapOr over
+/// their indexes. With `served_only` (`only_served_creator`) the column alone,
+/// so every row matched serves the wallet asked for as its `creator_address`:
+/// a mirrored document's own creator selects no row. A derived row's column
+/// is the creator its scene names, which any deployer can set to any wallet,
+/// else its signed deployer.
+fn creator_filter_sql(idx: usize, served_only: bool) -> String {
+    if served_only {
+        return format!("{SERVED_CREATOR_EXPR} = ${idx}");
+    }
+    let legs: Vec<String> = CREATOR_FILTER_EXPRS
+        .iter()
+        .map(|expr| format!("{expr} = ${idx}"))
+        .collect();
+    format!("({})", legs.join(" OR "))
 }
 
 #[cfg(test)]
@@ -279,7 +329,7 @@ pub(super) fn build_where_from(
         match &f.viewer {
             Some(viewer) => {
                 clauses.push(format!(
-                    r#"EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = id AND lower(uf."user") = ${idx})"#
+                    r#"EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = id AND uf."user" = ${idx})"#
                 ));
                 binds.push(Bind::Text(viewer.to_lowercase()));
                 idx += 1;
@@ -312,6 +362,15 @@ pub(super) fn build_where_from(
         clauses.push(format!("(world IS FALSE OR id = lower(world_name){scene})"));
     }
     clauses.push(SHOW_IN_PLACES_CLAUSE.to_string());
+    if !f.refused_worlds.is_empty() {
+        // `world IS FALSE` as the indexes state it, so a count of Genesis
+        // places still reads its index alone.
+        clauses.push(format!(
+            "(world IS FALSE OR lower(world_name) <> ALL(${idx}))"
+        ));
+        binds.push(Bind::TextArray(f.refused_worlds.to_vec()));
+        idx += 1;
+    }
     if f.only_categorized {
         clauses.push("array_length(categories, 1) > 0".to_string());
     }
@@ -387,7 +446,8 @@ pub(super) fn build_where_from(
     // to the catalogue by `operated_positions_in_catalogue`; empty while the
     // index is absent).
     if let Some(owner) = &f.owner {
-        // The served `owner` (rows.rs): the document's, else the deployer's.
+        // The served `owner` (rows.rs): the document's (a derived place's is the
+        // one its scene names, else its signed deployer), else the served creator.
         let mut owner_clause = format!("LOWER(COALESCE(raw->>'owner', creator_address)) = ${idx}");
         binds.push(Bind::Text(owner.to_lowercase()));
         idx += 1;
@@ -412,27 +472,31 @@ pub(super) fn build_where_from(
         idx += 1;
     }
     if let Some(addr) = &f.creator_address {
-        clauses.push(format!("LOWER(creator_address) = ${idx}"));
+        clauses.push(creator_filter_sql(idx, f.only_served_creator));
         binds.push(Bind::Text(addr.to_lowercase()));
         idx += 1;
     }
-    if let Some(sdk) = &f.sdk {
-        let null_clause = if sdk == "6" {
-            " OR raw->>'sdk' IS NULL"
-        } else {
-            ""
-        };
-        // `places-repository/component.ts:103-105`: the major is a LIKE
-        // prefix as given.
-        clauses.push(format!(
-            "(raw->>'sdk' = ${0} OR raw->>'sdk' LIKE ${1}{2})",
-            idx,
-            idx + 1,
-            null_clause
-        ));
-        binds.push(Bind::Text(sdk.clone()));
-        binds.push(Bind::Text(format!("{sdk}.%")));
-        idx += 2;
+    match f.sdk.as_deref() {
+        Some("7") if !names_its_rows(f) => clauses.push(SDK7_CLAUSE.to_string()),
+        Some(sdk) => {
+            let null_clause = if sdk == "6" {
+                " OR raw->>'sdk' IS NULL"
+            } else {
+                ""
+            };
+            // `places-repository/component.ts:103-105`: the major is a LIKE
+            // prefix as given.
+            clauses.push(format!(
+                "(raw->>'sdk' = ${0} OR raw->>'sdk' LIKE ${1}{2})",
+                idx,
+                idx + 1,
+                null_clause
+            ));
+            binds.push(Bind::Text(sdk.to_string()));
+            binds.push(Bind::Text(format!("{sdk}.%")));
+            idx += 2;
+        }
+        None => {}
     }
     // `Place/model.ts:171,323-328`: `rank > 0`, which is a match of the
     // prefix tsquery against `textsearch`; one bind, the query string.
@@ -441,72 +505,56 @@ pub(super) fn build_where_from(
             "textsearch @@ to_tsquery('english', NULLIF(${idx}, ''))"
         ));
         binds.push(Bind::Text(tsquery(s)));
-        idx += 1;
     }
-    if let Some((clause, gate_binds)) = build_content_quality_condition(f, road_positions, idx) {
-        clauses.push(clause);
-        binds.extend(gate_binds);
-    }
+    clauses.extend(build_content_quality_condition(f, road_positions));
     (clauses.join(" AND "), binds)
 }
 
-pub(super) fn build_live_user_count_order(
+/// The headcount a row answers, for the lists that sort on it: the id-keyed
+/// counts of the filters (`live::Live::counts_by_id`) read as one JSON object
+/// (a key lookup per row, whatever the number of busy places), 0 for a row
+/// not named. The stored `user_count_num` is no part of it. One bind from
+/// `start_idx`; `None` when the list does not sort on the headcount or no
+/// place has players (the stored order stands).
+pub(super) fn user_count_sql(
     f: &PlaceListFilters,
     start_idx: usize,
-) -> (String, Vec<Bind>) {
-    if !matches!(f.order_by, PlaceOrderBy::MostActive) {
-        return (String::new(), Vec::new());
+) -> Option<(String, Vec<Bind>)> {
+    if !matches!(f.order_by, PlaceOrderBy::MostActive) || f.place_user_counts.is_empty() {
+        return None;
     }
-    if f.place_user_counts.is_empty() && f.world_user_counts.is_empty() {
-        return (String::new(), Vec::new());
+    let counts: serde_json::Map<String, serde_json::Value> = f
+        .place_user_counts
+        .iter()
+        .map(|(id, n)| (id.clone(), serde_json::json!(n)))
+        .collect();
+    Some((
+        format!("COALESCE((${start_idx}::jsonb ->> id)::int, 0)"),
+        vec![Bind::Json(serde_json::Value::Object(counts))],
+    ))
+}
+
+/// The destinations' `most_active` lead (`Destination/model.ts:214-220`): the
+/// busiest first whatever the direction, ahead of the featured shelf
+/// (`destinations_lead_prefix`). Every other list under that order sorts on
+/// the headcount itself as its order column, in the requested direction.
+pub(super) fn build_live_user_count_order(f: &PlaceListFilters, user_count: &str) -> String {
+    if f.destinations_mode && matches!(f.order_by, PlaceOrderBy::MostActive) {
+        format!("{user_count} DESC, ")
+    } else {
+        String::new()
     }
-    let mut binds: Vec<Bind> = Vec::new();
-    let mut idx = start_idx;
-
-    let places_case = if f.place_user_counts.is_empty() {
-        "0".to_string()
-    } else {
-        let mut whens = String::new();
-        for (pos, count) in &f.place_user_counts {
-            whens.push_str(&format!(" WHEN ${} THEN ${}", idx, idx + 1));
-            binds.push(Bind::Text(pos.clone()));
-            binds.push(Bind::Int(*count));
-            idx += 2;
-        }
-        format!("COALESCE(CASE base_position{whens} ELSE 0 END, 0)")
-    };
-
-    let worlds_case = if f.world_user_counts.is_empty() {
-        "0".to_string()
-    } else {
-        let mut whens = String::new();
-        for (name, count) in &f.world_user_counts {
-            whens.push_str(&format!(" WHEN ${} THEN ${}", idx, idx + 1));
-            binds.push(Bind::Text(name.to_lowercase()));
-            binds.push(Bind::Int(*count));
-            idx += 2;
-        }
-        format!("COALESCE(CASE lower(world_name){whens} ELSE 0 END, 0)")
-    };
-
-    let expr = format!("(CASE WHEN world THEN {worlds_case} ELSE {places_case} END)::int DESC, ");
-    (expr, binds)
 }
 
 /// `Place/model.ts:291-303,630`: under `most_active` the places with players
 /// (`is_most_active_place`) lead the cut and the rest follow in the list's
-/// order; `idx` binds the live positions. Without a presence snapshot the
-/// mirrored headcount leads instead. Empty unless the route set `active`.
+/// order; `idx` binds their ids. Empty unless the route set `active`.
 pub(super) fn build_active_lead(f: &PlaceListFilters, idx: usize) -> (String, Vec<Bind>) {
     match &f.active {
         ActiveRows::All => (String::new(), Vec::new()),
-        ActiveRows::Live(positions) => (
-            format!("(base_position = ANY(${idx}))::int DESC, "),
-            vec![Bind::TextArray(positions.clone())],
-        ),
-        ActiveRows::Mirrored => (
-            format!("{} DESC, ", PlaceOrderBy::MostActive.column()),
-            Vec::new(),
+        ActiveRows::Live(ids) => (
+            format!("(id = ANY(${idx}))::int DESC, "),
+            vec![Bind::TextArray(ids.clone())],
         ),
     }
 }
@@ -519,17 +567,26 @@ pub(super) fn destinations_highlighted_prefix(f: &PlaceListFilters) -> &'static 
     }
 }
 
-/// The featured shelf leads the destinations and the live count follows,
-/// except under `most_active` (the only order with live counts), where
-/// people outrank curation: a busy uncurated destination lists above an
-/// empty featured one and `highlighted` only breaks ties among equal counts.
+/// On destinations, live counts lead for most_active and the creation
+/// time leads for newest first. Featured status breaks ties in either case.
 pub(super) fn destinations_lead_prefix(f: &PlaceListFilters, live_prefix: &str) -> String {
     let highlighted = destinations_highlighted_prefix(f);
     if matches!(f.order_by, PlaceOrderBy::MostActive) {
         format!("{live_prefix}{highlighted}")
+    } else if destinations_newest_first(f) {
+        format!(
+            "{} DESC NULLS LAST, {highlighted}{live_prefix}",
+            f.order_by.order_expr()
+        )
     } else {
         format!("{highlighted}{live_prefix}")
     }
+}
+
+/// Ascending creation time and updated_at keep the featured shelf first.
+/// The daily ranking rebuild updates many destinations at once.
+pub(super) fn destinations_newest_first(f: &PlaceListFilters) -> bool {
+    f.destinations_mode && f.order_desc && matches!(f.order_by, PlaceOrderBy::CreatedAt)
 }
 
 pub(super) fn destinations_ranking_prefix(f: &PlaceListFilters) -> &'static str {
@@ -578,15 +635,20 @@ pub(super) fn like_score_recount_join(order_by: PlaceOrderBy, row: &str) -> Stri
     )
 }
 
+/// `order` is the requested column and direction, `None` when the lead
+/// already sorts on it (`destinations_newest_first`), so no column is
+/// ordered twice.
 pub(super) fn build_order_by(
     lead_prefix: &str,
     ranking_prefix: &str,
     rank_prefix: &str,
-    order_column: &str,
-    dir: &str,
+    order: Option<(&str, &str)>,
     tail: &str,
 ) -> String {
-    format!("{lead_prefix}{ranking_prefix}{rank_prefix}{order_column} {dir} NULLS LAST, {tail}")
+    let order = order
+        .map(|(column, dir)| format!("{column} {dir} NULLS LAST, "))
+        .unwrap_or_default();
+    format!("{lead_prefix}{ranking_prefix}{rank_prefix}{order}{tail}")
 }
 
 pub(super) fn bind_param<'a>(
@@ -598,7 +660,7 @@ pub(super) fn bind_param<'a>(
         Bind::TextArray(v) => q.bind(v),
         Bind::UuidArray(v) => q.bind(v),
         Bind::JsonbArray(v) => q.bind(v),
-        Bind::Int(n) => q.bind(*n),
+        Bind::Json(v) => q.bind(v),
     }
 }
 
@@ -636,6 +698,18 @@ mod tests {
         );
     }
 
+    /// Every read a creator filter matches has an index of the same
+    /// expression on `explore.place`, which holds the derived and the
+    /// mirrored rows alike, so the filter stays a BitmapOr of index scans.
+    #[test]
+    fn every_creator_filter_read_has_an_index() {
+        let schema = squeezed(SCHEMA);
+        for expr in CREATOR_FILTER_EXPRS {
+            let index = format!("ON explore.place ({expr});");
+            assert_eq!(schema.matches(index.as_str()).count(), 1, "{index}");
+        }
+    }
+
     /// Both catalogue legs generate every typed column from the expression
     /// the scene rows compute (the place leg inlines its generated
     /// world_name), the timestamp function holds the Rust guard, and the
@@ -670,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn content_gate_binds_follow_the_search_binds() {
+    fn the_content_gate_follows_the_search_and_binds_nothing() {
         let f = PlaceListFilters {
             search: Some("garden".to_string()),
             destinations_mode: true,
@@ -679,18 +753,9 @@ mod tests {
             ..Default::default()
         };
         let (clause, binds) = build_where(&f, true);
-        assert_eq!(binds.len(), 6, "search takes $1, the gate $2..$6: {clause}");
-        assert!(clause.contains("LIKE ANY ($2::text[])"), "{clause}");
-        assert!(
-            clause.contains("plain) END), '\\s+', ' ', 'g') !~ $3"),
-            "{clause}"
-        );
-        assert!(clause.contains("<> ALL ($5::text[])"), "{clause}");
-        assert!(clause.contains("<> $6)"), "{clause}");
-        assert!(
-            clause.contains("FROM explore.road_positions rp"),
-            "{clause}"
-        );
+        assert_eq!(binds.len(), 1, "the search alone binds: {clause}");
+        let gate = build_content_quality_condition(&f, true).unwrap();
+        assert!(clause.ends_with(&format!(" AND {gate}")), "{clause}");
     }
 
     #[test]
@@ -1185,10 +1250,29 @@ mod tests {
             sdk: Some("7".to_string()),
             ..Default::default()
         };
-        let (where_clause, _) = build_where(&f, false);
-        assert!(where_clause.contains("raw->>'sdk' ="));
-        assert!(where_clause.contains("raw->>'sdk' LIKE"));
-        assert!(!where_clause.contains("raw->>'sdk' IS NULL"));
+        let (where_clause, binds) = build_where(&f, false);
+        assert!(where_clause.ends_with(SDK7_CLAUSE), "{where_clause}");
+        assert!(binds.is_empty(), "{binds:?}");
+        let named: [fn(&mut PlaceListFilters); 5] = [
+            |f| f.creator_address = Some("0xaa".to_string()),
+            |f| f.owner_filtered = true,
+            |f| f.viewer_favorites_only = true,
+            |f| f.ids = vec!["a".to_string()],
+            |f| f.positions = vec!["1,1".to_string()],
+        ];
+        for name in named {
+            let mut few = f.clone();
+            name(&mut few);
+            let (where_clause, binds) = build_where(&few, false);
+            assert!(
+                where_clause.contains("raw->>'sdk' LIKE $"),
+                "{where_clause}"
+            );
+            assert!(
+                matches!(&binds[binds.len() - 1], Bind::Text(major) if major == "7.%"),
+                "{binds:?}"
+            );
+        }
         let f6 = PlaceListFilters {
             sdk: Some("6".to_string()),
             ..Default::default()
@@ -1210,11 +1294,38 @@ mod tests {
             ..Default::default()
         };
         let (where_clause, binds) = build_where(&f, false);
-        assert!(where_clause.contains("LOWER(creator_address) ="));
+        assert!(
+            where_clause.contains(
+                "(LOWER(creator_address) = $1 OR LOWER(raw->>'metadata_creator') = $1 \
+                 OR LOWER(raw->>'creator_address') = $1)"
+            ),
+            "{where_clause}"
+        );
         match binds.last().unwrap() {
             Bind::Text(s) => assert_eq!(s, "0xabc"),
             _ => panic!("expected creator text bind"),
         }
+        // `only_served_creator` keeps the column leg alone, and is nothing
+        // without a creator to match.
+        let served = PlaceListFilters {
+            only_served_creator: true,
+            ..f
+        };
+        let (where_clause, binds) = build_where(&served, false);
+        assert!(
+            where_clause.ends_with("LOWER(creator_address) = $1"),
+            "{where_clause}"
+        );
+        assert!(!where_clause.contains("metadata_creator"), "{where_clause}");
+        assert!(matches!(binds.as_slice(), [Bind::Text(s)] if s == "0xabc"));
+        let flag_alone = PlaceListFilters {
+            only_served_creator: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_where(&flag_alone, false).0,
+            build_where(&PlaceListFilters::default(), false).0
+        );
     }
 
     /// `Place/model.ts:630`: the places with players lead the `most_active`
@@ -1222,61 +1333,54 @@ mod tests {
     #[test]
     fn the_active_places_lead_the_order_and_never_narrow_the_where() {
         let live = PlaceListFilters {
-            active: ActiveRows::Live(vec!["10,10".to_string()]),
+            active: ActiveRows::Live(vec!["place-a".to_string()]),
             ..Default::default()
         };
         let (where_clause, binds) = build_where(&live, false);
-        assert!(
-            !where_clause.contains("base_position = ANY"),
-            "{where_clause}"
-        );
+        assert!(!where_clause.contains("= ANY($1)"), "{where_clause}");
         assert!(binds.is_empty());
         let (lead, binds) = build_active_lead(&live, 3);
-        assert_eq!(lead, "(base_position = ANY($3))::int DESC, ");
-        assert!(matches!(&binds[0], Bind::TextArray(p) if p == &["10,10".to_string()]));
-        let mirrored = PlaceListFilters {
-            active: ActiveRows::Mirrored,
-            ..Default::default()
-        };
-        assert!(!build_where(&mirrored, false).0.contains("user_count_num"));
-        let (lead, binds) = build_active_lead(&mirrored, 1);
-        assert_eq!(lead, "COALESCE(user_count_num, 0) DESC, ");
-        assert!(binds.is_empty());
+        assert_eq!(lead, "(id = ANY($3))::int DESC, ");
+        assert!(matches!(&binds[0], Bind::TextArray(p) if p == &["place-a".to_string()]));
         assert_eq!(build_active_lead(&PlaceListFilters::default(), 1).0, "");
     }
 
     #[test]
-    fn most_active_orders_by_live_counts_and_degrades_to_the_stored_order() {
+    fn most_active_orders_by_the_populations_counts_and_never_the_mirrored_column() {
         let f = PlaceListFilters {
             order_by: PlaceOrderBy::MostActive,
-            place_user_counts: vec![("10,20".to_string(), 42), ("0,0".to_string(), 7)],
-            world_user_counts: vec![("MyWorld.DCL.eth".to_string(), 99)],
+            place_user_counts: vec![("place-a".to_string(), 42), ("w.dcl.eth".to_string(), 7)],
             ..Default::default()
         };
-        let (prefix, binds) = build_live_user_count_order(&f, 5);
-        assert!(
-            prefix.contains("CASE base_position WHEN $5 THEN $6"),
-            "{prefix}"
-        );
-        assert!(
-            prefix.contains("CASE lower(world_name) WHEN $9 THEN $10"),
-            "{prefix}"
-        );
-        assert!(prefix.contains("CASE WHEN world THEN"), "{prefix}");
-        assert!(prefix.trim_end().ends_with("DESC,"), "{prefix}");
-        assert_eq!(binds.len(), 6);
-        match &binds[4] {
-            Bind::Text(s) => assert_eq!(s, "myworld.dcl.eth"),
-            _ => panic!("expected lower-cased world name bind"),
+        let (user_count, binds) = user_count_sql(&f, 5).unwrap();
+        assert_eq!(user_count, "COALESCE(($5::jsonb ->> id)::int, 0)");
+        match binds.as_slice() {
+            [Bind::Json(counts)] => {
+                assert_eq!(counts, &serde_json::json!({"place-a": 42, "w.dcl.eth": 7}));
+            }
+            other => panic!("expected the counts as one JSON object: {other:?}"),
         }
+        assert!(!user_count.contains("user_count_num"));
+        // Only the destinations lead with it; the other lists order on it in
+        // the requested direction.
+        assert_eq!(build_live_user_count_order(&f, &user_count), "");
+        let destinations = PlaceListFilters {
+            destinations_mode: true,
+            ..f.clone()
+        };
+        assert_eq!(
+            build_live_user_count_order(&destinations, &user_count),
+            format!("{user_count} DESC, ")
+        );
 
+        // Nobody is on any place (or nothing is known): the stored order stands,
+        // and the order column is a constant, not the mirrored figure.
         let f = PlaceListFilters {
             order_by: PlaceOrderBy::MostActive,
             ..Default::default()
         };
-        let (prefix, binds) = build_live_user_count_order(&f, 1);
-        assert!(prefix.is_empty() && binds.is_empty());
-        assert_eq!(f.order_by.column(), "COALESCE(user_count_num, 0)");
+        assert!(user_count_sql(&f, 1).is_none());
+        assert_eq!(f.order_by.column(), "0::int");
         assert_eq!(f.order_by.order_expr(), f.order_by.column());
 
         for ob in [
@@ -1290,8 +1394,7 @@ mod tests {
                 place_user_counts: vec![("1,1".to_string(), 5)],
                 ..Default::default()
             };
-            let (prefix, binds) = build_live_user_count_order(&f, 1);
-            assert!(prefix.is_empty() && binds.is_empty(), "{ob:?}");
+            assert!(user_count_sql(&f, 1).is_none(), "{ob:?}");
         }
     }
 
@@ -1319,8 +1422,7 @@ mod tests {
             &destinations_lead_prefix(&f, "(CASE WHEN true THEN 1 ELSE 0 END)::int DESC, "),
             destinations_ranking_prefix(&f),
             "ts_rank_cd(x, y, 32) DESC, ",
-            PlaceOrderBy::LikeScore.order_expr(),
-            "DESC",
+            Some((PlaceOrderBy::LikeScore.order_expr(), "DESC")),
             order_tail(&f),
         );
         let p_live = clause.find("::int DESC").unwrap();
@@ -1338,8 +1440,7 @@ mod tests {
             "",
             "",
             "",
-            PlaceOrderBy::LikeScore.order_expr(),
-            "DESC",
+            Some((PlaceOrderBy::LikeScore.order_expr(), "DESC")),
             order_tail(&PlaceListFilters::default()),
         );
         assert!(
@@ -1365,7 +1466,7 @@ mod tests {
         let served = squeezed(super::super::rows::place_columns());
         assert!(
             served.contains(
-                "COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), CASE WHEN EXISTS (SELECT 1 FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id AND ic.imported > 0) THEN NULL ELSE like_score_num END) AS like_score"
+                "CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END AS like_score"
             ),
             "{served}"
         );

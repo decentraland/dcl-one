@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use common::structs::AppConfig;
+use common::structs::{AppConfig, ConfigField};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -34,7 +34,7 @@ impl AppSetting for UnlimitedAvatarsSetting {
         format!("Unlimited Avatars\n\nWhether to render every avatar nearby instead of only the closest Max Avatars.\n\n{}",
             match self {
                 Self::Off => "Off: Show only the closest Max Avatars, which keeps frame rate steadier in busy environments.",
-                Self::On => "On: Render every nearby avatar, other users and scene-created avatars alike. Large crowds will lower your frame rate. Max Avatars is kept and applies again when this is turned off.",
+                Self::On => "On: Render every nearby avatar of other users. Large crowds will lower your frame rate. Max Avatars is kept and applies again when this is turned off.",
             }
         )
     }
@@ -49,6 +49,11 @@ impl AppSetting for UnlimitedAvatarsSetting {
         } else {
             Self::Off
         }
+    }
+
+    /// Rests while this run sets the avatar cap.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::MaxAvatars)
     }
 
     fn category() -> super::SettingCategory {

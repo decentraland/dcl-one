@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { cx } from '../../../lib/utils/cx';
 
 import { InfoTooltip } from '../../ui';
 import { formatFileName } from '../utils';
@@ -32,28 +31,25 @@ export function Error({
   }, []);
 
   return (
-    <div className="ImportError">
+    <div className="ImportError ModalBody ModalBody--message">
       <div className="alert-icon"></div>
-      <h3>{errorMessage}</h3>
+      <h2 className="ModalTitle">{errorMessage}</h2>
       {description ? <p className="description">{description}</p> : null}
-      <div className="errors">
-        {assets.map(
-          ($, i) =>
-            $.error && (
-              <ErrorMessage
-                key={i}
-                asset={$}
-                message={getErrorMessage($.error)}
-              />
-            ),
-        )}
-      </div>
-      <div
-        className={cx('actions-container', {
-          'space-between': !!secondaryAction,
-          'flex-end': !secondaryAction,
-        })}
-      >
+      {assets.some($ => $.error) && (
+        <div className="errors">
+          {assets.map(
+            ($, i) =>
+              $.error && (
+                <ErrorMessage
+                  key={i}
+                  asset={$}
+                  message={getErrorMessage($.error)}
+                />
+              ),
+          )}
+        </div>
+      )}
+      <div className="ModalActions">
         {!!secondaryAction && (
           <Button
             variant="secondary"
@@ -77,13 +73,14 @@ export function Error({
 
 function ErrorMessage({ asset, message }: { asset: PropTypes['assets'][0]; message: string }) {
   const errorMessage = asset.error?.message;
-  // A rejected size is the whole story, so it reads inline; the other types
+  // A rejected size or compression is the whole story, so it reads inline; the other types
   // carry long validator output that only belongs in the tooltip.
-  const showInline = asset.error?.type === 'dimensions' && !!errorMessage;
+  const type = asset.error?.type;
+  const showInline = (type === 'dimensions' || type === 'compression') && !!errorMessage;
   return (
     <span>
-      {formatFileName(asset)}
-      {` - ${showInline ? errorMessage : message}`}
+      <strong>{formatFileName(asset)}</strong>
+      <span className="reason">{showInline ? errorMessage : message}</span>
       {errorMessage && !showInline && (
         <InfoTooltip
           text={errorMessage}

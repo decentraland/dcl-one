@@ -259,6 +259,12 @@ impl ReadView {
     }
 }
 
+/// [`ReadView::collections`] without a view, for a read that only shows
+/// what the copy holds and decides nothing.
+pub(crate) fn collections_as_copied() -> &'static str {
+    FROM_COLLECTIONS
+}
+
 /// [`ReadView::chain_join`] and [`ReadView::published`] without a view, for
 /// a grant that only "published" opens: the copy never deletes a collection,
 /// so a row of any age shows it on chain, and a stale copy, or one without a
@@ -338,7 +344,7 @@ fn note(clock: &Clock, condition: Condition<'_>) {
         ),
         Condition::Stale => tracing::warn!(
             "builder chain state: the collections mirror serves the Polygon catalogue and its last complete pass on \
-             matic is older than 30 minutes; builder writes answer 503 until the next pass. Check the collections \
+             matic is older than 30 minutes; builder writes and access-deciding reads (but an owner's or provider manager's draft, by id) answer 503 until the next pass. Check the collections \
              mirror (MARKETPLACE_MIRRORS_ENABLED, MATIC_COLLECTIONS_SUBGRAPH_URL, MARKETPLACE_MIRROR_INTERVAL_SECS) \
              and shop.mirror_state.last_error"
         ),
@@ -427,6 +433,17 @@ pub async fn for_read(
     Ok(ReadView { source, now })
 }
 
+/// Admit the catalogue and return its transaction for the rows that decision covers.
+pub(crate) async fn read_catalogue(
+    pool: &sqlx::PgPool,
+    clock: &Clock,
+    chain: i64,
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, ReadView), ApiError> {
+    let mut tx = catalogue::read_snapshot(pool).await?;
+    let view = for_read(&mut tx, clock, chain).await?;
+    Ok((tx, view))
+}
+
 /// Whether the catalogue holds `contract` on Polygon, by an answer of any
 /// age: for a read whose answer that fact alone decides.
 pub async fn holds(
@@ -440,6 +457,33 @@ pub async fn holds(
     .bind(contract)
     .fetch_one(conn)
     .await?)
+}
+
+/// The published fold of the collections index when it serves the
+/// catalogue of the builder's Polygon `chain`, for a listing read from the
+/// index's own log beside the catalogue's rows; `None` while the
+/// collections mirror serves it or the index cannot answer, as the
+/// listing's own snapshot sees it. Its publication is read for
+/// [`Purpose::Describe`], so one of any age serves; what refuses is an
+/// index that cannot describe the catalogue (another chain, quarantined,
+/// diverged, not caught up, no published fold), which the condition log
+/// names, and a failed read, which this logs.
+pub async fn index_fold(conn: &mut PgConnection, clock: &Clock, chain: i64) -> Option<i64> {
+    let now = (clock.now)();
+    match serving(conn, clock, chain, now, Purpose::Describe).await {
+        Ok(Source::Index(published)) => Some(published.folded_block),
+        Ok(Source::Mirror(_)) => None,
+        Err(error) => {
+            if matches!(error, ApiError::Database(_)) {
+                tracing::error!(
+                    %error,
+                    "builder chain state: the readiness read of the Polygon catalogue failed; \
+                     a listing that needs the published fold answers without it"
+                );
+            }
+            None
+        }
+    }
 }
 
 /// A view for a decision; 503 also while the mirror's last pass is stale or

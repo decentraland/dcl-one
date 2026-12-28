@@ -14,10 +14,19 @@ use serde_json::{Value, json};
 use super::files::{self, MAX_FILE_SIZE, MAX_JSON_BODY_SIZE};
 use super::session::{CreateError, Presenter, Slot};
 use super::ssrf::{self, DownloadError};
-use super::wire::FileType;
 
 /// The router state: no presenter when no bot binary is configured.
 pub type PresenterState = Option<Arc<Presenter>>;
+
+/// `GET /status`: whether a presentation runs, starts or closes here. The
+/// route is public, so it says nothing more.
+pub async fn status(State(presenter): State<PresenterState>) -> impl IntoResponse {
+    let active = presenter.is_some_and(|presenter| presenter.occupied());
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(json!({ "active": active })),
+    )
+}
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
@@ -135,6 +144,7 @@ fn create_failure(e: CreateError) -> Response {
             CreateError::MaxConcurrent(max).to_string(),
         ),
         CreateError::TokenInUse => error(StatusCode::CONFLICT, e.to_string()),
+        e @ CreateError::InvalidPptx => error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
         CreateError::SlideRender(message) => {
             tracing::warn!("{message}");
             error(
@@ -155,7 +165,7 @@ fn create_failure(e: CreateError) -> Response {
             internal()
         }
         CreateError::Busy => {
-            tracing::warn!("Failed to create presentation: no render thread free");
+            tracing::warn!("Failed to create presentation: no render slot free");
             error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Presentation service busy, try again later",
@@ -279,24 +289,26 @@ pub async fn create_presentation(
     let Some(file_type) = files::file_type_from_name(&file_name) else {
         return bad_request("Unsupported file type. Only .pdf and .pptx files are supported.");
     };
+    // Office encryption wraps the ZIP package in an OLE container. A
+    // renamed legacy .ppt has the same signature, so cover both cases.
+    if file_type == super::wire::FileType::Pptx
+        && parsed.file.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+    {
+        return bad_request(
+            "Encrypted or legacy PowerPoint file. Export an unencrypted .pptx and try again.",
+        );
+    }
     if !files::magic_bytes_match(&parsed.file, file_type) {
         return bad_request(format!(
             "File content does not match expected {} format",
             file_type.as_str().to_uppercase()
         ));
     }
-    if file_type == FileType::Pptx {
-        // Not rendered by this node yet: answered as a slide upstream cannot render.
-        tracing::warn!("PPTX presentations are not rendered by this node");
-        return error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Unable to render the presentation",
-        );
-    }
     tracing::info!(
         file_name,
         size = parsed.file.len(),
-        "Creating presentation from pdf file"
+        file_type = file_type.as_str(),
+        "Creating presentation"
     );
     let identity = parsed.presenter_identity;
     let created = match parsed.slot {

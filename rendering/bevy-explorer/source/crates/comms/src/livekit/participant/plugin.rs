@@ -30,10 +30,8 @@ use crate::{
             ParticipantDisconnected, ParticipantIndex, ParticipantMetadataChanged,
             ParticipantPayload,
         },
-        plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
         room::LivekitRoom,
         track::{Camera as CameraTrack, Publishing, Video},
-        LivekitRuntimeRes,
     },
     private_chat::PrivateChatRoom,
     voice_chat::{VoiceRoom, VOICE_CHAT_CHANNEL},
@@ -112,8 +110,6 @@ fn participant_connected(
     locals: Query<&LivekitParticipant, With<Local>>,
     mut indexes: Query<&mut ParticipantIndex>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
-    livekit_runtime: LivekitRuntimeRes,
 ) {
     let ParticipantConnected {
         participant,
@@ -151,22 +147,14 @@ fn participant_connected(
         if let Some(address) = participant.identity().as_str().as_h160() {
             let transport_id = *room_entity;
             if let Some(sender) = transport_senders.get(transport_id) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(
-                            PlayerUpdate {
-                                transport_id,
-                                message: PlayerMessage::Joined,
-                                address,
-                            }
-                            .into(),
-                        )
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: livekit_runtime.clone(),
-                    task,
-                });
+                let _ = sender.send(
+                    PlayerUpdate {
+                        transport_id,
+                        message: PlayerMessage::Joined,
+                        address,
+                    }
+                    .into(),
+                );
             }
         }
     }
@@ -174,6 +162,7 @@ fn participant_connected(
     commands.trigger(ParticipantMetadataChanged {
         room: *room_entity,
         participant: participant.clone(),
+        metadata: participant.metadata(),
     });
 }
 
@@ -187,8 +176,6 @@ fn participant_disconnected(
     )>,
     participants: Query<&LivekitParticipant>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
-    livekit_runtime: LivekitRuntimeRes,
 ) {
     let ParticipantDisconnected {
         participant,
@@ -220,17 +207,9 @@ fn participant_disconnected(
             // the transport (or its context) may already be torn down; skip only the
             // notification — the participant entity below must still be despawned
             if let Some(sender) = transport_senders.get(transport_id) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(NetworkUpdate::PlayerLeft {
-                            transport_id,
-                            address,
-                        })
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: (*livekit_runtime).clone(),
-                    task,
+                let _ = sender.send(NetworkUpdate::PlayerLeft {
+                    transport_id,
+                    address,
                 });
             }
         }
@@ -435,8 +414,6 @@ fn participant_connection_quality_changed(
 fn participant_payload(
     trigger: Trigger<ParticipantPayload>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
-    livekit_runtime: LivekitRuntimeRes,
     mut rate_limiter: ResMut<InboundRateLimiter>,
     time: Res<Time>,
     private_rooms: Query<(), With<PrivateChatRoom>>,
@@ -474,44 +451,28 @@ fn participant_payload(
         return;
     };
 
-    let task = if let Some(address) = identity.as_str().as_h160() {
+    let update: NetworkUpdate = if let Some(address) = identity.as_str().as_h160() {
         trace!(
             "[{}] received [{}] packet {message:?} from {address}",
             room_entity,
             packet.protocol_version
         );
-        livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room,
-                        message: PlayerMessage::PlayerData(message),
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        })
+        PlayerUpdate {
+            transport_id: room,
+            message: PlayerMessage::PlayerData(message),
+            address,
+        }
+        .into()
     } else {
-        let address = identity.to_string();
-        livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    NonPlayerUpdate {
-                        transport_id: room,
-                        address,
-                        message,
-                    }
-                    .into(),
-                )
-                .await
-        })
+        // e.g. the `authoritative-server` identity, which carries authoritative scene messages
+        NonPlayerUpdate {
+            transport_id: room,
+            address: identity.to_string(),
+            message,
+        }
+        .into()
     };
-
-    player_update_tasks.push(PlayerUpdateTask {
-        runtime: (*livekit_runtime).clone(),
-        task,
-    });
+    let _ = sender.send(update);
 }
 
 /// Withdraws the presence of senders that were never announced (see [`UnannouncedParticipants`]):
@@ -519,9 +480,7 @@ fn participant_payload(
 fn retire_unannounced_participants(
     rooms: Query<(Entity, &mut UnannouncedParticipants)>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
     mut rate_limiter: ResMut<InboundRateLimiter>,
-    livekit_runtime: LivekitRuntimeRes,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -535,18 +494,10 @@ fn retire_unannounced_participants(
                 return true;
             }
             rate_limiter.windows.remove(&(room, identity.clone()));
-            if let (Some(sender), Some(address)) = (sender.clone(), identity.as_str().as_h160()) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(NetworkUpdate::PlayerLeft {
-                            transport_id: room,
-                            address,
-                        })
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: (*livekit_runtime).clone(),
-                    task,
+            if let (Some(sender), Some(address)) = (&sender, identity.as_str().as_h160()) {
+                let _ = sender.send(NetworkUpdate::PlayerLeft {
+                    transport_id: room,
+                    address,
                 });
             }
             false

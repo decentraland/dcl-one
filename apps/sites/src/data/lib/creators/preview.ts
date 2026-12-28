@@ -17,7 +17,7 @@ import {
 import type { AvatarAttributes } from './avatar'
 import { getContentsStorageUrl } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
-import { ItemType, type Item } from './items'
+import { isPrivateDraft, ItemType, type Item } from './items'
 
 function findMainFile(contents: Record<string, Blob>): string {
   const model = Object.keys(contents).find(isModelFile)
@@ -29,7 +29,13 @@ function findMainFile(contents: Record<string, Blob>): string {
 
 // WearablePreview diffs its options with deep-equal, which sees every Blob as equal to any other, so a
 // reused iframe only notices a new model when the wrapper carries a distinct `id`.
-export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): WearableWithBlobs {
+export function toWearableWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { useVertexColor = false }: { useVertexColor?: boolean } = {}
+): WearableWithBlobs {
+  // Spread in below: this @dcl/schemas type has no `useVertexColor`.
+  const flags = { blockVrmExport: false, outlineCompatible: true, useVertexColor }
   return {
     id,
     name: '',
@@ -52,13 +58,17 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
           overrideReplaces: []
         }
       ],
-      blockVrmExport: false,
-      outlineCompatible: true
+      ...flags
     }
   }
 }
 
-export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): EmoteWithBlobs {
+/** `loop`: the preview plays the emote over and over (the thumbnail editor), else once. */
+export function toEmoteWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { loop = false }: { loop?: boolean } = {}
+): EmoteWithBlobs {
   return {
     id,
     name: '',
@@ -76,7 +86,7 @@ export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-i
           contents: Object.entries(contents).map(([key, blob]) => ({ key, blob }))
         }
       ],
-      loop: false
+      loop
     }
   }
 }
@@ -150,10 +160,11 @@ export type UnsavedFiles = { itemId: string; blobs: Record<string, Blob> }
 
 /**
  * What the avatar preview shows: saved items (storage URLs), optionally one of them with unsaved
- * model files, or one in-memory definition (blobs).
+ * model files, or one in-memory definition (blobs). A private draft (`isPrivateDraft`) is drawn only from
+ * `unsaved` or `drafts`, its files by item id, and left out without them.
  */
 export type AvatarPreviewSource =
-  | { kind: 'items'; items: Item[]; unsaved?: UnsavedFiles }
+  | { kind: 'items'; items: Item[]; unsaved?: UnsavedFiles; drafts?: Record<string, Record<string, Blob>> }
   | { kind: 'definition'; definition: WearableWithBlobs | EmoteWithBlobs }
 
 /**
@@ -241,6 +252,12 @@ export function getPreviewZoom(emote: PreviewEmote | undefined): number {
 }
 
 /**
+ * The preview's options plus `blobs`, several items as files, which the Bevy preview and a recent wearable-preview
+ * read.
+ */
+export type PreviewUpdateOptions = PreviewOptions & { blobs?: (WearableWithBlobs | EmoteWithBlobs)[] }
+
+/**
  * The full option set the iframe needs to dress and animate the avatar. Sent whole on every change:
  * wearable-preview replaces its overrides with each UPDATE rather than merging them.
  */
@@ -249,9 +266,9 @@ export function buildPreviewOptions(
   avatar: AvatarAttributes,
   emote: PreviewEmote,
   showSceneBoundaries = false
-): PreviewOptions {
+): PreviewUpdateOptions {
   const emoteSubject = isEmoteSubject(source)
-  const options: PreviewOptions = {
+  const options: PreviewUpdateOptions = {
     bodyShape: avatar.bodyShape,
     skin: avatar.skin,
     eyes: avatar.eyes,
@@ -267,10 +284,18 @@ export function buildPreviewOptions(
     const unsaved =
       unsavedItem && source.unsaved ? unsavedItemPreview(unsavedItem, source.unsaved.blobs, avatar.bodyShape) : null
     options.base64s = source.items.flatMap(item => {
-      if (item !== unsavedItem) return [definitionToBase64(itemToDefinition(item))]
-      return unsaved && 'item' in unsaved ? [definitionToBase64(itemToDefinition(unsaved.item))] : []
+      if (isPrivateDraft(item)) return []
+      const stored = item !== unsavedItem ? item : unsaved && 'item' in unsaved ? unsaved.item : null
+      return stored ? [definitionToBase64(itemToDefinition(stored))] : []
     })
     if (unsaved && 'blob' in unsaved) options.blob = unsaved.blob
+    // The other drafts go as `blobs`, which a preview without it ignores: it still shows the edited one, as `blob`.
+    const drafts = source.items.flatMap(item => {
+      const files = item !== unsavedItem && isPrivateDraft(item) ? source.drafts?.[item.id] : undefined
+      const draft = files ? unsavedItemPreview(item, files, avatar.bodyShape) : null
+      return draft && 'blob' in draft ? [draft.blob] : []
+    })
+    if (drafts.length > 0) options.blobs = drafts
   } else {
     options.blob = source.definition
   }
@@ -294,6 +319,24 @@ export function isPreviewReloading(error: unknown): boolean {
 /** Unity's answer to a metrics read against its boot scene, where Babylon reports all zeros. */
 export function isPreviewEmpty(error: unknown): boolean {
   return error instanceof Error && error.message === PREVIEW_EMPTY_REASON
+}
+
+// The Bevy preview's error for an item whose own model failed to load, naming the item's urn; a draft sent as a
+// definition gets `preview-<its id>` as its urn's last part.
+const MODEL_FAILED = /^the requested (?:item|emote)'s model could not be loaded: (\S+)$/
+
+const failedModelUrn = (error: unknown) => (error instanceof Error ? MODEL_FAILED.exec(error.message)?.[1] : undefined)
+
+/** Whether a Bevy preview error says that an item's model, any item's, cannot be loaded. */
+export function isModelFailure(error: unknown): boolean {
+  return !!failedModelUrn(error)
+}
+
+/** Whether a Bevy preview error says that the draft with this id has a model that cannot be loaded. */
+export function isDraftModelFailure(error: unknown, draftId: string): boolean {
+  const urn = failedModelUrn(error)
+  const last = `:preview-${draftId.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  return !!urn && urn.toLowerCase().endsWith(last.toLowerCase())
 }
 
 /** Runs a preview query, asking again while the renderer is still reloading, up to `maxWaitMs`. */

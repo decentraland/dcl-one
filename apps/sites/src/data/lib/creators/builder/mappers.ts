@@ -95,15 +95,15 @@ export function fromRemoteItem(remote: RemoteItem): Item {
   const item: Item = {
     id: remote.id,
     name: remote.name,
-    description: remote.description,
-    thumbnail: remote.thumbnail,
+    description: remote.description ?? '',
+    thumbnail: remote.thumbnail ?? '',
     owner: remote.eth_address,
     isPublished: remote.is_published,
     isApproved: remote.is_approved,
     inCatalyst: remote.in_catalyst,
     type: remote.type,
     data: remote.data,
-    metrics: remote.metrics,
+    metrics: remote.metrics ?? undefined,
     contents: remote.contents,
     createdAt: +new Date(remote.created_at),
     updatedAt: +new Date(remote.updated_at)
@@ -122,6 +122,8 @@ export function fromRemoteItem(remote: RemoteItem): Item {
   if (remote.mappings) item.mappings = remote.mappings
   if (remote.isMappingComplete !== undefined) item.isMappingComplete = remote.isMappingComplete
   if (remote.catalyst_content_hash) item.catalystContentHash = remote.catalyst_content_hash
+  if (remote.unsent_changes) item.unsentChanges = remote.unsent_changes
+  if (remote.approved_thumbnail) item.approvedThumbnail = remote.approved_thumbnail
   return item
 }
 
@@ -158,15 +160,18 @@ export function toRemoteItem(item: Item): Omit<RemoteItem, 'created_at' | 'updat
 
 /** The items a collection cover can show: the ones whose thumbnail is among their contents. */
 export function toCollectionItemPreviews(items: RemoteItem[]): CollectionItemPreview[] {
-  return items
-    .filter(item => item.contents[item.thumbnail])
-    .map(item => ({
+  return items.flatMap(item => {
+    const thumbnailHash = item.thumbnail && item.contents[item.thumbnail]
+    if (!thumbnailHash) return []
+    return {
       id: item.id,
       name: item.name,
-      thumbnailHash: item.contents[item.thumbnail],
+      thumbnailHash,
       isPublished: item.is_published,
+      unsentChanges: item.unsent_changes,
       rarity: item.rarity ?? undefined
-    }))
+    }
+  })
 }
 
 function toRejectReasons(codes: string[] | null | undefined): RejectReasonCode[] | null {

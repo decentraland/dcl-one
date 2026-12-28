@@ -6,12 +6,17 @@
 //! `/scene_loading_state`.
 
 use bevy::prelude::*;
-use common::structs::{Arrivals, OutOfWorld, PrimaryUser};
+use common::{
+    runtime_analytics::RuntimeAnalytics,
+    structs::{Arrivals, OutOfWorld, PrimaryUser},
+};
 use serde_json::{json, Value};
 use web_time::Instant;
 
 use crate::{
-    initialize_scene::{NoParcelScene, RequiredScenes, SceneHash, SceneLoading},
+    initialize_scene::{
+        NoParcelScene, PortableScenes, RequiredScenes, SceneHash, SceneLoadRetried, SceneLoading,
+    },
     renderer_context::{RendererSceneContext, FROZEN_BLOCK, STARTUP_TICKS},
     ring_parcels,
     update_world::gltf_container::GLTF_LOADING,
@@ -60,6 +65,9 @@ pub struct ReadyLogged;
 pub struct FirstRingTiming {
     pub arrival: Option<(Entity, Instant)>,
     pub reported: bool,
+    /// The scene of the latest arrival, kept after its entity despawns: the lifecycle loading
+    /// that scene again after a failure continues the arrival rather than starting another.
+    pub(crate) arrival_scene: Option<String>,
     /// The latest arrival whose first ring around the player has been ready since.
     pub(crate) ready: Option<FirstRingReady>,
 }
@@ -114,16 +122,18 @@ pub fn report_scene_load_times(
     player: Query<(Entity, &GlobalTransform, Has<OutOfWorld>), With<PrimaryUser>>,
     arrivals: Res<Arrivals>,
     containing_scene: ContainingScene,
+    portables: Res<PortableScenes>,
     required: Res<RequiredScenes>,
     scenes: Query<(
         Entity,
         &SceneHash,
         &SpawnedAt,
         Option<&RendererSceneContext>,
-        Option<&SceneLoading>,
+        (Option<&SceneLoading>, Has<SceneLoadRetried>),
         Has<ReadyLogged>,
     )>,
     mut timing: ResMut<FirstRingTiming>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let Ok((player, player_transform, out_of_world)) = player.single() else {
         return;
@@ -134,12 +144,25 @@ pub fn report_scene_load_times(
     // a new current scene is an arrival worth timing only while it is still loading; behind the
     // loading screen (spawn, teleport) the player's provisional parcel is the destination, which
     // is still loading there
-    if let Some(current) = containing_scene.get_parcel_oow(player) {
+    let current = containing_scene.get_parcel_oow(player);
+    if current.is_none() {
+        // off the arrival's scene: coming back to it later is an arrival of its own
+        timing.arrival_scene = None;
+    }
+    if let Some(current) = current {
         if timing.arrival.is_none_or(|(scene, _)| scene != current) {
-            if let Ok((_, _, spawned, context, _, _)) = scenes.get(current) {
-                let loading = context.is_none_or(|context| !scene_is_ready(context));
-                timing.arrival = loading.then_some((current, spawned.0));
-                timing.reported = !loading;
+            if let Ok((_, hash, spawned, context, (_, retried), _)) = scenes.get(current) {
+                if retried && timing.arrival_scene.as_ref() == Some(&hash.0) {
+                    // the arrival's scene loading again after a failure: the same arrival, timed
+                    // from where it started and reported once
+                    let started = timing.arrival.map_or(spawned.0, |(_, started)| started);
+                    timing.arrival = Some((current, started));
+                } else {
+                    let loading = context.is_none_or(|context| !scene_is_ready(context));
+                    timing.arrival = loading.then_some((current, spawned.0));
+                    timing.reported = !loading;
+                    timing.arrival_scene = Some(hash.0.clone());
+                }
             }
         }
     }
@@ -157,28 +180,48 @@ pub fn report_scene_load_times(
                     .parcel_scene(parcel)
                     .ok()
                     .and_then(|scene| scenes.get(scene).ok())
-                    .is_some_and(|(_, _, _, context, loading, _)| {
+                    .is_some_and(|(_, _, _, context, (loading, _), _)| {
                         matches!(loading, Some(SceneLoading::Failed))
                             || context.is_some_and(scene_is_ready)
                     }),
             }
         });
 
-    for (entity, hash, spawned, context, loading, logged) in &scenes {
+    for (entity, hash, spawned, context, (loading, retried), logged) in &scenes {
         let failed = matches!(loading, Some(SceneLoading::Failed));
         if logged || !(failed || context.is_some_and(scene_is_ready)) {
             continue;
         }
         let ring = context.map(|context| ring_of(player_parcel, context.parcels.iter().copied()));
+        let elapsed = now.duration_since(spawned.0);
         info!(
             target: LOG_TARGET,
             "scene ready {} ms after spawn: {} ring {} tick {}{}",
-            now.duration_since(spawned.0).as_millis(),
+            elapsed.as_millis(),
             hash.0,
             ring.map(|r| r.to_string()).unwrap_or_else(|| "?".to_owned()),
             context.map(|c| c.tick_number).unwrap_or(0),
             if failed { " (failed)" } else { "" }
         );
+        // A portable may fail before its renderer context exists.
+        let portable = context.map_or_else(
+            || portables.contains_key(&hash.0),
+            |scene| scene.is_portable,
+        );
+        let broken = context.is_some_and(RendererSceneContext::broken);
+        let started = context
+            .is_some_and(|context| !context.inspected && context.tick_number >= STARTUP_TICKS);
+        // one failure is reported for a scene, its first attempt's: one loaded again after a
+        // failure (`SceneLoadRetried`) reports only a success, timed from its own spawn, as every
+        // event times one attempt
+        let reported_already = retried && (failed || broken);
+        if !portable && !reported_already && (failed || broken || started) {
+            analytics.write(RuntimeAnalytics::SceneLoadFinished {
+                scene_hash: hash.0.clone(),
+                elapsed,
+                success: !failed && !broken,
+            });
+        }
         commands.entity(entity).try_insert(ReadyLogged);
     }
 

@@ -34,6 +34,7 @@ mod dependency_errors;
 mod fixture_shapes;
 mod full_http_parity;
 mod gateway_auth;
+mod live_call;
 mod membership_concurrency;
 mod mute_body;
 mod native_notifications;
@@ -480,6 +481,39 @@ fn assert_forged_401(status: StatusCode, body: &Value, what: &str) {
         "{what}: {body}"
     );
     assert_eq!(body["message"], ADR44_MESSAGE, "{what}");
+}
+
+#[tokio::test]
+async fn mute_pages_order_tied_addresses_consistently() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let user = wallet();
+    sqlx::query(
+        "INSERT INTO social.user_mutes(muter_address, muted_address, muted_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), timestamp '2026-01-01'
+         FROM generate_series(1, 4) i ORDER BY i DESC",
+    )
+    .bind(&user.address)
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for offset in [0, 2] {
+        let (status, body) = hit(
+            &rig.app,
+            Case::new("get", format!("/v1/mutes?limit=2&offset={offset}"))
+                .signed(&user)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["total"], 4);
+        let rows = body["data"]["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (row, i) in rows.iter().zip(offset + 1..=offset + 2) {
+            assert_eq!(row["address"], format!("0x{i:040x}"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -2834,6 +2868,33 @@ async fn a_thumbnail_waits_for_an_unlink_batch_and_stores_what_it_removed() {
     assert!(
         rig.state.storage.exist(&hash).await.unwrap(),
         "stored again"
+    );
+    rig.finish();
+}
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    super::fed::spawn_job(&rig.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "community-content-gc" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "community-content-gc")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
     );
     rig.finish();
 }

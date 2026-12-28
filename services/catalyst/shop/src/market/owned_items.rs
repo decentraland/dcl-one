@@ -60,6 +60,8 @@ use super::{MarketplaceState, Source, is_valid_eth_address, unavailable};
 /// `/v1/users` reads of one owner costs one query.
 pub const OWNED_TTL: Duration = Duration::from_secs(30);
 const OWNED_CACHE_MAX_ENTRIES: usize = 20_000;
+/// The heap the copies may hold (`DATABASE.md`, "Response memo bounds").
+const OWNED_CACHE_BYTES: usize = 64 << 20;
 
 /// One copy of a collection item an owner holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,25 @@ pub struct OwnedCopy {
     pub category: String,
     /// `wearable_v1`, `wearable_v2`, `smart_wearable_v1` or `emote_v1`.
     pub item_type: String,
+}
+
+impl OwnedCopy {
+    fn text_bytes(&self) -> usize {
+        let Self {
+            urn,
+            token_id,
+            transferred_at: _,
+            price,
+            rarity,
+            name,
+            category,
+            item_type,
+        } = self;
+        [urn, token_id, price, rarity, name, category, item_type]
+            .map(String::capacity)
+            .iter()
+            .sum()
+    }
 }
 
 /// `owner` -> URN -> the token ids held, newest transfer first.
@@ -137,8 +158,11 @@ impl Publications {
         if !walks_here(state) {
             return Ok(Self::default());
         }
-        let mut conn = state.pool.acquire().await?;
-        Self::read(&mut conn, state.settings.catalogue()).await
+        crate::db::read_scope::named("publications.current", async {
+            let mut conn = state.pool.acquire().await?;
+            Self::read(&mut conn, state.settings.catalogue()).await
+        })
+        .await
     }
 }
 
@@ -177,7 +201,14 @@ pub struct Caches {
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            owned: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES),
+            owned: TtlMap::bounded(OWNED_TTL, OWNED_CACHE_MAX_ENTRIES).max_bytes(
+                OWNED_CACHE_BYTES,
+                |(owner, category, _), copies| {
+                    2 * (owner.capacity() + category.capacity())
+                        + copies.capacity() * size_of::<OwnedCopy>()
+                        + copies.iter().map(OwnedCopy::text_bytes).sum::<usize>()
+                },
+            ),
         }
     }
 }
@@ -218,18 +249,22 @@ pub fn walks_here(state: &MarketplaceState) -> bool {
     state.settings.walks_catalogue()
 }
 
-/// Why a read did not run.
-#[derive(Debug)]
+/// Why a read did not run. Cloneable, so a memoized read can hand one
+/// failure to every request that waited on it.
+#[derive(Debug, Clone)]
 pub enum ReadError {
     /// The index (or the items mirror, the source named) does not meet the
     /// read's rule.
     NotReady(Source, String),
-    Db(sqlx::Error),
+    Db(std::sync::Arc<sqlx::Error>),
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ReadError {
     fn from(e: sqlx::Error) -> Self {
-        Self::Db(e)
+        crate::db::read_scope::observe(&e);
+        Self::Db(std::sync::Arc::new(e))
     }
 }
 
@@ -255,6 +290,32 @@ impl ReadError {
 
 pub fn not_ready(message: &str) -> Response {
     unavailable(Source::NftIndex, message)
+}
+
+/// Why `net`'s nft index refuses a read, on the reader's snapshot `conn`:
+/// withdrawn for an owed backfill, or the general causes.
+pub(super) async fn unpublished(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    cursor: Option<&Cursor>,
+) -> Result<(Source, String), sqlx::Error> {
+    let withdrawn = cursor.is_some_and(|c| c.folded_block.is_none() && c.quarantined_at.is_none());
+    if withdrawn && super::nft_index::backfill_owed_on(conn, net).await? {
+        return Ok((
+            Source::NftIndexBackfill,
+            format!(
+                "the {} nft index is not published: a late collection's backfill is owed (it publishes when the backfill folds)",
+                net.db_name()
+            ),
+        ));
+    }
+    Ok((
+        Source::NftIndex,
+        format!(
+            "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
+            net.db_name()
+        ),
+    ))
 }
 
 /// The networks an inventory of `category` reads: emotes exist on Polygon only.
@@ -304,14 +365,12 @@ pub async fn check(
 ) -> Result<(), ReadError> {
     for &net in nets {
         let cursor = chain_walk::cursor(&mut *conn, INDEXER_NFT, net).await?;
-        if !cursor.is_some_and(|c| rule.holds_on(catalogue, &c, now)) {
-            return Err(ReadError::NotReady(
-                Source::NftIndex,
-                format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
-            ));
+        if !cursor
+            .as_ref()
+            .is_some_and(|c| rule.holds_on(catalogue, c, now))
+        {
+            let (source, why) = unpublished(conn, net, cursor.as_ref()).await?;
+            return Err(ReadError::NotReady(source, why));
         }
         if let Naming::Items(node) = items {
             let row = sqlx::query(sqlx::AssertSqlSafe(ITEMS_STATE_SQL.as_str()))
@@ -327,6 +386,7 @@ pub async fn check(
                 None if catalogue::expects_projection(node, net) => {
                     catalogue::takeover_proof(
                         net,
+                        chain,
                         super::mirrors::Mirror::Items,
                         state.items_pass,
                         state.items_chain,
@@ -456,6 +516,9 @@ pub fn sort_copies(copies: &mut [OwnedCopy]) {
     });
 }
 
+/// The copies [`owned_copies`] memoizes, read as the statement
+/// `owned.copies`: a cut is counted where the read fails, so the memoized
+/// read hands it to the requests that waited on it.
 async fn read_copies(
     conn: &mut PgConnection,
     catalogue: Catalogue,
@@ -466,18 +529,21 @@ async fn read_copies(
         .iter()
         .map(|n| n.db_name())
         .collect();
-    let rows = sqlx::query(COPIES_SQL)
-        .bind(owner)
-        .bind(item_types(category))
-        .bind(&nets)
-        .bind(catalogue.registrar())
-        .bind(catalogue == Catalogue::Mainnet)
-        .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
-        .bind(super::casts::to_i32(
-            catalogue.chain_id(ChainNet::Ethereum),
-        )?)
-        .fetch_all(conn)
-        .await?;
+    let rows = crate::db::read_scope::named(
+        "owned.copies",
+        sqlx::query(COPIES_SQL)
+            .bind(owner)
+            .bind(item_types(category))
+            .bind(&nets)
+            .bind(catalogue.registrar())
+            .bind(catalogue == Catalogue::Mainnet)
+            .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
+            .bind(super::casts::to_i32(
+                catalogue.chain_id(ChainNet::Ethereum),
+            )?)
+            .fetch_all(conn),
+    )
+    .await?;
     let mut copies: Vec<OwnedCopy> = rows
         .iter()
         .map(|r| OwnedCopy {
@@ -515,11 +581,11 @@ pub async fn owned_copies(
     let copies = state
         .owned_items
         .owned
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             read_copies(&mut tx, state.settings.catalogue(), &owner, category)
                 .await
                 .map(Arc::new)
-                .map_err(ReadError::Db)
+                .map_err(|e| ReadError::Db(std::sync::Arc::new(e)))
         })
         .await?;
     tx.rollback().await.ok();
@@ -601,18 +667,34 @@ fn parse_catalogue_urn(urn: &str, catalogue: Catalogue) -> Option<ItemRef> {
     }
 }
 
+/// The v2 pairs' tokens, index-only on `nft_owner_items_idx`'s four keys.
+/// `transferred_block >= 0` is that index's predicate (true of every row,
+/// stated only by the profile reads, so no other reader's plan uses it).
 const TOKENS_V2_SQL: &str = "\
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
 FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS r(owner, urn, network, contract, item) \
 JOIN shop.nft n ON n.network = r.network AND n.contract_address = r.contract AND n.item_id = r.item::numeric AND n.owner = r.owner \
+  AND n.transferred_block >= 0 \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
+/// The v1 pairs' tokens. The collections resolve once (`shop.collections`
+/// has no index on `urn`, and Ethereum's are few); each pair then probes
+/// `nft_owner_items_idx` by owner, Ethereum and its collection's contract
+/// behind a fence (`OFFSET 0`), so the planner cannot read an owner's whole
+/// Ethereum range, or a collection's every token, before knowing the
+/// contract (`transferred_block >= 0`: the index's predicate, as in
+/// [`TOKENS_V2_SQL`]). `wearable_id` is compared in full on the row. The
+/// same joins, equalities and order as a plain join of the three.
 const TOKENS_V1_SQL: &str = "\
+WITH r AS MATERIALIZED (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable)), \
+     c AS MATERIALIZED (SELECT c.urn, c.contract_address FROM shop.collections c \
+                        WHERE c.network = 'ethereum' AND c.urn IN (SELECT collection FROM r)) \
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
-FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable) \
-JOIN shop.collections c ON c.network = 'ethereum' AND c.urn = r.collection \
-JOIN shop.nft n ON n.network = 'ethereum' AND n.contract_address = c.contract_address \
-  AND n.wearable_id = r.wearable AND n.owner = r.owner \
+FROM r JOIN c ON c.urn = r.collection \
+CROSS JOIN LATERAL (SELECT n.token_id, n.transferred_block, n.transferred_log FROM shop.nft n \
+                    WHERE n.network = 'ethereum' AND n.contract_address = c.contract_address \
+                      AND n.wearable_id = r.wearable AND n.owner = r.owner AND n.transferred_block >= 0 \
+                    OFFSET 0) n \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
 /// The parseable `(owner, URN)` pairs of `requested`, by kind, and the
@@ -673,14 +755,17 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
         }
         // The item ids are canonical decimals of at most 78 digits
         // (`parse_item_urn`), which the statement casts to numeric.
-        let rows = sqlx::query(TOKENS_V2_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .bind(&cols[4])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v2",
+            sqlx::query(TOKENS_V2_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .bind(&cols[4])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     if !r.v1.is_empty() {
@@ -698,13 +783,16 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
             cols[2].push(collection_urn.clone());
             cols[3].push(wearable_id.clone());
         }
-        let rows = sqlx::query(TOKENS_V1_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v1",
+            sqlx::query(TOKENS_V1_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     Ok(owned)
@@ -880,8 +968,34 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[path = "owned_items_tests.rs"]
+mod token_read_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_memo_counts_the_copies_it_keeps() {
+        let copy = OwnedCopy {
+            urn: "u".repeat(90),
+            token_id: "1".into(),
+            transferred_at: 1,
+            price: "5".into(),
+            rarity: "epic".into(),
+            name: "n".repeat(10),
+            category: "hat".into(),
+            item_type: "wearable_v2".into(),
+        };
+        assert_eq!(copy.text_bytes(), 90 + 1 + 1 + 4 + 10 + 3 + 11);
+        let owned = Caches::default().owned;
+        let key = |owner: &str| (owner.into(), "wearable".into(), Publications::default());
+        owned.insert(key("a"), Arc::new(Vec::new()));
+        let empty = owned.bytes();
+        owned.insert(key("b"), Arc::new(vec![copy; 100]));
+        let each = size_of::<OwnedCopy>() + 120;
+        assert_eq!(owned.bytes(), 2 * empty + 100 * each);
+    }
 
     fn cursor_at(
         now: DateTime<Utc>,

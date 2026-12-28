@@ -5,13 +5,14 @@
 //!
 //! Frames are sampled while the player is in world, the loading screen is hidden and the window
 //! is focused (`SamplingStatus::Sampling`). The frame sampling resumed on is left out, its delta
-//! spanning the pause, and so are the GPU readings of the next
-//! [`GPU_READINGS_SKIPPED_AFTER_RESUME`] sampled frames, which can still be the pause's.
+//! spanning the pause, and so is a frame of [`SUSPENDED_FRAME_SECONDS`] or more, a suspend or a
+//! debugger stop; the GPU readings of the next [`GPU_READINGS_SKIPPED_AFTER_RESUME`] sampled frames
+//! after either are left out too, as they can still be the pause's.
 
 use bevy::prelude::*;
 use common::perf::{
     hiccup_threshold_ms, FrameTimeSampleSummary, HudMainThreadCostDataPoint, PerformanceSnapshot,
-    SamplingPausedReason, SamplingStatus, SAMPLE_DURATION_SECONDS,
+    SamplingPause, SamplingPausedReason, SamplingStatus, SAMPLE_DURATION_SECONDS,
 };
 use perf_output::gpu::RING as GPU_FRAME_TIME_RING;
 
@@ -22,11 +23,15 @@ use super::frame_inputs::{FrameInputs, SessionSignals};
 /// the pause.
 const GPU_READINGS_SKIPPED_AFTER_RESUME: u32 = GPU_FRAME_TIME_RING as u32;
 
+/// A frame this long is a suspend or a debugger stop, not play: it is not sampled.
+const SUSPENDED_FRAME_SECONDS: f64 = 60.0;
+
 /// The sample under way. Written by [`advance_populating_sample_system`] only.
 #[derive(Resource, Debug)]
 pub struct PerformancePopulatingSample {
     status: SamplingStatus,
-    /// This frame's delta was counted: `Sampling`, and not the frame sampling resumed on.
+    /// This frame's delta was counted: `Sampling`, not the frame sampling resumed on and not a
+    /// suspend.
     frame_sampled: bool,
     /// Seconds counted so far; paused time never counts.
     sampled_seconds: f64,
@@ -74,17 +79,22 @@ impl PerformancePopulatingSample {
         self.used_peak_bytes
     }
 
-    /// Advances by one frame: sets the status from the session signals, counts the frame when
+    /// Advances by one frame: sets the status from the pause reason, counts the frame when
     /// sampled, and returns the snapshot when the sample is complete, having started the next
     /// sample.
-    pub fn advance(&mut self, inputs: &FrameInputs) -> Option<PerformanceSnapshot> {
-        let next = sampling_status(inputs.session);
+    pub fn advance(
+        &mut self,
+        inputs: &FrameInputs,
+        paused: Option<SamplingPausedReason>,
+    ) -> Option<PerformanceSnapshot> {
+        let next = paused.map_or(SamplingStatus::Sampling, SamplingStatus::Paused);
         let resumed = next.is_sampling() && !self.status.is_sampling();
         self.status = next;
-        if resumed {
+        let suspended = inputs.frame_delta_seconds >= SUSPENDED_FRAME_SECONDS;
+        if resumed || suspended {
             self.sampled_frames_since_resume = 0;
         }
-        self.frame_sampled = next.is_sampling() && !resumed;
+        self.frame_sampled = next.is_sampling() && !resumed && !suspended;
         if !self.frame_sampled {
             return None;
         }
@@ -143,13 +153,15 @@ impl PerformancePopulatingSample {
 
 /// The status the signals give: the loading screen (signed in, out of world, not held) and
 /// not being in world pause before the focus does.
-pub fn sampling_status(signals: SessionSignals) -> SamplingStatus {
+pub fn sampling_status(
+    signals: SessionSignals,
+    focus_paused: Option<SamplingPausedReason>,
+) -> SamplingStatus {
     let SessionSignals {
         signed_in,
         world_held,
         realm_connected,
         out_of_world,
-        focus_paused,
     } = signals;
     let loading_screen = signed_in && !world_held && out_of_world == Some(true);
     let in_world = signed_in && !world_held && realm_connected && out_of_world == Some(false);
@@ -168,11 +180,12 @@ pub fn sampling_status(signals: SessionSignals) -> SamplingStatus {
 /// resource and sent as an event.
 pub(crate) fn advance_populating_sample_system(
     inputs: Res<FrameInputs>,
+    sampling_pause: Res<SamplingPause>,
     mut sample: ResMut<PerformancePopulatingSample>,
     mut snapshots: EventWriter<PerformanceSnapshot>,
     mut commands: Commands,
 ) {
-    let Some(snapshot) = sample.advance(&inputs) else {
+    let Some(snapshot) = sample.advance(&inputs, sampling_pause.0) else {
         return;
     };
     snapshots.write(snapshot.clone());
@@ -189,13 +202,11 @@ mod tests {
             world_held: false,
             realm_connected: true,
             out_of_world: Some(false),
-            focus_paused: None,
         }
     }
 
-    fn frame(session: SessionSignals, delta_seconds: f64, gpu_ms: Option<f32>) -> FrameInputs {
+    fn frame(delta_seconds: f64, gpu_ms: Option<f32>) -> FrameInputs {
         let mut inputs = FrameInputs::new();
-        inputs.session = session;
         inputs.frame_delta_seconds = delta_seconds;
         inputs.new_gpu_frame_time_ms = gpu_ms;
         inputs
@@ -204,35 +215,40 @@ mod tests {
     #[test]
     fn the_status_follows_the_signals_in_order() {
         let signals = in_world();
-        assert_eq!(sampling_status(signals), SamplingStatus::Sampling);
+        assert_eq!(sampling_status(signals, None), SamplingStatus::Sampling);
         assert_eq!(
-            sampling_status(SessionSignals {
-                out_of_world: Some(true),
-                focus_paused: Some(SamplingPausedReason::WindowUnfocused),
-                ..signals
-            }),
+            sampling_status(
+                SessionSignals {
+                    out_of_world: Some(true),
+                    ..signals
+                },
+                Some(SamplingPausedReason::WindowUnfocused)
+            ),
             SamplingStatus::Paused(SamplingPausedReason::LoadingScreen)
         );
         assert_eq!(
-            sampling_status(SessionSignals {
-                realm_connected: false,
-                ..signals
-            }),
+            sampling_status(
+                SessionSignals {
+                    realm_connected: false,
+                    ..signals
+                },
+                None
+            ),
             SamplingStatus::Paused(SamplingPausedReason::NotInWorld)
         );
         assert_eq!(
-            sampling_status(SessionSignals {
-                world_held: true,
-                out_of_world: Some(true),
-                ..signals
-            }),
+            sampling_status(
+                SessionSignals {
+                    world_held: true,
+                    out_of_world: Some(true),
+                    ..signals
+                },
+                None
+            ),
             SamplingStatus::Paused(SamplingPausedReason::NotInWorld)
         );
         assert_eq!(
-            sampling_status(SessionSignals {
-                focus_paused: Some(SamplingPausedReason::WindowUnfocused),
-                ..signals
-            }),
+            sampling_status(signals, Some(SamplingPausedReason::WindowUnfocused)),
             SamplingStatus::Paused(SamplingPausedReason::WindowUnfocused)
         );
     }
@@ -241,14 +257,11 @@ mod tests {
     fn the_resume_frame_and_its_gpu_readings_are_left_out_and_the_sample_completes_at_its_duration()
     {
         let mut sample = PerformancePopulatingSample::new();
-        let paused = SessionSignals {
-            focus_paused: Some(SamplingPausedReason::WindowUnfocused),
-            ..in_world()
-        };
-        assert!(sample.advance(&frame(paused, 5.0, Some(9.0))).is_none());
+        let unfocused = Some(SamplingPausedReason::WindowUnfocused);
+        assert!(sample.advance(&frame(5.0, Some(9.0)), unfocused).is_none());
         assert!(!sample.frame_sampled());
         // the resume frame: its delta spans the pause
-        assert!(sample.advance(&frame(in_world(), 5.0, Some(9.0))).is_none());
+        assert!(sample.advance(&frame(5.0, Some(9.0)), None).is_none());
         assert!(!sample.frame_sampled());
         assert_eq!(sample.sampled_seconds(), 0.0);
 
@@ -258,7 +271,7 @@ mod tests {
         let mut snapshot = None;
         let mut sampled_frames = 0;
         while snapshot.is_none() {
-            snapshot = sample.advance(&frame(in_world(), delta, Some(4.0)));
+            snapshot = sample.advance(&frame(delta, Some(4.0)), None);
             assert!(sample.frame_sampled());
             sampled_frames += 1;
         }
@@ -274,7 +287,24 @@ mod tests {
         );
         // the next sample starts empty
         assert_eq!(sample.sampled_seconds(), 0.0);
-        assert!(sample.advance(&frame(in_world(), delta, None)).is_none());
+        assert!(sample.advance(&frame(delta, None), None).is_none());
         assert_eq!(sample.sampled_seconds(), delta);
+    }
+
+    #[test]
+    fn a_suspend_is_not_sampled_and_its_gpu_readings_are_left_out() {
+        let mut sample = PerformancePopulatingSample::new();
+        assert!(sample.advance(&frame(0.125, None), None).is_none());
+        assert!(sample.advance(&frame(0.125, None), None).is_none());
+        assert!(sample.frame_sampled());
+        assert!(sample
+            .advance(&frame(SUSPENDED_FRAME_SECONDS, Some(9.0)), None)
+            .is_none());
+        assert!(!sample.frame_sampled());
+        assert_eq!(sample.sampled_seconds(), 0.125);
+        assert!(sample.advance(&frame(0.125, Some(4.0)), None).is_none());
+        assert!(sample.frame_sampled());
+        assert_eq!(sample.sampled_seconds(), 0.25);
+        assert!(sample.gpu_frame_times_ms.is_empty());
     }
 }

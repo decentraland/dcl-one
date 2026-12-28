@@ -3,7 +3,7 @@
 
 use bevy::{prelude::*, render::render_resource::ShaderDefVal};
 use dcl_component::proto_components::{
-    common::{Color4, ColorRange, FloatRange, Vector3},
+    common::{Color4, ColorRange, FloatRange, Quaternion, Vector3},
     sdk::components::{
         pb_particle_system::{BlendMode, PlaybackState, Shape, SimulationSpace},
         PbParticleSystem,
@@ -20,6 +20,59 @@ pub const PARTICLE_SIZE: u64 = 80;
 /// The ring offset and count share a u32 mesh tag.
 pub const MAX_CAPACITY: u32 = u16::MAX as u32;
 pub const WORKGROUP_SIZE: u32 = 64;
+/// Steady live particles one scene may ask for across its emitters. A scene that asks for more
+/// has its emitters thinned so that, together, they hold this many.
+pub const MAX_SCENE_PARTICLES: u32 = 5000;
+/// An emitter that asks for at most this many particles is never thinned: thinned, it would
+/// show its few particles late and blink.
+pub const SMALL_EMITTER_PARTICLES: f32 = 10.;
+
+/// What one scene's emitters may emit: an emitter asking for at most
+/// [`SMALL_EMITTER_PARTICLES`] takes `small`, every other one takes `large`, and 1 leaves an
+/// emitter as it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneScale {
+    pub small: f32,
+    pub large: f32,
+}
+
+impl SceneScale {
+    pub const WHOLE: Self = Self {
+        small: 1.,
+        large: 1.,
+    };
+
+    /// The scale for a scene whose emitters ask for `total` particles, `small` of them from
+    /// emitters asking for at most [`SMALL_EMITTER_PARTICLES`]. Within the limit nothing is
+    /// thinned. Over it the large emitters share what the small ones leave of the limit, all at
+    /// the same scale; if the small ones alone fill it, every emitter takes the same scale.
+    pub fn new(total: f32, small: f32) -> Self {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        if total <= limit {
+            Self::WHOLE
+        } else if small < limit {
+            Self {
+                small: 1.,
+                large: (limit - small) / (total - small),
+            }
+        } else {
+            let scale = limit / total;
+            Self {
+                small: scale,
+                large: scale,
+            }
+        }
+    }
+
+    /// The scale of an emitter asking for `demand` particles.
+    pub fn of(&self, demand: f32) -> f32 {
+        if demand <= SMALL_EMITTER_PARTICLES {
+            self.small
+        } else {
+            self.large
+        }
+    }
+}
 
 /// Feature bits. Each selects a shader def; the uniform always carries every value.
 pub mod features {
@@ -98,6 +151,8 @@ mod uniforms {
         pub lifetime: f32,
         pub box_size: Vec3,
         pub shape_radius: f32,
+        pub emitter_travel: Vec3,
+        pub spread_first: f32,
         pub cone_angle: f32,
         pub speed_min: f32,
         pub speed_max: f32,
@@ -111,7 +166,11 @@ mod uniforms {
         pub slot_count: u32,
         pub spawn_count: u32,
         pub capacity: u32,
-        pub _pad: UVec2,
+        pub spread_step: f32,
+        pub spread_count: u32,
+        /// the start roll of a billboard, radians clockwise on screen; it rolls by
+        /// `angular_velocity.z` per second
+        pub initial_roll: f32,
     }
 
     /// Matches `RenderParams` in common.wgsl.
@@ -163,6 +222,64 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
     range
         .map(|range| (range.start, range.end))
         .unwrap_or((default, default))
+}
+
+/// A quaternion's Euler angles in radians, in the proto's order and frame: Z, then X, then
+/// Y, as `(x, y, z)`. Each angle is read in [0, 2π), except that one less than
+/// [`WRAP_TOLERANCE`] below zero, the rounding error of a quaternion with no turn about that
+/// axis, stays near zero rather than becoming a full turn. Near a quarter turn about X, where
+/// Z and Y coincide, the whole turn reads as Y and Z is zero. A zero or invalid quaternion has
+/// no angles.
+fn euler_angles(quat: Quaternion) -> Option<Vec3> {
+    let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
+    if !(len.is_finite() && len > 0.) {
+        return None;
+    }
+    let (x, y, z, w) = (quat.x / len, quat.y / len, quat.z / len, quat.w / len);
+    // the rotation matrix Ry * Rx * Rz has row 0 (.., .., sin Y cos X),
+    // row 1 (cos X sin Z, cos X cos Z, -sin X) and row 2 (.., .., cos Y cos X)
+    let sin_x = 2. * (w * x - y * z);
+    let (angle_x, angle_y, angle_z) = if sin_x.abs() > GIMBAL_SIN {
+        // cos X is zero and row 0 starts (cos(Y ∓ Z), ±sin(Y ∓ Z)): the turn reads as Y alone
+        let (m00, m01) = (1. - 2. * (y * y + z * z), 2. * (x * y - w * z));
+        let angle_y = if sin_x > 0. {
+            m01.atan2(m00)
+        } else {
+            (-m01).atan2(m00)
+        };
+        (std::f32::consts::FRAC_PI_2.copysign(sin_x), angle_y, 0.)
+    } else {
+        (
+            sin_x.asin(),
+            (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y)),
+            (2. * (x * y + w * z)).atan2(1. - 2. * (x * x + z * z)),
+        )
+    };
+    Some(Vec3::new(angle_x, angle_y, angle_z).map(make_positive))
+}
+
+/// |sin X| above which [`euler_angles`] treats X as a quarter turn.
+const GIMBAL_SIN: f32 = 0.9999;
+
+/// Radians within which an angle just below zero counts as zero.
+const WRAP_TOLERANCE: f32 = 1e-4;
+
+/// An angle from [-π, π] read in [0, 2π), keeping rounding near zero at zero.
+fn make_positive(angle: f32) -> f32 {
+    if angle < -WRAP_TOLERANCE {
+        angle + std::f32::consts::TAU
+    } else {
+        angle
+    }
+}
+
+/// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
+///
+/// Billboards keep facing the camera and turn only in the screen plane, by the
+/// quaternion's Euler Z angle: the start roll for `initial_rotation`. Per second they roll by
+/// the Z angle of `rotation_over_time`, which `angular_velocity.z` carries.
+fn billboard_roll(quat: Quaternion) -> f32 {
+    euler_angles(quat).map_or(0., |angles| angles.z)
 }
 
 fn color_range(range: Option<&ColorRange>) -> (Vec4, Vec4) {
@@ -232,13 +349,17 @@ impl EmitterConfig {
             None => (0., 0.),
         };
 
+        // Each Euler angle of `rotation_over_time` is read as radians per second about its
+        // axis. For a turn about one axis that is the spin about it; with several, particles
+        // spin about the axis of the combined rate, not the quaternion's own per-second turn.
+        // The spin is about fixed axes, so with a tilted `initial_rotation` it is not about the
+        // particle's own axes. In Bevy's frame the X and Y turns reverse.
         let angular_velocity = ps
             .rotation_over_time
-            .map(|quat| {
-                let (axis, angle) = quat.to_bevy_normalized().to_axis_angle();
-                axis * angle
-            })
-            .unwrap_or(Vec3::ZERO);
+            .and_then(euler_angles)
+            .map_or(Vec3::ZERO, |angles| {
+                Vec3::new(-angles.x, -angles.y, angles.z)
+            });
         if angular_velocity != Vec3::ZERO {
             features |= features::ROTATE_OVER_TIME;
         }
@@ -298,6 +419,8 @@ impl EmitterConfig {
             lifetime: ps.lifetime.unwrap_or(5.).max(f32::EPSILON),
             box_size,
             shape_radius,
+            emitter_travel: Vec3::ZERO,
+            spread_first: 0.,
             cone_angle,
             speed_min,
             speed_max,
@@ -311,7 +434,9 @@ impl EmitterConfig {
             slot_count: 0,
             spawn_count: 0,
             capacity: 0,
-            _pad: UVec2::ZERO,
+            spread_step: 0.,
+            spread_count: 0,
+            initial_roll: ps.initial_rotation.map(billboard_roll).unwrap_or(0.),
         };
 
         let render = RenderParams {
@@ -373,11 +498,27 @@ impl EmitterConfig {
     }
 }
 
+/// The particles an emitter's buffer holds, as `sync_emitters` sizes it.
+pub fn capacity(config: &EmitterConfig) -> u32 {
+    config.max_particles.clamp(1, MAX_CAPACITY)
+}
+
 #[derive(Clone, Debug)]
 struct BurstState {
     config: BurstConfig,
     next: f32,
     remaining: Option<u32>,
+}
+
+/// What a step spawns: `count` particles, the first `rate_count` of them from the continuous rate.
+/// Rate particle `n` leaves the emitter at `first + n * step` of the way through the step; a
+/// burst's leave it at the step's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spawn {
+    pub count: u32,
+    pub rate_count: u32,
+    pub first: f32,
+    pub step: f32,
 }
 
 /// Decides how many particles to spawn each frame: the continuous rate plus bursts.
@@ -420,20 +561,90 @@ impl Spawner {
             .collect();
     }
 
-    pub fn tick(&mut self, dt: f32, config: &EmitterConfig) -> u32 {
+    /// The live particles the emitter holds once it has run a lifetime, from its rate and its
+    /// bursts, up to its capacity. A stopped or inactive emitter asks for none, and so does a
+    /// cycle that has ended and whose particles have died; a paused emitter keeps its particles
+    /// and still asks for them.
+    pub fn demand(&self, config: &EmitterConfig) -> f32 {
+        self.asked(config).min(capacity(config) as f32)
+    }
+
+    /// The share of its rate and of each burst the emitter fires in a scene thinned to `scale`:
+    /// the scale times the share of what it asks for that its capacity holds, so a thinned
+    /// emitter never fills and stops. At a scale of 1 it emits as configured.
+    pub fn thinning(&self, config: &EmitterConfig, scale: f32) -> f32 {
+        let asked = self.asked(config);
+        if scale >= 1. {
+            1.
+        } else if asked > 0. {
+            scale * self.demand(config) / asked
+        } else {
+            scale
+        }
+    }
+
+    /// [`Self::demand`] before the capacity holds it.
+    fn asked(&self, config: &EmitterConfig) -> f32 {
+        if !config.active || config.playback == PlaybackState::PsStopped {
+            return 0.;
+        }
+        let lifetime = config.sim.lifetime;
+        let rate = if config.looping {
+            config.rate * lifetime
+        } else if self.time < CYCLE_DURATION + lifetime {
+            config.rate * lifetime.min(CYCLE_DURATION)
+        } else {
+            0.
+        };
+        let bursts: f32 = self
+            .bursts
+            .iter()
+            .filter(|burst| {
+                burst.remaining != Some(0)
+                    || self.time < burst.next - burst.config.interval + lifetime
+            })
+            .map(|burst| {
+                let firings = (lifetime / burst.config.interval).ceil();
+                let firings = burst
+                    .config
+                    .cycles
+                    .map_or(firings, |cycles| firings.min(cycles as f32));
+                burst.config.count as f32 * burst.config.probability * firings
+            })
+            .sum();
+        rate + bursts
+    }
+
+    /// One step. At a `thinning` under 1 (see [`Self::thinning`]) the emitter fires that share
+    /// of its rate, and of each burst's count, at least one particle. At 1 it emits as
+    /// configured.
+    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, thinning: f32) -> Spawn {
+        let thinned = thinning < 1.;
+        let rate = if thinned {
+            config.rate * thinning
+        } else {
+            config.rate
+        };
         let start = self.time;
         self.time += dt;
-        let mut count = 0;
 
         let emitting = if config.looping {
             dt
         } else {
             (CYCLE_DURATION - start).clamp(0., dt)
         };
-        self.accumulator += config.rate * emitting;
+        let owed = self.accumulator;
+        self.accumulator += rate * emitting;
         let whole = self.accumulator.floor();
         self.accumulator -= whole;
-        count += whole as u32;
+        let rate_count = whole as u32;
+        let mut count = rate_count;
+        let per_step = rate * dt;
+        let (first, step) = if rate_count > 0 && per_step > 0. {
+            ((1. - owed) / per_step, 1. / per_step)
+        } else {
+            (0., 0.)
+        };
 
         for burst in &mut self.bursts {
             // bound the catch-up after a long stall
@@ -443,7 +654,11 @@ impl Spawner {
                 if burst.config.probability >= 1.
                     || rand::random::<f32>() < burst.config.probability
                 {
-                    count += burst.config.count;
+                    count += if thinned && burst.config.count > 0 {
+                        ((burst.config.count as f32 * thinning).round() as u32).max(1)
+                    } else {
+                        burst.config.count
+                    };
                 }
                 burst.next += burst.config.interval;
                 if let Some(remaining) = burst.remaining.as_mut() {
@@ -452,7 +667,12 @@ impl Spawner {
             }
         }
 
-        count
+        Spawn {
+            count,
+            rate_count,
+            first,
+            step,
+        }
     }
 }
 
@@ -504,5 +724,482 @@ impl ParticleRing {
             self.alive += spawn;
         }
         (self.first(capacity), self.alive, spawn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+    /// A rotation from Euler angles in degrees, in the proto's order: Z, then X, then Y.
+    fn euler_degrees(x: f32, y: f32, z: f32) -> Quaternion {
+        let q = Quat::from_rotation_y(y.to_radians())
+            * Quat::from_rotation_x(x.to_radians())
+            * Quat::from_rotation_z(z.to_radians());
+        Quaternion {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        }
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn billboard_roll_is_the_euler_z_angle() {
+        assert_near(billboard_roll(euler_degrees(0., 0., 45.)), FRAC_PI_4);
+        // the X and Y turns are dropped, the Z turn stays
+        assert_near(
+            billboard_roll(euler_degrees(30., 40., 50.)),
+            50f32.to_radians(),
+        );
+        assert_near(
+            billboard_roll(euler_degrees(-20., 170., 120.)),
+            120f32.to_radians(),
+        );
+        // Euler angles are read in [0, 2π)
+        assert_near(billboard_roll(euler_degrees(0., 0., -90.)), 3. * FRAC_PI_2);
+        // the magnitude of the quaternion does not matter
+        let mut doubled = euler_degrees(0., 0., 45.);
+        doubled.x *= 2.;
+        doubled.y *= 2.;
+        doubled.z *= 2.;
+        doubled.w *= 2.;
+        assert_near(billboard_roll(doubled), FRAC_PI_4);
+    }
+
+    #[test]
+    fn billboard_roll_of_identity_zero_or_invalid_is_zero() {
+        assert_eq!(billboard_roll(euler_degrees(0., 0., 0.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(0., 90., 0.)), 0.);
+        let zero = Quaternion {
+            x: 0.,
+            y: 0.,
+            z: 0.,
+            w: 0.,
+        };
+        assert_eq!(billboard_roll(zero), 0.);
+        let nan = Quaternion {
+            x: f32::NAN,
+            ..zero
+        };
+        assert_eq!(billboard_roll(nan), 0.);
+        let roll = billboard_roll(euler_degrees(10., 20., 359.));
+        assert!((0. ..TAU).contains(&roll), "{roll}");
+    }
+
+    #[test]
+    fn billboard_roll_without_a_z_turn_stays_near_zero() {
+        // rounding can put the angle a hair below zero; that is no turn, not a full one
+        assert_near(billboard_roll(euler_degrees(30., 40., 0.)), 0.);
+        for x in (-80..=80).step_by(10) {
+            for y in (-180..=180).step_by(10) {
+                let roll = billboard_roll(euler_degrees(x as f32, y as f32, 0.));
+                assert!(roll.abs() < 1e-3, "X {x} Y {y}: {roll}");
+            }
+        }
+    }
+
+    #[test]
+    fn billboard_roll_at_gimbal_lock_is_zero() {
+        // a quarter turn about X folds the Z turn into Y, so no roll is left
+        assert_eq!(billboard_roll(euler_degrees(90., 0., 30.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(-90., 0., 30.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(90., 45., 30.)), 0.);
+    }
+
+    #[test]
+    fn billboard_roll_reaches_the_shader_params() {
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            initial_rotation: Some(euler_degrees(0., 0., 45.)),
+            rotation_over_time: Some(euler_degrees(0., 0., 90.)),
+            ..Default::default()
+        });
+        assert_near(config.sim.initial_roll, FRAC_PI_4);
+        assert_near(config.sim.angular_velocity.z, FRAC_PI_2);
+        assert_ne!(config.features & features::BILLBOARD, 0);
+        assert_ne!(config.features & features::ROTATE_OVER_TIME, 0);
+    }
+
+    #[test]
+    fn a_negative_roll_rate_wraps_to_a_positive_one() {
+        // -90°/s reads as 270°/s clockwise, as the Euler angle in [0, 2π) gives it
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(euler_degrees(0., 0., -90.)),
+            ..Default::default()
+        });
+        assert_near(config.sim.angular_velocity.z, 3. * FRAC_PI_2);
+    }
+
+    #[test]
+    fn no_rotation_leaves_billboards_unturned() {
+        for rotation in [None, Some(euler_degrees(0., 0., 0.))] {
+            let config = EmitterConfig::from_proto(&PbParticleSystem {
+                initial_rotation: rotation,
+                rotation_over_time: rotation,
+                ..Default::default()
+            });
+            assert_eq!(config.sim.initial_roll, 0.);
+            assert_eq!(config.sim.angular_velocity.z, 0.);
+            assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
+        }
+    }
+
+    /// The angular velocity of a `rotation_over_time` turning `degrees` about `axis`, in
+    /// the proto's frame.
+    fn spin(axis: Vec3, degrees: f32) -> Vec3 {
+        let q = Quat::from_axis_angle(axis, degrees.to_radians());
+        angular_velocity(Quaternion {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        })
+    }
+
+    /// The angular velocity `rotation_over_time` gives a particle, in Bevy's frame.
+    fn angular_velocity(rotation_over_time: Quaternion) -> Vec3 {
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(rotation_over_time),
+            ..Default::default()
+        })
+        .sim
+        .angular_velocity
+        .truncate()
+    }
+
+    fn assert_near_vec(actual: Vec3, expected: Vec3) {
+        assert!(
+            actual.abs_diff_eq(expected, 1e-4),
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn rotation_over_time_spins_at_its_euler_rate() {
+        assert_near_vec(spin(Vec3::Z, 10.), Vec3::Z * 10f32.to_radians());
+        assert_near_vec(spin(Vec3::Z, 90.), Vec3::Z * FRAC_PI_2);
+        // the proto's X and Y turns reverse in Bevy's frame
+        assert_near_vec(spin(Vec3::X, 30.), -Vec3::X * 30f32.to_radians());
+        assert_near_vec(spin(Vec3::Y, 10.), -Vec3::Y * 10f32.to_radians());
+    }
+
+    #[test]
+    fn a_negative_rotation_over_time_wraps_to_a_positive_rate() {
+        // -90° reads as 270°/s, as the Euler angle in [0, 2π) gives it
+        assert_near_vec(spin(Vec3::Z, -90.), Vec3::Z * 3. * FRAC_PI_2);
+    }
+
+    #[test]
+    fn a_zero_rotation_over_time_does_not_spin() {
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(Quaternion {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+                w: 0.,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(config.sim.angular_velocity, Vec4::ZERO);
+        assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
+    }
+
+    #[test]
+    fn rotation_over_time_reads_its_euler_angles_in_order() {
+        // Z, then X, then Y: Ry(40) * Rx(30) * Rz(50) spins at 30, 40 and 50°/s
+        assert_near_vec(
+            angular_velocity(euler_degrees(30., 40., 50.)),
+            Vec3::new(-30f32.to_radians(), -40f32.to_radians(), 50f32.to_radians()),
+        );
+    }
+
+    #[test]
+    fn rotation_over_time_without_a_z_turn_has_no_z_rate() {
+        // Quaternion.fromEulerDegrees(45, 45, 0) as a scene sends it: its Z angle rounds to a
+        // hair below zero, which is no turn, not a full turn per second
+        let quat = Quaternion {
+            x: 0.35355338,
+            y: 0.35355338,
+            z: -0.14644662,
+            w: 0.8535534,
+        };
+        assert_near_vec(
+            angular_velocity(quat),
+            Vec3::new(-FRAC_PI_4, -FRAC_PI_4, 0.),
+        );
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(quat),
+            ..Default::default()
+        });
+        assert_near(config.sim.angular_velocity.z, 0.);
+    }
+
+    #[test]
+    fn make_positive_keeps_rounding_near_zero() {
+        assert!(make_positive(-1e-7).abs() < 1e-6);
+        assert_eq!(make_positive(-0.5), TAU - 0.5);
+        assert_eq!(make_positive(FRAC_PI_2), FRAC_PI_2);
+    }
+
+    #[test]
+    fn euler_angles_at_gimbal_lock_read_the_turn_as_y() {
+        // a quarter turn about X folds the Z turn into Y
+        assert_near_vec(
+            euler_angles(euler_degrees(90., 0., 30.)).unwrap(),
+            Vec3::new(FRAC_PI_2, TAU - 30f32.to_radians(), 0.),
+        );
+        assert_near_vec(
+            euler_angles(euler_degrees(-90., 0., 30.)).unwrap(),
+            Vec3::new(3. * FRAC_PI_2, 30f32.to_radians(), 0.),
+        );
+        // the lock starts where |sin X| passes 0.9999, about 89.2°
+        assert_near_vec(
+            euler_angles(euler_degrees(89., 0., 30.)).unwrap(),
+            Vec3::new(89f32.to_radians(), 0., 30f32.to_radians()),
+        );
+        assert_eq!(euler_angles(euler_degrees(89.5, 0., 30.)).unwrap().z, 0.);
+    }
+
+    fn rate(rate: f32) -> EmitterConfig {
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rate: Some(rate),
+            ..Default::default()
+        })
+    }
+
+    /// The moments a spawner's rate particles leave the emitter over `steps`, in seconds.
+    fn leave_times(spawner: &mut Spawner, config: &EmitterConfig, steps: &[f32]) -> Vec<f32> {
+        let mut start = 0.;
+        let mut times = Vec::new();
+        for dt in steps {
+            let spawn = spawner.tick(*dt, config, 1.);
+            for n in 0..spawn.rate_count {
+                let at = spawn.first + n as f32 * spawn.step;
+                assert!(
+                    (0. ..=1.0001).contains(&at),
+                    "particle {n} at {at} of its step"
+                );
+                times.push(start + at * dt);
+            }
+            start += dt;
+        }
+        times
+    }
+
+    #[test]
+    fn the_rate_spaces_its_particles_evenly_through_uneven_steps() {
+        let config = rate(140.);
+        let mut spawner = Spawner::new(&config);
+        let steps = [0.016, 0.017, 0.033, 0.008, 0.016, 0.05, 0.0167, 0.004, 0.02];
+        let times = leave_times(&mut spawner, &config, &steps);
+        assert!(times.len() >= 20, "{} particles", times.len());
+        for pair in times.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!((gap - 1. / 140.).abs() < 1e-4, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn a_step_with_no_rate_particle_spreads_none() {
+        // 10 a second: most 16 ms steps spawn nothing
+        let config = rate(10.);
+        let mut spawner = Spawner::new(&config);
+        let spawn = spawner.tick(0.016, &config, 1.);
+        assert_eq!(spawn, Spawn::default());
+        // and a system with no rate at all never divides by it
+        let config = rate(0.);
+        let mut spawner = Spawner::new(&config);
+        assert_eq!(spawner.tick(0.016, &config, 1.), Spawn::default());
+    }
+
+    #[test]
+    fn a_burst_is_counted_after_the_rate() {
+        let mut config = rate(100.);
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 7,
+            cycles: Some(1),
+            interval: 0.01,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        let spawn = spawner.tick(0.05, &config, 1.);
+        assert_eq!((spawn.count, spawn.rate_count), (12, 5));
+    }
+
+    fn emitter(rate: f32, lifetime: f32, max_particles: u32) -> EmitterConfig {
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rate: Some(rate),
+            lifetime: Some(lifetime),
+            max_particles: Some(max_particles),
+            ..Default::default()
+        })
+    }
+
+    fn demand(config: &EmitterConfig) -> f32 {
+        Spawner::new(config).demand(config)
+    }
+
+    #[test]
+    fn an_emitters_demand_is_what_it_holds_after_a_lifetime() {
+        assert_near(demand(&emitter(100., 5., 10_000)), 500.);
+        // up to its capacity
+        assert_near(demand(&emitter(100., 5., 300)), 300.);
+        // a paused emitter keeps its particles; a stopped or inactive one holds none
+        let mut paused = emitter(100., 5., 10_000);
+        paused.playback = PlaybackState::PsPaused;
+        assert_near(demand(&paused), 500.);
+        let mut stopped = paused.clone();
+        stopped.playback = PlaybackState::PsStopped;
+        assert_near(demand(&stopped), 0.);
+        let mut inactive = emitter(100., 5., 10_000);
+        inactive.active = false;
+        assert_near(demand(&inactive), 0.);
+    }
+
+    #[test]
+    fn a_burst_adds_the_particles_its_firings_keep_alive() {
+        let mut config = emitter(0., 5., 10_000);
+        let burst = BurstConfig {
+            time: 0.,
+            count: 50,
+            cycles: Some(1),
+            interval: 1.,
+            probability: 1.,
+        };
+        config.bursts = vec![burst];
+        assert_near(demand(&config), 50.);
+        // a burst every second for ever: five firings alive at once
+        config.bursts = vec![BurstConfig {
+            cycles: None,
+            ..burst
+        }];
+        assert_near(demand(&config), 250.);
+        // three cycles: never more than three alive
+        config.bursts = vec![BurstConfig {
+            cycles: Some(3),
+            ..burst
+        }];
+        assert_near(demand(&config), 150.);
+        config.bursts = vec![BurstConfig {
+            probability: 0.5,
+            ..burst
+        }];
+        assert_near(demand(&config), 25.);
+    }
+
+    #[test]
+    fn an_ended_cycle_asks_for_nothing_once_its_particles_have_died() {
+        let mut config = emitter(100., 2., 10_000);
+        config.looping = false;
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 50,
+            cycles: Some(1),
+            interval: 1.,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        // one second of emission at 100 a second, and the burst
+        assert_near(spawner.demand(&config), 150.);
+        spawner.tick(1.5, &config, 1.);
+        assert_near(spawner.demand(&config), 150.);
+        // the cycle ended at 1 s and the last particles die at 3 s
+        spawner.tick(2., &config, 1.);
+        assert_near(spawner.demand(&config), 0.);
+    }
+
+    #[test]
+    fn a_scene_over_its_limit_scales_its_large_emitters_alike() {
+        let limit = MAX_SCENE_PARTICLES as f32;
+        assert_eq!(SceneScale::new(limit, 0.), SceneScale::WHOLE);
+        let scale = SceneScale::new(4. * limit, 0.);
+        assert_near(scale.of(2. * limit), 0.25);
+        assert_near(scale.of(SMALL_EMITTER_PARTICLES + 1.), 0.25);
+        // small emitters stay whole and the large ones share the rest of the limit
+        let scale = SceneScale::new(4. * limit, 20.);
+        assert_near(scale.of(SMALL_EMITTER_PARTICLES), 1.);
+        assert_near(scale.of(limit), (limit - 20.) / (4. * limit - 20.));
+        // small emitters that fill the limit by themselves are scaled with the rest
+        let scale = SceneScale::new(2. * limit, limit);
+        assert_near(scale.of(1.), 0.5);
+        assert_near(scale.of(limit), 0.5);
+    }
+
+    #[test]
+    fn a_thinned_emitter_emits_what_its_capacity_keeps_alive_times_the_scale() {
+        // 1000 a second, but 100 slots that live a second: held to 100 a second, then halved
+        let config = emitter(1000., 1., 100);
+        let mut spawner = Spawner::new(&config);
+        let thinning = spawner.thinning(&config, 0.5);
+        assert_near(thinning, 0.05);
+        assert_eq!(spawner.tick(1., &config, thinning).rate_count, 50);
+        // whole, it emits as configured
+        assert_near(spawner.thinning(&config, 1.), 1.);
+        assert_eq!(spawner.tick(1., &config, 1.).rate_count, 1000);
+    }
+
+    #[test]
+    fn a_thinned_one_shot_emitter_keeps_the_scenes_share_of_its_one_cycle() {
+        // 200 a second for its one-second cycle, living 3 s in 200 slots: it holds all it emits
+        let mut config = emitter(200., 3., 200);
+        config.looping = false;
+        let mut spawner = Spawner::new(&config);
+        let thinning = spawner.thinning(&config, 0.96);
+        assert_near(thinning, 0.96);
+        let emitted: u32 = (0..20)
+            .map(|_| spawner.tick(0.1, &config, thinning).count)
+            .sum();
+        assert!(emitted.abs_diff(192) <= 1, "{emitted}");
+    }
+
+    #[test]
+    fn a_thinned_emitter_bursts_no_more_than_its_capacity_holds() {
+        // 100 every quarter second for 5 s asks for 2000 alive at once, in 1000 slots
+        let mut config = emitter(0., 5., 1000);
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 100,
+            cycles: None,
+            interval: 0.25,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        let thinning = spawner.thinning(&config, 0.5);
+        assert_near(thinning, 0.25);
+        assert_eq!(spawner.tick(0.1, &config, thinning).count, 25);
+        // whole, it bursts as configured
+        assert_near(spawner.thinning(&config, 1.), 1.);
+    }
+
+    #[test]
+    fn a_thinned_burst_fires_smaller_but_still_fires() {
+        let mut config = emitter(0., 5., 10_000);
+        config.bursts = vec![
+            BurstConfig {
+                time: 0.,
+                count: 100,
+                cycles: Some(1),
+                interval: 1.,
+                probability: 1.,
+            },
+            BurstConfig {
+                time: 0.,
+                count: 1,
+                cycles: Some(1),
+                interval: 1.,
+                probability: 1.,
+            },
+        ];
+        let mut spawner = Spawner::new(&config);
+        assert_eq!(spawner.tick(0.1, &config, 0.25).count, 26);
     }
 }

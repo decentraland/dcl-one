@@ -1,0 +1,52 @@
+@layer dcl.components {
+  .root {
+    margin: 0;
+    color: var(--dcl-text-primary);
+    font-family: 'Inter', sans-serif;
+  }
+
+  .total {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dcl-space-12);
+  }
+
+  .total dt {
+    flex: none;
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .values {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--dcl-space-4) var(--dcl-space-8);
+    min-width: 0;
+    margin: 0;
+  }
+
+  .value {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .value .mana {
+    gap: var(--dcl-space-4);
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  .caption {
+    color: var(--dcl-text-secondary-on-brand);
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 400;
+  }
+}

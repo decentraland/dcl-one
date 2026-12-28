@@ -1,0 +1,11 @@
+/* from: shop@3a322cf9:app/src/components/BuyModal/modal.styles.ts, app/src/styles/theme.ts
+   Buy now's own styles on the checkout dialogs' shell (checkout/components/CheckoutDialog.tsx): the method step's
+   notices. "Purchase complete!" is the shell's (CompleteBody). The dialog renders inside the shell's root, which
+   carries the Shop's tokens (`data-shop-tokens`). */
+
+/* The method step's notice, when a new price and why Buy waits are both said. */
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

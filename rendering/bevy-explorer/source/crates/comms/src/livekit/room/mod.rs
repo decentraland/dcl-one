@@ -1,6 +1,7 @@
 mod control;
 pub(super) mod diagnostics;
-pub(super) mod plugin;
+pub(crate) mod plugin;
+mod publisher;
 
 pub use plugin::ServerRoomTerminal;
 
@@ -11,11 +12,11 @@ use bevy::{
 };
 use common::debug_panic;
 #[cfg(not(target_arch = "wasm32"))]
-use livekit::{Room, RoomEvent, RoomResult};
+use livekit::{Room, RoomEvent};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 #[cfg(target_arch = "wasm32")]
-use crate::livekit::web::{Room, RoomEvent, RoomResult};
+use crate::livekit::web::{Room, RoomEvent};
 use crate::livekit::{
     participant::{HostingParticipants, LivekitParticipant, ParticipantDisconnected},
     LivekitTransport,
@@ -31,7 +32,7 @@ pub struct LivekitRoom {
     closed: bool,
     traffic: crate::traffic::PayloadTraffic,
     /// Keep pending publishes with the SDK connection whose payload they contribute to.
-    publishes: Vec<JoinHandle<RoomResult<usize>>>,
+    publisher: publisher::DataPublisher,
     _lifetime: RoomLifetime,
 }
 
@@ -39,6 +40,10 @@ pub struct LivekitRoom {
 /// This also closes results discarded by an aborted task or a stale insert command.
 struct RoomLifetime(Option<Box<dyn FnOnce() + Send + Sync>>);
 
+// R14 exception: a connection result discarded by an aborted task has no other hook. The native
+// close is spawned on the runtime handle taken when the room connected, so it needs no runtime on
+// the dropping thread. On web, `dispose` takes one lock at a time and sends the page a command,
+// which R14 allows.
 impl Drop for RoomLifetime {
     fn drop(&mut self) {
         if let Some(close) = self.0.take() {
@@ -66,7 +71,7 @@ impl LivekitRoom {
             room_event_receiver,
             closed: false,
             traffic: Default::default(),
-            publishes: Vec::new(),
+            publisher: Default::default(),
             _lifetime: lifetime,
         }
     }

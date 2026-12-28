@@ -7,7 +7,7 @@ import type { PermissionUsedRaw } from '../../bridge-scene/src/bevy-api'
 const { relay } = vi.hoisted(() => ({ relay: vi.fn() }))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay }))
 vi.mock('~system/Runtime', () => ({ getRealm: async () => ({ realmInfo: { baseUrl: 'https://realm.example' } }) }))
-const api = vi.hoisted(() => ({ liveSceneInfo: async () => [{ hash: 'bafkscene', title: 'Plaza' }], getPermissionUsedStream: vi.fn() }))
+const api = vi.hoisted(() => ({ liveSceneInfo: vi.fn(async () => [{ hash: 'bafkscene', title: 'Plaza', isPortable: false }]), getPermissionUsedStream: vi.fn() }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
 const { registerPermissions } = await import('../../bridge-scene/src/domains/permissions')
@@ -32,6 +32,7 @@ const message = (inForce?: boolean): Record<string, unknown> => ({
   ty: 'ForceCamera',
   sceneName: 'Plaza',
   scene: 'bafkscene',
+  isPortable: false,
   realm: 'https://realm.example',
   allowed: true,
   ...(inForce == null ? {} : { inForce })
@@ -82,6 +83,15 @@ describe('bridge permissions in force', () => {
     expect(b.sent).toEqual([])
     b.on.get('hello')?.()
     expect(b.sent).toEqual([message(true)])
+  })
+
+  it("says whether a portable caused it, also for a scene the player visited before it ran as one", async () => {
+    const b = bridge()
+    await b.use(camera(true))
+    await b.use(camera(false))
+    api.liveSceneInfo.mockResolvedValueOnce([{ hash: 'bafkscene', title: 'Plaza', isPortable: true }])
+    await b.use(camera(true))
+    expect(b.sent).toEqual([message(true), message(false), { ...message(true), isPortable: true }])
   })
 
   it('sends nothing on hello while nothing is in force', () => {

@@ -11,11 +11,11 @@
 //! (a banned wallet has no member row; a re-ban reactivates), the admin
 //! bearer and the global-moderator allow-list. The federation envelopes each
 //! write route also accepts, the federation log and its content routes are
-//! `fed` (over `crate::fed`). A member who leaves, is banned or is kicked from a
-//! private community leaves its voice room ([`State::evict_from_private_community_voice`]
-//! through the [`VoiceEviction`] the comms module attaches in `main`). The
-//! `onlyOnline` member filter reads the wallet topology (Pulse islands and World
-//! rooms) the social RPC's connectivity stream reads, attached in `serve`
+//! `fed` (over `crate::fed`). A live voice call follows its community's
+//! membership, roles, privacy and closing (`voice`, through the
+//! [`VoiceEviction`] the comms module attaches in `main`). The
+//! `onlyOnline` member filter reads the wallet topology (the Pulse population)
+//! the social RPC's connectivity stream reads, attached in `serve`
 //! ([`State::set_topology`]).
 //!
 //! Mount it twice: at the root (the old `social-api.decentraland.org` host
@@ -77,7 +77,8 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::comms::limits::RateLimiter;
+use crate::comms::gatekeeper::voice::RoleChange;
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::storage::Storage;
 use crate::{Address, CommunityId};
 
@@ -104,7 +105,7 @@ pub struct Settings {
     /// create/rename, compared through `validate::fold_name_for_comparison`
     /// (stored here already folded).
     pub restricted_names: Vec<String>,
-    /// `COMMUNITIES_CDN_URL` (the old `CDN_URL`), default `PUBLIC_URL`: the
+    /// `COMMUNITIES_CDN_URL` defaults to `<PUBLIC_URL>/social-api`, the
     /// base of `thumbnailUrl`; this node serves the thumbnail at
     /// `/social/communities/{id}/raw-thumbnail.png` under it. Emitted URLs
     /// carry `?v=<hash>`, so a caching CDN must key on `v` only and strip
@@ -174,8 +175,8 @@ pub struct State {
     /// `None` reads such chains as unverifiable.
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     pub profiles: ProfilesCache,
-    pub referral: referral::Referral,
-    /// The wallet topology (Pulse islands and World rooms), attached with the
+    pub referral: Arc<referral::Referral>,
+    /// The wallet topology (the Pulse population), attached with the
     /// social RPC's (`serve`): who `onlyOnline` counts as online. Unattached, no one is.
     pub topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// One DAPPS document shared by moderator, compliance and referral decisions.
@@ -183,9 +184,10 @@ pub struct State {
     analytics: std::sync::OnceLock<crate::analytics::Analytics>,
     compliance: std::sync::OnceLock<Result<compliance::Adapter, String>>,
     /// `POST /v1/friends/{peer}/messages`: 60 sends per signer per minute,
-    /// the old service's `RateLimiter::new(60, 60s)`; past it the route
-    /// answers 429 before touching the database.
-    pub dm_limiter: RateLimiter,
+    /// the old service's `RateLimiter::new(60, 60s)`, one budget for the
+    /// node. Each admitted send charges the shared bucket in the database;
+    /// a signer past this process's own budget gets 429 without that write.
+    pub dm_limiter: FleetLimiter,
     /// The comms module's voice-room kick, attached once comms is up.
     pub voice: std::sync::OnceLock<Arc<dyn VoiceEviction>>,
     /// The worlds module's re-admission on a membership exit, attached in `serve`.
@@ -209,21 +211,55 @@ pub struct State {
     pub explore: crate::explore::SharedState,
 }
 
-/// Removes a wallet from a community's voice room (the old gatekeeper's
-/// `DELETE /community-voice-chat/{id}/users/{address}`).
+/// What a community changes in its voice room.
 pub trait VoiceEviction: Send + Sync {
     fn presence_config(&self) -> crate::comms::gatekeeper::voice::db::VoiceDbConfig {
         Default::default()
     }
+    /// Removes a wallet (the old gatekeeper's
+    /// `DELETE /community-voice-chat/{id}/users/{address}`).
     fn evict<'a>(
         &'a self,
         community_id: CommunityId,
         target: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), String>>;
+    /// Repeats what LiveKit did not confirm of an [`Self::evict`]. False, and nothing done, while
+    /// the wallet has a seat.
+    fn evict_again<'a>(
+        &'a self,
+        _community_id: CommunityId,
+        _target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+    /// The wallets with a seat; none without a call.
+    fn seats(
+        &self,
+        _community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// A wallet's seat and what its participant may do follow its community role. `restate`: the
+    /// participant may still show a moderator, whatever the seat says.
+    fn set_role<'a>(
+        &'a self,
+        _community_id: CommunityId,
+        _target: &'a str,
+        _role: &'a str,
+        _restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
+        Box::pin(async { Ok(RoleChange::NoSeat) })
+    }
+    /// Ends the call, when there is one.
+    fn end_call(
+        &self,
+        _community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
-/// The gatekeeper's eviction (upstream #482): the same removal as its
-/// `DELETE /community-voice-chat/{id}/users/{address}`.
+/// The gatekeeper's voice room (upstream #482).
 impl VoiceEviction for crate::comms::gatekeeper::CommsState {
     fn presence_config(&self) -> crate::comms::gatekeeper::voice::db::VoiceDbConfig {
         crate::comms::gatekeeper::voice::rooms::VoiceRooms::presence_config(self)
@@ -244,6 +280,75 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
             )
             .await
             .map_err(|e| format!("{e:?}"))
+        })
+    }
+    fn evict_again<'a>(
+        &'a self,
+        community_id: CommunityId,
+        target: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            // Without LiveKit nobody is connected.
+            if !self.livekit.configured {
+                return Ok(true);
+            }
+            crate::comms::gatekeeper::voice::repeat_community_kick(
+                self,
+                community_id,
+                &target.to_lowercase(),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))
+        })
+    }
+    fn seats(
+        &self,
+        community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let seats = self
+                .voice_db
+                .community_users_in_room(community_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(seats.into_iter().map(|seat| seat.address).collect())
+        })
+    }
+    fn set_role<'a>(
+        &'a self,
+        community_id: CommunityId,
+        target: &'a str,
+        role: &'a str,
+        restate: bool,
+    ) -> futures::future::BoxFuture<'a, Result<RoleChange, String>> {
+        Box::pin(async move {
+            crate::comms::gatekeeper::voice::set_community_role(
+                self,
+                community_id,
+                target,
+                role,
+                restate,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        })
+    }
+    fn end_call(
+        &self,
+        community_id: CommunityId,
+    ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // Without LiveKit there is no call to end.
+            if !self.livekit.configured {
+                return Ok(());
+            }
+            crate::comms::gatekeeper::voice::rooms::VoiceRooms::end_community_voice_chat(
+                self,
+                community_id.as_uuid(),
+                "",
+            )
+            .await
+            .map_err(|e| e.to_string())
         })
     }
 }
@@ -271,10 +376,30 @@ impl State {
         http: &crate::http::Outbound,
         explore: crate::explore::SharedState,
     ) -> Self {
+        let referral = Arc::new(referral::Referral::new(
+            pool.clone(),
+            http.clone(),
+            settings.referral.clone(),
+        ));
+        Self::with_referral(pool, storage, settings, eip1654, explore, referral)
+    }
+
+    /// As [`State::new`] over the process's one `referral`, which comms also
+    /// credits logins to.
+    pub fn with_referral(
+        pool: PgPool,
+        storage: Arc<Storage>,
+        settings: Settings,
+        eip1654: Option<Arc<dyn Eip1654Validator>>,
+        explore: crate::explore::SharedState,
+        referral: Arc<referral::Referral>,
+    ) -> Self {
         let profiles = ProfilesCache::new(pool.clone(), settings.faces.clone());
-        let referral =
-            referral::Referral::new(pool.clone(), http.clone(), settings.referral.clone());
-        let dm_limiter = RateLimiter::new(DM_SENDS_PER_MINUTE, std::time::Duration::from_secs(60));
+        let dm_limiter = FleetLimiter::new(
+            "social.dm_sends",
+            DM_SENDS_PER_MINUTE,
+            std::time::Duration::from_secs(60),
+        );
         Self {
             pool,
             storage,
@@ -476,6 +601,16 @@ impl State {
         }
     }
 
+    /// A join reaches the new member's own streams, on every replica, and no
+    /// co-member's.
+    pub async fn member_told_of_join(&self, community_id: CommunityId, member: &Address) {
+        if let Some(updates) = self.updates.get() {
+            updates
+                .community_member_joined(community_id.as_uuid(), member.as_str())
+                .await;
+        }
+    }
+
     /// A deleted community: its members on open streams hear it went
     /// OFFLINE (upstream's `COMMUNITY_DELETED_UPDATES_CHANNEL`).
     pub async fn community_deleted_update(&self, community_id: CommunityId) {
@@ -494,39 +629,12 @@ impl State {
     }
 
     /// A deleted, suspended or deactivated community stops admitting anyone
-    /// to the worlds listing it.
-    pub fn community_closed_to_worlds(&self, community_id: CommunityId) {
+    /// to the worlds listing it, and its voice call ends.
+    pub fn community_closed(&self, community_id: CommunityId) {
         if let Some(worlds) = self.worlds.get() {
             worlds.community_closed(community_id);
         }
-    }
-
-    /// A leave, ban or kick removes the wallet's seat in a private community's
-    /// voice room. A failure is logged and never fails the membership request.
-    pub async fn evict_from_private_community_voice(
-        &self,
-        community_id: CommunityId,
-        target: &Address,
-    ) {
-        match queries::is_private(&self.pool, community_id).await {
-            Ok(Some(true)) => match self.voice.get() {
-                Some(voice) => match voice.evict(community_id, target.as_str()).await {
-                    Ok(()) => {
-                        tracing::info!(%community_id, %target, "kicked user from private community voice chat")
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, %community_id, %target, "failed to kick user from community voice chat")
-                    }
-                },
-                None => {
-                    tracing::warn!(%community_id, %target, room = %crate::comms::rooms::community_voice_chat_room_name(&community_id), "no voice transport attached; the private community voice seat stays")
-                }
-            },
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, %community_id, %target, "privacy lookup for voice eviction failed; skipping kick")
-            }
-        }
+        self.end_call(community_id);
     }
 
     /// Writes a community notification whose metadata is the community's
@@ -641,16 +749,6 @@ pub fn versioned_thumbnail_url(cdn: &str, id: &str, hash: Option<&str>) -> Strin
 /// the route-local one the old service verified against.
 pub(crate) fn signed_path(original: &OriginalUri, local: impl Into<String>) -> SignedPath {
     SignedPath::new(original.0.path().to_string(), local)
-}
-
-/// Production's probes under the gateway prefix (`createStatusCheckComponent`
-/// in `src/components.ts` at `fb3dcb8`; captures `social/health-*`):
-/// `/health/live` answers `alive`, the other two the status checks' pass
-/// document. Nested under `/social-api` only: the root `/health/*` belong to
-/// the node.
-pub fn health_router() -> Router {
-    crate::shared::health::status_checks_router()
-        .layer(axum::middleware::from_fn(cors::social_api_cors))
 }
 
 /// The route table of the old `catalyrst-communities` service (its

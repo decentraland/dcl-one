@@ -180,9 +180,8 @@ undeployed), which the places import skips, so it is reported too.
 
 ## Community thumbnails
 
-Upstream keeps a community's picture on its CDN bucket, not in this database, at
-`social/communities/<id>/raw-thumbnail.png`; the import moves the rows, and the takeover
-deletes the mirror row that pointed at upstream's copy. `migrate.py blobs social-service-ea`
+Upstream keeps a community's picture on its CDN bucket at
+`social/communities/<id>/raw-thumbnail.png`. `migrate.py blobs social-service-ea`
 copies them after `run`: for each community this source holds that the node has as `local` with
 no `social.community_thumbnails` row, it reads that object (by default from
 `https://assets-cdn.decentraland.org/`), checks it is a PNG, JPEG, GIF or WebP image, stores it
@@ -211,8 +210,32 @@ consistent; completed progress does not regress on repeat imports. The first ref
 and existing IP and transition timestamps are retained. The older referral-server only fills
 gaps for the same referrer. Reward images retain their IDs and historical snapshots.
 No reward requests, retry state or deliveries are created; existing target reward execution
-fields are untouched. Redis login-day counters are not in this PostgreSQL database and
-require a separate cutover decision before referral logins are enabled.
+fields are untouched.
+
+Legacy login state outside PostgreSQL is not imported. At cutover, in this order:
+
+1. Let the legacy login consumer empty its queue, then stop it and every other
+   legacy referral writer. Undrained messages carry no user signature for replay.
+2. Freeze reads that update viewed counts too. Run `referral_progress`,
+   `referral_progress_viewed`, `referral_emails` and `referral_reward_images` again
+   from the frozen source. Check each checkpoint and reconcile grants made during
+   the drain, viewed counts, emails and image references before reading Redis.
+3. Read login days for each unfinished invitee from `referral:invited-user:<wallet>`.
+   Check the source consumer's wallet normalization and the Redis `TYPE` of each key.
+   For a string, use `GET` and parse the JSON array of UTC dates. For a Redis set,
+   use `SMEMBERS`. Confirm the source database and key prefix before counting
+   missing keys as empty. Stop on an unexpected type, invalid date or read error.
+4. Merge the distinct dates into `social.referral_progress.login_days` only where
+   `tier_granted` is false and the status differs from `rejected_ip_match`.
+   Preserve existing target dates. Verify the union per invitee and repeat the merge
+   to check that it adds no more days. Keep the private export for retries.
+
+Keep `SOCIAL_WRITES_ENABLED` off through verification of step 4. This prevents
+`client-login` and the `/ws` handshake from crediting a login on the target.
+The legacy consumer can grant rewards until step 1 ends. If both sides count
+logins for an imported invitee, both can grant the same reward and send an
+acceptance notification. The target only counts logins after the invitee has
+a progress row.
 
 After upgrading an earlier import, restart `referral_progress` to populate fields whose
 source watermark has not changed. The reward-image step has its own checkpoint.

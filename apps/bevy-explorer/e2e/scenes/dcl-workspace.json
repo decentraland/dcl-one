@@ -68,6 +68,12 @@
     },
     {
       "path": "material-fidelity"
+    },
+    {
+      "path": "placed-colliders"
+    },
+    {
+      "path": "audio"
     }
   ]
 }

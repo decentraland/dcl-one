@@ -1,6 +1,7 @@
 // Gasless calls through Decentraland's transactions relayer, ported from decentraland-transactions@3.3.0
 // (Apache-2.0) so the wallet requests, the signed typed data and the relayed calldata stay what the relayer
 // and the contracts expect. The wallet itself stays behind lib/auth: it hands in the three requests needed.
+import { ReviewEndedError } from '@shop/model/review'
 import type { ContractData } from './contracts'
 
 export const MetaTransactionErrorCode = {
@@ -124,7 +125,8 @@ export const RELAY_BODY_TIMEOUT_MS = 15_000
  * which pays the gas. Resolves with the relayed transaction's hash; every failure is a `MetaTransactionError`.
  * `postTimeoutMs` bounds the relayer's answer, from the moment the signed call is posted: past it the outcome is
  * unknown (`indeterminate`), as for any other answer that never came. Once the answer has come, reading its body gets
- * `bodyTimeoutMs` of its own, so a hash that arrives just before the deadline isn't lost while it is read.
+ * `bodyTimeoutMs` of its own, so a hash that arrives just before the deadline isn't lost while it is read. `headers`
+ * go with the post, besides its content type.
  */
 export async function sendMetaTransaction(
   wallet: MetaTransactionWallet,
@@ -133,7 +135,18 @@ export async function sendMetaTransaction(
   calldata: string,
   contract: ContractData,
   serverURL: string,
-  { postTimeoutMs, bodyTimeoutMs = RELAY_BODY_TIMEOUT_MS }: { postTimeoutMs?: number; bodyTimeoutMs?: number } = {}
+  {
+    postTimeoutMs,
+    bodyTimeoutMs = RELAY_BODY_TIMEOUT_MS,
+    headers,
+    live
+  }: {
+    postTimeoutMs?: number
+    bodyTimeoutMs?: number
+    headers?: Record<string, string>
+    /** The confirmation the call is for: once it ends, the signed call is never posted (and counts as unsent). */
+    live?: () => boolean
+  } = {}
 ): Promise<string> {
   if (!contract.address.trim()) {
     throw new MetaTransactionError(
@@ -176,6 +189,7 @@ export async function sendMetaTransaction(
     }
     const signature = await wallet.signTypedData(account, JSON.stringify(typedData))
     const txData = (functionData ? functionDataCall : functionSignatureCall)(account, signature, calldata)
+    if (live && !live()) throw new ReviewEndedError('This change was closed before it was sent, so nothing was sent.')
     posted = true
     const controller = postTimeoutMs !== undefined ? new AbortController() : null
     const timeoutAfter = (ms: number) =>
@@ -184,7 +198,7 @@ export async function sendMetaTransaction(
     let response: Response
     try {
       response = await fetch(`${serverURL}/transactions`, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ transactionData: { from: account, params: [contract.address, txData] } }),
         method: 'POST',
         ...(controller ? { signal: controller.signal } : {})

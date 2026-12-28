@@ -13,11 +13,11 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use common::ws::{connect_ws, handshake, recv_message, send_packet, wallet_address};
+use dcl_preview_tunnel::{AppState, Config, router};
 use dcl_scene_cli::comms::proto::{WsPeerUpdate, ws_packet};
 use dcl_scene_cli::comms::{CommsState, routes as comms_routes};
 use dcl_scene_cli::live_reload::{scene_update_json, update_scene_frame};
 use dcl_scene_cli::tunnel::{AgentConfig, AgentEvent, spawn};
-use dcl_preview_tunnel::{AppState, Config, router};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -58,6 +58,15 @@ async fn blob() -> Vec<u8> {
     BLOB.to_vec()
 }
 
+/// The size of the body received and the sum of its bytes.
+async fn upload(request: axum::extract::Request) -> Json<Value> {
+    let body = axum::body::to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let sum: u64 = body.iter().map(|b| u64::from(*b)).sum();
+    Json(json!({ "bytes": body.len(), "sum": sum }))
+}
+
 async fn scene_update_ws(State(st): State<PreviewState>, ws: WebSocketUpgrade) -> Response {
     let mut rx = st.reload_tx.subscribe();
     ws.on_upgrade(move |mut socket| async move {
@@ -82,6 +91,7 @@ async fn spawn_preview() -> (SocketAddr, broadcast::Sender<ReloadFrame>) {
         .route("/", get(scene_update_ws))
         .route("/about", get(about_echo))
         .route("/content/contents/blob", get(blob))
+        .route("/upload", axum::routing::post(upload))
         .with_state(state)
         .merge(comms_routes(Arc::new(CommsState::default())));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -93,12 +103,16 @@ async fn spawn_preview() -> (SocketAddr, broadcast::Sender<ReloadFrame>) {
 }
 
 async fn spawn_tunnel_service() -> SocketAddr {
+    spawn_tunnel_service_with(Config::default()).await
+}
+
+async fn spawn_tunnel_service_with(limits: Config) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let cfg = Config {
         public_base_url: Some(format!("http://{addr}")),
         allow_anonymous: true,
-        ..Config::default()
+        ..limits
     };
     let app = router(Arc::new(AppState::new(cfg)));
     // Bound and listening already: a connect waits in the backlog until served.
@@ -342,4 +356,48 @@ async fn the_host_door_stays_shut_to_a_tunnel_visitor() {
         "the host was displaced: {seen}"
     );
     assert_eq!(seen["alias"], json!(alias));
+}
+
+/// A relay whose operator allows bodies larger than one trunk message: the
+/// body still reaches the preview whole and the trunk stays up.
+#[tokio::test]
+async fn an_upload_larger_than_a_trunk_message_reaches_the_preview_whole() {
+    const UPLOAD_BYTES: usize = 17 * 1024 * 1024;
+    let (preview_addr, _reload_tx) = spawn_preview().await;
+    let tunnel_addr = spawn_tunnel_service_with(Config {
+        body_max_bytes: 2 * UPLOAD_BYTES,
+        tunnel_buffer_max_bytes: 2 * UPLOAD_BYTES,
+        ..Config::default()
+    })
+    .await;
+    let mut events = spawn(AgentConfig {
+        trunk_url: format!("ws://{tunnel_addr}/t/_connect"),
+        token: None,
+        local_port: preview_addr.port(),
+    });
+    let public_url = wait_connected(&mut events).await;
+
+    let body: Vec<u8> = (0..UPLOAD_BYTES).map(|i| i.to_le_bytes()[0]).collect();
+    let sum: u64 = body.iter().map(|b| u64::from(*b)).sum();
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("{public_url}/upload"))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let received: Value = response.json().await.unwrap();
+    assert_eq!(received, json!({ "bytes": UPLOAD_BYTES, "sum": sum }));
+
+    let about = client
+        .get(format!("{public_url}/about"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(about.status(), 200);
+    assert!(
+        events.try_recv().is_err(),
+        "the agent kept the trunk it connected with"
+    );
 }

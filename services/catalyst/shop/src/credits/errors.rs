@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::json;
+use std::sync::Arc;
 use thiserror::Error;
 
 const ADR44_ERROR: &str = "Invalid Auth Chain";
@@ -28,15 +29,21 @@ impl AuthChainErrorBody {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ApiError {
-    #[error("Claim would exceed a mana cap (weekly: {weekly})")]
-    ClaimCap { weekly: bool },
-    #[error("{message}")]
-    ClaimBlocked {
-        message: String,
-        reason: Option<super::dto::CreditFlagReason>,
+    #[error("The card provider refused this purchase; start a new checkout")]
+    CardProviderRejected,
+    #[error(
+        "New-account card limit reached ({daily} cents per day, {weekly} cents per week; {remaining} cents remaining)"
+    )]
+    NewAccountCardLimit {
+        daily: i64,
+        weekly: i64,
+        remaining: i64,
     },
+    /// `dapps-shop-credits-card` is off: no card purchase starts (`market::features::CREDITS_CARD`).
+    #[error("card purchases are paused")]
+    CardPurchasesPaused,
     #[error("{0}")]
     BadRequest(String),
     #[error("{0}")]
@@ -79,9 +86,15 @@ pub enum ApiError {
     #[error("{0}")]
     PaymentRule(#[from] crate::guards::Refused),
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] Arc<sqlx::Error>),
     #[error("{0}")]
     Internal(String),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(Arc::new(error))
+    }
 }
 
 impl ApiError {
@@ -132,18 +145,18 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest(_) | Self::InvalidAuthChain(_) | Self::ClaimCap { .. } => {
-                StatusCode::BAD_REQUEST
-            }
-            Self::Unauthorized(_) | Self::ClaimBlocked { .. } => StatusCode::UNAUTHORIZED,
+            Self::BadRequest(_) | Self::InvalidAuthChain(_) => StatusCode::BAD_REQUEST,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::PaymentRequired(_) => StatusCode::PAYMENT_REQUIRED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::NewAccountCardLimit { .. } | Self::CardPurchasesPaused => {
+                StatusCode::FORBIDDEN
+            }
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Locked(_) => StatusCode::LOCKED,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
-            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
+            Self::BadGateway(_) | Self::CardProviderRejected => StatusCode::BAD_GATEWAY,
             Self::ServiceUnavailable(_) | Self::SourceUnavailable { .. } => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -183,22 +196,28 @@ impl From<crate::shared::signed_fetch::SignedFetchError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        if let Self::ClaimBlocked { message, reason } = self {
-            let mut body = json!({"ok":false,"message":message,"isBlockedForClaiming":true});
-            if let Some(reason) = reason {
-                body["reason"] = json!(reason);
-            }
-            return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-        }
-        if let Self::ClaimCap { weekly } = self {
-            let (message, key) = if weekly {
-                ("Claim would exceed the weekly mana cap", "weeklyExceeds")
-            } else {
-                ("Claim would exceed the season mana cap", "seasonExceeds")
-            };
+        if let Self::NewAccountCardLimit {
+            daily,
+            weekly,
+            remaining,
+        } = &self
+        {
+            let message = self.to_string();
             return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok":false,"message":message,key:true})),
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false, "error": message, "message": message,
+                    "code": "NEW_ACCOUNT_CARD_LIMIT", "dailyLimitUsdCents": daily,
+                    "weeklyLimitUsdCents": weekly, "remainingUsdCents": remaining
+                })),
+            )
+                .into_response();
+        }
+        if let Self::CardPurchasesPaused = self {
+            let message = self.to_string();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": message, "message": message, "code": "CARD_PURCHASES_PAUSED" })),
             )
                 .into_response();
         }
@@ -304,7 +323,7 @@ mod tests {
             (ApiError::bad_gateway("m"), 502),
             (ApiError::service_unavailable("m"), 503),
             (ApiError::Internal("m".into()), 500),
-            (ApiError::Database(sqlx::Error::RowNotFound), 500),
+            (ApiError::from(sqlx::Error::RowNotFound), 500),
         ] {
             let label = err.to_string();
             assert_eq!(

@@ -14,6 +14,7 @@ use crate::collections::listing::{ListQuery, PublishedAddresses};
 use crate::http::{ApiData, ApiError};
 use crate::items::minted::contents_answer;
 use crate::rarities::Rarity;
+use crate::shared::query_params::parse_int_js;
 
 const ADDRESSES_CACHE: &str = "public,max-age=300,s-maxage=300";
 
@@ -63,7 +64,8 @@ fn is_address(lowercased: &str) -> bool {
 }
 
 /// `GET /v1/items/:collectionAddress/:itemId/contents`: both lowercased,
-/// then checked as builder-server checks them; the entries anyone may read.
+/// then checked as builder-server checks them; the entries anyone may read,
+/// of the approved version while the item has unsent changes.
 pub async fn get_item_contents(
     State(state): State<SharedState>,
     Path((address, id)): Path<(String, String)>,
@@ -73,7 +75,7 @@ pub async fn get_item_contents(
         return Err(ApiError::bad_request(format!("Invalid address {address}"))
             .with_data(json!({ "contractAddress": address })));
     }
-    if crate::collections::listing::js_int(&id).is_none() {
+    if parse_int_js(&id).is_none() {
         return Err(ApiError::bad_request(format!("Invalid Item ID {id}"))
             .with_data(json!({ "itemId": id })));
     }
@@ -81,6 +83,11 @@ pub async fn get_item_contents(
         .await?
         .ok_or_else(ApiError::item_does_not_exist)?;
     let kind = state.items.minted_kind(&item).await?;
+    if kind.unsent {
+        let (open, video) = state.items.approved_entries(&item).await?;
+        let smart = open.iter().any(|(file, _)| file.ends_with(".js"));
+        return Ok(Json(ApiData::ok(contents_answer(open, smart, Some(video)))));
+    }
     let video = match kind.video {
         Some(hash) if kind.smart => access::read_file(&state, None, &hash)
             .await?

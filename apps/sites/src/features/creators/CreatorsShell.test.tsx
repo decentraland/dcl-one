@@ -4,6 +4,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
+import { useTranslation } from "@/data/lib/creators/intl";
+import es from "@/data/lib/creators/intl/es.json";
+
 import CreatorsShell, { type CreatorsPage } from "./CreatorsShell";
 
 vi.hoisted(() =>
@@ -16,9 +21,18 @@ vi.hoisted(() =>
 
 vi.mock("./hooks/useFeatureFlag", () => ({ useFeatureFlag: () => ({ enabled: false, isLoading: false }) }));
 vi.mock("./hooks/useFailureReports", () => ({ useFailureReports: () => {} }));
+const helpChat = vi.hoisted(() => vi.fn());
+vi.mock("./hooks/useHelpChat", () => ({ useHelpChat: helpChat }));
 vi.mock("./components/SubNav", () => ({ SubNav: () => <nav aria-label="Creators sections" /> }));
 vi.mock("./components/Toasts", () => ({ Toasts: () => null }));
-vi.mock("./components/CollectionsPage", () => ({ CollectionsPage: () => <h1>Collections</h1> }));
+vi.mock("./components/CollectionsPage", () => ({
+  CollectionsPage: () => (
+    <>
+      <h1>Collections</h1>
+      <p>{useTranslation().t("collections_page.new_collection")}</p>
+    </>
+  ),
+}));
 vi.mock("./components/ItemEditorPage", () => ({ ItemEditorPage: () => <h1>Item editor</h1> }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
 
@@ -30,11 +44,13 @@ vi.mock("@/data/lib/creators/config", async (importOriginal) => ({
   },
 }));
 
-function renderShell(page: CreatorsPage) {
+function renderShell(page: CreatorsPage, locale: SitesLocale = "en") {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={["/create/collections"]}>
-        <CreatorsShell page={page} sid="s1" />
+        <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>
+          <CreatorsShell page={page} sid="s1" />
+        </SitesLocaleContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -44,7 +60,10 @@ beforeEach(() => {
   env.nodeEnvUnknown = false;
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  helpChat.mockClear();
+});
 
 describe("when a creators page with the site chrome opens", () => {
   beforeEach(async () => {
@@ -70,6 +89,17 @@ describe("when a creators page with the site chrome opens", () => {
   it("should show the site footer", () => {
     expect(screen.getByRole("contentinfo")).toBeTruthy();
   });
+
+  it("should offer the help chat at its usual height", () => {
+    expect(helpChat).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe("when the site is in another language", () => {
+  it("should show the page in that language", async () => {
+    renderShell("collections", "es");
+    expect(await screen.findByText(es.collections_page.new_collection)).toBeTruthy();
+  });
 });
 
 describe("when the node has not told which network it works on", () => {
@@ -94,5 +124,9 @@ describe("when the full-screen item editor opens", () => {
     expect(screen.queryByRole("banner")).toBeNull();
     expect(screen.queryByRole("contentinfo")).toBeNull();
     expect(document.querySelector("[data-site-layout]")).toBeNull();
+  });
+
+  it("should lift the help chat above the editor's footer", () => {
+    expect(helpChat).toHaveBeenLastCalledWith(true);
   });
 });

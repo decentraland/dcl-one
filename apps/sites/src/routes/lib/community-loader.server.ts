@@ -8,6 +8,7 @@ import { communityQuery, eventsQuery, membersQuery } from "@/data/lib/community/
 import { isRouteFatal, type CommunityErrorReason } from "@/features/social/community/errors";
 import { thumbnailUrl } from "@/features/social/community/view";
 
+import { communityHasThumbnail } from "./community-thumbnail.server";
 import { OPTIONAL_READS_BUDGET_MS, withinBudget } from "./profile-loader.server";
 
 export type CommunityLoaderData = {
@@ -19,7 +20,10 @@ export type CommunityLoaderData = {
   description: string;
   /** The owner's name, which the link-preview card describes a community without a description by. */
   ownerName: string | null;
-  /** The community's image when the social API names one; the page's fallback may not exist. */
+  /**
+   * A public community's image, when the node answers with one. Null for a private community and
+   * whenever the image could not be confirmed: the card shows the shared one.
+   */
   image: string | null;
   dehydratedState: DehydratedState;
 };
@@ -55,12 +59,17 @@ export async function communityLoader(
     // The page shows a private community's description to members only, so its meta leaves it out.
     description = community.privacy === "private" ? "" : (community.description ?? "");
     ownerName = community.ownerName?.trim() || null;
-    image = community.thumbnailUrl ? thumbnailUrl(community) : null;
+    image = null;
+    // A private community's card shows nothing but its name, so its image is not asked for either.
     if (community.privacy === "public") {
-      await withinBudget(
-        Promise.all([client.prefetchInfiniteQuery(membersQuery(id)), client.prefetchInfiniteQuery(eventsQuery(id))]),
-        OPTIONAL_READS_BUDGET_MS,
-      );
+      const [, confirmed] = await Promise.all([
+        withinBudget(
+          Promise.all([client.prefetchInfiniteQuery(membersQuery(id)), client.prefetchInfiniteQuery(eventsQuery(id))]),
+          OPTIONAL_READS_BUDGET_MS,
+        ),
+        communityHasThumbnail(community.id, request.signal),
+      ]);
+      if (confirmed) image = thumbnailUrl(community);
     }
   } catch (error) {
     // Nothing is dehydrated on a failure, so any read still running is cancelled here.

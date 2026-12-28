@@ -1,19 +1,25 @@
 //! `POST /prices/quote`: the Credits price of up to 60 items and 60 raw wei
-//! amounts, the item quotes memoised 60 s per `(collection, item)` (a miss
-//! that fails at any step prices to `null`), the misses and the amounts
-//! repriced in one batched statement.
+//! amounts, the item quotes memoised 60 s per `(collection, item)` (an item
+//! without a price is `null`), the misses and the amounts repriced in one
+//! batched statement. A batch that could not be read is a 503 for the whole
+//! request and is not memoised.
 
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use super::cart::{validate_collection, validate_item_id};
 use crate::credits::SharedState;
+use crate::credits::batch::{OWN_SALE, pays_buyer, trade_payees};
 use crate::credits::errors::ApiError;
-use crate::credits::pricing::{QUOTE_ORDER_SCAN_MAX_PAGES, ensure_charge_covers_payment};
+use crate::credits::pricing::{
+    BasisKind, ChargeBasis, QUOTE_ORDER_SCAN_MAX_PAGES, TradeLookup, ensure_charge_covers_payment,
+};
+use crate::guards;
 use crate::shared::cache::TtlMap;
+use crate::types::Session;
 
 const MAX_ENTRIES: usize = 60;
 
@@ -87,6 +93,65 @@ pub struct PriceQuotesOut {
     amounts: Vec<Option<String>>,
 }
 
+/// The rule's view of a priced basis: the mirror's item and the basis'
+/// source (the store, the order book row, the trade book row).
+pub(crate) async fn rule_line(
+    state: &SharedState,
+    session: Session,
+    basis: &ChargeBasis,
+) -> Result<guards::credits::Line, ApiError> {
+    let kind = match &basis.kind {
+        BasisKind::Primary => guards::credits::Kind::Mint,
+        BasisKind::Secondary { token_id } => guards::credits::Kind::LegacyListing {
+            token_id: token_id.clone(),
+        },
+        BasisKind::Trade { trade_id } => match state.pricing.fetch_trade(trade_id).await? {
+            TradeLookup::Open(trade) => {
+                // Selection skips the buyer's listings; this backs it on the signed trade.
+                if trade_payees(&trade)
+                    .into_iter()
+                    .any(|p| pays_buyer(session, p))
+                {
+                    return Err(ApiError::forbidden(OWN_SALE));
+                }
+                guards::credits::Kind::Trade { trade }
+            }
+            TradeLookup::NotFound => {
+                return Err(ApiError::conflict(
+                    "the listing this line was priced from is gone",
+                ));
+            }
+            TradeLookup::Closed(why) => {
+                return Err(ApiError::conflict(format!(
+                    "the listing this line was priced from is closed ({why})"
+                )));
+            }
+        },
+    };
+    guards::credits::line(session, &basis.info, &basis.basis_wei, kind)
+}
+
+pub(crate) fn validate_item_id(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 200 {
+        return Err(ApiError::bad_request("invalid itemId"));
+    }
+    if !s.chars().all(|c| c.is_ascii_graphic() && c != '\\') {
+        return Err(ApiError::bad_request("invalid itemId"));
+    }
+    Ok(s.to_string())
+}
+
+pub(crate) fn validate_collection(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim().to_ascii_lowercase();
+    if !crate::types::is_hex_address(&s) {
+        return Err(ApiError::bad_request(
+            "invalid collection (expected 0x + 40 hex)",
+        ));
+    }
+    Ok(s)
+}
+
 fn valid_wei(raw: &str) -> Option<&str> {
     let s = raw.trim();
     if s.is_empty() || s.len() > 30 || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -134,8 +199,9 @@ pub async fn quote(
     if !misses.is_empty() || !valid_amounts.is_empty() {
         let mana_usd = state.pricing.fetch_mana_usd().await?;
         let amount_weis: Vec<String> = valid_amounts.iter().map(|(_, wei)| wei.clone()).collect();
-        let (fresh, priced_amounts) =
-            quote_misses(&state, &refs, &misses, &amount_weis, &mana_usd).await;
+        let (fresh, priced_amounts) = quote_misses(&state, &refs, &misses, &amount_weis, &mana_usd)
+            .await
+            .map_err(unpriced)?;
         for (&i, credits) in misses.iter().zip(fresh) {
             let (collection, item_id) = &refs[i];
             state.quote_cache.put(collection, item_id, credits.clone());
@@ -161,26 +227,22 @@ pub async fn quote(
 
 /// Prices the cache misses with one catalogue batch and one order-book read,
 /// and the credit conversion of the misses AND the raw `amount_weis` folded
-/// into one batched query. A miss that fails at any step prices to `None`;
-/// the second vector answers `amount_weis` element-wise.
+/// into one batched query. A miss without a price of its own is `None`; a
+/// batch that could not be read is the error, so it is never kept as "no
+/// price". The second vector answers `amount_weis` element-wise.
 async fn quote_misses(
     state: &SharedState,
     refs: &[(String, String)],
     misses: &[usize],
     amount_weis: &[String],
     mana_usd: &str,
-) -> (Vec<Option<String>>, Vec<Option<String>>) {
-    let none = || (vec![None; misses.len()], vec![None; amount_weis.len()]);
+) -> Result<(Vec<Option<String>>, Vec<Option<String>>), ApiError> {
     let pairs: Vec<(String, String)> = misses.iter().map(|&i| refs[i].clone()).collect();
     let mode = state.settings.checkout_fulfillment_mode.as_str();
-    let bases = match state
+    let bases = state
         .pricing
         .fetch_charge_bases_batch(&pairs, mode, QUOTE_ORDER_SCAN_MAX_PAGES, None)
-        .await
-    {
-        Ok(bases) => bases,
-        Err(_) => return none(),
-    };
+        .await?;
 
     let mut weis: Vec<String> = bases
         .iter()
@@ -188,14 +250,11 @@ async fn quote_misses(
         .map(|b| b.basis_wei.clone())
         .collect();
     weis.extend_from_slice(amount_weis);
-    let mut priced = match state
+    let mut priced = state
         .pricing
         .compute_credit_prices_batch(&state.credits.pool, &weis, mana_usd)
-        .await
-    {
-        Ok(p) if p.len() == weis.len() => p.into_iter(),
-        _ => return none(),
-    };
+        .await?
+        .into_iter();
     let mut items = Vec::with_capacity(bases.len());
     for basis in bases {
         let Ok(basis) = basis else {
@@ -210,15 +269,24 @@ async fn quote_misses(
             items.push(None);
             continue;
         }
-        let offered =
-            match super::cart::rule_line(state, crate::types::Session::SignedOut, &basis).await {
-                Ok(rule) => rule.guard_quote().is_ok(),
-                Err(_) => false,
-            };
+        let offered = match rule_line(state, Session::SignedOut, &basis).await {
+            Ok(rule) => rule.guard_quote().is_ok(),
+            Err(_) => false,
+        };
         items.push(offered.then_some(credits));
     }
     let amounts = priced.map(Some).collect();
-    (items, amounts)
+    Ok((items, amounts))
+}
+
+/// A failed batch as the answer: 503, as for a missing MANA price, keeping the
+/// source a refusal names.
+fn unpriced(error: ApiError) -> ApiError {
+    tracing::error!(%error, "the credit prices of a batch could not be read");
+    if error.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return error;
+    }
+    ApiError::service_unavailable("the credit prices could not be read; try again")
 }
 
 #[cfg(test)]
@@ -306,5 +374,23 @@ mod tests {
         assert_eq!(valid_wei("1.5"), None);
         assert_eq!(valid_wei("0x10"), None);
         assert_eq!(valid_wei(&"9".repeat(31)), None);
+    }
+
+    #[test]
+    fn validates_item_id_and_collection() {
+        assert_eq!(validate_item_id(" 0xabc-1 ").unwrap(), "0xabc-1");
+        assert!(validate_item_id("").is_err());
+        assert!(validate_item_id("   ").is_err());
+        assert!(validate_item_id("a\\b").is_err());
+        assert!(validate_item_id(&"x".repeat(201)).is_err());
+        assert_eq!(
+            validate_collection(" 0x59A90BAD9570ECD08895F132DAF7B79696337F61 ").unwrap(),
+            "0x59a90bad9570ecd08895f132daf7b79696337f61"
+        );
+        assert!(validate_collection("").is_err());
+        assert!(validate_collection("59a90bad9570ecd08895f132daf7b79696337f61").is_err());
+        assert!(validate_collection("0x123").is_err());
+        assert!(validate_collection(&format!("0x{}", "z".repeat(40))).is_err());
+        assert!(validate_collection(&format!("0x{}", "a".repeat(41))).is_err());
     }
 }

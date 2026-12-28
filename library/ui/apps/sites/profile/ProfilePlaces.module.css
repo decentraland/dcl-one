@@ -1,4 +1,4 @@
-/* The profile Places panel around the shared PlaceCard, Tabs, Button and Spinner. The grid's 260px and 220px column
+/* The profile Places panel around the shared PlaceCard, Tabs and Button. The grid's 260px and 220px column
  * floors follow the source and have no tokens. */
 .root {
   width: 100%;
@@ -24,19 +24,16 @@
   color: var(--dcl-text-primary);
 }
 
+/* Not in Figma, which draws no count: the secondary grey reads under 4.5:1 on the profile gradient. */
 .count {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
 }
 
+/* On the profile gradient the disabled and secondary greys fall under 4.5:1; this one reads at 5.4:1 or more. */
 .note {
-  color: var(--dcl-text-disabled);
+  color: var(--dcl-text-secondary-on-brand);
   font-style: italic;
-}
-
-.spinner {
-  display: block;
-  margin: var(--dcl-space-24) 0;
 }
 
 .visuallyHidden {
@@ -72,4 +69,18 @@
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   }
+}
+
+/* From the desktop breakpoint the card keeps Figma's width: five 345.6px cards fill the 1792px content of a 1920px
+   window (3003:3942); a narrower window takes fewer, wider columns. */
+@media (min-width: 1024px) {
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  }
+}
+
+/* The empty state sits 48px under the filters (design review, 2026-12-08). The shared EmptyState keeps no top padding
+   of its own at `lg`, so the panel places it. */
+.empty {
+  margin-top: var(--dcl-space-48);
 }

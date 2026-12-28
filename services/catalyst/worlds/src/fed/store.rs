@@ -233,6 +233,9 @@ impl RemoteWorldsComponent {
     /// One transaction, so a failed poll rolls back intact rather than degrading into
     /// an empty listing. `hidden_since` is preserved -- the `DELETE` spares vetoed rows
     /// and the `UPDATE` arm does not name the column -- so a peer cannot revoke a veto.
+    /// Written without an attempt check, for seeding tests; a poll replaces through
+    /// [`Self::apply_poll`].
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn replace_peer_worlds(
         &self,
         peer_id: &PeerId,
@@ -255,6 +258,99 @@ impl RemoteWorldsComponent {
         tx.commit().await
     }
 
+    /// Starts a poll of `peer_id` and returns its attempt: the status row's
+    /// `last_attempt_at`, on the database clock and strictly later than the
+    /// attempt before it. Several processes can poll one peer at once (the
+    /// leased poller and the admin refresh of any replica); the attempt that
+    /// began last is the one whose listing is newest, and only it writes
+    /// ([`Self::apply_poll`], [`Self::record_failure_of`]).
+    pub async fn begin_attempt(&self, peer_id: &PeerId) -> Result<NaiveDateTime, sqlx::Error> {
+        sqlx::query_scalar(
+            "INSERT INTO worlds.federation_peer_status AS s (peer_id, last_attempt_at) \
+             VALUES ($1, timezone('UTC', clock_timestamp())) \
+             ON CONFLICT (peer_id) DO UPDATE SET last_attempt_at = greatest( \
+                 timezone('UTC', clock_timestamp()), \
+                 s.last_attempt_at + interval '1 microsecond') \
+             RETURNING last_attempt_at",
+        )
+        .bind(peer_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Replaces the peer's rows and writes the success record in one
+    /// transaction (a failed poll rolls back intact rather than degrading into
+    /// an empty listing; `hidden_since` is preserved, so a peer cannot revoke
+    /// a veto), only while `attempt` is still the peer's latest: it locks
+    /// the status row and compares. `false` when a later attempt began, whose
+    /// listing is newer than this one; nothing is written then.
+    pub async fn apply_poll(
+        &self,
+        peer_id: &PeerId,
+        attempt: NaiveDateTime,
+        worlds: &[RemoteWorld],
+        entries_skipped: i64,
+        truncated: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let latest: Option<Option<NaiveDateTime>> = sqlx::query_scalar(
+            "SELECT last_attempt_at FROM worlds.federation_peer_status WHERE peer_id = $1 FOR UPDATE",
+        )
+        .bind(peer_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if latest.flatten() != Some(attempt) {
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM worlds.federation_worlds WHERE peer_id = $1 AND hidden_since IS NULL",
+        )
+        .bind(peer_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        for chunk in worlds.chunks(UPSERT_CHUNK) {
+            let mut qb = build_upsert_chunk_query(chunk);
+            qb.build().execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "UPDATE worlds.federation_peer_status SET last_success_at = $2, last_error = NULL, \
+                 worlds_observed = $3, entries_skipped = $4, truncated = $5 \
+             WHERE peer_id = $1",
+        )
+        .bind(peer_id.as_str())
+        .bind(attempt)
+        .bind(i64::try_from(worlds.len()).unwrap_or(i64::MAX))
+        .bind(entries_skipped)
+        .bind(truncated)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The failure of the poll that began at `attempt`, on its status row
+    /// (`last_success_at` stays: a failed poll makes the mirror look stale,
+    /// not empty), only while it is still the peer's latest: a poll overtaken by a later one
+    /// leaves that one's record alone. `false` when it was overtaken.
+    pub async fn record_failure_of(
+        &self,
+        peer_id: &PeerId,
+        attempt: NaiveDateTime,
+        error: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let clipped: String = error.chars().take(500).collect();
+        let recorded = sqlx::query(
+            "UPDATE worlds.federation_peer_status SET last_error = $3 \
+             WHERE peer_id = $1 AND last_attempt_at = $2",
+        )
+        .bind(peer_id.as_str())
+        .bind(attempt)
+        .bind(&clipped)
+        .execute(&self.pool)
+        .await?;
+        Ok(recorded.rows_affected() == 1)
+    }
+
     /// Stop publishing every peer no longer in the allowlist. **Boot only**; this is
     /// what makes "remove the entry, restart" revoke anything.
     ///
@@ -265,7 +361,7 @@ impl RemoteWorldsComponent {
     /// unbounded world names go to the log line.
     ///
     /// Rows under a local operator veto (`hidden_since IS NOT NULL`) are spared, as in
-    /// [`Self::replace_peer_worlds`]: nothing publishes them, and deleting them would
+    /// [`Self::apply_poll`]: nothing publishes them, and deleting them would
     /// silently republish a vetoed world on re-admission.
     ///
     /// Unset `WORLDS_FED_PEERS_FILE` is not "admit nobody": it returns
@@ -579,22 +675,9 @@ impl RemoteWorldsComponent {
         Ok(affected > 0)
     }
 
-    pub async fn record_attempt(
-        &self,
-        peer_id: &PeerId,
-        now: NaiveDateTime,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO worlds.federation_peer_status (peer_id, last_attempt_at) VALUES ($1, $2) \
-             ON CONFLICT (peer_id) DO UPDATE SET last_attempt_at = $2",
-        )
-        .bind(peer_id.as_str())
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
+    /// A success record written without an attempt check, for seeding tests;
+    /// a poll records through [`Self::apply_poll`].
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record_success(
         &self,
         peer_id: &PeerId,
@@ -626,6 +709,9 @@ impl RemoteWorldsComponent {
 
     /// `last_success_at` is deliberately left alone: a failed poll must make the mirror
     /// look stale, not empty, and staleness is the gap between the two timestamps.
+    /// Written without an attempt check, for seeding tests; a poll records through
+    /// [`Self::record_failure_of`].
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn record_failure(
         &self,
         peer_id: &PeerId,

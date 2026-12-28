@@ -146,30 +146,47 @@ function ChatSidebar({
   )
 }
 
+const focus = (el: HTMLElement | null) => el?.focus()
+
 const DEMO_MESSAGES: ChatMessage[] = [
   { name: '0x7a3f...c21d', time: '2:14 PM', body: 'this build looks incredible \u{1F525}' },
   { name: 'metahopper.dcl.eth', time: '2:15 PM', body: 'where can i grab those wearables?' },
   { name: '0x91be...4f08', time: '2:16 PM', body: 'gm everyone, just jumped in' }
 ]
 
-type WatcherState = 'onboarding' | 'joining' | 'live' | 'waiting'
+type WatcherState = 'onboarding' | 'joining' | 'live' | 'waiting' | 'ended'
 type WatcherToastAction = { label?: string; onClick?: () => void }
-type WatcherToast = { title: ReactNode; message: ReactNode; action?: string | WatcherToastAction }
+/** `onDismiss`: without it the notice has no close button (it goes away with its cause). */
+type WatcherToast = {
+  id?: string
+  title: ReactNode
+  message: ReactNode
+  action?: string | WatcherToastAction
+  onDismiss?: () => void
+}
 
 type StCastWatcherProps = {
   streamName?: string
   state?: WatcherState
+  /** Isolated audience rooms hide viewers and carry no chat. */
+  isolated?: boolean
   sidebarOpen?: boolean
   isTabMuted?: boolean
   viewerTag?: ReactNode
   joinLabel?: ReactNode
   joiningLabel?: ReactNode
+  /** The joining view offers Leave: the page joins again by itself. */
+  canLeave?: boolean
   leaveLabel?: ReactNode
   liveLabel?: ReactNode
   chatTitle?: ReactNode
   chatFooter?: ReactNode
+  /** The title and the message of the waiting view and of the end card. */
   watcherTitle?: ReactNode
   watcherMessage?: ReactNode
+  /** The end card offers Join again. */
+  canRejoin?: boolean
+  rejoinLabel?: ReactNode
   toasts?: WatcherToast[]
   participantCount?: number
   unreadCount?: number
@@ -177,27 +194,34 @@ type StCastWatcherProps = {
   stage?: ReactNode
   /** Chat lines in the sidebar; defaults to the demo conversation. */
   messages?: ChatMessage[]
+  /** Shows the LIVE pill in the live view; false while the Cast is not arriving. */
+  showLive?: boolean
 }
 
 export default function StCastWatcher({
   streamName = 'Genesis Plaza',
   state = 'live',
+  isolated = false,
   sidebarOpen = true,
   isTabMuted = false,
   viewerTag = 'Viewer',
   joinLabel = 'JOIN NOW',
   joiningLabel = 'Joining...',
+  canLeave = false,
   leaveLabel = 'Leave',
   liveLabel = 'LIVE',
   chatTitle = 'In-World Chat',
   chatFooter = 'Jump into Genesis Plaza in Decentraland to participate in the chat.',
   watcherTitle = 'No one is currently casting to this link...',
   watcherMessage = 'This Decentraland Cast may be starting soon or has already ended.',
+  canRejoin = true,
+  rejoinLabel = 'Join again',
   toasts = [],
   participantCount = 12,
   unreadCount = 0,
   stage,
-  messages = DEMO_MESSAGES
+  messages = DEMO_MESSAGES,
+  showLive = true
 }: StCastWatcherProps) {
   const onboardTitle = `Decentraland Cast from ${streamName}`
 
@@ -236,12 +260,48 @@ export default function StCastWatcher({
             <DclLogo />
           </span>
           <Spinner className={spinnerStyles.ring} variant="light" aria-hidden="true" />
-          <p className="stcastwatcher__joiningtext">{joiningLabel}</p>
+          <p className="stcastwatcher__joiningtext" aria-live="polite">
+            {joiningLabel}
+          </p>
+          {canLeave && (
+            <button type="button" className="stcastwatcher__leave">
+              <CallEndIcon />
+              {leaveLabel}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  } else if (state === 'ended') {
+    body = (
+      <div className="stcastwatcher__onboard">
+        <div
+          className="stcastwatcher__modal"
+          role="alertdialog"
+          aria-labelledby="stcastwatcher-endtitle"
+          aria-describedby="stcastwatcher-endmessage"
+          tabIndex={-1}
+          ref={focus}
+        >
+          <span className="stcastwatcher__logo">
+            <DclLogo />
+          </span>
+          <h1 id="stcastwatcher-endtitle" className="stcastwatcher__title">
+            {watcherTitle}
+          </h1>
+          <p id="stcastwatcher-endmessage" className="stcastwatcher__tag">
+            {watcherMessage}
+          </p>
+          {canRejoin && (
+            <button type="button" className="stcastwatcher__join">
+              {rejoinLabel}
+            </button>
+          )}
         </div>
       </div>
     )
   } else {
-    const showSidebar = state === 'live' && sidebarOpen
+    const showSidebar = !isolated && state === 'live' && sidebarOpen
     body = (
       <div className={'stcastwatcher__layout' + (showSidebar ? ' stcastwatcher--sidebar' : '')}>
         <div className="stcastwatcher__main">
@@ -252,7 +312,7 @@ export default function StCastWatcher({
                   <WatcherEmptyState title={watcherTitle} message={watcherMessage} />
                 ) : (
                   <>
-                    <LivePill label={liveLabel} />
+                    {showLive && <LivePill label={liveLabel} />}
                     {stage ? (
                       <div className="stcastwatcher__stage">{stage}</div>
                     ) : (
@@ -305,19 +365,31 @@ export default function StCastWatcher({
                 >
                   {isTabMuted ? <VolumeOffIcon /> : <VolumeUpIcon />}
                 </button>
-                <button
-                  type="button"
-                  className={'stcastwatcher__iconbtn' + (showSidebar ? ' is-active' : '')}
-                  aria-label="Chat"
-                  aria-expanded={showSidebar}
-                >
-                  <ChatIcon />
-                  {unreadCount > 0 && <span className="stcastwatcher__badge">{unreadCount}</span>}
-                </button>
-                <button type="button" className="stcastwatcher__iconbtn" aria-label="Participants">
-                  <PeopleIcon />
-                  <span className="stcastwatcher__badge">{participantCount}</span>
-                </button>
+                {!isolated && (
+                  <>
+                    <button
+                      type="button"
+                      className={'stcastwatcher__iconbtn' + (showSidebar ? ' is-active' : '')}
+                      aria-label="Chat"
+                      aria-expanded={showSidebar}
+                    >
+                      <ChatIcon />
+                      {unreadCount > 0 && (
+                        <span className="stcastwatcher__badge">{unreadCount}</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="stcastwatcher__iconbtn"
+                      aria-label="Participants"
+                    >
+                      <PeopleIcon />
+                      {participantCount > 0 && (
+                        <span className="stcastwatcher__badge">{participantCount}</span>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -333,15 +405,26 @@ export default function StCastWatcher({
       {toasts.length > 0 && (
         <div className="stcastwatcher__toasts">
           {toasts.map((toast, i) => (
-            <div key={i} className="stcastwatcher__toast" role="status">
+            <div
+              key={toast.id ?? (typeof toast.title === 'string' ? toast.title : i)}
+              className="stcastwatcher__toast"
+              role="status"
+            >
               <div className="stcastwatcher__toastrow">
                 <div className="stcastwatcher__toasttext">
                   <div className="stcastwatcher__toasttitle">{toast.title}</div>
                   <div className="stcastwatcher__toastmsg">{toast.message}</div>
                 </div>
-                <button type="button" className="stcastwatcher__toastclose" aria-label="Dismiss">
-                  <CloseIcon />
-                </button>
+                {toast.onDismiss && (
+                  <button
+                    type="button"
+                    className="stcastwatcher__toastclose"
+                    aria-label="Dismiss"
+                    onClick={toast.onDismiss}
+                  >
+                    <CloseIcon />
+                  </button>
+                )}
               </div>
               {toast.action && (
                 <button

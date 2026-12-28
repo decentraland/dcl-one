@@ -17,7 +17,7 @@ const SKELETONS = Array.from({ length: 8 }, (_, i) => i)
 
 function Result({ place, live, onHover, onClick }: { place: DiscoverPlace; live: boolean; onHover: (hovered: boolean) => void; onClick: () => void }): React.JSX.Element {
   const creator = place.contact_name
-  const users = place.user_count ?? 0
+  const users = place.user_count
   return (
     <li>
       <button type="button" className={styles.result} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} onClick={onClick}>
@@ -37,7 +37,7 @@ function Result({ place, live, onHover, onClick }: { place: DiscoverPlace; live:
               created by <b>{creator}</b>
             </span>
           )}
-          {users > 0 && (
+          {users != null && users > 0 && (
             <span className={styles.resultPlayers}>
               <span className={styles.resultDot} />
               {users}

@@ -220,7 +220,6 @@ async fn the_bootstrap_signal_settles_on_a_transition_that_already_happened() {
 #[tokio::test]
 async fn bootstrap_callbacks_require_success_and_keep_parent_cancellation_scope() {
     use crate::batch_deployer::BatchDeployerConfig;
-    use crate::bloom_filter::BloomFilter;
     use crate::failed_deployments_store::LiveFailedDeploymentsStore;
     use crate::jobs::Jobs;
     use crate::sync_deployer::{LiveSyncDeployer, SyncValidation};
@@ -255,7 +254,6 @@ async fn bootstrap_callbacks_require_success_and_keep_parent_cancellation_scope(
                 SyncValidation::AuthChainOnly,
             )),
             Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
-            BloomFilter::with_capacity(1),
         ));
         let orchestrator = Arc::new(SyncOrchestrator::new(
             SyncOrchestratorConfig::default(),
@@ -597,7 +595,6 @@ async fn test_orchestrator_control(
     std::path::PathBuf,
 ) {
     use crate::batch_deployer::BatchDeployerConfig;
-    use crate::bloom_filter::BloomFilter;
     use crate::failed_deployments_store::LiveFailedDeploymentsStore;
     use crate::sync_deployer::{LiveSyncDeployer, SyncValidation};
 
@@ -617,7 +614,6 @@ async fn test_orchestrator_control(
             SyncValidation::AuthChainOnly,
         )),
         Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
-        BloomFilter::with_capacity(1_000),
     ));
     let orchestrator = Arc::new(SyncOrchestrator::new(
         config,
@@ -1204,7 +1200,15 @@ async fn pause_during_bootstrap_stays_pending_without_retry_growth_or_stream_fai
         orchestrator.state() == SyncState::Syncing
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let origin = crate::sync::metrics::remote_server(&url);
+    let streams = |outcome: &str| {
+        let count = format!("dcl_deployments_stream_{outcome}_count{{remote_server=\"{origin}\"}}");
+        crate::sync::metrics::sample(&recorded.render(), &count).unwrap_or(0.0)
+    };
+    wait_until("the steady-state stream", async || {
+        streams("reconnection") > 0.0
+    })
+    .await;
     edit_sync(&mut pool.acquire().await.unwrap(), SyncAction::Pause)
         .await
         .unwrap();
@@ -1213,24 +1217,7 @@ async fn pause_during_bootstrap_stays_pending_without_retry_growth_or_stream_fai
     })
     .await;
     tokio::time::sleep(Duration::from_millis(250)).await;
-    let rendered = recorded.render();
-    let origin = crate::sync::metrics::remote_server(&url);
-    assert!(
-        crate::sync::metrics::sample(
-            &rendered,
-            &format!("dcl_deployments_stream_reconnection_count{{remote_server=\"{origin}\"}}")
-        )
-        .unwrap_or(0.0)
-            > 0.0
-    );
-    assert_eq!(
-        crate::sync::metrics::sample(
-            &rendered,
-            &format!("dcl_deployments_stream_failure_count{{remote_server=\"{origin}\"}}")
-        )
-        .unwrap_or(0.0),
-        0.0
-    );
+    assert_eq!(streams("failure"), 0.0);
     orchestrator.stop().await;
     drop(handle);
     http.abort();

@@ -79,3 +79,27 @@ it("cancels an unread error response body", async () => {
   );
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+it("signs a read for the selected IDs at the same inbox mount", async () => {
+  const auth = readBridgeAuth();
+  signedFetch.mockResolvedValueOnce(Response.json({ updated: 1 }));
+  await auth?.markNotificationsRead?.(["one", "two"]);
+  const [url, init] = signedFetch.mock.calls.at(-1)!;
+  expect(new URL(url).pathname).toBe("/notifications/notifications/read");
+  expect(init).toMatchObject({
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ notificationIds: ["one", "two"] }),
+  });
+});
+
+it("skips an empty read and rejects failed or malformed acknowledgments", async () => {
+  const auth = readBridgeAuth();
+  const calls = signedFetch.mock.calls.length;
+  await auth?.markNotificationsRead?.([]);
+  expect(signedFetch).toHaveBeenCalledTimes(calls);
+  signedFetch.mockResolvedValueOnce(new Response("", { status: 503 }));
+  await expect(auth?.markNotificationsRead?.(["one"])).rejects.toThrow("503");
+  signedFetch.mockResolvedValueOnce(Response.json({}));
+  await expect(auth?.markNotificationsRead?.(["one"])).rejects.toThrow();
+});

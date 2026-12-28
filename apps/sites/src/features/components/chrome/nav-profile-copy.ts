@@ -3,6 +3,7 @@ import type { SitesLocale, NavBarLabels } from "@dcl/one-ui";
 type NavProfileCopy = {
   labels: Pick<
     NavBarLabels,
+    | "signIn"
     | "account"
     | "userId"
     | "copyUserId"
@@ -21,11 +22,14 @@ type NavProfileCopy = {
     switchAccount: string;
   };
   walletNetwork: string;
+  /** The header MANA balances' tooltips, naming the currency and its network. */
+  manaTips: { ethereum: string; polygon: string };
 };
 
 export const navProfileCopy = {
   en: {
     labels: {
+      signIn: "Sign in",
       account: (name) => `Account: ${name}`,
       userId: "User ID",
       copyUserId: "Copy user ID",
@@ -44,9 +48,11 @@ export const navProfileCopy = {
       switchAccount: "Switch account",
     },
     walletNetwork: "Wallet network",
+    manaTips: { ethereum: "MANA on Ethereum", polygon: "MANA on Polygon" },
   },
   es: {
     labels: {
+      signIn: "Iniciar sesión",
       account: (name) => `Cuenta: ${name}`,
       userId: "ID de usuario",
       copyUserId: "Copiar ID de usuario",
@@ -65,9 +71,11 @@ export const navProfileCopy = {
       switchAccount: "Cambiar de cuenta",
     },
     walletNetwork: "Red de la billetera",
+    manaTips: { ethereum: "MANA en Ethereum", polygon: "MANA en Polygon" },
   },
   fr: {
     labels: {
+      signIn: "Se connecter",
       account: (name) => `Compte : ${name}`,
       userId: "Identifiant utilisateur",
       copyUserId: "Copier l’identifiant utilisateur",
@@ -86,9 +94,11 @@ export const navProfileCopy = {
       switchAccount: "Changer de compte",
     },
     walletNetwork: "Réseau du portefeuille",
+    manaTips: { ethereum: "MANA sur Ethereum", polygon: "MANA sur Polygon" },
   },
   zh: {
     labels: {
+      signIn: "登录",
       account: (name) => `账户：${name}`,
       userId: "用户 ID",
       copyUserId: "复制用户 ID",
@@ -107,9 +117,11 @@ export const navProfileCopy = {
       switchAccount: "切换账户",
     },
     walletNetwork: "钱包网络",
+    manaTips: { ethereum: "Ethereum 上的 MANA", polygon: "Polygon 上的 MANA" },
   },
   ko: {
     labels: {
+      signIn: "로그인",
       account: (name) => `계정: ${name}`,
       userId: "사용자 ID",
       copyUserId: "사용자 ID 복사",
@@ -128,9 +140,11 @@ export const navProfileCopy = {
       switchAccount: "계정 전환",
     },
     walletNetwork: "지갑 네트워크",
+    manaTips: { ethereum: "Ethereum의 MANA", polygon: "Polygon의 MANA" },
   },
   ja: {
     labels: {
+      signIn: "ログイン",
       account: (name) => `アカウント：${name}`,
       userId: "ユーザーID",
       copyUserId: "ユーザーIDをコピー",
@@ -149,5 +163,6 @@ export const navProfileCopy = {
       switchAccount: "アカウントを切り替える",
     },
     walletNetwork: "ウォレットネットワーク",
+    manaTips: { ethereum: "Ethereum の MANA", polygon: "Polygon の MANA" },
   },
 } satisfies Record<SitesLocale, NavProfileCopy>;

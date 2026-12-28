@@ -20,6 +20,7 @@ export const PREF = {
   lobbyRecents: 'lobby.recentPlaces',
   lobbyLayout: 'lobby.layout',
   lobbyStagePreset: 'lobby.stagePreset',
+  lobbyStageOffered: 'lobby.stageOffered',
   minimapStyle: 'dcl-minimap-style',
   minimapRotation: 'dcl-minimap-rotation',
   minimapZoom: 'dcl-minimap-zoom',
@@ -34,8 +35,12 @@ export const PREF = {
   voiceUsed: 'nearbyVoiceUsed',
   launchCount: 'launchCount',
   gpuGuideSeen: 'hud.gpuGuideSeen',
+  performanceIssuePromptDismissed: 'hud.performanceIssuePromptDismissed',
   loginMusicMuted: 'hud.loginMusicMuted',
-  askBeforeLeaving: 'hud.askBeforeLeaving'
+  askBeforeLeaving: 'hud.askBeforeLeaving',
+  launchAllowed: 'hud.launchAllowed',
+  galleryPublicHintDismissed: 'hud.galleryPublicHintDismissed',
+  shopSkipWebRedirect: 'shop.skipWebRedirect'
 } as const
 
 const DB = 'hud-prefs'

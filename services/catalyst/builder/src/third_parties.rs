@@ -2,22 +2,24 @@
 //! (`builder.virtual_third_parties`) that stand for a provider the registry
 //! doesn't have yet, as builder-server keeps them.
 //!
-//! On Polygon the registry is the shop's published index
-//! ([`crate::chain_index::third_party_index`], read by SQL at its published
-//! block); on Amoy, which has no index, the registry subgraph
-//! ([`crate::chain_index::third_parties`]). Either record goes through the
-//! same shape rule, so one that breaks it is a provider nobody manages.
+//! The registry is the shop's published index on every chain
+//! ([`crate::chain_index::third_party_index`], read by SQL at the published
+//! block of the cursor bound to [`crate::network`]'s chain). Each record
+//! goes through the shape rule of
+//! [`crate::chain_index::third_parties`], so one that breaks it is a
+//! provider nobody manages.
 //!
 //! A write's decision takes only a registry read that started after the
 //! decision began, a read-only one also a read that started up to
 //! [`crate::kept::READ_WINDOW`] before it ([`ThirdParties::registry`],
 //! [`Since`]): one read runs at a time and every request waiting when it
 //! started shares it, so a manager the registry no longer lists loses its
-//! writes as soon as the source holds the change (the index's next
-//! publication, the subgraph's next block), and its reads within the window.
-//! An index with no current publication, a node with no registry subgraph on
-//! Amoy, or a read that fails can't tell: 503, kept
-//! [`crate::kept::FAILURE_TTL`], and never an answer from an older read. No
+//! writes as soon as the index's next publication holds the change, and its
+//! reads within the window. An index with no current publication for that
+//! chain, or a read that fails, can't tell: 503, kept
+//! [`crate::kept::FAILURE_TTL`], and never an answer from an older read; a
+//! listing then answers its standard rows alone
+//! ([`ThirdParties::registry_for_listing`]). No
 //! caller holds a database connection while it waits for the read.
 
 use std::collections::HashMap;
@@ -27,7 +29,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use crate::chain_index::ChainIndex;
 use crate::chain_index::third_parties::{LinkedContract, Provider};
 use crate::chain_index::third_party_index;
 use crate::http::ApiError;
@@ -35,6 +36,10 @@ use crate::kept::{FETCH_TIMEOUT, Kept, Since};
 
 /// Every provider of the registry, sorted by id.
 pub type Registry = Arc<Vec<Provider>>;
+
+/// How long a listing waits for the registry: well under [`FETCH_TIMEOUT`],
+/// since a wallet with only standard collections waits for it too.
+pub const LISTING_WAIT: Duration = Duration::from_secs(2);
 
 /// The registry read and its single-flight cache.
 pub struct ThirdParties {
@@ -57,14 +62,25 @@ impl ThirdParties {
     /// The registry as a read that started at or after `since` answered it;
     /// 503 when the node can't tell.
     pub async fn registry(&self, state: &crate::State, since: Since) -> Result<Registry, ApiError> {
+        let pool = state.items.pool().clone();
+        let chain_id = state.settings.network.chain_id;
         self.kept
             .get_since(since, || {
                 #[cfg(test)]
                 self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                fetch(Source::of(state))
+                fetch(pool.clone(), chain_id)
             })
             .await
             .ok_or_else(unavailable)
+    }
+
+    /// The registry for a listing that answers its standard rows without it:
+    /// `None` when it can't tell within [`LISTING_WAIT`].
+    pub async fn registry_for_listing(&self, state: &crate::State) -> Option<Registry> {
+        tokio::time::timeout(LISTING_WAIT, self.registry(state, Since::read()))
+            .await
+            .ok()?
+            .ok()
     }
 }
 
@@ -85,77 +101,51 @@ fn unavailable() -> ApiError {
     ApiError::service_unavailable("The third party registry is not available. Try again later.")
 }
 
-/// Where the node reads the registry.
-#[derive(Clone)]
-enum Source {
-    Index(PgPool),
-    Subgraph(Arc<ChainIndex>, String),
+/// What the index tells a reader that finds no current publication.
+const NO_PUBLICATION: &str = "the third-party registry index has no current publication; \
+     run it on this database (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)";
+
+async fn read(pool: &PgPool, chain_id: i64) -> Result<Vec<Provider>, String> {
+    let mut providers: Vec<Provider> =
+        third_party_index::providers(pool, chain_id, None, None, false)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or(NO_PUBLICATION)?
+            .into_iter()
+            .map(Provider::from)
+            .collect();
+    providers.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(providers)
 }
 
-impl Source {
-    fn of(state: &crate::State) -> Option<Self> {
-        if state.registry_indexed() {
-            return Some(Self::Index(state.items.pool().clone()));
-        }
-        Some(Self::Subgraph(
-            state.market.clone()?,
-            state.registry_subgraph()?,
-        ))
-    }
-
-    async fn read(&self) -> Result<Vec<Provider>, String> {
-        match self {
-            Self::Subgraph(market, url) => {
-                crate::chain_index::third_parties::registry(market, url).await
-            }
-            Self::Index(pool) => {
-                let mut providers: Vec<Provider> =
-                    third_party_index::providers(pool, None, None, false)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .ok_or(
-                            "the third-party registry index has no current publication; \
-                             run it on this database (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)",
-                        )?
-                        .into_iter()
-                        .map(Provider::from)
-                        .collect();
-                providers.sort_by(|a, b| a.id.cmp(&b.id));
-                Ok(providers)
-            }
-        }
-    }
-}
-
-async fn fetch(source: Option<Source>) -> Option<Registry> {
-    let source = source?;
-    let error = match tokio::time::timeout(FETCH_TIMEOUT, source.read()).await {
+async fn fetch(pool: PgPool, chain_id: i64) -> Option<Registry> {
+    let error = match tokio::time::timeout(FETCH_TIMEOUT, read(&pool, chain_id)).await {
         Ok(Ok(providers)) => return Some(Arc::new(providers)),
         Ok(Err(error)) => error,
         Err(_) => "timed out".to_string(),
     };
-    tracing::warn!(error = %error, "builder third-party registry read failed; third-party decisions answer 503");
+    tracing::warn!(error = %error, "builder third-party registry read failed; third-party decisions answer 503 and listings leave linked collections out");
     None
 }
 
 /// Whether the registry consumed the slot cheque of `provider` whose digest
-/// is `receipt` (lowercase `0x` hex), read where the registry is read; `Err`
-/// when the node can't tell.
+/// is `receipt` (lowercase `0x` hex), read at the index's published block;
+/// `Err` when the node can't tell.
 pub async fn cheque_consumed(
     state: &crate::State,
     provider: &str,
     receipt: &str,
 ) -> Result<bool, String> {
-    match Source::of(state).ok_or("no registry subgraph")? {
-        Source::Subgraph(market, url) => {
-            crate::chain_index::third_parties::receipt_exists(&market, &url, receipt).await
-        }
-        Source::Index(pool) => third_party_index::receipts(&pool, provider, receipt)
-            .await
-            .map_err(|error| error.to_string())?
-            .map(|found| !found.is_empty())
-            .ok_or_else(|| "the registry index has no current publication".to_string()),
-    }
+    third_party_index::receipts(
+        state.items.pool(),
+        state.settings.network.chain_id,
+        provider,
+        receipt,
+    )
+    .await
+    .map_err(|error| error.to_string())?
+    .map(|found| !found.is_empty())
+    .ok_or_else(|| NO_PUBLICATION.to_string())
 }
 
 /// Locks the provider `id` for the transaction: every write of its virtual

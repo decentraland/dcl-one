@@ -16,7 +16,7 @@ export async function loader({ request }: { request: Request }) {
   if (!match) throw new Response("Invalid bundled bridge content URL", { status: 503 });
   const content = new URL("/play/bridge-scene/static/", request.url);
   // Sites is private behind the gateway, which overwrites this header with its
-  // resolved scheme. react-router-serve itself sees the internal HTTP hop.
+  // resolved scheme. The Sites server itself sees the internal HTTP hop.
   const scheme = request.headers.get("x-forwarded-proto");
   if (scheme === "https" || scheme === "http") content.protocol = scheme + ":";
   return Response.json(

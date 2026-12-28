@@ -20,9 +20,6 @@ pub struct Links {
     /// site (`eventSlackUrl`, `:19-21`, hard-coded `https://decentraland.org`
     /// upstream; equal on a decentraland.org deployment).
     pub base: String,
-    /// `JUMP_IN_SITE_URL` (`:13-16`): a stored url under it is the generated
-    /// jump-in link the submission notice labels with the place.
-    pub jump_in_site_url: String,
     /// The events asset mount (`<origin>/events`) the bundled default image is served on.
     pub asset_base: String,
     /// `PUBLIC_URL` as the read projection uses it for poster URLs.
@@ -30,8 +27,6 @@ pub struct Links {
 }
 
 impl Links {
-    /// A stored image for a notice: posters on the node's poster mount (absolute when
-    /// `PUBLIC_URL` is set), the default on the asset mount, anything else as stored.
     fn image(&self, image: &str) -> String {
         crate::node_assets::notice_image_url(image, self.public_base.as_deref(), &self.asset_base)
     }
@@ -80,6 +75,8 @@ fn labels(after: &Value) -> Value {
         ("scene_name", 500),
         ("estate_name", 500),
         ("url", 2000),
+        ("server", 2000),
+        (super::metadata::JUMP_URL_SOURCE, 16),
         ("image", 2000),
         ("description", 1800),
     ] {
@@ -95,6 +92,7 @@ fn labels(after: &Value) -> Value {
             event.insert(key.into(), json!(value));
         }
     }
+    event.insert("world".into(), json!(flag(after, "world")));
     Value::Object(event)
 }
 
@@ -173,7 +171,8 @@ pub(super) async fn record(
             WHERE h.channel='events' AND h.subject=$2 AND h.kind='edited' AND h.edit_bucket>=date_trunc('minute',$6::timestamp)-interval '1 minute' \
               AND h.created_at>$6-interval '60 seconds')) ON CONFLICT DO NOTHING")
         .bind(Uuid::new_v4()).bind(event_id).bind(kind).bind(event)
-        .bind(creator).bind(at).execute(&mut **tx).await?;
+        .bind(creator).bind(at)
+        .execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -303,7 +302,10 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
             let mut at = vec![format!("at <{review}|Events page>")];
             let url = text(event, "url");
             if !url.is_empty() {
-                if url.starts_with(links.jump_in_site_url.trim_end_matches('/')) {
+                if event
+                    .as_object()
+                    .is_some_and(|event| super::metadata::is_generated_target(event, url))
+                {
                     let place = ["estate_name", "scene_name"]
                         .iter()
                         .map(|key| text(event, key))
@@ -519,13 +521,13 @@ mod tests {
         Endpoints {
             events: endpoint.map(str::to_owned),
             places: None,
+            places_ingestion: None,
         }
     }
 
     fn links() -> Links {
         Links {
             base: "https://example.org".into(),
-            jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://assets.example.org/events/".into(),
             public_base: Some("https://assets.example.org".into()),
         }
@@ -609,6 +611,10 @@ mod tests {
                 "https://assets.example.org/events/assets/event-default.webp",
             ),
             (
+                "https://events.decentraland.org/images/event-default.jpg",
+                "https://assets.example.org/events/assets/event-default.webp",
+            ),
+            (
                 "https://img.example.org/p.png",
                 "https://img.example.org/p.png",
             ),
@@ -632,17 +638,50 @@ mod tests {
             &links(),
         );
         assert!(notice["blocks"][1].get("accessory").is_none());
-        // Without `PUBLIC_URL` a poster is root-relative: the notice goes out without the image.
+        let no_public_base = Links {
+            public_base: None,
+            ..links()
+        };
+        for stored in [
+            "/poster/abc.webp",
+            "/assets/event-default.webp",
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            let notice = message(
+                "ev-4",
+                "submitted",
+                &labels(&json!({"name":"Poster","image":stored})),
+                &no_public_base,
+            );
+            assert!(notice["blocks"][1].get("accessory").is_none(), "{stored}");
+        }
+        let custom = "https://img.example.org/p.png";
         let notice = message(
             "ev-4",
             "submitted",
-            &labels(&json!({"name":"Poster","image":"/poster/abc.webp"})),
-            &Links {
-                public_base: None,
-                ..links()
-            },
+            &labels(&json!({"name":"Poster","image":custom})),
+            &no_public_base,
         );
-        assert!(notice["blocks"][1].get("accessory").is_none());
+        assert_eq!(notice["blocks"][1]["accessory"]["image_url"], custom);
+    }
+
+    #[test]
+    fn submission_labels_only_generated_travel_links() {
+        let links = links();
+        let mut event = json!({
+            "scene_name":"Plaza","x":10,"y":20,
+            "url":"https://decentraland.org/jump/events?position=10%2C20"
+        });
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(block_text(&notice, 2).contains("|Plaza (10,20)>"));
+        event["url"] = json!("https://current.example.org/jump/events?position=10%2C20");
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(!block_text(&notice, 2).contains("|Plaza"));
+        event["url"] = json!("https://old.example.org/jump/events?position=10%2C20");
+        event[super::super::metadata::JUMP_URL_SOURCE] = json!("generated");
+        let notice = message("event", "submitted", &labels(&event), &links);
+        assert!(block_text(&notice, 2).contains("|Plaza (10,20)>"));
     }
 
     /// `Slack/utils.ts:83-220`: approved (self-approval suffix), rejected and

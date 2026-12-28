@@ -2,7 +2,9 @@
 //! The invited user is always the signed-fetch signer: POST records the
 //! attribution (first referrer wins), PATCH marks the signer as signed up,
 //! GET reports the signer's own stats as a referrer. Login events grant
-//! progress after the configured distinct UTC login days. `POST
+//! progress after the configured distinct UTC login days; they come from
+//! the signed `POST /v1/client-login` and from each completed `/ws`
+//! challenge handshake (`comms::archipelago::logins`). `POST
 //! /v1/referral-email` stores the contact email of a referrer at the IRL-swag
 //! tier, checked as upstream's `setReferralEmail` checks it.
 
@@ -54,9 +56,9 @@ fn login_database_error(error: sqlx::Error) -> CommError {
 const LOGIN_MAX_AGE_MS: i64 = 86_400_000;
 // Login timestamps may run up to five minutes ahead.
 const LOGIN_FUTURE_SKEW_MS: i64 = 300_000;
-/// How long a tier the rewards backend had no supply for waits before it is
-/// asked again.
-const EMPTY_SUPPLY_RETRY: &str = "1 hour";
+/// How long a tier waits that the rewards backend had no supply for, or that
+/// has no reward server or campaign key.
+const REWARD_RETRY: &str = "1 hour";
 /// The other unclaimed rows of tier `$1` without a stored response, excluding
 /// the row `$2` that was just asked.
 macro_rules! unclaimed_tier_rows {
@@ -389,6 +391,15 @@ impl Referral {
             tx.commit().await.map_err(login_database_error)?;
             return Ok(());
         }
+        let today = match today {
+            Some(day) => day,
+            None => sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())::date")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(login_database_error)?,
+        };
+        let below_threshold =
+            crate::casts::approx_len_f64(days.len()) < self.settings.min_login_days;
         if let Some((login_id, occurred_at)) = event {
             let now: chrono::NaiveDateTime =
                 sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
@@ -406,6 +417,10 @@ impl Referral {
             let duplicate: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.referral_login_receipts WHERE invited_user=$1 AND login_id=$2)")
                 .bind(&invited).bind(login_id).fetch_one(&mut *tx).await.map_err(login_database_error)?;
             if duplicate {
+                return Ok(());
+            }
+            // A date already counted changes nothing: no receipt, no quota slot.
+            if below_threshold && days.contains(&today) {
                 return Ok(());
             }
             // Legacy receipts retain their old expiry after migration; their
@@ -433,14 +448,7 @@ impl Referral {
             sqlx::query("INSERT INTO social.referral_login_receipts(invited_user,login_id,expires_at,received_at) VALUES($1,$2,$3,$4)")
                 .bind(&invited).bind(login_id).bind(expires_at).bind(now).execute(&mut *tx).await.map_err(login_database_error)?;
         }
-        if crate::casts::approx_len_f64(days.len()) < self.settings.min_login_days {
-            let today = match today {
-                Some(day) => day,
-                None => sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())::date")
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(login_database_error)?,
-            };
+        if below_threshold {
             if !days.contains(&today) {
                 days.push(today);
             }
@@ -480,10 +488,14 @@ impl Referral {
                 .map_err(login_database_error)?;
         }
         let notification = self.notification(&referrer, invited.as_str(), total, None)?;
-        crate::notifications::insert_notifications(&mut *tx, &[notification])
+        crate::notifications::insert_notifications_without_wake(&mut *tx, &[notification])
             .await
             .map_err(login_database_error)?;
         tx.commit().await.map_err(login_database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        if tier {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::REFERRAL).await;
+        }
         if total == TIERS_IRL_SWAG {
             self.slack.send_milestone(&referrer);
         }
@@ -491,12 +503,13 @@ impl Referral {
     }
     /// Resume a bounded due set without requiring another login. Requests with
     /// no confirmed response stay quarantined for provider reconciliation; a
-    /// confirmed empty supply is retried after `EMPTY_SUPPLY_RETRY`.
+    /// confirmed empty supply is retried after `REWARD_RETRY`.
     pub async fn drain_pending_rewards(&self) -> Result<(), CommError> {
         if let Err(error) = sqlx::query("DELETE FROM social.referral_login_receipts WHERE (invited_user,login_id) IN (SELECT invited_user,login_id FROM social.referral_login_receipts WHERE expires_at < timezone('UTC',clock_timestamp()) AND received_at <= timezone('UTC',clock_timestamp()) - interval '24 hours' ORDER BY expires_at,invited_user,login_id LIMIT 1000 FOR UPDATE SKIP LOCKED)")
             .execute(&self.pool).await {
             tracing::warn!(%error, "login receipt cleanup failed; continuing reward delivery");
         }
+        self.defer_unconfigured_rewards().await?;
         let rows: Vec<(String, String, i32, bool)> = sqlx::query_as(
             "SELECT referrer,invited_user,reward_tier,reward_requested_at IS NULL AND reward_response IS NULL FROM social.referral_progress \
              WHERE reward_tier IS NOT NULL \
@@ -531,6 +544,63 @@ impl Referral {
             }
         }
         Ok(())
+    }
+
+    /// Moves the due unclaimed rows of tiers that cannot be asked for an hour
+    /// ahead, so that they take no guard connection every minute.
+    async fn defer_unconfigured_rewards(&self) -> Result<(), CommError> {
+        let tiers: Vec<i32> = REWARD_TIERS
+            .iter()
+            .filter(|&&tier| self.campaign(tier).is_err())
+            .map(|&tier| crate::casts::clamp_i32(tier))
+            .collect();
+        if tiers.is_empty() {
+            return Ok(());
+        }
+        let deferred = sqlx::query(
+            "UPDATE social.referral_progress SET reward_retry_at=timezone('UTC',now())+$2::interval \
+             WHERE reward_tier=ANY($1) AND reward_requested_at IS NULL AND reward_response IS NULL \
+               AND (reward_retry_at IS NULL OR reward_retry_at <= timezone('UTC',now()))",
+        )
+        .bind(&tiers)
+        .bind(REWARD_RETRY)
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+        if deferred > 0 {
+            tracing::warn!(
+                deferred,
+                ?tiers,
+                "referral rewards wait: no reward server or campaign key for their tiers"
+            );
+        }
+        Ok(())
+    }
+
+    /// The reward endpoint and the campaign key of `tier`.
+    fn campaign(&self, tier: i64) -> Result<(url::Url, &str), CommError> {
+        let url = self.settings.reward_server_url.as_deref().ok_or_else(|| {
+            CommError::MessageOnly(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Reward server is not configured".into(),
+            )
+        })?;
+        let url = url::Url::parse(url)
+            .and_then(|base| base.join("/api/rewards"))
+            .map_err(|_| CommError::Internal)?;
+        let key = self
+            .settings
+            .reward_keys
+            .get(&tier)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| {
+                CommError::MessageOnly(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Reward campaign key is not configured for tier {tier}"),
+                )
+            })?;
+        Ok((url, key))
     }
 
     /// Commit a claim before the non-idempotent provider POST and retain its
@@ -588,26 +658,7 @@ impl Referral {
                 return Ok(RewardAttempt::Settled);
             }
             // Configuration failures happen before claiming and remain retryable.
-            let url = self.settings.reward_server_url.as_deref().ok_or_else(|| {
-                CommError::MessageOnly(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Reward server is not configured".into(),
-                )
-            })?;
-            let url = url::Url::parse(url)
-                .and_then(|base| base.join("/api/rewards"))
-                .map_err(|_| CommError::Internal)?;
-            let key = self
-                .settings
-                .reward_keys
-                .get(&total)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| {
-                    CommError::MessageOnly(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Reward campaign key is not configured for tier {total}"),
-                    )
-                })?;
+            let (url, key) = self.campaign(total)?;
             let claimed = sqlx::query("UPDATE social.referral_progress SET reward_requested_at=timezone('UTC',now()) WHERE invited_user=$1 AND reward_tier=$2 AND reward_requested_at IS NULL")
                 .bind(invited).bind(tier).execute(&mut *guard).await.map_err(database_error)?.rows_affected();
             if claimed == 0 {
@@ -642,7 +693,7 @@ impl Referral {
                 let gather = if previous.is_none() {
                     "0"
                 } else {
-                    EMPTY_SUPPLY_RETRY
+                    REWARD_RETRY
                 };
                 let mut tx = sqlx::Connection::begin(&mut *guard)
                     .await
@@ -659,7 +710,7 @@ impl Referral {
                 ))
                 .bind(tier)
                 .bind(invited)
-                .bind(EMPTY_SUPPLY_RETRY)
+                .bind(REWARD_RETRY)
                 .bind(gather)
                 .execute(&mut *tx)
                 .await
@@ -674,7 +725,7 @@ impl Referral {
                 ))
                 .bind(tier)
                 .bind(invited)
-                .bind(EMPTY_SUPPLY_RETRY)
+                .bind(REWARD_RETRY)
                 .execute(&mut *tx)
                 .await
                 .map_err(database_error)?;
@@ -709,13 +760,14 @@ impl Referral {
             .bind(referrer).bind(image).bind(tier).execute(&mut *tx).await.map_err(database_error)?;
         if !paid.as_ref().is_some_and(|paid| paid["notified"] == true) {
             let notification = self.notification(referrer, invited, total, Some(&reward))?;
-            crate::notifications::insert_notifications(&mut *tx, &[notification])
+            crate::notifications::insert_notifications_without_wake(&mut *tx, &[notification])
                 .await
                 .map_err(database_error)?;
         }
         sqlx::query("UPDATE social.referral_progress SET reward_tier=NULL,reward_paid=NULL,reward_retry_at=NULL WHERE invited_user=$1 AND reward_tier=$2")
             .bind(invited).bind(tier).execute(&mut *tx).await.map_err(database_error)?;
         tx.commit().await.map_err(database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(RewardAttempt::Settled)
     }
     #[cfg(test)]
@@ -934,6 +986,32 @@ pub async fn create_referral(
         .map_err(|_| CommError::bad_request("Invalid referrer address"))?;
     state.referral.create(&referrer, &invited, &ip).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A wallet that signed a fresh `/ws` challenge logged in now; the login id
+/// is the handshake's.
+#[async_trait::async_trait]
+impl crate::comms::interfaces::LoginRecorder for Referral {
+    async fn record_login(
+        &self,
+        wallet: &str,
+        login_id: uuid::Uuid,
+    ) -> Result<(), crate::comms::interfaces::LoginRecordError> {
+        use crate::comms::interfaces::LoginRecordError;
+        let now = chrono::Utc::now().timestamp_millis();
+        let Err(error) = self.record_authenticated_login(wallet, login_id, now).await else {
+            return Ok(());
+        };
+        let reason = format!("{error:?}");
+        if axum::response::IntoResponse::into_response(error)
+            .status()
+            .is_server_error()
+        {
+            Err(LoginRecordError::Transient(reason))
+        } else {
+            Err(LoginRecordError::Refused(reason))
+        }
+    }
 }
 
 /// Explorer reports both fresh and restored authenticated login occurrences.
@@ -1322,6 +1400,8 @@ mod tests {
         let settings = Settings {
             profile_url: "https://profile.example.org".into(),
             reward_server_url: Some(base),
+            // The captured rows use this deployment's explicit icon base.
+            cdn_url: "https://assets-cdn.decentraland.org".into(),
             ..Settings::for_tests()
         };
         let referral = Referral::new(pool.clone(), Outbound::for_tests(), settings);

@@ -12,7 +12,6 @@ import { Block } from '../../../Block';
 import { Dropdown, InfoTooltip, RangeField, TextField } from '../../../ui';
 import { getNode, type LocalAssetDrop } from '../../../../lib/sdk/drag-drop';
 import { isVideo } from '../../VideoPlayerInspector/utils';
-import { withAssetDir } from '../../../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../../../redux/hooks';
 import { selectAssetCatalog } from '../../../../redux/app';
 import { removeBasePath } from '../../../../lib/logic/remove-base-path';
@@ -104,7 +103,7 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         if (monitor.didDrop()) return;
         const node = context.tree.get(value)!;
         const model = getNode(node, context.tree, isVideo);
-        if (model) void handleDrop(withAssetDir(model.asset.src));
+        if (model) void handleDrop(model.asset.src);
       },
       canDrop: ({ value, context }: LocalAssetDrop) => {
         const node = context.tree.get(value)!;

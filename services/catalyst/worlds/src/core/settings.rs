@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::comms::world_identity::Parcel;
 use crate::policy::Permission;
 use crate::shared::identity::PermissionDecision;
+use crate::shared::image_type::image_type;
 use crate::shared::signed_fetch::SignedPath;
 
 use super::SharedState;
@@ -29,7 +30,7 @@ use super::http::ApiError;
 use super::permissions::parse_world;
 use super::settings_policy::{
     DESCRIPTION_MAX_LENGTH, DESCRIPTION_MIN_LENGTH, MAX_CATEGORIES, TITLE_MAX_LENGTH,
-    TITLE_MIN_LENGTH, VALID_RATINGS, detect_image_format, storable_skybox_time, text_len,
+    TITLE_MIN_LENGTH, VALID_RATINGS, storable_skybox_time, text_len,
 };
 use super::store::{self, WorldSettingsRow, WorldSettingsUpdate};
 use super::upload_limits::{self, too_large};
@@ -271,7 +272,7 @@ pub async fn update_world_settings(
             input.thumbnail_hash = Some(crate::auth::hash_bytes_v1(&bytes));
             (state.storage.as_ref(), bytes::Bytes::from(bytes))
         });
-        // The two spawn refusals are the store's only 400s: upstream's `ValidationError`s.
+        // Validation refusals use the settings error envelope.
         let (settings, _old_spawn) = store::update_world_settings(&state.pool, &world, &signer, holder.as_ref(), &input, thumbnail)
             .await
             .map_err(|e| match e.is_bad_request() {
@@ -650,7 +651,7 @@ async fn parse_multipart(
                 bytes.len()
             )));
         }
-        if detect_image_format(bytes).is_none() {
+        if image_type(bytes).is_none() {
             return Err(SettingsError::invalid(
                 "Invalid thumbnail: expected a PNG, JPEG, GIF or WebP image.",
             ));

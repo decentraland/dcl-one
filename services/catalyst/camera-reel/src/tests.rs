@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::db::{BlobVerdict, Database, NewImage, Page, WITHHELD_DELETED, WITHHELD_REJECTED};
 use super::dto::{Image, Metadata, ScreenRect, User};
-use super::handlers::images::{RankingSchedule, RankingSweep};
+use super::handlers::images::{RankingRepairProgress, RankingSchedule, RankingSweep};
 use super::http::{ApiError, ForbiddenError, ForbiddenReason};
 use super::{Settings, SharedState, State, router};
 use crate::auth::{AuthLink, AuthLinkType, hash_bytes_v1};
@@ -40,6 +40,7 @@ use tokio::time::{Duration, Instant};
 
 mod captures;
 mod import;
+mod shared_files;
 mod signed_fetch;
 
 const API_URL: &str = "http://127.0.0.1:5149/camera-reel-service";
@@ -428,8 +429,457 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn upload_rolls_back_the_photo_and_ranking_on_event_failure_then_retries_at_the_cap() {
+    let mut settings = Settings::new(API_URL);
+    settings.writes_enabled = true;
+    settings.max_images_per_user = 1;
+    let Some(mut s) = isolated_scratch(settings).await else {
+        return;
+    };
+    let signer = wallet();
+    let owner = s.owner(&signer.address);
+    let community = Uuid::new_v4();
+    let place = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO social.communities(id,name,owner_address) VALUES($1,'Photo ranking',$2)",
+    )
+    .bind(community)
+    .bind(&owner)
+    .execute(s.db().pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_places(community_id,place_id,added_by) VALUES($1,$2,$3)",
+    )
+    .bind(community)
+    .bind(&place)
+    .bind(&owner)
+    .execute(s.db().pool())
+    .await
+    .unwrap();
+    let path = format!("{PREFIX}/api/images");
+    let bytes = png(8, 8, 1);
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    sqlx::query(
+        "INSERT INTO camera_reel.withheld_blobs(hash,image_id,reason,withheld_at)
+        VALUES ($1,$2,'deleted',now())",
+    )
+    .bind(&hash)
+    .bind(Uuid::new_v4())
+    .execute(s.db().pool())
+    .await
+    .unwrap();
+    let (body, ct) = multipart(
+        &bytes,
+        "image/png",
+        &metadata_json(&owner, &place),
+        Some(true),
+    );
+    let count = || {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT ranking_photos_count FROM social.communities WHERE id=$1",
+        )
+        .bind(community)
+    };
+
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(s.count(&owner).await, 0);
+    assert_eq!(count().fetch_one(s.db().pool()).await.unwrap(), 0);
+    assert!(events_of(&s, &owner).await.is_empty());
+    assert_eq!(s.withheld(&hash).await.as_deref(), Some(WITHHELD_DELETED));
+
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
+    assert_eq!(s.count(&owner).await, 1);
+    assert!(
+        s.db()
+            .pending_rankings(Uuid::nil())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(s.withheld(&hash).await.is_none());
+    let events = events_of(&s, &owner).await;
+    assert_eq!(events.len(), 1);
+    s.db().publish_ranking(events[0].photo_id).await.unwrap();
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    assert_eq!(count().fetch_one(s.db().pool()).await.unwrap(), 1);
+    sqlx::query("DELETE FROM social.communities WHERE id=$1")
+        .bind(community)
+        .execute(s.db().pool())
+        .await
+        .unwrap();
+    s.done().await;
+}
+
+#[tokio::test]
+async fn photo_event_uses_publication_time_after_upload_work() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"photo");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let photo = image(&owner, &hash, &hash, true, "");
+    let db = s.db();
+    let mut tx = db.pool().begin().await.unwrap();
+    Database::insert_image_within_limit_on(&mut tx, &photo, 500, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    let after_storage: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    db.finish_upload_on(&mut tx, &photo).await.unwrap();
+    tx.commit().await.unwrap();
+    let events = events_of(&s, &owner).await;
+    assert_eq!(events.len(), 1);
+    assert!(events[0].created_at >= after_storage);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn deletion_of_another_photo_waits_for_an_upload_using_the_same_hash() {
+    concurrent_upload_and_verdict(false).await;
+}
+
+#[tokio::test]
+async fn rejection_of_another_photo_withholds_the_concurrent_uploads_bytes() {
+    concurrent_upload_and_verdict(true).await;
+}
+
+async fn concurrent_upload_and_verdict(reject: bool) {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"shared bytes");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    let old = image(&owner, &hash, &hash, false, "");
+    s.db().insert_image(&old).await.unwrap();
+    let new = image(&owner, &hash, &hash, true, "");
+    let mut tx = s.db().pool().begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    Database::insert_image_within_limit_on(&mut tx, &new, 500, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    s.db().finish_upload_on(&mut tx, &new).await.unwrap();
+    assert!(events_of(&s, &owner).await.is_empty());
+    {
+        let id = old.id.to_string();
+        let verdict = async {
+            let now = chrono::Utc::now().naive_utc();
+            if reject {
+                let result = s
+                    .db()
+                    .update_image_review_status(&id, WITHHELD_REJECTED, now)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result.withheld.as_slice(), std::slice::from_ref(&hash));
+            } else {
+                let deleted = s
+                    .db()
+                    .delete_image_owned(&id, Some(&owner), now)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(deleted.deleted);
+                assert!(deleted.withheld.is_empty());
+            }
+        };
+        tokio::pin!(verdict);
+        let wait_for_hash_lock =
+            async {
+                while !sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+            ).bind(blocker).fetch_one(s.db().pool()).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+            };
+        tokio::select! {
+            () = &mut verdict => panic!("verdict missed the pending upload"),
+            wait = tokio::time::timeout(Duration::from_secs(3), wait_for_hash_lock) => wait.unwrap(),
+        }
+        tx.commit().await.unwrap();
+        verdict.await;
+    }
+    assert_eq!(
+        s.withheld(&hash).await.as_deref(),
+        reject.then_some(WITHHELD_REJECTED)
+    );
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn upload_checks_the_thumbnail_before_the_store_lock_and_retries_both_files() {
+    let mut settings = Settings::new(API_URL);
+    settings.writes_enabled = true;
+    settings.max_images_per_user = 1;
+    let Some(mut s) = isolated_scratch(settings.clone()).await else {
+        return;
+    };
+    let signer = wallet();
+    let owner = s.owner(&signer.address);
+    let bytes = png(650, 30, 1);
+    let thumbnail = super::handlers::images::thumbnail_of(&bytes, image::ImageFormat::Png).unwrap();
+    let view = s.dir.join("peer");
+    let peer =
+        |data: &[u8]| crate::storage::resolve_file_path(&view, &hash_bytes_v1(data)).unwrap();
+    for data in [bytes.as_slice(), thumbnail.as_ref()] {
+        std::fs::create_dir_all(peer(data).parent().unwrap()).unwrap();
+        std::fs::write(peer(data), data).unwrap();
+    }
+    std::fs::write(peer(&thumbnail), vec![0; thumbnail.len()]).unwrap();
+    let layout = s
+        .state
+        .storage
+        .layout()
+        .clone()
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    s.state = Arc::new(State::new(
+        s.db().pool().clone(),
+        Arc::new(storage),
+        settings,
+        None,
+    ));
+
+    let path = format!("{PREFIX}/api/images");
+    let (body, ct) = multipart(
+        &bytes,
+        "image/png",
+        &metadata_json(&owner, &Uuid::new_v4().to_string()),
+        Some(true),
+    );
+    let collector = crate::storage::gc::lock_store_exclusive(s.db().pool())
+        .await
+        .unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, response, _) = tokio::time::timeout(
+        Duration::from_secs(3),
+        send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))),
+    )
+    .await
+    .expect("the stale thumbnail waited for the collector");
+    collector.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.contains_key(header::RETRY_AFTER));
+    assert_eq!(s.count(&owner).await, 0);
+    assert!(events_of(&s, &owner).await.is_empty());
+
+    std::fs::write(peer(&thumbnail), &thumbnail).unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s.count(&owner).await, 1);
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
+    let mut settings = Settings::new(API_URL);
+    settings.writes_enabled = true;
+    settings.max_images_per_user = 1;
+    let Some(mut s) = isolated_scratch(settings).await else {
+        return;
+    };
+    let signer = wallet();
+    let owner = s.owner(&signer.address);
+    let bytes = png(8, 8, 1);
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let path = format!("{PREFIX}/api/images");
+    let (body, ct) = multipart(
+        &bytes,
+        "image/png",
+        &metadata_json(&owner, &Uuid::new_v4().to_string()),
+        Some(true),
+    );
+    let mut blocker = s.db().pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('camera verdict ' || $1, 0))")
+        .bind(&hash)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, response, _) =
+        send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response[header::RETRY_AFTER].to_str().unwrap(),
+        crate::storage::REFRESH_RETRY_AFTER_SECS.to_string()
+    );
+    assert_eq!(s.count(&owner).await, 0);
+    assert!(events_of(&s, &owner).await.is_empty());
+    blocker.rollback().await.unwrap();
+
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[test]
+fn ranking_repair_backs_off_only_after_a_clean_scan() {
+    let mut pass = RankingRepairProgress::default();
+    let minute = Duration::from_secs(60);
+    assert_eq!(pass.next_delay(false), minute);
+    pass.empty_from_start = true;
+    assert_eq!(pass.next_delay(true), minute);
+    assert_eq!(pass.next_delay(false), Duration::from_secs(3600));
+    pass.timed_out = true;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.timed_out = false;
+    pass.errors = 1;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.errors = 0;
+    pass.fetched = 1;
+    assert_eq!(pass.next_delay(false), minute);
+}
+
+#[tokio::test]
+async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let mut schedule = RankingSchedule::new(Instant::now());
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let clean = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert_eq!(clean.next_delay(false), Duration::from_secs(3600));
+
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"restored upload");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let photo = image(&owner, &hash, &hash, false, "");
+    s.db()
+        .insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    // Make the next hourly pass due without changing the database clock.
+    for sweep in &mut schedule.sweeps {
+        sweep.next_due = Instant::now();
+    }
+    let busy = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert!(!busy.empty_from_start);
+    assert_eq!(busy.next_delay(false), Duration::from_secs(60));
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    s.state.register_ranking_repair(&jobs, true);
+    assert_eq!(jobs.delivery_names(), ["camera-photo-ranking"]);
+    assert!(jobs.report().is_empty());
+    jobs.start_notification_dispatcher();
+    let wait_for = async |passes: u64| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let report = &jobs.delivery_reports()[0];
+                assert!(report.last_error.is_none(), "{:?}", report.last_error);
+                if report.passes >= passes {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for(1).await;
+
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"late upload");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    let photo = image(&owner, &hash, &hash, false, "");
+    s.db()
+        .insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(events_of(&s, &owner).await.is_empty());
+    // Advance only the scheduler. Real PostgreSQL I/O uses a running clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    wait_for(2).await;
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    s.done().await;
+}
+
+#[tokio::test]
+async fn photo_event_failure_rolls_back_publication_and_repair_records_it_once() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let photo = image(
+        &owner,
+        &hash_bytes_v1(b"image"),
+        &hash_bytes_v1(b"thumb"),
+        false,
+        "",
+    );
+    let db = s.db();
+    db.insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
+    assert!(db.publish_ranking(photo.id).await.is_err());
+    assert!(events_of(&s, &owner).await.is_empty());
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
+    db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
+        .await
+        .unwrap();
+    db.publish_ranking(photo.id).await.unwrap();
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
@@ -461,8 +911,7 @@ async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomp
         true,
         &place,
     );
-    // Own the final keyset range: other parallel tests deliberately insert
-    // invalid placeholder hashes and do not share this test's blob store.
+    // Put the photo at the end of the keyset to exercise cursor wraparound.
     photo.id = Uuid::from_u128(u128::MAX - 1);
     s.db()
         .insert_image_within_limit(&photo, 500)
@@ -579,7 +1028,8 @@ async fn repair_photo(s: &Scratch, owner: &str, id: Uuid, hash: &str, thumb: &st
 
 #[tokio::test]
 async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
@@ -1624,6 +2074,11 @@ async fn keyset_pages_walk_the_offset_order_and_end_with_none() {
     }
     assert_eq!(walked, by_offset, "the keyset walk is the offset order");
     assert_eq!(pages, 3, "2 + 2 + 1: the short last page ends the walk");
+    let exact = db
+        .get_user_images_page(&a, &Page::After(None), 5, true)
+        .await
+        .unwrap();
+    assert_eq!((exact.images.len(), exact.next), (5, Some(None)));
     let p = db
         .get_user_images_page(&a, &Page::After(None), 0, true)
         .await
@@ -1746,7 +2201,7 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         json_of(&body),
-        json!({ "currentImages": 0, "maxImages": 500 })
+        json!({ "currentImages": 0, "maxImages": 1000 })
     );
     // row 2: GET /camera-reel-service/api/places/{uuid}/images
     let (status, _, body) = send(
@@ -1785,7 +2240,7 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         json_of(&body),
-        json!({ "images": [], "currentImages": 0, "maxImages": 500 }),
+        json!({ "images": [], "currentImages": 0, "maxImages": 1000 }),
         "no nextCursor on an offset page"
     );
     let (status, _, body) = send(s.app(), "GET", &format!("{PREFIX}/health"), vec![], None).await;
@@ -1911,7 +2366,7 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
     let uploaded = json_of(&resp);
     assert_eq!(uploaded["currentImages"], 1);
-    assert_eq!(uploaded["maxImages"], 500);
+    assert_eq!(uploaded["maxImages"], 1000);
     let image_hash = hash_bytes_v1(&bytes);
     let image_id = uploaded["image"]["id"].as_str().unwrap().to_string();
     assert_eq!(
@@ -2071,7 +2526,7 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
         (status, json_of(&resp)),
         (
             StatusCode::OK,
-            json!({ "currentImages": 0, "maxImages": 500 })
+            json!({ "currentImages": 0, "maxImages": 1000 })
         )
     );
     let (status, _, _) = send(
@@ -2314,7 +2769,7 @@ async fn the_moderator_hides_a_rejected_row_and_its_blobs() {
         (status, json_of(&resp)),
         (
             StatusCode::OK,
-            json!({ "currentImages": 0, "maxImages": 500 })
+            json!({ "currentImages": 0, "maxImages": 1000 })
         )
     );
     let (status, _, _) = send(
@@ -2548,7 +3003,7 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     let place = Uuid::new_v4().to_string();
     let hidden = Uuid::new_v4().to_string();
     let pool = s.db().pool().clone();
-    // The world's catalogue row (`id = lower(world_name)`) is not one of its places.
+    // Clients store the id of the world's catalogue row (`lower(world_name)`) as a photo's place.
     let catalogue = world.clone();
     for (id, disabled) in [(&place, false), (&hidden, true), (&catalogue, false)] {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)")
@@ -2601,12 +3056,22 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     assert_eq!(status, StatusCode::OK);
     let page = json_of(&resp);
     assert_eq!(
-        page["maxImages"], 1,
-        "neither the disabled place's photo nor one named by the catalogue row is in the world gallery"
+        page["maxImages"], 2,
+        "the world gallery has the photos of its enabled place and of its name, not the disabled place's"
     );
+    let mut urls: Vec<&str> = page["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|photo| photo["url"].as_str().unwrap())
+        .collect();
+    urls.sort();
     assert_eq!(
-        page["images"][0]["url"],
-        format!("{API_URL}/api/images/w1-{t}")
+        urls,
+        [
+            format!("{API_URL}/api/images/w1-{t}"),
+            format!("{API_URL}/api/images/w3-{t}")
+        ]
     );
     let batch = json!({ "placesIds": [world, hidden] })
         .to_string()
@@ -2621,9 +3086,58 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     .await;
     assert_eq!(
         json_of(&resp)["maxImages"],
-        2,
+        3,
         "a place id in the batch is taken as given"
     );
+
+    // The scene has no `world_scene_place` binding, so only the world's own state can hide it.
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(&world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (i, (case, mutation, undo)) in [
+        (
+            "disabled-catalogue",
+            "UPDATE explore.place SET disabled = true WHERE id = $1",
+            "UPDATE explore.place SET disabled = false WHERE id = $1",
+        ),
+        (
+            "disabled-by-moderation",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test')",
+            "DELETE FROM explore.place_moderation WHERE place_id = $1",
+        ),
+        (
+            "blocked",
+            "UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1",
+            "DELETE FROM worlds.worlds WHERE name = $1",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(mutation)
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Another spelling of the name each time, so the answer is not a cached one.
+        let respelled = format!("{}{}", world[..=i].to_uppercase(), &world[i + 1..]);
+        let (status, _, resp) = send(
+            s.app(),
+            "GET",
+            &format!("{PREFIX}/api/places/{respelled}/images"),
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, json_of(&resp)),
+            (StatusCode::OK, json!({ "images": [], "maxImages": 0 })),
+            "{case}"
+        );
+        sqlx::query(undo).bind(&world).execute(&pool).await.unwrap();
+    }
     let (status, _, resp) = send(
         s.app(),
         "GET",
@@ -2764,10 +3278,10 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
             let photo = image(&owner, &tag(), &tag(), true, &second.to_string());
             s.db().insert_image(&photo).await.unwrap();
             public_ids.push(photo.id.to_string());
-            s.db()
-                .insert_image(&image(&owner, &tag(), &tag(), true, &world))
-                .await
-                .unwrap();
+            // The place a client stores for a photo taken in a world: its name.
+            let photo = image(&owner, &tag(), &tag(), true, &world);
+            s.db().insert_image(&photo).await.unwrap();
+            public_ids.push(photo.id.to_string());
             // A disabled sibling must not hide the world's enabled scenes.
             let disabled = Uuid::new_v4();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
@@ -4016,11 +4530,28 @@ async fn retention_deletes_only_events_past_thirty_days() {
         .unwrap();
         ids.push((days, id));
     }
+    // A slow reader keeps its snapshot even as retention removes old events.
+    let mut reader = s.db().pool().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let before = crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 4);
     let deleted =
         crate::events::delete_expired(s.db().pool(), chrono::Utc::now() - crate::events::RETENTION)
             .await
             .unwrap();
     assert!(deleted >= 2);
+    assert_eq!(
+        crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+            .await
+            .unwrap(),
+        before
+    );
+    reader.commit().await.unwrap();
     let left: Vec<i64> = events_of(&s, &owner)
         .await
         .into_iter()

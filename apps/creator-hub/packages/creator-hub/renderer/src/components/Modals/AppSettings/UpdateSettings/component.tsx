@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import Text from '@ui/atoms/Text';
-import { InfoOutlinedIcon as InfoOutlined } from '@ui/atoms/icons-material';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import Button from '/@/atoms/Button';
+import ProgressBar from '/@/atoms/ProgressBar';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
+import { InfoOutlinedIcon as InfoOutlined } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
 import { useDispatch, useSelector } from '#store';
 import { checkForUpdates, downloadUpdate, installUpdate } from '/@/modules/store/settings/slice';
@@ -15,8 +17,9 @@ interface UpdateButtonProps {
   action: () => void;
   text: string;
   disabled?: boolean;
-  /** `progress` is the disabled button that shows the download. */
-  look: 'primary' | 'neutral' | 'progress';
+  busy?: boolean;
+  /** `checking` is the neutral button that shows only a spinner, its text kept for its name. */
+  look: 'primary' | 'neutral' | 'checking';
 }
 
 export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean }> = ({
@@ -28,6 +31,7 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     downloadingUpdate: { progress, finished, isDownloading },
     updateInfo,
     releaseNotes,
+    installingUpdate,
   } = useSelector(state => state.settings);
 
   const checkForUpdatesStatus = useSelector(state => state.settings.checkForUpdates.status);
@@ -39,16 +43,13 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
       hasCheckedForUpdates &&
       checkForUpdatesStatus === 'succeeded' &&
       updateInfo.available &&
-      updateInfo.version &&
-      !isDownloading
+      updateInfo.version
     );
-  }, [
-    hasCheckedForUpdates,
-    checkForUpdatesStatus,
-    updateInfo.available,
-    updateInfo.version,
-    isDownloading,
-  ]);
+  }, [hasCheckedForUpdates, checkForUpdatesStatus, updateInfo.available, updateInfo.version]);
+
+  // The download shows its progress in place of the button.
+  const downloading = isDownloading || (progress > 0 && !finished);
+  const downloadTitleId = useId();
 
   const handleCheckForUpdates = useCallback(() => {
     setHasCheckedForUpdates(true);
@@ -70,21 +71,23 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
   }, []);
 
   const getButtonProps = useCallback((): UpdateButtonProps => {
-    if (checkForUpdatesStatus === 'loading') {
+    if (installingUpdate) {
       return {
         action: () => {},
-        text: t('editor.loading.title'),
+        text: t('modal.app_settings.update.installing'),
         disabled: true,
-        look: 'neutral',
+        busy: true,
+        look: 'primary',
       };
     }
 
-    if (progress > 0 && !finished) {
+    if (checkForUpdatesStatus === 'loading') {
       return {
         action: () => {},
-        text: t('modal.app_settings.update.downloading', { progress }),
+        text: t('modal.app_settings.update.checking'),
         disabled: true,
-        look: 'progress',
+        busy: true,
+        look: 'checking',
       };
     }
 
@@ -114,12 +117,10 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
       look: 'neutral',
     };
   }, [
+    installingUpdate,
     checkForUpdatesStatus,
     updateInfo,
-    progress,
-    finished,
     hasCheckedForUpdates,
-    isDownloading,
     handleCheckForUpdates,
     handleDownloadUpdate,
     handleInstallUpdate,
@@ -144,15 +145,6 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
       );
     }
 
-    if (progress > 0 && !finished) {
-      return (
-        <div className="update-settings__progress-container">
-          <Text variant="body2">{t('modal.app_settings.update.applying')}</Text>
-          <Text variant="body2">{t('modal.app_settings.update.dont_close')}</Text>
-        </div>
-      );
-    }
-
     if (
       hasCheckedForUpdates &&
       updateInfo.available === false &&
@@ -160,7 +152,7 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     ) {
       return (
         <Text
-          variant="subtitle1"
+          variant="body1"
           className="update-settings__up-to-date-message"
         >
           {t('modal.app_settings.version.up_to_date')}
@@ -195,24 +187,68 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
         {renderStatusMessage()}
         {renderReleaseNotes()}
       </div>
-      <div className="update-settings__button-area">
-        <Button
-          variant="primary"
-          tone={buttonProps.look === 'primary' ? undefined : 'neutral'}
-          className={buttonProps.look === 'progress' ? 'update-settings__progress' : undefined}
-          onClick={buttonProps.action}
-          disabled={buttonProps.disabled}
-          fullWidth
-        >
-          {buttonProps.text}
-        </Button>
-        {canInstallNewVersion && (
-          <Row className="update-settings__message-container">
-            <InfoOutlined />
-            <Text variant="body2">{t('modal.app_settings.update.auto_restart')}</Text>
-          </Row>
-        )}
-      </div>
+      {downloading ? (
+        <div className="update-settings__download">
+          <Text
+            variant="h6"
+            id={downloadTitleId}
+            className="update-settings__download-title"
+          >
+            {t('modal.app_settings.update.downloading_title')}
+          </Text>
+          <Text
+            variant="body2"
+            className="update-settings__download-message"
+          >
+            <span>{t('modal.app_settings.update.applying')}</span>{' '}
+            <span>{t('modal.app_settings.update.dont_close')}</span>
+          </Text>
+          <div className="update-settings__download-progress">
+            <ProgressBar
+              value={progress}
+              aria-labelledby={downloadTitleId}
+              className="update-settings__progress-bar"
+            />
+            <span className="update-settings__progress-value">{`${Math.round(progress)}%`}</span>
+          </div>
+        </div>
+      ) : (
+        <div className="update-settings__button-area">
+          <Button
+            variant={buttonProps.look === 'primary' ? 'primary' : 'secondary'}
+            size="lg"
+            className={buttonProps.look === 'checking' ? 'update-settings__checking' : undefined}
+            onClick={buttonProps.action}
+            disabled={buttonProps.disabled}
+            aria-busy={buttonProps.busy}
+            startIcon={
+              buttonProps.busy && buttonProps.look !== 'checking' ? (
+                <Spinner
+                  size={16}
+                  color="inherit"
+                />
+              ) : undefined
+            }
+            fullWidth
+          >
+            {buttonProps.look === 'checking' && (
+              <Spinner
+                size={20}
+                color="inherit"
+                className="update-settings__checking-spinner"
+                aria-hidden="true"
+              />
+            )}
+            <span className="update-settings__button-label">{buttonProps.text}</span>
+          </Button>
+          {canInstallNewVersion && (
+            <Row className="update-settings__message-container">
+              <InfoOutlined />
+              <Text variant="caption">{t('modal.app_settings.update.auto_restart')}</Text>
+            </Row>
+          )}
+        </div>
+      )}
     </Column>
   );
 };

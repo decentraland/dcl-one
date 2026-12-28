@@ -127,6 +127,9 @@ mod tests {
         let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _local = dcl_metrics::set_default_local_recorder(&recorder);
         state.feed.on_deduplicated();
+        let response = super::diagnostics(&state);
+        assert!(response.starts_with(r#"{"healthy":true,"uptime_secs":"#));
+        assert!(response.contains(r#","peers_total":null,"islands_total":0,"feed_connected":false,"feed_delivered":0,"feed_no_session_socket":0,"feed_deduplicated":1,"#), "{response}");
         super::super::metrics::record_diagnostics(&state);
         for (path, expected) in [
             ("/metrics", 404),

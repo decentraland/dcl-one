@@ -27,6 +27,7 @@ describe('connectReverseChannel', () => {
   let operations: {
     updateValue: ReturnType<typeof vi.fn>;
     updateSelectedEntity: ReturnType<typeof vi.fn>;
+    updateSelectedEntities: ReturnType<typeof vi.fn>;
     dispatch: ReturnType<typeof vi.fn>;
   };
   let transformValue: Record<string, unknown> | null;
@@ -41,6 +42,7 @@ describe('connectReverseChannel', () => {
     operations = {
       updateValue: vi.fn(),
       updateSelectedEntity: vi.fn(),
+      updateSelectedEntities: vi.fn(),
       dispatch: vi.fn().mockResolvedValue(undefined),
     };
     transformValue = { position: { x: 0, y: 0, z: 0 } };
@@ -78,6 +80,43 @@ describe('connectReverseChannel', () => {
     disconnect = connectReverseChannel(context, { gizmoDeltas: true });
   };
 
+  describe('when an area is selected', () => {
+    it('should select the authored items that are not locked or hidden, in one dispatch', () => {
+      authoredNodes.mockReturnValueOnce(
+        [0, 40, 41, 42, 43].map(entity => ({ entity, children: [] as never[] })),
+      );
+      const only = (locked: number) => (entity: number) =>
+        entity === locked ? { value: true } : null;
+      vi.mocked(context.editorComponents.Lock.getOrNull).mockImplementation(only(40) as never);
+      vi.mocked(context.editorComponents.Hide.getOrNull).mockImplementation(only(41) as never);
+
+      // 99 was created by the scene's code.
+      events.emit('areaSelect', { entities: [40, 41, 42, 43, 99] as never[], mode: 'add' });
+
+      expect(operations.updateSelectedEntities).toHaveBeenCalledWith([42, 43], 'add');
+      expect(operations.updateValue).toHaveBeenCalledTimes(1);
+      expect(operations.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should take locked and hidden items out of the selection', () => {
+      authoredNodes.mockReturnValueOnce(
+        [0, 40, 41].map(entity => ({ entity, children: [] as never[] })),
+      );
+      vi.mocked(context.editorComponents.Lock.getOrNull).mockReturnValue({ value: true } as never);
+
+      events.emit('areaSelect', { entities: [40, 41] as never[], mode: 'remove' });
+
+      expect(operations.updateSelectedEntities).toHaveBeenCalledWith([40, 41], 'remove');
+    });
+
+    it('should leave the tree as it is when the area is empty', () => {
+      events.emit('areaSelect', { entities: [], mode: 'replace' });
+
+      expect(operations.updateSelectedEntities).toHaveBeenCalledWith([], 'replace');
+      expect(operations.updateValue).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when an entity is picked', () => {
     it('should expand ancestors, select the entity with the multi flag, and dispatch', () => {
       events.emit('pick', {
@@ -95,28 +134,32 @@ describe('connectReverseChannel', () => {
       expect(operations.dispatch).toHaveBeenCalledTimes(1);
     });
 
-    it('should ignore a pick on a LOCKED entity (#1366)', () => {
-      (context.editorComponents.Lock.getOrNull as ReturnType<typeof vi.fn>).mockReturnValueOnce({
-        value: true,
-      });
-      events.emit('pick', {
-        target: { kind: 'entity', entity: 42 as never },
-        modifiers: { multi: false },
-      });
-      expect(operations.updateSelectedEntity).not.toHaveBeenCalled();
-      expect(operations.dispatch).not.toHaveBeenCalled();
-    });
+    describe.each([
+      ['locked', 'Lock'],
+      ['hidden', 'Hide'],
+    ] as const)('and it is %s', (_, component) => {
+      const pickIt = (multi: boolean) => {
+        (
+          context.editorComponents[component].getOrNull as ReturnType<typeof vi.fn>
+        ).mockReturnValueOnce({ value: true });
+        events.emit('pick', {
+          target: { kind: 'entity', entity: 42 as never },
+          modifiers: { multi },
+        });
+      };
 
-    it('should ignore a pick on a HIDDEN entity (#1367)', () => {
-      (context.editorComponents.Hide.getOrNull as ReturnType<typeof vi.fn>).mockReturnValueOnce({
-        value: true,
+      it('should clear the selection, like a click on empty space', () => {
+        pickIt(false);
+        expect(operations.updateSelectedEntity).toHaveBeenCalledTimes(1);
+        expect(operations.updateSelectedEntity).toHaveBeenCalledWith(context.engine.RootEntity);
+        expect(operations.dispatch).toHaveBeenCalledTimes(1);
       });
-      events.emit('pick', {
-        target: { kind: 'entity', entity: 42 as never },
-        modifiers: { multi: false },
+
+      it('should keep the selection on a multi-select click', () => {
+        pickIt(true);
+        expect(operations.updateSelectedEntity).not.toHaveBeenCalled();
+        expect(operations.dispatch).not.toHaveBeenCalled();
       });
-      expect(operations.updateSelectedEntity).not.toHaveBeenCalled();
-      expect(operations.dispatch).not.toHaveBeenCalled();
     });
 
     it('should not select a code-created (non-authored) entity, and report it (#1418)', () => {
@@ -334,6 +377,39 @@ describe('connectReverseChannel', () => {
 
       const written = (operations.updateValue as ReturnType<typeof vi.fn>).mock.calls[0][2];
       expect(written.scale).toEqual(committed);
+    });
+  });
+
+  describe('when a gizmo commit is written', () => {
+    it('should also emit the merged result as previewTransforms for the Transform panel', () => {
+      transformValue = {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: Quaternion.Identity(),
+        scale: { x: 1, y: 1, z: 1 },
+        parent: 3,
+      };
+      const previews: RendererEvents['previewTransforms'][] = [];
+      events.on('previewTransforms', p => previews.push(p));
+
+      events.emit('gizmoCommit', {
+        transforms: [{ entity: 7 as never, position: { x: 4, y: 0, z: 0 } as never }],
+      });
+
+      const written = (operations.updateValue as ReturnType<typeof vi.fn>).mock.calls[0][2];
+      expect(previews).toEqual([{ transforms: [{ entity: 7, ...written }] }]);
+      expect(operations.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('should emit nothing when no committed entity has a Transform', () => {
+      transformValue = null;
+      const previews: RendererEvents['previewTransforms'][] = [];
+      events.on('previewTransforms', p => previews.push(p));
+
+      events.emit('gizmoCommit', {
+        transforms: [{ entity: 7 as never, position: { x: 4, y: 0, z: 0 } as never }],
+      });
+
+      expect(previews).toEqual([]);
     });
   });
 

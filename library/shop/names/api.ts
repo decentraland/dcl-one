@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // NAME reads: the DAO's banned-names list (explore's `/dcl-lists/banned-names`, not a Shop route),
 // NAMEs on resale (`/shop-api/v1/nfts?category=ens`, MANA only) and a NAME's credits quote. The host gives the node's
-// base, the transport and the Shop client (ui3: names/reads.ts).
+// base, the transport and the Shop client (Sites: src/features/shop/names/reads.ts).
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
@@ -25,10 +25,11 @@ export type ListsTransport = (
  * The banned-names list at `base` (the node, normalized by the host), lowercased. A non-2xx answer is an error. Upstream
  * treats a failed read as "none banned" and lets the server decide.
  */
-export async function fetchBannedNames(opts: { base: string; transport: ListsTransport; signal?: AbortSignal }): Promise<string[]> {
+export async function fetchBannedNames(opts: { base: string; transport: ListsTransport; signal?: AbortSignal; strict?: boolean }): Promise<string[]> {
   const res = await opts.transport(`${opts.base}/dcl-lists/banned-names`, { method: "POST", headers: { accept: "application/json" }, signal: opts.signal });
   if (res.status < 200 || res.status >= 300) throw new Error(`The banned-names list answered ${res.status}`);
   const body = JSON.parse(res.body) as { data?: unknown };
+  if (opts.strict && (!Array.isArray(body?.data) || !body.data.every(n => typeof n === "string"))) throw new Error("The banned-names list returned invalid data");
   return Array.isArray(body.data) ? body.data.filter((n): n is string => typeof n === "string").map((n) => n.toLowerCase()) : [];
 }
 
@@ -44,8 +45,6 @@ export const NAME_SORT_LABEL: Record<NameSort, string> = {
 /** `minPrice`/`maxPrice`: MANA as typed ("12.5"), as the marketplace keeps them in its URL; "" is no bound. */
 export type NameResaleQuery = { search: string; sort: NameSort; onlyOnSale: boolean; minPrice: string; maxPrice: string; page: number };
 
-const MAX_WEI = 2n ** 256n - 1n;
-
 /**
  * A typed price bound: blank or zero is no bound (`wei: null`), a positive MANA amount whose wei fits a
  * uint256 is that wei, and anything else is not a bound at all (null).
@@ -54,7 +53,7 @@ export function parsePriceBound(text: string): { wei: bigint | null } | null {
   const t = text.trim();
   if (t === "" || /^0+(\.0*)?$/.test(t)) return { wei: null };
   const wei = parseManaInput(t);
-  return wei !== null && wei <= MAX_WEI ? { wei } : null;
+  return wei !== null ? { wei } : null;
 }
 
 /** A price bound as the URL may carry it: kept when it bounds anything, else dropped. */

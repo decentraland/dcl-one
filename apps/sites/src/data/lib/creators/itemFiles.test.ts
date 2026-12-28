@@ -284,6 +284,14 @@ describe('loadItemFile', () => {
       'invalid_manifest'
     )
     await expectItemFileError(
+      loadItemFile(await zipFile({ 'wearable.json': manifest({ useVertexColor: 'yes' }), 'model.glb': 'glb' })),
+      'invalid_manifest'
+    )
+    const flagged = await loadItemFile(
+      await zipFile({ 'wearable.json': manifest({ useVertexColor: false }), 'model.glb': 'glb' })
+    )
+    expect(flagged.wearable?.data.useVertexColor).toBe(false)
+    await expectItemFileError(
       loadItemFile(await zipFile({ 'wearable.json': manifest({ tags: undefined }), 'model.glb': 'glb' })),
       'invalid_manifest'
     )

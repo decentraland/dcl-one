@@ -333,11 +333,14 @@ mod tests {
 
     /// Every non-test source file that stores into the blob Storage, with
     /// the plane whose switch gates the write; `mirror` is a read-through
-    /// copy of upstream bytes, fetched again on a miss.
+    /// copy of upstream bytes, fetched again on a miss, and `derived` a
+    /// document computed from this node's own rows, stored whatever the
+    /// switches say and computed again on a miss.
     #[cfg(unix)]
     const STORAGE_WRITERS: &[(&str, &str)] = &[
         ("builder/src/items/upload.rs", "create"),
         ("builder/src/items/video.rs", "create"),
+        ("builder/src/validator/pictures.rs", "create"),
         ("camera-reel/src/handlers/images.rs", "create"),
         ("camera-reel/src/import.rs", "create"),
         ("comms/src/gatekeeper/reports.rs", "social"),
@@ -347,16 +350,15 @@ mod tests {
         ("content/src/sync_deployer.rs", "content"),
         ("content/src/write_deployer.rs", "content"),
         ("explore/src/api/posters.rs", "mirror"),
-        ("explore/src/api/satellite.rs", "mirror"),
-        ("explore/src/api/world_manifest.rs", "mirror"),
+        ("explore/src/api/world_manifest/native.rs", "derived"),
         ("explore/src/events/posters.rs", "data"),
+        ("shop/src/campaigns/images.rs", "data"),
         ("shop/src/outfits/store.rs", "data"),
         ("social/src/communities/fed_content.rs", "social"),
         ("social/src/communities/thumbnail.rs", "social"),
         ("social/src/messaging.rs", "social"),
         ("social/src/profile_images/cache.rs", "mirror"),
         ("worlds/src/core/deploy.rs", "worlds"),
-        ("worlds/src/core/partial.rs", "worlds"),
         ("worlds/src/core/store_settings.rs", "worlds"),
         ("worlds/src/mirror_reconcile.rs", "worlds"),
         ("worlds/src/mirror_upstream.rs", "worlds"),
@@ -389,10 +391,9 @@ mod tests {
                 walk(&krate.path().join("src"), &mut files);
             }
         }
-        // Every call of a Storage writer: `store`, `store_file`, `rekey` and
-        // `create_staging_file` (and `gc::store_for_row`, which stores), its arguments read to the closing parenthesis
-        // however rustfmt wrapped them. Not a store: an accessor's (no
-        // arguments) and an atomic's (its last argument an ordering).
+        // Match direct writes across line breaks, excluding accessors with
+        // no arguments and atomics whose last argument is an ordering.
+        // The gc helpers that store blobs for rows are matched below.
         let writes_blobs = |text: &str| {
             ["store(", "store_file(", "rekey(", "create_staging_file("]
                 .iter()
@@ -438,7 +439,11 @@ mod tests {
                     .match_indices("#[cfg(test)]\nmod ")
                     .find(|(at, _)| text[*at..].lines().nth(1).is_some_and(|l| l.ends_with('{')))
                     .map_or(text.len(), |(at, _)| at);
-                writes_blobs(&text[..tests_at]) || text[..tests_at].contains("store_for_row(")
+                let source = &text[..tests_at];
+                writes_blobs(source)
+                    || source.contains("store_for_row(")
+                    || source.contains("begin_for_rows(")
+                    || source.contains("store_for_rows_outcome(")
             })
             .map(|file| {
                 file.strip_prefix(root)
@@ -466,7 +471,7 @@ mod tests {
         let planes = Switches::default().planes().map(|(plane, _, _)| plane);
         for (file, plane) in STORAGE_WRITERS {
             assert!(
-                *plane == "mirror" || planes.contains(plane),
+                ["mirror", "derived"].contains(plane) || planes.contains(plane),
                 "{file} names {plane}, which is not a write plane"
             );
         }

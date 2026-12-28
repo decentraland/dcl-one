@@ -33,6 +33,77 @@ pub async fn permission_records(
         .collect())
 }
 
+/// Drops what the previous owner of `world` granted, in the transaction that
+/// records another owner: every deployment, streaming and access grant (their
+/// parcels cascade) and the allow-list's communities. A grant belongs to the
+/// owner `worlds.owner` named when it was written, so it does not pass to the
+/// next holder of the name. The access recheck is queued so a connected
+/// wallet the emptied list refuses leaves. The access type, a shared secret
+/// and an NFT setting stay as they are.
+pub async fn drop_previous_owner_grants(
+    conn: &mut sqlx::PgConnection,
+    world: &WorldName,
+) -> Result<(), sqlx::Error> {
+    let mut dropped = sqlx::query("DELETE FROM worlds.world_permissions WHERE world_name = $1")
+        .bind(world.key())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    dropped += sqlx::query("DELETE FROM worlds.world_access_communities WHERE world_name = $1")
+        .bind(world.key())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    if dropped > 0 {
+        sqlx::query(
+            "UPDATE worlds.worlds SET settings_version = settings_version + 1, \
+             updated_at = timezone('UTC', now()) WHERE name = $1",
+        )
+        .bind(world.key())
+        .execute(&mut *conn)
+        .await?;
+        crate::comms::gatekeeper::revocation::queue_access_recheck(conn, world).await?;
+    }
+    Ok(())
+}
+
+/// Records `holder`, which the name authority just confirmed, as the owner
+/// the grants of `world` are written under, before an owner's permission
+/// edit: a row that names another owner loses that owner's grants
+/// ([`drop_previous_owner_grants`]) and takes `holder`, so the edit that
+/// follows is not mixed with them; a row without an owner takes `holder` and
+/// keeps its grants. Returns the replaced owner. An absent row is left to
+/// the edit, which creates it with its signer.
+pub async fn adopt_owner(
+    pool: &PgPool,
+    world: &WorldName,
+    holder: &Address,
+) -> Result<Option<Address>, ApiError> {
+    let mut tx = pool.begin().await?;
+    let stored: Option<Option<String>> =
+        sqlx::query_scalar("SELECT owner FROM worlds.worlds WHERE name = $1 FOR UPDATE")
+            .bind(world.key())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    if stored.as_deref() == Some(holder.as_str()) {
+        return Ok(None);
+    }
+    if stored.is_some() {
+        drop_previous_owner_grants(&mut tx, world).await?;
+    }
+    sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
+        .bind(world.key())
+        .bind(holder)
+        .execute(&mut *tx)
+        .await?;
+    crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
+    tx.commit().await?;
+    Ok(stored.and_then(|previous| Address::parse(&previous).ok()))
+}
+
 /// `POST /permissions/{deployment|streaming}` in one statement: ensure the
 /// worlds row (signer as owner), drop the addresses no longer listed, add the
 /// new ones (existing rows keep their scoping). Returns `(added, removed)`.
@@ -433,7 +504,7 @@ pub async fn store_access_for_owner(
             .execute(&mut *tx)
             .await?;
     }
-    queue_access_recheck(&mut tx, world).await?;
+    crate::comms::gatekeeper::revocation::queue_access_recheck(&mut tx, world).await?;
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
     Ok(())
@@ -506,7 +577,9 @@ pub async fn mirror_keeps_local(
 /// writes nothing. A change bumps `settings_version` (the settings copy then
 /// keeps it from going back) and queues the access recheck, as an owner's
 /// edit does, so a connected wallet the new setting refuses leaves; no
-/// notice. Returns whether anything changed.
+/// notice. A row whose stored owner is not `holder` first takes `holder` and
+/// loses the previous owner's grants ([`drop_previous_owner_grants`]).
+/// Returns whether anything changed.
 pub async fn replace_mirrored_access(
     conn: &mut sqlx::PgConnection,
     world: &WorldName,
@@ -517,7 +590,27 @@ pub async fn replace_mirrored_access(
         return Ok(false);
     }
     let (secret_hash, nft, wallets, communities) = access_columns(access);
-    let mut changed = sqlx::query(
+    // A row that names another owner than `holder`: that owner's grants go
+    // before the source's list is copied for the new holder.
+    let mut changed = match holder {
+        Some(holder) => {
+            let moved = sqlx::query(
+                "UPDATE worlds.worlds SET owner = $2 \
+                 WHERE name = $1 AND owner IS NOT NULL AND owner <> $2",
+            )
+            .bind(world.key())
+            .bind(holder)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            if moved > 0 {
+                drop_previous_owner_grants(conn, world).await?;
+            }
+            moved
+        }
+        None => 0,
+    };
+    changed += sqlx::query(
         r#"UPDATE worlds.worlds
            SET access_type = $2, access_secret_hash = $3, access_nft = $4
            WHERE name = $1
@@ -575,7 +668,7 @@ pub async fn replace_mirrored_access(
         .bind(world.key())
         .execute(&mut *conn)
         .await?;
-        queue_access_recheck(conn, world).await?;
+        crate::comms::gatekeeper::revocation::queue_access_recheck(conn, world).await?;
     }
     Ok(changed > 0)
 }
@@ -661,17 +754,8 @@ pub async fn modify_allow_list_access(
         .bind(owner)
         .execute(&mut *tx)
         .await?;
-    queue_access_recheck(&mut tx, world).await?;
+    crate::comms::gatekeeper::revocation::queue_access_recheck(&mut tx, world).await?;
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
     Ok(AllowListEditOutcome::Applied)
-}
-
-async fn queue_access_recheck(
-    conn: &mut sqlx::PgConnection,
-    world: &WorldName,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO social.world_access_rechecks(world_name,changed_at) VALUES($1,timezone('UTC',clock_timestamp())) ON CONFLICT(world_name) DO UPDATE SET revision=gen_random_uuid(),changed_at=timezone('UTC',clock_timestamp()),next_attempt_at=timezone('UTC',now())")
-        .bind(world.key()).execute(conn).await?;
-    Ok(())
 }

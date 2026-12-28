@@ -9,6 +9,8 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { catalogRowsByIds, firstRowPerKey } from "./lib/catalogRows";
+import { itemIdFromUrn, itemUrn } from "../detail/lib/urn";
 import { catalogCategoryParams } from "./lib/categories";
 import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
@@ -87,6 +89,9 @@ export type ShopListingFilters = {
   onSale?: boolean;
   discounted?: boolean;
   listingType?: "primary" | "secondary";
+  /** Resales priced in MANA too, which the feed leaves out unless asked. */
+  manaResales?: boolean;
+  network?: CatalogNetwork;
 } & EmoteAttributeFilters;
 
 /** The emote attributes both catalog routes filter on. */
@@ -178,6 +183,8 @@ function shopQuery(params: ShopListingFilters): QueryParams {
   if (params.onSale != null) q.onSale = String(params.onSale);
   if (params.discounted != null) q.discounted = String(params.discounted);
   if (params.listingType) q.listingType = params.listingType;
+  if (params.manaResales) q.includeLegacySecondary = "true";
+  if (params.network) q.network = params.network;
   return { ...q, ...emoteAttributeParams(params) };
 }
 
@@ -306,19 +313,48 @@ export async function fetchSuggestedItems(
   };
 }
 
+/**
+ * Every catalogue row for these `contract-itemId` ids. Ethereum and Polygon contracts can share an address, so one id can
+ * have a row on each network: a caller that has to tell them apart reads them all here.
+ */
+export async function fetchCatalogRowsByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return (await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal)).map(toCatalogItem);
+}
+
+/** One item per ID, the first row the catalogue lists for it. A caller that tells the networks apart reads every row (above). */
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  if (ids.length === 0) return [];
-  const CHUNK = 50;
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
-  const pages = await Promise.all(
-    chunks.map(async (chunk) => {
-      const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>({ first: chunk.length, id: chunk }, o(opts));
-      return (json.data ?? []).map(toCatalogItem);
-    }),
-  );
-  const byId = new Map(pages.flat().map((item) => [item.id, item]));
+  const byId = firstRowPerKey(await fetchCatalogRowsByIds(ids, opts), (item) => item.id);
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
+}
+
+/**
+ * These items as the catalogue lists them, in this order, with the sale each one's creator is running on its listing
+ * (`withRunningSales`): the prices a grid of chosen items (the in-world Shop's favourites) shows, as its catalogue does.
+ */
+export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return withRunningSales(await fetchCatalogByIds(ids, opts), opts);
+}
+
+/**
+ * Every catalogue row for these ids, each network's own (`fetchCatalogRowsByIds`), with its creator's running sale: for
+ * a caller that has to keep an item on its network and then sells at the price it read, as the in-world Shop's search
+ * suggestions do. Strict: a sale that had to be read and couldn't be fails the read, rather than leave the list price.
+ */
+export async function fetchCatalogRowsByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), opts, true);
+}
+
+/**
+ * The item an item urn names, as the catalogue lists it, with the sale its creator runs on its listing: the row of that
+ * urn's own network, contract and item ID (a contract address can name another item on another network), or null when the
+ * catalogue lists none.
+ */
+export async function fetchCatalogItemByUrn(urn: string, opts: Opts): Promise<CatalogItem | null> {
+  const id = itemIdFromUrn(urn);
+  if (id == null) return null;
+  const wanted = urn.toLowerCase();
+  const row = (await fetchCatalogRowsByIds([id], opts)).find((item) => itemUrn(item)?.toLowerCase() === wanted) ?? null;
+  return row == null ? null : ((await withRunningSales([row], opts))[0] ?? row);
 }
 
 export type CatalogItemsFilters = {
@@ -339,31 +375,56 @@ export type CatalogItemsFilters = {
   isOnSale?: boolean;
   minPriceCredits?: number;
   maxPriceCredits?: number;
+  network?: CatalogNetwork;
 } & EmoteAttributeFilters;
 
-async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
-  if (!scope.creator && !scope.contractAddress) return items;
-  if (!items.some((i) => i.itemId != null)) return items;
+/**
+ * The catalogue's rows with the sale each one's creator is running: `/v3/catalog/items` joins no coupon, so it knows list
+ * prices only. It asks for exactly the items on the page, whatever the page is of, so an item shows the same sale on a
+ * store page, in a search and on its own page (upstream's shop#575). Only the listings feed takes `items=`.
+ *
+ * A sale is laid on a row only when it is for the listing that row names: the same trade on the same chain. The two
+ * reads are not one snapshot (the creator may have replaced the listing in between), and an Ethereum and a Polygon
+ * collection can share an address and an item id, so matching by those alone could price a row with another listing's
+ * sale. A row naming no trade (a classic MANA listing) carries no coupon here and keeps its price.
+ *
+ * Skipped with creator sales off, since the mapping strips every sale anyway, and asked again once the read is back, so
+ * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was,
+ * unless `strict`, where the failure is thrown (a caller that sells at the price it read).
+ */
+async function withRunningSales(items: CatalogItem[], opts: Opts, strict = false): Promise<CatalogItem[]> {
+  const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
+  if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
-    const { listings, creatorSalesLive } = await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts);
-    if (!creatorSalesLive) return items;
-    const sales = new Map<string, { compareAtCredits: number; saleEndsAt?: number; priceCredits: number }>();
+    const listings: ShopListingRaw[] = await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
+    if (!opts.creatorSales()) return items;
+    const sales = new Map<string, ShopListingRaw>();
     for (const l of listings) {
-      if (l.itemId == null || l.compareAtCredits == null) continue;
-      sales.set(`${l.contractAddress.toLowerCase()}-${l.itemId}`, {
-        compareAtCredits: l.compareAtCredits,
-        priceCredits: l.priceCredits,
-        ...(l.saleEndsAt != null ? { saleEndsAt: l.saleEndsAt * 1000 } : {}),
-      });
+      if (l.listingType !== "primary" || l.itemId == null || !l.tradeId || l.compareAtCredits == null) continue;
+      sales.set(l.tradeId, l);
     }
     if (sales.size === 0) return items;
     return items.map((item) => {
-      const sale = item.itemId == null ? undefined : sales.get(`${item.contractAddress.toLowerCase()}-${item.itemId}`);
-      return sale ? { ...item, ...sale } : item;
+      const sale = item.tradeId == null ? undefined : sales.get(item.tradeId);
+      if (!sale || sale.chainId !== item.chainId || sale.itemId !== item.itemId || sale.contractAddress.toLowerCase() !== item.contractAddress.toLowerCase()) return item;
+      return {
+        ...item,
+        compareAtCredits: sale.compareAtCredits!,
+        priceCredits: sale.priceCredits,
+        ...(sale.saleEndsAt != null ? { saleEndsAt: sale.saleEndsAt * 1000 } : {}),
+      };
     });
-  } catch {
+  } catch (error) {
+    // `strict`: a caller about to sell at the price shown can't take the list price for a sale it couldn't read.
+    if (strict) throw error;
     return items;
   }
+}
+
+/** The primary listings of these `<contract>-<itemId>` items, from the listings feed (one page of up to 1000 rows). */
+async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<UnifiedListingRaw[]> {
+  const json = await opts.client.catalog.unified<DataTotal<UnifiedListingRaw>>(unifiedQuery(1000, { itemIds, listingType: "primary" }), o(opts));
+  return json.data ?? [];
 }
 
 export async function fetchCatalogItems(
@@ -384,6 +445,7 @@ export async function fetchCatalogItems(
     isOnSale,
     minPriceCredits,
     maxPriceCredits,
+    network,
     ...emote
   }: CatalogItemsFilters = {},
   opts: Opts,
@@ -403,9 +465,12 @@ export async function fetchCatalogItems(
   if (isOnSale != null) q.isOnSale = String(isOnSale);
   if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
   if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
+  if (network) q.network = network;
   Object.assign(q, emoteAttributeParams(emote));
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
-  const items = await withRunningSales((json.data ?? []).map(toCatalogItem), { creator, contractAddress }, opts);
+  const rows = (json.data ?? []).map(toCatalogItem);
+  // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
+  const items = isOnSale === false ? rows : await withRunningSales(rows, opts);
   return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
 }
 
@@ -475,20 +540,10 @@ export async function fetchCreatorCollections(
   return { collections, total: json.total ?? skip + collections.length };
 }
 
-export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionMeta | null> {
+export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionSummary | null> {
   const json = await opts.client.market.collections<DataTotal<RawCollection>>({ contractAddress, first: 1 }, o(opts));
   const row = json.data?.[0];
   return row && row.contractAddress ? toCollection(row) : null;
-}
-
-/** Collections whose name matches `search` (the newest first without one), for the browse page's collection filter. */
-export async function searchCollections(search: string, { onSale, first = 10 }: { onSale?: boolean; first?: number } = {}, opts: Opts): Promise<CollectionSummary[]> {
-  const term = search.trim();
-  const json = await opts.client.market.collections<DataTotal<RawCollection>>(
-    { ...(term ? { search: term } : { sortBy: "newest" }), first, ...(onSale ? { isOnSale: "true" } : {}) },
-    o(opts),
-  );
-  return (json.data ?? []).filter((row) => row.contractAddress).map(toCollection);
 }
 
 export type ShopCreatorRank = { id: string; volumeWei?: string; sales: number; totalSales?: number; collections?: number; items?: number; profile?: CreatorProfile };
@@ -533,17 +588,4 @@ export async function fetchSuggestions(search: string, { items = 5, collections 
       .filter((x) => x.address && x.name)
       .map((x) => ({ address: x.address!.toLowerCase(), name: x.name!, face: x.face ?? undefined })),
   };
-}
-
-export async function searchCreators(search: string, first = 10, opts: Opts): Promise<CreatorHit[]> {
-  const term = search.trim();
-  if (!term) return [];
-  const json = await opts.client.catalog.searchCreators<{ data?: { address?: string; name?: string; face?: string | null }[] } | Array<{ address?: string; name?: string }>>(
-    { search: term, first },
-    o(opts),
-  );
-  const rows = Array.isArray(json) ? json : (json.data ?? []);
-  return rows
-    .filter((x) => x.address && x.name)
-    .map((x) => ({ address: x.address!.toLowerCase(), name: x.name!, face: ("face" in x ? (x.face ?? undefined) : undefined) as string | undefined }));
 }

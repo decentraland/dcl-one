@@ -7,10 +7,12 @@
 // (MANA only), so they are on; and a capability that is off or unknown hides its control, never enables
 // another payment method.
 
-import { useSyncExternalStore } from "react";
+import { marketplaceAccess, marketplaceSession, type MarketplaceAccess, type MarketplaceAudience } from "@shop/market/access-rule";
+import { useShopWallet } from "./wallet-account";
+import { createContext, useContext, useSyncExternalStore } from "react";
 
 import { hostOr, hostShopFlags } from "./flags";
-import { REMOTE_FLAG, useRemoteFlagsAnswer } from "./remote-flags";
+import { REMOTE_FLAG, useRemoteFlagState, useRemoteFlagsAnswer } from "./remote-flags";
 import { remoteFlagOn, remoteFlagVariantIn } from "@shop/discovery/lib/rolloutFlags";
 
 export type ShopCapabilities = {
@@ -113,4 +115,26 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
   const remote = answer ? remoteFlagOn(answer, REMOTE_FLAG.myStore) : null;
   const declared = typeof hostShopFlags().myStore === "boolean";
   return myStoreAccessWith(hostOr("myStore", remote), declared ? null : remoteFlagVariantIn(answer, REMOTE_FLAG.myStore), caps, address, resolving);
+}
+
+/**
+ * Whether the signed-in web2 account holds Polygon MANA it can spend through the relay (the Marketplace's `mana`
+ * audience, market/access-rule.ts). The host reads it and provides it, `null` while unread; where no host does, `false`.
+ */
+export const ShopManaHeldContext = createContext<boolean | null>(false);
+
+/** `sendsOnEthereum`: only a token's or an item's page on Ethereum passes it (market/access-rule.ts). */
+export function useMarketplaceAccess(audience: MarketplaceAudience, { sendsOnEthereum = false }: { sendsOnEthereum?: boolean } = {}): MarketplaceAccess {
+  // A host (the native shop, a journey) may declare the switch itself.
+  const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));
+  const wallet = useShopWallet();
+  const caps = useShopCapabilities();
+  const manaHeld = useContext(ShopManaHeldContext);
+  const session = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false);
+  return marketplaceAccess(flag, { session, resolving: wallet.resolving, manaHeld, sendsOnEthereum }, caps.secondarySales, audience);
+}
+
+/** Whether to draw a Marketplace feature for `audience` now. Fails closed while the answer is pending. */
+export function useMarketplace(audience: MarketplaceAudience): boolean {
+  return useMarketplaceAccess(audience) === "on";
 }

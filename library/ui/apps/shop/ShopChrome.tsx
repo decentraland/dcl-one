@@ -1,10 +1,18 @@
-import { useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, type ComponentType, type ReactNode } from 'react'
 import { TabsBar, type TabsBarItem, type TabsBarLinkProps } from '../../components/TabsBar/TabsBar'
 import ChromeBody from '../../components/AppChrome/ChromeBody'
 import SiteLayout from '../../components/AppChrome/SiteLayout'
+import SectionSubnav from '../../components/AppChrome/SectionSubnav'
 
 export type ShopSection =
-  'overview' | 'event' | 'collectibles' | 'names' | 'lands' | 'my-items' | 'activity'
+  | 'overview'
+  | 'event'
+  | 'collectibles'
+  | 'names'
+  | 'lands'
+  | 'my-items'
+  | 'my-store'
+  | 'activity'
 export type ShopNavSet = 'shop' | 'marketplace'
 export type ShopNavTab = TabsBarItem & { id: ShopSection }
 
@@ -46,11 +54,28 @@ export function ShopNavigation({
   search,
   children
 }: ShopNavigationProps) {
-  const subnavRef = useRef<HTMLDivElement>(null)
-  useScrolledMark(subnavRef)
+  const first = useRef<HTMLDivElement>(null)
+  // What stays pinned under the bar (ShopBrowseLayout's filters) reads its height: what it holds decides its rows.
+  useEffect(() => {
+    const bar = first.current?.parentElement
+    const chrome = bar?.closest<HTMLElement>('.shop-chrome')
+    if (!bar || !chrome || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => chrome.style.setProperty('--shop-tools-h', `${bar.offsetHeight}px`))
+    observer.observe(bar)
+    return () => {
+      observer.disconnect()
+      chrome.style.removeProperty('--shop-tools-h')
+    }
+  }, [])
   return (
-    <div ref={subnavRef} className="shop-subnav" data-testid="subnav" data-iap={iap || undefined} data-set={set}>
-      <div className="shop-subnav__tabs" data-testid="subnav-tabs">
+    <SectionSubnav
+      className="shop-subnav"
+      washed={set === 'shop'}
+      data-testid="subnav"
+      data-iap={iap || undefined}
+      data-set={set}
+    >
+      <div ref={first} className="shop-subnav__tabs" data-testid="subnav-tabs">
         <TabsBar
           mode="navigation"
           page="shop"
@@ -62,35 +87,10 @@ export function ShopNavigation({
         />
       </div>
       <hr className="shop-subnav__divider" aria-hidden="true" />
-      {search}
-      {children}
-    </div>
+      <div className="shop-subnav__tools">
+        {search}
+        {children}
+      </div>
+    </SectionSubnav>
   )
-}
-
-const SCROLL_ENTER = 24
-const SCROLL_EXIT = 4
-
-// The bars deepen once the page scrolls, with hysteresis so a page resting near the threshold does not flicker.
-// The scroll event sets the marks itself, so the bars change in that frame, not after a render. The body mark is
-// for the site nav's rule (shoptheme.css).
-function useScrolledMark(subnav: RefObject<HTMLElement | null>): void {
-  useEffect(() => {
-    let on = false
-    const apply = (next: boolean) => {
-      on = next
-      subnav.current?.toggleAttribute('data-scrolled', next)
-      document.body.toggleAttribute('data-shop-scrolled', next)
-    }
-    const onScroll = () => {
-      const next = on ? window.scrollY > SCROLL_EXIT : window.scrollY > SCROLL_ENTER
-      if (next !== on) apply(next)
-    }
-    apply(window.scrollY > SCROLL_ENTER)
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      window.removeEventListener('scroll', onScroll)
-      document.body.removeAttribute('data-shop-scrolled')
-    }
-  }, [subnav])
 }

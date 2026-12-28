@@ -72,6 +72,10 @@ describe("profileKeys", () => {
       expect(profileKeys.assets(ADDRESS, null)).toEqual(["profile", "assets", LOWER, "all"]);
     });
 
+    it("shares one creator key across token order and repeated item URNs", () => {
+      expect(profileKeys.assetCreators(["b", "a", "b"])).toEqual(profileKeys.assetCreators(["a", "b"]));
+    });
+
     it("should key assets by category", () => {
       expect(profileKeys.assets(ADDRESS, "ens")).toEqual(["profile", "assets", LOWER, "ens"]);
     });
@@ -236,7 +240,7 @@ describe("placeOwnersQuery", () => {
 
     it("should read every owner in one batch", () => {
       expect(calls).toHaveLength(1);
-      expect(calls[0].url.pathname).toBe("/lambdas/profiles");
+      expect(calls[0].url.pathname).toBe("/shop-api/v1/profiles/faces");
     });
 
     it("should index the owners by lowercased wallet", () => {

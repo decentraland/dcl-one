@@ -23,15 +23,16 @@ use std::time::Duration;
 /// list (`content.denylist`, `content::denylist`: [`Self::set_operator`] at boot and
 /// on every reload pass and after a console edit). A third part holds the remote lists
 /// (`DENYLIST_URLS`, Decentraland's moderation list on a mirror:
-/// `content::denylist::reload_remote`), one set per URL, replaced by each
-/// successful fetch of that URL and never written to the table. A local
+/// `content::denylist`), one set per URL, replaced by each successful fetch
+/// of that URL or load of its stored list (`content.denylist_remote`) and
+/// never written to the operator's table. A local
 /// deploy naming a listed id is refused (`content::denylist::refusal`).
 #[derive(Default)]
 pub struct Denylist {
     authority: std::sync::OnceLock<sqlx::PgPool>,
     #[cfg(any(test, feature = "test-support"))]
     authority_statements: std::sync::atomic::AtomicUsize,
-    pub operator_reload: tokio::sync::Mutex<()>,
+    pub operator_reload: tokio::sync::Mutex<Option<(i64, usize)>>,
     pub camera_reload: tokio::sync::Mutex<()>,
     ids: RwLock<HashSet<String>>,
     operator: RwLock<OperatorIds>,
@@ -94,16 +95,25 @@ impl Denylist {
         conn: &mut sqlx::PgConnection,
         id: &str,
     ) -> sqlx::Result<bool> {
+        self.contains_any_authoritative_on(conn, &[id]).await
+    }
+
+    /// [`Self::contains_authoritative_on`] for a batch of ids, in one statement.
+    pub(crate) async fn contains_any_authoritative_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        ids: &[&str],
+    ) -> sqlx::Result<bool> {
         if self.authority.get().is_none() {
-            return Ok(self.contains(id));
+            return Ok(ids.iter().any(|id| self.contains(id)));
         }
         tokio::time::timeout(Duration::from_secs(5), async {
             if conn.is_in_transaction() {
-                self.contains_in_transaction(conn, &[id], &[], true).await
+                self.contains_in_transaction(conn, ids, &[], true).await
             } else {
                 let mut tx = conn.begin().await?;
                 let denied = self
-                    .contains_in_transaction(&mut tx, &[id], &[], false)
+                    .contains_in_transaction(&mut tx, ids, &[], false)
                     .await?;
                 tx.commit().await?;
                 Ok(denied)
@@ -264,6 +274,15 @@ impl Denylist {
         let ids: HashSet<String> = ids.into_iter().collect();
         let previous = self.remote.write().insert(source.to_string(), ids);
         drop(previous);
+    }
+
+    /// A stored or fetched list, including an empty one, exists for each source.
+    pub fn has_remote_sources(&self, sources: &[String]) -> bool {
+        if sources.is_empty() {
+            return true;
+        }
+        let remote = self.remote.read();
+        sources.iter().all(|source| remote.contains_key(source))
     }
 
     /// Distinct ids across the remote lists.

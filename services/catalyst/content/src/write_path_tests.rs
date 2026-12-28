@@ -219,7 +219,6 @@ fn attach(
     chain: Option<&FakeChain>,
 ) {
     let sources = super::validator::Sources::new(
-        state.pool.clone(),
         state.storage.clone(),
         Outbound::for_tests(),
         None,
@@ -490,27 +489,6 @@ async fn serve_unsynced_takes_deploys_only_with_no_sync_source() {
     }
 }
 
-/// Only a node serving unsynced with no `SYNC_SOURCE` (an island or a
-/// journey node) holds the whole of its content: a sync leader, a follower and
-/// an unsynced copy of a peer do not.
-#[test]
-fn only_an_unsynced_node_with_no_source_is_its_own_content_authority() {
-    for (source, own) in [
-        (None, false),
-        (Some("https://peer.example/content"), false),
-        (Some(""), true),
-    ] {
-        let mut argv = vec!["x", "--database-url", "postgres:///c", "--serve-unsynced"];
-        argv.extend(source.map(|s| ["--sync-source", s]).into_iter().flatten());
-        let config = crate::config::Config::parse_for_tests(&argv).unwrap();
-        let status = crate::SyncStatus::default();
-        status.set_authority(true);
-        assert!(!status.is_own_content_authority(), "{source:?}");
-        crate::sync::worker::serve_unsynced(&config, &status);
-        assert_eq!(status.is_own_content_authority(), own, "{source:?}");
-    }
-}
-
 /// `SERVE_UNSYNCED_DEPLOY_TYPES` opens an unsynced copy to the types it
 /// names (a development stack's own profiles): such a deploy passes the gate
 /// to the deployer's validation, any other type keeps the bootstrapping 503.
@@ -749,7 +727,7 @@ async fn index_land_events(pool: &PgPool, grants: &[(&'static str, (i32, i32), &
         .collect();
     let mut conn = pool.acquire().await.unwrap();
     indexer::insert_events(&mut conn, &events).await.unwrap();
-    indexer::set_cursor(&mut conn, &settings, start + 100, None)
+    indexer::set_cursor(&mut conn, &settings, None, start + 100, None)
         .await
         .unwrap();
     drop(conn);
@@ -792,9 +770,25 @@ async fn signed_scene_roundtrip(positional: bool) {
     let storage = Arc::new(Storage::from_config(&tmp).await.unwrap());
     let state = Arc::new(ContentState::new(
         db.pool.clone(),
-        Settings::for_tests(),
+        Settings {
+            admin_token: crate::AdminToken::new(Some("forward-admin".into())),
+            ..Settings::for_tests()
+        },
         storage.clone(),
     ));
+    // Before the write path is attached, a permanent retirement must
+    // still take precedence over the temporary writes-off response.
+    assert!(!state.writes_enabled());
+    let (status, headers, _) = call(
+        &build_router(state.clone()),
+        Request::post("/content/forwarding/retired/retry")
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     state.sync.set_state(SyncState::Syncing);
     let land = Arc::new(LandAuthzState::new(
         db.pool.clone(),
@@ -880,6 +874,25 @@ async fn signed_scene_roundtrip(positional: bool) {
     let active = active_by_pointers(&router, &[&parcel]).await;
     assert_eq!(active.as_array().unwrap().len(), 1, "{active}");
     assert_eq!(active[0]["id"], entity_id);
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM content.forward_outbox WHERE entity_id = $1)",
+    )
+    .bind(&entity_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(!queued, "a local deployment must stay local");
+    let (status, headers, _) = call(
+        &router,
+        Request::post(format!("/content/forwarding/{entity_id}/retry"))
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     assert_eq!(active[0]["pointers"], json!([parcel]));
     assert_eq!(
         active[0]["content"],
@@ -1447,6 +1460,70 @@ async fn an_unpublish_raced_by_another_write_answers_409_or_404() {
     db.drop_now().await;
 }
 
+/// A profile past the limits of its type is a 400 that names the limit.
+#[tokio::test]
+async fn a_profile_file_past_its_limits_is_refused() {
+    let node = deploying_node("entity-limits", Settings::for_tests()).await;
+    let owner = PrivateKeySigner::random();
+    for (field, value, error) in [
+        (
+            "description",
+            json!("x".repeat(2 * 1024 * 1024)),
+            "The entity file is too large (",
+        ),
+        (
+            "interests",
+            json!(vec![0; 140_000]),
+            "The entity file holds too many values (more than 5242880 bytes once parsed).",
+        ),
+    ] {
+        let mut entity = profile(&address(&owner), &[]);
+        entity["metadata"]["avatars"][0][field] = value;
+        let (bytes, id, chain) = signed_entity(&owner, entity).await;
+        let request = deploy_request("/content/entities", &id, &chain, &[(&id, &bytes)]);
+        let (status, _, body) = call(&node.router(), request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let errors = json_of(&body)["errors"].clone();
+        assert!(errors[0].as_str().unwrap().starts_with(error), "{errors}");
+        assert_eq!(errors.as_array().unwrap().len(), 1);
+    }
+    assert_eq!(node.state.upload_budget.reserved(), 0);
+}
+
+/// A profile that lists 10,094 muted addresses is stored and read back whole.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_stored_and_served() {
+    let node = TestNode::with_db("profile-muted-list")
+        .await
+        .expect("test database required");
+    node.state.sync.set_state(SyncState::Syncing);
+    attach(&node.state, true, None, None);
+    let owner = PrivateKeySigner::random();
+    let pointer = address(&owner);
+    let mut entity = profile(&pointer, &[]);
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    entity["metadata"]["avatars"][0]["muted"] = json!(muted);
+    let metadata = entity["metadata"].clone();
+    let (bytes, id, chain) = signed_entity(&owner, entity).await;
+    let request = deploy_request("/content/entities", &id, &chain, &[(&id, &bytes)]);
+    let (status, _, body) = call(&node.router(), request).await;
+    assert_eq!(status, StatusCode::OK, "{}", json_of(&body));
+
+    let served = active_by_pointers(&node.router(), &[&pointer]).await;
+    assert_eq!(served[0]["id"], id);
+    assert_eq!(served[0]["metadata"], metadata);
+    for sql in [
+        "DELETE FROM content.active_pointers WHERE entity_id = $1",
+        "DELETE FROM content.deployments WHERE entity_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(&id)
+            .execute(&node.state.pool)
+            .await
+            .unwrap();
+    }
+}
+
 fn profile(owner: &str, wearables: &[&str]) -> Value {
     json!({
         "version": "v3",
@@ -1566,15 +1643,14 @@ async fn a_profile_with_nul_metadata_preserves_the_write_error_and_active_profil
     );
 }
 
-/// The old `profile_batch_no_overlay` contract on the write path: with no
-/// escrow lease anywhere, a worn item counts for the wallet that holds that
-/// token and for no one else (alice holds token 7 of item 1, bob token 9 of
+/// The old `profile_batch_no_overlay` contract on the write path: a worn
+/// item counts for the wallet that holds that token and for no one else (alice holds token 7 of item 1, bob token 9 of
 /// item 2; a profile deployed now names each item with its token id, the
 /// item's `ownerOf`), another token of an item one holds is not
 /// ownership, and a profile wearing only base items asks the chain
 /// nothing.
 #[tokio::test]
-async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
+async fn a_profile_deploy_keeps_owner_scope() {
     require_test_db!(Some(pool) = crate::db::scratch::pool(4).await);
     let recorder = crate::series::test_support::recorder();
     let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1605,15 +1681,6 @@ async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
         other => panic!("{other:?}"),
     })
     .await;
-    let granted: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM shop.usage_grants WHERE grantee_address = ANY($1)",
-    )
-    .bind(vec![address(&alice), address(&bob)])
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(granted, 0, "no overlay rows for either wallet");
-
     let tmp = std::env::temp_dir().join(format!(
         "catalyst-write-profile-{}-{}",
         std::process::id(),
@@ -1739,7 +1806,7 @@ async fn a_profile_deploy_keeps_owner_scope_without_usage_grants() {
                 .await
                 .unwrap()
                 .is_none(),
-            "only a local scene carries provenance"
+            "a local profile carries no provenance"
         );
     }
     for (id, who) in scope {
@@ -3270,6 +3337,7 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
             chain.clone(),
             "LOCAL",
             Some(signed_at),
+            None,
         )
         .await
         .unwrap_or_else(|e| panic!("{:?}", e.errors()));
@@ -3513,8 +3581,8 @@ async fn a_replay_whose_contract_wallet_cannot_be_checked_is_503_and_counted() {
     db.drop_now().await;
 }
 
-/// A form of many sub-MiB parts that together outweigh the memory budget
-/// (at its floor, one request's most) deploys: no part is read onto the
+/// A form of many sub-MiB parts that together outweigh what is left of the
+/// memory budget deploys: no part is read onto the
 /// heap, only the entity file; once deployed, the blobs are stored by hard
 /// link, both reservations are back and the spool is empty.
 #[tokio::test]
@@ -3583,10 +3651,10 @@ async fn many_small_parts_outweighing_the_memory_budget_deploy_through_the_spool
         super::create_entity::max_heap_share(&state.settings),
         "the budget sits at its floor"
     );
-    assert!(
-        body_bytes > memory_capacity,
-        "the files outweigh the memory budget"
-    );
+    let held = state
+        .upload_budget
+        .try_reserve(memory_capacity - (body_bytes - 1));
+    assert!(held.is_some(), "the files outweigh the memory left");
 
     // Were the parts read onto the heap, the deploy would be refused.
     let copies = crate::storage::store_file_copy_fallbacks();
@@ -3601,6 +3669,7 @@ async fn many_small_parts_outweighing_the_memory_budget_deploy_through_the_spool
         copies,
         "the spooled files are hard-linked into the store, not copied"
     );
+    drop(held);
     assert_eq!(
         (
             state.upload_budget.reserved(),

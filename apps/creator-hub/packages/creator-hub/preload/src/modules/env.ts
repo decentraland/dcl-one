@@ -3,9 +3,9 @@ import { Env } from '/shared/types/env';
 
 /**
  * Gets the environment setting synchronously.
- * Checks main process for CLI argument override (--env=dev, --env=dcl-one or --env=prod),
+ * Checks main process for CLI argument override (--env=dev, --env=dcl-one, --env=dcl2 or --env=prod),
  * otherwise falls back to build-time environment.
- * @returns 'dev', 'dcl-one' or 'prod'
+ * @returns 'dev', 'dcl-one', 'dcl2' or 'prod'
  */
 export function getEnv(): Env {
   try {
@@ -18,4 +18,14 @@ export function getEnv(): Env {
   }
 
   return import.meta.env.DEV ? Env.DEV : Env.PROD;
+}
+
+/** Whether an `--env` launch argument picked the environment, so the settings can't change it. */
+export function isEnvFromArgument(): boolean {
+  try {
+    return ipcRenderer.sendSync('electron.isEnvFromArgument') === true;
+  } catch (err) {
+    console.warn('[env] Failed to read the environment source from main process:', err);
+    return false;
+  }
 }

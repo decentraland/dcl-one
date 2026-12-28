@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+use super::listings::test_support::NOW_MS;
 use super::tests::support::{
     MIRROR_STATE_LOCK, serve_empty_graph, state_with_db, state_without_db_settings,
 };
@@ -213,9 +214,31 @@ impl FakeGraph {
             .collect()
     }
 
+    /// One request. A document of aliased fields (`c0: orders(... where:
+    /// $w0)`, `c1: ...`) answers each alias as the page of its own filter.
     fn answer(&self, query: &str, vars: &Value) -> Result<Value, ()> {
+        let Some(first_alias) = query.find("c0: ") else {
+            self.requests.lock().unwrap().push(Self::entity_of(query));
+            return self.page(query, vars);
+        };
+        let field = format!("{{ {}", &query[first_alias + "c0: ".len()..]);
+        self.requests.lock().unwrap().push(Self::entity_of(&field));
+        let mut data = serde_json::Map::new();
+        for i in 0.. {
+            let Some(where_) = vars.get(format!("w{i}")) else {
+                break;
+            };
+            let page = self.page(&field, &json!({ "first": vars["first"], "where": where_ }))?;
+            let Some(rows) = page["data"].as_object().and_then(|d| d.values().next()) else {
+                return Ok(page);
+            };
+            data.insert(format!("c{i}"), rows.clone());
+        }
+        Ok(json!({ "data": data }))
+    }
+
+    fn page(&self, query: &str, vars: &Value) -> Result<Value, ()> {
         let entity = Self::entity_of(query);
-        self.requests.lock().unwrap().push(entity.clone());
         // The Graph's own bounds: a request past them is a GraphQL error
         // (HTTP 200), never a longer page.
         for (arg, max) in [("first", 1000), ("skip", 5000)] {
@@ -258,7 +281,7 @@ impl FakeGraph {
                 let where_ = vars.get("where").cloned().unwrap_or(json!({}));
                 fn valid_filter(filter: &Value) -> bool {
                     filter.as_object().is_none_or(|fields| {
-                        (!fields.contains_key("or")
+                        (!(fields.contains_key("or") || fields.contains_key("and"))
                             || fields
                                 .keys()
                                 .all(|key| matches!(key.as_str(), "or" | "and" | "_change_block")))
@@ -275,7 +298,6 @@ impl FakeGraph {
                 if !valid_filter(&where_) {
                     return Err(());
                 }
-                let id_gt = s(&where_, "id_gt");
                 let skip = vars.get("skip").and_then(Value::as_i64).unwrap_or(0) as usize;
                 fn matches(r: &Value, where_: &Value) -> bool {
                     where_.as_object().into_iter().flatten().all(|(key, want)| {
@@ -310,6 +332,8 @@ impl FakeGraph {
                             want.as_array().is_some_and(|branches| {
                                 branches.iter().all(|branch| matches(r, branch))
                             })
+                        } else if key == "id_gt" {
+                            field("id").as_str() > want.as_str()
                         } else if let Some(name) = key.strip_suffix("_in") {
                             want.as_array()
                                 .is_some_and(|list| list.iter().any(|w| same(&field(name), w)))
@@ -330,10 +354,8 @@ impl FakeGraph {
                         }
                     })
                 }
-                let mut rows: Vec<Value> = all
-                    .into_iter()
-                    .filter(|r| (id_gt.is_empty() || s(r, "id") > id_gt) && matches(r, &where_))
-                    .collect();
+                let mut rows: Vec<Value> =
+                    all.into_iter().filter(|r| matches(r, &where_)).collect();
                 let ident = |after: &str| {
                     query.find(after).map(|i| {
                         query[i + after.len()..]
@@ -342,11 +364,7 @@ impl FakeGraph {
                             .collect::<String>()
                     })
                 };
-                let order_by = if id_gt.is_empty() {
-                    ident("orderBy: ").unwrap_or_else(|| "id".to_string())
-                } else {
-                    "id".to_string()
-                };
+                let order_by = ident("orderBy: ").unwrap_or_else(|| "id".to_string());
                 let desc = ident("orderDirection: ").is_some_and(|d| d == "desc");
                 rows.sort_by(|a, b| {
                     let (x, y) = (
@@ -1019,7 +1037,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -1709,6 +1727,44 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         body["data"][1]["tradeId"].as_str(),
         Some(resale_id.as_str())
     );
+    // The item filter reads the order's Polygon token range: token 5 is
+    // copy 5 of item 0. The route takes the network from the request or
+    // from the collection of `contractAddress`.
+    for (query, listed) in [
+        ("itemId=0", true),
+        ("itemId=0&network=MATIC", true),
+        ("itemId=0&network=ETHEREUM", false),
+        ("itemId=1", false),
+        ("itemId=1&network=MATIC", false),
+    ] {
+        let (status, body) = get(
+            app(),
+            &format!("/v1/orders?contractAddress={c_nft}&{query}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let found = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|order| order["id"] == "legacy-order-1");
+        assert_eq!(found, listed, "{query}: {body}");
+    }
+    // A composite item with no contract address names no network: the
+    // legacy leg takes the network of the item's collection.
+    for (item, listed) in [(0, true), (1, false)] {
+        for sort in ["", "&sortBy=issued_id_asc&first=1"] {
+            let (status, body) =
+                get(app(), &format!("/v1/orders?itemId={c_nft}-{item}{sort}")).await;
+            assert_eq!(status, StatusCode::OK, "{item}{sort}: {body}");
+            let found = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|order| order["id"] == "legacy-order-1");
+            assert_eq!(found, listed, "{item}{sort}: {body}");
+        }
+    }
     // `/v1/nfts` gives a token with no legacy order its open v3 listing,
     // but only one its current owner signed.
     let resold_token = format!(
@@ -1946,17 +2002,11 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
             body["data"]["totalItems"].as_i64(),
             body["data"]["page"].as_i64()
         ),
-        (2, Some(2), Some(1))
+        (1, Some(1), Some(1)),
+        "a row left in shop.usage_grants is not a listed copy: {body}"
     );
     assert_eq!(elements[0]["urn"], owned_urn);
     assert!(elements[0].get("status").is_none());
-    assert_eq!(
-        (elements[1]["status"].as_str(), elements[1]["name"].as_str()),
-        (Some("leased"), Some("Item 0006")),
-        "the grant overlay: {}",
-        elements[1]
-    );
-    assert!(elements[1]["unlockAt"].as_i64().unwrap() > now_s * 1000);
     let (status, body) = get(
         app(),
         &format!("/v1/users/{WALLET_A}/wearables/grouped?orderBy=name&direction=asc"),
@@ -2062,28 +2112,23 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     assert!(carries_primary(&trending), "{trending}");
     let (_, body) = get(app(), "/v3/catalog/trending?first=3").await;
     assert!(!carries_primary(&body), "{body}");
-    // A read that names its item never reads the creator directory; a browse read does.
+    // No feed reads the creator directory: a browse read and the trending rail read their page's
+    // profiles only.
     use super::readers::Ttl;
     let directory = super::search::directory_key("mirror");
     selling.readers.clear();
-    let (status, body) = get(
-        app(),
-        &format!("/v3/catalog/unified?groupBy=item&contractAddress={c1}&itemId=1&source=native"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!selling.readers.holds(Ttl::M15, &directory));
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // The browse read started the directory's read in the background; it may land after the
-    // answer, which waits at most 500 ms for it.
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !selling.readers.holds(Ttl::M15, &directory) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the browse read fills the creator directory");
+    for uri in [
+        format!("/v3/catalog/unified?groupBy=item&contractAddress={c1}&itemId=1&source=native"),
+        "/v3/catalog/unified?groupBy=item&first=3".to_string(),
+        "/v3/catalog/trending?first=3".to_string(),
+    ] {
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    assert!(
+        !selling.readers.holds(Ttl::M15, &directory),
+        "a feed starts no directory read"
+    );
 
     // The feeds apply the profile denylist per response and require revalidation.
     let profile_entity = format!("bafyprofile{t}");
@@ -2104,17 +2149,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .await
         .unwrap();
     selling.readers.clear();
-    // Read the directory first, through the dropdown's own path, which has no 500 ms bound: the
-    // feeds below then find it fresh, start no refresh of their own, and never depend on how
-    // fast a cold read is.
-    {
-        // Dropped at once: an open snapshot would hold its connection to the end.
-        let mut read = Some(super::catalogue::begin_unchecked(&selling).await);
-        super::search::creator_directory(&selling, &mut read)
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    // With no directory read: each feed reads its page's profiles on its own snapshot.
     let feeds = [
         "/v3/catalog/unified?groupBy=item&first=12",
         "/v3/catalog/trending?first=10&days=3650",
@@ -2144,6 +2179,10 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         );
         assert_eq!(cache, "no-cache", "{uri}");
     }
+    assert!(
+        !selling.readers.holds(Ttl::M15, &directory),
+        "the feeds named their creators without the directory"
+    );
     let listed = "https://registry.example/denylist";
     selling
         .denylist
@@ -2158,6 +2197,50 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.denylist.set_remote(listed, Vec::<String>::new());
+    // The creators rail seeks its ranked page.
+    selling.readers.clear();
+    let creators_uri = "/v3/catalog/creators?days=7";
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
+    selling
+        .denylist
+        .set_remote(listed, [profile_entity.clone()]);
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(
+        creator_profile(&body),
+        json!({ "name": "", "face": null, "claimed": false })
+    );
+    assert_eq!(cache, "no-cache");
+    selling.denylist.set_remote(listed, Vec::<String>::new());
+
+    // Block only profile lookup. The ranking and the feeds still answer, within the profile
+    // seek's bound and without profiles, and the same page can include profiles again as soon
+    // as the database releases the lock.
+    selling.readers.clear();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body), Value::Null);
+    assert_eq!(cache, "public,max-age=60,s-maxage=60");
+    for uri in &feeds[..2] {
+        let started = std::time::Instant::now();
+        let (body, cache) = get_cached(app(), uri).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{uri} waited {:?} on the locked profiles",
+            started.elapsed()
+        );
+        assert_eq!(creator_profile(&body), Value::Null, "{uri}: {body}");
+        assert_eq!(cache, "no-cache", "{uri}");
+    }
+    lock.rollback().await.unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(CREATOR)
         .execute(&pool)
@@ -2168,15 +2251,8 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .execute(&pool)
         .await
         .unwrap();
-    // A feed whose directory is refreshing answers without profiles.
-    // Listing pages must still be revalidated.
-    // A claim still live from the feeds above could not release this hold either: its release
-    // acts only on its own claim.
+    // The successful page seeks also revalidate when no active pointer exists.
     selling.readers.clear();
-    let hold = selling
-        .readers
-        .begin_refresh(&directory, Duration::ZERO)
-        .expect("a reset frees the directory's refresh");
     for uri in [
         "/v3/catalog/trending?first=10&days=3650",
         "/v3/catalog/creators?days=7",
@@ -2190,14 +2266,8 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
                 .all(|r| r.get("creatorProfile").is_none() && r.get("profile").is_none()),
             "{uri}: {body}"
         );
-        let expected = if uri.contains("/catalog/trending") {
-            "no-cache"
-        } else {
-            "public,max-age=60,s-maxage=60"
-        };
-        assert_eq!(cache, expected, "{uri}");
+        assert_eq!(cache, "no-cache", "{uri}");
     }
-    selling.readers.end_refresh(&directory, hold, true);
 
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
@@ -2367,6 +2437,7 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     .await
     .unwrap();
     let path = format!("/v1/picks/{item}");
+    let stats = format!("/v1/picks/{item}/stats");
     let with = |state: &mut SharedState, wallet| {
         Arc::get_mut(state).expect("an unshared state").eip1654 =
             Some(Arc::new(StubEip1654(wallet)));
@@ -2386,15 +2457,19 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["data"]["results"][0]["userAddress"], contract,
-        "the caller (the contract) first: {body}"
+        (
+            body["data"]["count"].as_i64(),
+            body["data"]["pickedByUser"].as_bool()
+        ),
+        (Some(1), Some(true)),
+        "the caller (the contract) picked it: {body}"
     );
 
     for (wallet, code) in [
@@ -2415,8 +2490,8 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
         let (status, body) = call(
             market_router(state.clone()),
             "GET",
-            &path,
-            contract_wallet_headers(&contract, "get", &path).await,
+            &stats,
+            contract_wallet_headers(&contract, "get", &stats).await,
             None,
         )
         .await;
@@ -2498,7 +2573,7 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
     Arc::get_mut(&mut state).expect("an unshared state").eip1654 =
         Some(Arc::new(SourceBudgeted::new(counter.clone())));
     let contract = format!("0x{:0>40}", "c0de2").to_lowercase();
-    let path = format!("/v1/picks/{}-0", contract_of(&tag(), 8));
+    let path = format!("/v1/picks/{}-0/stats", contract_of(&tag(), 8));
     let get_from = |peer: &'static str| {
         let (app, path, contract) = (
             scope_client_source(market_router(state.clone()), Vec::new()),
@@ -2525,17 +2600,37 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
             break;
         }
         assert_eq!(status, StatusCode::UNAUTHORIZED, "a refused contract");
+        assert_eq!(
+            counter.0.load(Ordering::SeqCst) - before,
+            2,
+            "the raw and prefixed signature checks each spend a token"
+        );
     }
     let (sent, before, after) = tripped.expect("the source's budget trips");
     assert!(sent > 0, "refused contracts first");
     let admitted = crate::shared::eip1654_budget::admitted_within(started.elapsed());
     assert!(
-        admitted.contains(&before),
-        "the /forward-blockchain pre-auth budget of isValidSignature calls: {before}, {admitted:?}"
+        admitted.contains(&after),
+        "the /forward-blockchain pre-auth budget of isValidSignature calls: {after}, {admitted:?}"
     );
-    assert_eq!(
-        before, after,
-        "no isValidSignature call once the budget is spent"
+    assert!(
+        after - before <= 1,
+        "the request stops before its refused signature check: {before} -> {after}"
+    );
+    // A retry may earn tokens while the task is descheduled, but every
+    // check it reaches must still fit the same source's refilled budget.
+    let retry = get_from("203.0.113.77:40000").await;
+    let retried = counter.0.load(Ordering::SeqCst);
+    if retry == StatusCode::TOO_MANY_REQUESTS {
+        assert!(retried - after <= 1, "the refused check never reaches RPC");
+    } else {
+        assert_eq!(retry, StatusCode::UNAUTHORIZED);
+        assert_eq!(retried - after, 2);
+    }
+    let admitted = crate::shared::eip1654_budget::admitted_within(started.elapsed());
+    assert!(
+        admitted.contains(&retried),
+        "the retry also spends tokens: {retried}, {admitted:?}"
     );
     assert_eq!(
         get_from("198.51.100.9:40000").await,
@@ -2615,11 +2710,12 @@ async fn writes_ask_the_contract_and_optional_reads_fail_closed() {
         StatusCode::UNAUTHORIZED,
         "a write asks the contract: {body}"
     );
+    let stats = format!("/v1/picks/{item}/stats");
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
@@ -2684,10 +2780,16 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
 
     // A private list without ACL rows rejects a non-owner (upstream lists-authorization.spec.ts).
     let victim = insert_list(&pool, "victim private list", &wallet_a).await;
-    let flagged = lists::check_non_editable_lists(&pool, std::slice::from_ref(&victim), &wallet_b)
-        .await
-        .unwrap();
-    assert_eq!(flagged, vec![victim.clone()]);
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&victim),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [victim.clone()]));
 
     // The default list, own lists and edit-granted lists are editable; a view grant is not.
     let own = insert_list(&pool, "attacker own list", &wallet_b).await;
@@ -2701,12 +2803,6 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         shared.clone(),
         public.clone(),
     ];
-    assert!(
-        lists::check_non_editable_lists(&pool, &targets, &wallet_b)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     lists::pick_and_unpick_in_bulk(&pool, &item_y, &wallet_b, &targets, &[])
         .await
         .unwrap();
@@ -2723,11 +2819,31 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     }
     let viewable = insert_list(&pool, "view only", &wallet_a).await;
     grant(&pool, &viewable, "view", &wallet_b).await;
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&viewable),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [viewable.clone()]));
+    let missing = uuid::Uuid::new_v4().to_string();
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_b,
+        std::slice::from_ref(&missing),
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [missing]));
     assert_eq!(
-        lists::check_non_editable_lists(&pool, std::slice::from_ref(&viewable), &wallet_b)
-            .await
-            .unwrap(),
-        vec![viewable.clone()]
+        picks_in(&pool, &shared).await,
+        1,
+        "a missing pick target suppresses the valid unpick"
     );
 
     // A foreign pick does not move the owner's counts or preview; isItemInList is the caller's.
@@ -2802,6 +2918,21 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
+    // The wire counts joined grants even though each distinct pick appears once.
+    grant(&pool, &shared, "view", &wallet_a).await;
+    grant(&pool, &shared, "view", "*").await;
+    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!((picks.len(), total), (2, expected));
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
+            .await
+            .unwrap();
+        assert!(picks.is_empty());
+        assert_eq!(total, 0);
+    }
+
     // The routes: signed picks and lists.
     let signer = sf::address();
     let (status, body) = call(
@@ -2832,6 +2963,22 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     )
     .await
     .unwrap();
+    let missing = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        market_router(state.clone()),
+        "POST",
+        &format!("/v1/picks/{item_x}"),
+        signed_headers("post", &format!("/v1/picks/{item_x}"), "{}", true).await,
+        Some(json!({ "pickedFor": [lists::DEFAULT_LIST_ID, missing] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["data"]["listIds"], json!([missing]));
+    assert!(
+        !lists::is_picked_by_user(&pool, &item_x, &signer)
+            .await
+            .unwrap()
+    );
     let (status, body) = call(
         market_router(state.clone()),
         "POST",
@@ -3066,7 +3213,238 @@ async fn a_first_wear_item_is_buyable_as_the_routes_read_it() {
     own.drop().await;
 }
 
-async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
+/// A page that names its items by URN aggregates their orders as the same
+/// page by item ID does: the order aggregation is bounded to the contracts
+/// of the URNs' items, and another contract's orders, cheaper ones included,
+/// change nothing it returns. The first-wear lookup reads the same row.
+#[tokio::test]
+async fn a_page_by_urn_reads_the_orders_of_its_items_as_by_id() {
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let t = tag();
+    let (a, b) = (
+        contract_of(&t, 1).to_lowercase(),
+        contract_of(&t, 2).to_lowercase(),
+    );
+    for c in [&a, &b] {
+        seed_item_row(&pool, c, "1", CREATOR).await;
+        seed_item_row(&pool, c, "2", CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_store_minter = false, search_is_collection_approved = true \
+         WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .execute(&pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        &pool,
+        &super::chain_walk::ChainNet::ALL,
+        true,
+        Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
+         SELECT 'collections', n, 'test', timezone('UTC', now()) FROM unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Item 2 of each contract: an open order of a token its seller holds,
+    // the other contract's cheaper. Item 1 of each: a v3 resale.
+    let token = |item: u64| {
+        (alloy_primitives::U256::from(item) << 216u32 | alloy_primitives::U256::from(1u64))
+            .to_string()
+    };
+    let market =
+        super::nft_index::deployments::Deployments::mainnet(super::chain_walk::ChainNet::Matic)
+            .markets[1]
+            .0;
+    for (c, price) in [(&a, "3000"), (&b, "1000")] {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('matic', $1, $2::numeric, $3, 2, 1, 1, 1, 1, 0, 1)",
+        )
+        .bind(c)
+        .bind(token(2))
+        .bind(WALLET_A)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address, token_id, seller, price, expires_at, status, \
+                 created_block, created_log, created_at, updated_block, updated_log, updated_at) \
+             VALUES ('matic', $1, $2, $3, $4::numeric, $5, $6::numeric, $7, 'open', 1, 0, 1, 1, 0, 1)",
+        )
+        .bind(market)
+        .bind(format!("urn-order-{c}"))
+        .bind(c)
+        .bind(token(2))
+        .bind(WALLET_A)
+        .bind(price)
+        .bind((chrono::Utc::now().timestamp() + 86_400) * 1000)
+        .execute(&pool)
+        .await
+        .unwrap();
+        backed_resale(&pool, "matic", 137, c, &token(1)).await;
+    }
+    republish_nft(&pool).await;
+
+    let urn = |c: &str, item: u8| format!("urn:decentraland:matic:collections-v2:{c}:{item}");
+    let page = |query: String| {
+        let state = state.clone();
+        async move {
+            let (code, data) = get(
+                market_router(state),
+                &format!("/v2/catalog?isOnSale=true&{query}"),
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK, "{query}: {data}");
+            data
+        }
+    };
+    for named in [
+        vec![(a.as_str(), 1)],
+        vec![(a.as_str(), 2)],
+        vec![(a.as_str(), 2), (b.as_str(), 1)],
+    ] {
+        let by_urn = named
+            .iter()
+            .map(|(c, item)| format!("urn={}", urn(c, *item)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let by_id = named
+            .iter()
+            .map(|(c, item)| format!("id={c}-{item}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let (urn_page, id_page) = (
+            page(format!("{by_urn}&network=MATIC")).await,
+            page(by_id).await,
+        );
+        assert_eq!(urn_page["total"], named.len(), "{urn_page}");
+        assert_eq!(urn_page["data"], id_page["data"], "{named:?}");
+    }
+    let row = &page(format!("urn={}&network=MATIC", urn(&a, 2))).await["data"][0];
+    assert_eq!(
+        (
+            row["id"].as_str(),
+            row["listings"].as_i64(),
+            row["minListingPrice"].as_str()
+        ),
+        (Some(format!("{a}-2").as_str()), Some(1), Some("3000")),
+        "{row}"
+    );
+    let first_wear = super::catalog::on_sale_item(&state, &urn(&a, 2))
+        .await
+        .unwrap()
+        .expect("an open order stands");
+    assert_eq!(first_wear.id, format!("{a}-2"));
+    own.drop().await;
+}
+
+/// A page by URN that names items on both chains and no `network` keeps both
+/// networks: the creator-hub inspector's read of a Polygon and an Ethereum v1
+/// wearable, with both indexes published. It equals the page by ID on `/v1`
+/// and `/v2`, and a page of the Polygon URN alone keeps `matic`.
+#[tokio::test]
+async fn a_page_by_urns_on_both_chains_keeps_both_networks() {
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let t = tag();
+    let (polygon, ethereum) = (
+        contract_of(&t, 1).to_lowercase(),
+        contract_of(&t, 2).to_lowercase(),
+    );
+    seed_item_row(&pool, &polygon, "1", CREATOR).await;
+    seed_item_row(&pool, &ethereum, "42", CREATOR).await;
+    let collection = format!("urn:decentraland:ethereum:collections-v1:mix{}", &t[..12]);
+    sqlx::query(
+        "UPDATE shop.collections SET network = 'ethereum', chain_id = 1, urn = $2 WHERE contract_address = $1",
+    )
+    .bind(&ethereum)
+    .bind(&collection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET network = 'ethereum', chain_id = 1, item_type = 'wearable_v1', urn = $2 || ':hat' \
+         WHERE contract_address = $1",
+    )
+    .bind(&ethereum)
+    .bind(&collection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![polygon.clone(), ethereum.clone()])
+    .execute(&pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        &pool,
+        &super::chain_walk::ChainNet::ALL,
+        true,
+        Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
+         SELECT m, n, 'test', timezone('UTC', now()) \
+         FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n \
+         ON CONFLICT (mirror, network) DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let polygon_urn = format!("urn:decentraland:matic:collections-v2:{polygon}:1");
+    let ethereum_urn = format!("{collection}:hat");
+    let page = |uri: String| {
+        let state = state.clone();
+        async move {
+            let (code, data) = get(market_router(state), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {data}");
+            data
+        }
+    };
+    for version in [1, 2] {
+        let by_id = page(format!(
+            "/v{version}/catalog?first=2&id={polygon}-1&id={ethereum}-42"
+        ))
+        .await;
+        assert_eq!(by_id["total"], 2, "v{version}: {by_id}");
+        let by_urn = page(format!(
+            "/v{version}/catalog?first=2&urn={polygon_urn}&urn={ethereum_urn}"
+        ))
+        .await;
+        assert_eq!(by_urn["total"], 2, "v{version}: {by_urn}");
+        assert_eq!(by_urn["data"], by_id["data"], "v{version} both chains");
+
+        let by_id = page(format!("/v{version}/catalog?first=1&id={polygon}-1")).await;
+        assert_eq!(by_id["total"], 1, "v{version}: {by_id}");
+        let by_urn = page(format!("/v{version}/catalog?first=1&urn={polygon_urn}")).await;
+        assert_eq!(by_urn["data"], by_id["data"], "v{version} Polygon alone");
+    }
+    own.drop().await;
+}
+
+pub(super) async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
              total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
@@ -3385,12 +3763,84 @@ async fn open_item_order_ids(pool: &PgPool) -> Vec<String> {
 }
 
 fn item_order_json(signer: &str, contract: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "1", "extra": "0x"}} ],
              "received": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "1000000000000000000", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
+}
+
+/// Only a received asset keeps a beneficiary, and a wallet's activity lists a
+/// trade by it.
+#[tokio::test]
+async fn only_what_the_signer_receives_has_a_beneficiary() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let contract = contract_of(&tag(), 9);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    let too_long = format!("0x{}", "b".repeat(60));
+    for sent in [WALLET_B, too_long.as_str()] {
+        let mut trade = listings::test_support::parse(&item_order_json(&signer, &contract));
+        trade.sent[0].beneficiary = Some(sent.into());
+        listings::test_support::sign(&mut trade, &marketplace);
+        let id = listings::insert_trade(&pool, &trade, "MATIC", marketplace.address)
+            .await
+            .unwrap();
+        let kept: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT direction::text, beneficiary FROM shop.trade_assets WHERE trade_id = $1::uuid ORDER BY 1",
+        )
+        .bind(&id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            [
+                ("received".into(), Some(signer.to_lowercase())),
+                ("sent".into(), None)
+            ]
+        );
+        delete_trade(&pool, &id).await;
+    }
+
+    // A row stored with one on both sides.
+    let (id, _) = insert_trade(
+        &pool,
+        "public_nft_order",
+        WALLET_A,
+        Asset {
+            asset_type: 3,
+            contract,
+            value: "1".into(),
+        },
+        Asset {
+            asset_type: 1,
+            contract: listings::mana_token(137).unwrap().into(),
+            value: "1".into(),
+        },
+    )
+    .await;
+    for (direction, wallet) in [("sent", WALLET_B), ("received", CREATOR)] {
+        sqlx::query(
+            "UPDATE shop.trade_assets SET beneficiary = $3 WHERE trade_id = $1::uuid AND direction::text = $2",
+        )
+        .bind(&id)
+        .bind(direction)
+        .bind(wallet)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (wallet, listed) in [(WALLET_A, 1), (CREATOR, 1), (WALLET_B, 0)] {
+        let trades = super::trades::trades_of_address(&pool, wallet, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(trades.len(), listed, "{wallet}");
+    }
 }
 
 /// On a network the collections index owns, a public item order's signer
@@ -3428,31 +3878,96 @@ async fn on_an_owned_network_an_item_order_needs_an_authorizing_publication() {
     owning::own(&pool, "matic", 137, 100, 60).await;
     owning::walk_past(&pool, "matic", 101, &contract).await;
     let why = unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
     assert!(why.contains("walked"), "{why}");
     owning::own(&pool, "matic", 137, 101, 31 * 60).await;
     unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
     owning::rewind(&pool, "matic").await;
     unavailable(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
     );
 
     // Published a minute ago: the creator signs it.
     owning::own(&pool, "matic", 137, 101, 60).await;
-    let id = listings::create_trade(&pool, None, &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     crate::test_db::open_trade_verdict(&pool, &id).await;
     assert!(open_item_order_ids(&pool).await.contains(&id));
+}
+
+/// A creator's item order may set its price in USD-pegged MANA; a new resale
+/// may not, while one already stored is still read with its own price asset.
+#[tokio::test]
+async fn an_item_order_is_priced_in_dollars_and_a_stored_dollar_resale_is_still_read() {
+    let Some(state) = state_with_db(Settings {
+        data_writes_enabled: true,
+        ..Settings::for_tests()
+    })
+    .await
+    else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let contract = contract_of(&tag(), 9);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let mut primary = listings::test_support::parse(
+        &item_order_json(
+            &listings::test_support::signer().address().to_checksum(None),
+            &contract,
+        )
+        .replace(r#""assetType": 1"#, r#""assetType": 2"#),
+    );
+    listings::test_support::sign(&mut primary, &marketplace);
+    let signer = primary.signer.clone();
+    seed_item_row(&pool, &contract, "1", &signer).await;
+    sqlx::query("UPDATE shop.items SET creator = lower($2) WHERE contract_address = $1")
+        .bind(&contract)
+        .bind(&signer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let primary_id = listings::create_trade(&pool, None, &primary, &signer, *NOW_MS)
+        .await
+        .unwrap();
+
+    let mut resale = listings::test_support::parse(
+        &item_order_json(&signer, &contract)
+            .replace("public_item_order", "public_nft_order")
+            .replace(r#""assetType": 1"#, r#""assetType": 2"#)
+            .replace(r#""assetType": 4"#, r#""assetType": 3"#)
+            .replace("itemId", "tokenId"),
+    );
+    listings::test_support::sign(&mut resale, &marketplace);
+    assert!(matches!(
+        listings::create_trade(&pool, None, &resale, &signer, *NOW_MS)
+            .await
+            .unwrap_err(),
+        listings::TradeCreationError::DollarPrice
+    ));
+    let resale_id = listings::insert_trade(&pool, &resale, "MATIC", marketplace.address)
+        .await
+        .unwrap();
+    for (id, kind) in [
+        (&primary_id, "public_item_order"),
+        (&resale_id, "public_nft_order"),
+    ] {
+        let (status, body) = get(market_router(state.clone()), &format!("/v1/trades/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["type"], kind);
+        assert_eq!(body["data"]["received"][0]["assetType"], 2, "{body}");
+        delete_trade(&pool, id).await;
+    }
 }
 
 #[tokio::test]
@@ -3482,14 +3997,14 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     // A primary sale is the creator's: an unmirrored item, or another
     // creator's, is refused before the insert.
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::ItemUnknown
     ));
     seed_item_row(&pool, &contract, "1", WALLET_A).await;
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::NotTheCreator
@@ -3506,14 +4021,14 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
         .execute(&pool)
         .await
         .unwrap();
-    let id = listings::create_trade(&pool, None, &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(!open_item_order_ids(&pool).await.contains(&id));
     crate::test_db::open_trade_verdict(&pool, &id).await;
     assert!(open_item_order_ids(&pool).await.contains(&id));
     assert!(matches!(
-        listings::create_trade(&pool, None, &trade, &signer, 1_000)
+        listings::create_trade(&pool, None, &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::Duplicate
@@ -3674,10 +4189,178 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
     cleanup_mirror(&pool, &[contract, contract_of(&t, 8)]).await;
 }
 
+// Token 42 belongs to the current seller, token 43 to another wallet.
+// No older marketplace holds an order for either.
+async fn resale_state(
+    collection: &str,
+    owners: Arc<std::sync::Mutex<alloy_primitives::Address>>,
+) -> Option<(SharedState, tokio::task::JoinHandle<()>)> {
+    use alloy_primitives::{Address, U256};
+    use alloy_sol_types::SolValue;
+    use axum::routing::post;
+
+    const HOLDER: Address = Address::repeat_byte(9);
+    let token_contract = collection.to_owned();
+    let rpc = axum::Router::new().route(
+        "/",
+        post(move |axum::Json(req): axum::Json<Value>| {
+            let owners = owners.clone();
+            let token_contract = token_contract.clone();
+            async move {
+                let call = &req["params"][0];
+                let result = if req["method"] == "eth_chainId" {
+                    "0x89".to_string()
+                } else if call["to"].as_str() == Some(token_contract.as_str()) {
+                    let data = call["data"]
+                        .as_str()
+                        .or(call["input"].as_str())
+                        .unwrap_or("");
+                    let token = U256::from_str_radix(&data[data.len() - 64..], 16).unwrap();
+                    let owner = if token == U256::from(42) {
+                        *owners.lock().unwrap()
+                    } else {
+                        HOLDER
+                    };
+                    format!("0x{}", hex::encode(owner.abi_encode()))
+                } else {
+                    format!("0x{}", "0".repeat(320))
+                };
+                axum::Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+    let Some(state) = state_with_db(Settings {
+        data_writes_enabled: true,
+        ..Settings::for_tests().with_market(MarketSettings {
+            trade_rpc_urls: listings::RpcEndpoints::from_env(Some(&format!("137=http://{addr}/"))),
+            ..Default::default()
+        })
+    })
+    .await
+    else {
+        server.abort();
+        return None;
+    };
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    state.set_marketplace_features(true);
+    Some((state, server))
+}
+
+/// What a signed session says it signs with (`walletKind` in its metadata) grants no write
+/// authority. The web Shop's email accounts sign their resale listings with `web2`, a browser
+/// wallet with `web3`. The route decides the same signed resale listing the same with that field
+/// absent, `web2` or `web3`: the same answer, the same stored row, and the same refusal, at the
+/// ownership check, of a token another wallet holds, with nothing stored. Only payment reads
+/// the field: a quote's options, and a Credits part's MANA rest
+/// (`mana::quote::tests::a_signed_identity_is_an_account_unless_its_metadata_names_a_wallet`).
+#[tokio::test]
+async fn a_resale_listing_is_decided_the_same_whatever_wallet_kind_its_session_names() {
+    use crate::outfits::testkit::{signed_headers_with, wallet_of};
+    use alloy::signers::SignerSync;
+    use alloy::signers::local::PrivateKeySigner;
+    use alloy_primitives::Address;
+
+    let collection = contract_of(&tag(), 12);
+    let seller_now = Arc::new(std::sync::Mutex::new(Address::ZERO));
+    let Some((state, server)) = resale_state(&collection, seller_now.clone()).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+
+    let mut decisions = Vec::new();
+    for wallet_kind in [None, Some("web2"), Some("web3")] {
+        // A seller of its own for each session, so no budget or duplicate check of one reaches
+        // another.
+        let key = PrivateKeySigner::random();
+        let seller = format!("{:#x}", key.address());
+        *seller_now.lock().unwrap() = key.address();
+        let metadata = match wallet_kind {
+            None => r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#.to_string(),
+            Some(kind) => format!(
+                r#"{{"signer":"dcl:marketplace","intent":"dcl:create-trade","walletKind":"{kind}"}}"#
+            ),
+        };
+        let wallet = wallet_of(key.clone());
+        let listing = |token: &str| {
+            let json = listings::test_support::trade_json_on(&seller, "0x00", 137)
+                .replace("0x1111111111111111111111111111111111111111", &collection)
+                .replace(r#""tokenId": "42""#, &format!(r#""tokenId": "{token}""#))
+                .replace("0x3333333333333333333333333333333333333333", &seller)
+                .replace(r#""amount": "1000""#, r#""amount": "1000000000000000000""#);
+            let trade = listings::test_support::parse(&json);
+            let hash = listings::signing_hash(&trade, &marketplace).unwrap();
+            let signature = format!(
+                "0x{}",
+                hex::encode(key.sign_hash_sync(&hash).unwrap().as_bytes())
+            );
+            let mut body: Value = serde_json::from_str(&json).unwrap();
+            body["signature"] = json!(signature);
+            body
+        };
+        let (listed, listed_body) = call(
+            market_router(state.clone()),
+            "POST",
+            "/v1/trades",
+            signed_headers_with(&wallet, "post", "/v1/trades", &metadata).await,
+            Some(listing("42")),
+        )
+        .await;
+        let (refused, refused_body) = call(
+            market_router(state.clone()),
+            "POST",
+            "/v1/trades",
+            signed_headers_with(&wallet, "post", "/v1/trades", &metadata).await,
+            Some(listing("43")),
+        )
+        .await;
+        let stored: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT t.type::text, e.token_id, (SELECT count(*) FROM shop.trade_assets x WHERE x.trade_id = t.id)
+             FROM shop.trades t JOIN shop.trade_assets a ON a.trade_id = t.id JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
+             WHERE t.signer = $1",
+        )
+        .bind(&seller)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("the stored listings of {seller}: {e}"));
+        // The answers, with this session's own address and generated values set aside.
+        let data = &listed_body["data"];
+        decisions.push(json!({
+            "listed": [listed.as_u16(), listed_body["ok"], data["type"], data["network"], data["chainId"],
+                data["sent"], data["received"][0]["amount"], data["checks"]["uses"]],
+            "beneficiary": data["received"][0]["beneficiary"].as_str().map(|b| b.eq_ignore_ascii_case(&seller)),
+            "refused": [refused.as_u16(), refused_body],
+            "stored": stored,
+        }));
+        if let Some(id) = data["id"].as_str() {
+            delete_trade(&pool, id).await;
+        }
+    }
+    server.abort();
+    assert_eq!(decisions[0]["listed"][0], 201, "{decisions:#?}");
+    assert_eq!(
+        decisions[0]["refused"][0], 403,
+        "the ownership check refuses it: {decisions:#?}"
+    );
+    assert_eq!(decisions[0]["beneficiary"], true, "{decisions:#?}");
+    assert_eq!(
+        decisions[0]["stored"],
+        json!([["public_nft_order", "42", 2]]),
+        "only the listing of the seller's own token is stored: {decisions:#?}"
+    );
+    assert_eq!(decisions[0], decisions[1], "web2 decides as no wallet kind");
+    assert_eq!(decisions[0], decisions[2], "web3 decides as no wallet kind");
+}
+
 fn item_bid_json(signer: &str, contract: &str, item_id: &str) -> String {
+    let expiration = listings::test_support::expiration_ms();
     format!(
         r#"{{ "signer": "{signer}", "signature": "0x00", "type": "bid", "network": "MATIC", "chainId": 137,
-             "checks": {{ "uses": 1, "expiration": 4102444800000, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
+             "checks": {{ "uses": 1, "expiration": {expiration}, "effective": 0, "salt": "0x1234", "contractSignatureIndex": 0, "signerSignatureIndex": 0, "allowedRoot": "0x", "externalChecks": [] }},
              "sent": [ {{"assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "amount": "1500000000000000000", "extra": "0x"}} ],
              "received": [ {{"assetType": 4, "contractAddress": "{contract}", "itemId": "{item_id}", "extra": "0x", "beneficiary": "{signer}"}} ] }}"#
     )
@@ -3689,6 +4372,147 @@ async fn bid_notifications(pool: &PgPool, address: &str) -> Vec<(uuid::Uuid, Val
         .fetch_all(pool)
         .await
         .unwrap()
+}
+
+/// A stored bid priced in dollars is read by its bidder alone, and says so:
+/// the item's page and its creator neither list nor count it.
+#[tokio::test]
+async fn a_stored_dollar_bid_is_read_by_its_bidder_alone() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let contract = contract_of(&tag(), 6);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    seed_item_row(&pool, &contract, "1", CREATOR).await;
+    let mut ids = Vec::new();
+    for (kind, salt) in [(1, "0x21"), (2, "0x22")] {
+        let mut bid = listings::test_support::parse(
+            &item_bid_json(&signer, &contract, "1")
+                .replace(r#""assetType": 1"#, &format!(r#""assetType": {kind}"#))
+                .replace("0x1234", salt),
+        );
+        listings::test_support::sign(&mut bid, &marketplace);
+        ids.push(
+            listings::insert_trade(&pool, &bid, "MATIC", marketplace.address)
+                .await
+                .unwrap(),
+        );
+    }
+    let rows = |filters: Vec<(&'static str, String)>| {
+        let (state, contract) = (state.clone(), contract.clone());
+        async move {
+            let mut pairs = vec![
+                ("contractAddress".to_string(), contract),
+                ("network".to_string(), "MATIC".to_string()),
+            ];
+            pairs.extend(filters.into_iter().map(|(k, v)| (k.to_string(), v)));
+            let f = super::bids::parse_filters(&pairs).unwrap();
+            let mut conn = state.pool.acquire().await.unwrap();
+            let mut rows: Vec<_> =
+                super::bids::trades_rows(&mut conn, &state, &f, chrono::Utc::now(), &[])
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|b| (b.id, b.price_in_usd))
+                    .collect();
+            rows.sort();
+            rows
+        }
+    };
+    let mana = (ids[0].clone(), None);
+    let mut both = vec![mana.clone(), (ids[1].clone(), Some(true))];
+    both.sort();
+    let only_mana = vec![mana];
+    let (me, creator) = (signer.to_lowercase(), CREATOR.to_string());
+    assert_eq!(rows(vec![]).await, only_mana);
+    assert_eq!(rows(vec![("seller", creator.clone())]).await, only_mana);
+    assert_eq!(rows(vec![("itemId", "1".into())]).await, only_mana);
+    assert_eq!(rows(vec![("bidder", me)]).await, both);
+    assert!(rows(vec![("bidder", creator)]).await.is_empty());
+    for id in &ids {
+        delete_trade(&pool, id).await;
+    }
+}
+
+// Create uses January 1, 2100 for a primary sale with no chosen end date.
+const CREATE_NO_EXPIRATION: i64 = 4_102_444_800_000;
+
+#[tokio::test]
+async fn only_the_creator_can_list_an_item_with_no_chosen_end_date() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let signer = listings::test_support::signer().address().to_checksum(None);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    let own = contract_of(&tag(), 4);
+    let other = contract_of(&tag(), 5);
+    for (contract, creator) in [(&own, signer.as_str()), (&other, WALLET_A)] {
+        seed_item_row(pool, contract, "1", creator).await;
+        let mut order = listings::test_support::parse(&item_order_json(&signer, contract));
+        order.checks.expiration = CREATE_NO_EXPIRATION;
+        listings::test_support::sign(&mut order, &marketplace);
+        let result = listings::create_trade(pool, None, &order, &signer, *NOW_MS).await;
+        if contract == &own {
+            delete_trade(pool, &result.unwrap()).await;
+        } else {
+            assert!(matches!(
+                result,
+                Err(listings::TradeCreationError::NotTheCreator)
+            ));
+        }
+    }
+    cleanup_mirror(pool, &[own, other]).await;
+}
+
+#[tokio::test]
+async fn nft_listings_and_bids_expire_at_most_730_days_from_admission() {
+    let contract = contract_of(&tag(), 4);
+    let address = listings::test_support::signer().address();
+    let owner = Arc::new(std::sync::Mutex::new(address));
+    let Some((state, server)) = resale_state(&contract, owner).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let signer = address.to_checksum(None);
+    let marketplace = listings::offchain_marketplace_v3(137).unwrap();
+    seed_item_row(pool, &contract, "1", &signer).await;
+
+    let mut nft =
+        listings::test_support::parse(&listings::test_support::trade_json_on(&signer, "0x00", 137));
+    nft.sent[0].contract_address = contract.clone();
+    let bid = listings::test_support::parse(&item_bid_json(&signer, &contract, "1"));
+    for mut trade in [nft, bid] {
+        // A later effective date cannot move the deadline.
+        trade.checks.effective = *NOW_MS + 60_000;
+        for expiration in [CREATE_NO_EXPIRATION, *NOW_MS + 63_072_000_001] {
+            trade.checks.expiration = expiration;
+            listings::test_support::sign(&mut trade, &marketplace);
+            assert!(matches!(
+                listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS).await,
+                Err(listings::TradeCreationError::ExpirationTooFar)
+            ));
+        }
+        trade.checks.expiration = *NOW_MS + 63_072_000_000;
+        listings::test_support::sign(&mut trade, &marketplace);
+        let id = listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS)
+            .await
+            .unwrap();
+        delete_trade(pool, &id).await;
+
+        trade.trade_type = listings::TRADE_TYPE_PUBLIC_ITEM_ORDER.into();
+        trade.checks.expiration = CREATE_NO_EXPIRATION;
+        listings::test_support::sign(&mut trade, &marketplace);
+        assert!(matches!(
+            listings::create_trade(pool, Some(&state), &trade, &signer, *NOW_MS).await,
+            Err(listings::TradeCreationError::InvalidStructure(_))
+        ));
+    }
+    server.abort();
+    cleanup_mirror(pool, &[contract]).await;
 }
 
 #[tokio::test]
@@ -3720,17 +4544,17 @@ async fn a_local_bid_notifies_the_item_creator_once() {
     };
 
     let trade = bid("1");
-    let id = listings::create_trade(&pool, Some(&state), &trade, &signer, 1_000)
+    let id = listings::create_trade(&pool, Some(&state), &trade, &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(matches!(
-        listings::create_trade(&pool, Some(&state), &trade, &signer, 1_000)
+        listings::create_trade(&pool, Some(&state), &trade, &signer, *NOW_MS)
             .await
             .unwrap_err(),
         listings::TradeCreationError::Duplicate
     ));
     // A bid on an item no index describes is stored without a notification.
-    let unknown = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, 1_000)
+    let unknown = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, *NOW_MS)
         .await
         .unwrap();
     let rows = bid_notifications(&pool, &creator).await;
@@ -3795,7 +4619,7 @@ async fn a_bid_stands_without_its_notification() {
         trade
     };
 
-    let self_bid = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, 1_000)
+    let self_bid = listings::create_trade(&pool, Some(&state), &bid("2"), &signer, *NOW_MS)
         .await
         .unwrap();
     assert!(
@@ -3817,7 +4641,7 @@ async fn a_bid_stands_without_its_notification() {
     .execute(&pool)
     .await
     .unwrap();
-    let stored = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, 1_000).await;
+    let stored = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, *NOW_MS).await;
     for drop in [
         format!("DROP TRIGGER {func} ON social.notifications"),
         format!("DROP FUNCTION public.{func}()"),
@@ -4093,6 +4917,761 @@ async fn a_stored_malformed_token_id_does_not_break_the_bid_or_listing_reads() {
     for id in ids {
         delete_trade(&pool, &id).await;
     }
+}
+
+#[tokio::test]
+async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
+    use super::items::{
+        CatalogItemsParams, ItemFilters, ItemOffers, ServedItems, build_items_query,
+        build_items_query_over, read_item_winners,
+    };
+    use super::shop::ShopSortBy;
+
+    let Some(own) = super::tests::support::OwnDb::create("catalogue_id_pages").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let contract = contract_of(&tag(), 1);
+    for id in ["0", "1", "2", "3"] {
+        seed_item_row(pool, &contract, id, CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved=true, created_at=item_id::bigint",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut offers = Vec::new();
+    for (id, amount) in [
+        ("1", "200000000000000000"),
+        ("1", "100000000000000000"),
+        ("2", "300000000000000000"),
+    ] {
+        let sent = Asset {
+            asset_type: 4,
+            contract: contract.clone(),
+            value: id.into(),
+        };
+        let received = Asset {
+            asset_type: 2,
+            contract: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0".into(),
+            value: amount.into(),
+        };
+        offers.push(
+            insert_trade(pool, "public_item_order", CREATOR, sent, received)
+                .await
+                .0,
+        );
+    }
+    // Give the cheapest trade two equal-price payments with different
+    // beneficiaries. The lower beneficiary wins on both read paths.
+    sqlx::query(
+        "WITH payment AS (
+            INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, beneficiary)
+            SELECT trade_id, direction, asset_type, contract_address, $2
+            FROM shop.trade_assets WHERE trade_id=$1::uuid AND direction='received' RETURNING id)
+         INSERT INTO shop.trade_assets_erc20 (asset_id, amount)
+         SELECT id, 100000000000000000 FROM payment",
+    )
+    .bind(&offers[1])
+    .bind(WALLET_B)
+    .execute(pool)
+    .await
+    .unwrap();
+    super::trade_listing::drain_all(pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id=$1::uuid",
+        )
+        .bind(&offers[1])
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    let ids = ["1", "01", "2", "2", "3", "0-extra"]
+        .map(|id| format!("{contract}-{id}"))
+        .to_vec();
+    let now = chrono::Utc::now().naive_utc();
+    // The full page takes the orders read once, so the two reads stay independent.
+    let mut conn = pool.acquire().await.unwrap();
+    let winners = read_item_winners(&mut conn, "1", now, None).await.unwrap();
+    drop(conn);
+    let rows = async |filter: &ItemFilters, catalog: &CatalogItemsParams, count: bool| {
+        let offers = if filter.ids.is_empty() {
+            ItemOffers::Winners(&winners)
+        } else {
+            ItemOffers::PerItem
+        };
+        let (sql, args) = build_items_query_over(
+            filter,
+            &ServedItems::mainnets(),
+            Some("1"),
+            Some(catalog),
+            now,
+            None,
+            count,
+            offers,
+        );
+        sqlx::query_scalar_with::<_, Value, _>(
+            sqlx::AssertSqlSafe(format!("SELECT to_jsonb(result) FROM ({sql}) result")),
+            args,
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    for (sort, sale, min, search) in [
+        (ShopSortBy::Newest, None, None, None),
+        (ShopSortBy::Name, None, None, Some("fixture")),
+        (ShopSortBy::Cheapest, Some(true), Some(1.0), None),
+        (ShopSortBy::MostExpensive, Some(false), None, None),
+    ] {
+        let catalog = CatalogItemsParams {
+            sort_by: Some(sort),
+            min_price_credits: min,
+            ..Default::default()
+        };
+        let full = ItemFilters {
+            is_on_sale: sale,
+            search: search.map(str::to_owned),
+            ..Default::default()
+        };
+        let expected: Vec<_> = rows(&full, &catalog, false)
+            .await
+            .into_iter()
+            .filter(|r| {
+                let id = format!(
+                    "{}-{}",
+                    r["contract_address"].as_str().unwrap(),
+                    r["item_id"].as_str().unwrap()
+                );
+                ids.contains(&id)
+            })
+            .collect();
+        if sort == ShopSortBy::Newest {
+            assert_eq!(expected.len(), 3);
+            let cheapest = expected.last().unwrap();
+            assert_eq!(cheapest["trade_id"], offers[1]);
+            assert_eq!(cheapest["trade_beneficiary"], WALLET_B);
+            assert_eq!(cheapest["trade_price"], "100000000000000000");
+            assert_eq!(cheapest["price_credits"], 1);
+        }
+        let mut batch = ItemFilters {
+            ids: ids.clone(),
+            ..full
+        };
+        assert_eq!(
+            rows(&batch, &catalog, true).await[0]["count"],
+            expected.len()
+        );
+        for skip in 0..=expected.len() {
+            batch.skip = Some(i64::try_from(skip).unwrap());
+            batch.first = Some(1);
+            assert_eq!(
+                rows(&batch, &catalog, false).await,
+                expected[skip..].iter().take(1).cloned().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    let unpriced = ItemFilters {
+        ids: ids.clone(),
+        sort_by: Some(super::items::ItemSortBy::RecentlyListed),
+        ..Default::default()
+    };
+    let (sql, args) = build_items_query(
+        &unpriced,
+        &ServedItems::mainnets(),
+        None,
+        Some(&CatalogItemsParams::default()),
+        now,
+        None,
+        false,
+    );
+    assert_eq!(
+        sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let malformed = ItemFilters {
+        ids: vec![
+            format!("{contract}-01"),
+            format!("{contract}-1-extra"),
+            format!("{}-1", contract.to_uppercase()),
+            format!("{contract}-{}", "9".repeat(79)),
+        ],
+        ..Default::default()
+    };
+    assert!(
+        rows(&malformed, &CatalogItemsParams::default(), false)
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        rows(&malformed, &CatalogItemsParams::default(), true).await[0]["count"],
+        0
+    );
+
+    // Every stored numeric spelling that the wire ID can name is retained.
+    for (c, id) in [
+        ("fixture-dash", "-7"),
+        ("fixture-dash-", "7"),
+        ("fixture-dash", "NaN"),
+    ] {
+        seed_item_row(pool, c, id, CREATOR).await;
+    }
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved=true WHERE contract_address LIKE 'fixture-dash%'")
+        .execute(pool).await.unwrap();
+    let ambiguous = ItemFilters {
+        ids: vec!["fixture-dash--7".into(), "fixture-dash-NaN".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        rows(&ambiguous, &CatalogItemsParams::default(), true).await[0]["count"],
+        3
+    );
+
+    // Same contract and item on both served networks, with all sort keys tied.
+    sqlx::query(
+        "UPDATE shop.items SET network='ethereum',chain_id=1,urn=urn||'-ethereum'
+        WHERE item_id=3",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_item_row(pool, &contract, "3", CREATOR).await;
+    sqlx::query(
+        "UPDATE shop.items SET created_at=3,search_is_collection_approved=true WHERE item_id=3",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tied = ItemFilters {
+        ids: vec![format!("{contract}-3")],
+        first: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        rows(&tied, &CatalogItemsParams::default(), false).await[0]["network"],
+        "ethereum"
+    );
+    tied.skip = Some(1);
+    assert_eq!(
+        rows(&tied, &CatalogItemsParams::default(), false).await[0]["network"],
+        "matic"
+    );
+    own.drop().await;
+}
+
+/// A row as its columns: name, type (a `varchar` is read as `text`) and raw
+/// value.
+type RawRow = Vec<(String, String, Option<Vec<u8>>)>;
+
+/// A page and its total.
+type GridAnswer = (Vec<RawRow>, i64);
+
+fn raw_rows(rows: &[sqlx::postgres::PgRow]) -> Vec<RawRow> {
+    use sqlx::{Column, Row, TypeInfo, ValueRef};
+    rows.iter()
+        .map(|row| {
+            row.columns()
+                .iter()
+                .map(|column| {
+                    let value = row.try_get_raw(column.ordinal()).unwrap();
+                    let ty = match column.type_info().name() {
+                        "VARCHAR" => "TEXT".to_owned(),
+                        ty => ty.to_owned(),
+                    };
+                    let bytes = (!value.is_null()).then(|| value.as_bytes().unwrap().to_vec());
+                    (column.name().to_owned(), ty, bytes)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The grid as the per-item lateral reads it: `f`'s page and its total.
+async fn lateral_grid(
+    conn: &mut sqlx::PgConnection,
+    f: &super::items::ItemFilters,
+    catalog: &super::items::CatalogItemsParams,
+    (served, rate): (&super::items::ServedItems, &str),
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> GridAnswer {
+    use super::items::build_items_query;
+    use sqlx::Row;
+    let (sql, args) = build_items_query(f, served, Some(rate), Some(catalog), now, since, false);
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let (sql, args) = build_items_query(f, served, Some(rate), Some(catalog), now, since, true);
+    let total = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+        .get("count");
+    (raw_rows(&rows), total)
+}
+
+/// What [`assert_grid_reads_its_winners`] saw over its requests.
+struct GridRun {
+    /// The winners' count.
+    winners: usize,
+    /// How many requests read the winners.
+    reading: usize,
+    /// How many of those answered a page with a row and a positive total.
+    reading_answered: usize,
+    /// Every item (contract, item ID) a page showed.
+    shown: std::collections::BTreeSet<(String, String)>,
+}
+
+/// Every request of `requests` answers on one snapshot as the per-item
+/// lateral does, for the items `served` admits at MANA's USD `rate`.
+async fn assert_grid_reads_its_winners(
+    pool: &PgPool,
+    requests: &[String],
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    legs: bool,
+    (served, rate): (&super::items::ServedItems, &str),
+    phase: &str,
+) -> GridRun {
+    use super::items::{
+        items_rows, parse_catalog_items_params, parse_filters, read_item_winners, reads_winners,
+    };
+    use sqlx::Row;
+    let _legs = super::trade_listing::test_support::reads_on(legs);
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let winners = read_item_winners(&mut tx, rate, now, since).await.unwrap();
+    let (mut read, mut read_answered) = (0, 0);
+    let mut shown = std::collections::BTreeSet::new();
+    for query in requests {
+        let pairs: Vec<(String, String)> = query
+            .split('&')
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap();
+                (k.to_owned(), v.to_owned())
+            })
+            .collect();
+        let f = parse_filters(&pairs).unwrap();
+        let catalog = parse_catalog_items_params(&pairs);
+        let expected = lateral_grid(&mut tx, &f, &catalog, (served, rate), now, since).await;
+        let (rows, total) = items_rows(&mut tx, &f, served, Some(rate), Some(&catalog), now, since)
+            .await
+            .unwrap();
+        assert_eq!(
+            (raw_rows(&rows), total),
+            expected,
+            "{phase}, legs {legs}, floor {since:?}, rate {rate}: {query}"
+        );
+        // The read's next statement plans with nested loops again.
+        let nested: String = sqlx::query_scalar("SELECT current_setting('enable_nestloop')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(nested, "on", "{phase}: {query}");
+        let reading = reads_winners(&f, Some(rate), Some(&catalog), false);
+        read += usize::from(reading);
+        read_answered += usize::from(reading && !rows.is_empty() && total > 0);
+        shown.extend(rows.iter().map(|row| {
+            (
+                row.get::<String, _>("contract_address"),
+                row.get::<String, _>("item_id"),
+            )
+        }));
+    }
+    // The statements that carry the winners are never prepared, so no
+    // generic plan is ever made for them; the winners' own statement is.
+    let prepared: Vec<String> = sqlx::query_scalar("SELECT statement FROM pg_prepared_statements")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !prepared.iter().any(|s| s.contains("item_trades")),
+        "{phase}: {prepared:?}"
+    );
+    assert!(
+        prepared
+            .iter()
+            .any(|s| s.contains("SELECT DISTINCT ON (lower(u.network)")),
+        "{phase}"
+    );
+    tx.rollback().await.unwrap();
+    GridRun {
+        winners: winners.len(),
+        reading: read,
+        reading_answered: read_answered,
+        shown,
+    }
+}
+
+/// `/v3/catalog/items` reads each open item order once where the orders
+/// decide which items pass or their order: the price sorts, on sale or not,
+/// the price ranges in credits and in MANA, and the search relevance. Every
+/// request answers byte for byte as the per-item lateral does, page and
+/// total, on one snapshot: with the listing legs off, and on before the
+/// drain (every trade live), after it (the legs) and with a trade the
+/// journal names; with no trades floor and with one. The states: two orders
+/// of equal credit price, MANA against USD-pegged, broken by `created_at`;
+/// one trade paying two beneficiaries the same; a sold-out item with an
+/// open order; expired, not yet effective, cancelled and sold orders; a
+/// signer who is not the creator; a store item whose collection dropped the
+/// marketplace; one contract on both networks; an unapproved item; a store
+/// price of 0; a price past the credit ceiling; a mirrored order behind
+/// the floor; emotes, one of them social.
+#[tokio::test]
+async fn the_items_grid_reads_each_open_item_order_once() {
+    use super::items::{parse_catalog_items_params, parse_filters, reads_winners};
+
+    let Some(own) = super::tests::support::OwnDb::create("items_grid_winners").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let a = contract_of(&tag(), 1);
+    let b = contract_of(&tag(), 2);
+    for id in 1..=14 {
+        seed_item_row(pool, &a, &id.to_string(), CREATOR).await;
+    }
+    seed_item_row(pool, &b, "1", CREATOR).await;
+    // Item 12 on both networks, each with its collection naming its marketplace.
+    sqlx::query(
+        "UPDATE shop.items SET network = 'ethereum', chain_id = 1, urn = urn || '-ethereum' \
+         WHERE contract_address = $1 AND item_id = 12",
+    )
+    .bind(&a)
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_item_row(pool, &a, "12", CREATOR).await;
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
+             is_approved, is_editable, minters, created_at, updated_at, reviewed_at, mirrored_at) \
+         SELECT 'ethereum', contract_address, 1, name, creator, owner, urn || '-ethereum', is_completed, is_approved, \
+             is_editable, ARRAY[$2], created_at, updated_at, reviewed_at, mirrored_at \
+         FROM shop.collections WHERE network = 'matic' AND contract_address = $1",
+    )
+    .bind(&a)
+    .bind(listings::offchain_marketplace_v3(1).unwrap().address)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items i SET search_is_collection_approved = true, created_at = i.item_id::bigint * 10, \
+             name = v.name, rarity = v.rarity, category = v.category, item_type = v.item_type \
+         FROM (VALUES (1, 'Red Hat', 'epic', 'hat', 'wearable_v2'), (2, 'Blue Hat', 'common', 'hat', 'wearable_v2'), \
+                      (3, 'Green Shirt', 'epic', 'upper_body', 'wearable_v2'), (4, 'Gold Shirt', 'common', 'upper_body', 'wearable_v2'), \
+                      (5, 'Fake Hat', 'common', 'hat', 'wearable_v2'), (6, 'Store Hat', 'epic', 'hat', 'wearable_v2'), \
+                      (7, 'Mirrored Cap', 'common', 'hat', 'wearable_v2'), (8, 'Free Cap', 'common', 'hat', 'wearable_v2'), \
+                      (9, 'Huge Cap', 'epic', 'hat', 'wearable_v2'), (10, 'Plain Mask', 'common', 'mask', 'wearable_v2'), \
+                      (11, 'Hidden Mask', 'common', 'mask', 'wearable_v2'), (12, 'Twin Hat', 'common', 'hat', 'wearable_v2'), \
+                      (13, 'Wave', 'common', 'dance', 'emote_v1'), (14, 'Hug', 'common', 'dance', 'emote_v1')) \
+              v(id, name, rarity, category, item_type) \
+         WHERE i.contract_address IN ($1, $2) AND i.item_id = v.id",
+    )
+    .bind(&a)
+    .bind(&b)
+    .execute(pool)
+    .await
+    .unwrap();
+    // The grid orders by one column, then the contract and the item id, and
+    // breaks no tie across networks: the two item 12s get their own
+    // creation time and name, so every page has one order to compare.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.items SET created_at = 125, name = 'Twin Hat L1' WHERE contract_address = '{a}' AND item_id = 12 \
+             AND network = 'ethereum';
+         UPDATE shop.items SET available = 0 WHERE contract_address = '{a}' AND item_id = 3;
+         UPDATE shop.items SET search_is_store_minter = true, price = 7000000000000000000 WHERE contract_address = '{a}' AND item_id = 6;
+         UPDATE shop.items SET search_is_store_minter = true, price = 0 WHERE contract_address = '{a}' AND item_id = 8;
+         UPDATE shop.items SET search_is_collection_approved = false WHERE contract_address = '{a}' AND item_id = 11;
+         UPDATE shop.items SET emote_outcome_type = 'simple_outcome' WHERE contract_address = '{a}' AND item_id = 14;
+         UPDATE shop.items SET search_is_store_minter = true, price = 5000000000000000000 WHERE contract_address = '{b}';
+         UPDATE shop.collections SET minters = ARRAY['0x00000000000000000000000000000000000000aa'] WHERE contract_address = '{b}';"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let order = async |network: &str,
+                       contract: &str,
+                       item: &str,
+                       signer: &str,
+                       asset: i32,
+                       amount: &str| {
+        let chain = if network == "ETHEREUM" { 1 } else { 137 };
+        insert_trade_on(
+            pool,
+            network,
+            chain,
+            "public_item_order",
+            signer,
+            Asset {
+                asset_type: 4,
+                contract: contract.into(),
+                value: item.into(),
+            },
+            Asset {
+                asset_type: asset,
+                contract: listings::mana_token(chain).unwrap().into(),
+                value: amount.into(),
+            },
+        )
+        .await
+    };
+    let exec = async |sql: &str, id: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    // Item 1: 1 USD and 2 MANA at 0.5 USD are one credit value; the newer wins.
+    let (usd, _) = order("MATIC", &a, "1", CREATOR, 2, "1000000000000000000").await;
+    let (mana, _) = order("MATIC", &a, "1", CREATOR, 1, "2000000000000000000").await;
+    exec(
+        "UPDATE shop.trades SET created_at = created_at - interval '2 hours' WHERE id = $1::uuid",
+        &usd,
+    )
+    .await;
+    exec(
+        "UPDATE shop.trades SET created_at = created_at - interval '1 hour' WHERE id = $1::uuid",
+        &mana,
+    )
+    .await;
+    // Item 2: one trade paying two beneficiaries the same.
+    let (split, _) = order("MATIC", &a, "2", CREATOR, 2, "3000000000000000000").await;
+    sqlx::query(
+        "WITH payment AS (
+            INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, beneficiary)
+            SELECT trade_id, direction, asset_type, contract_address, $2
+            FROM shop.trade_assets WHERE trade_id = $1::uuid AND direction = 'received' RETURNING id)
+         INSERT INTO shop.trade_assets_erc20 (asset_id, amount)
+         SELECT id, 3000000000000000000 FROM payment",
+    )
+    .bind(&split)
+    .bind(WALLET_B)
+    .execute(pool)
+    .await
+    .unwrap();
+    // Item 3 is sold out; item 4's cheaper orders are expired, not yet
+    // effective, cancelled and sold.
+    order("MATIC", &a, "3", CREATOR, 2, "4000000000000000000").await;
+    order("MATIC", &a, "4", CREATOR, 2, "6000000000000000000").await;
+    let (expired, _) = order("MATIC", &a, "4", CREATOR, 2, "500000000000000000").await;
+    exec("UPDATE shop.trades SET expires_at = timezone('UTC', now()) - interval '1 hour' WHERE id = $1::uuid", &expired).await;
+    let (early, _) = order("MATIC", &a, "4", CREATOR, 2, "500000000000000000").await;
+    exec("UPDATE shop.trades SET effective_since = timezone('UTC', now()) + interval '1 day' WHERE id = $1::uuid", &early).await;
+    let (_, cancelled) = order("MATIC", &a, "4", CREATOR, 2, "500000000000000000").await;
+    exec(
+        &format!("INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer, signature) VALUES ($1, 'signer', '{CREATOR}', 'grid-cancel')"),
+        &cancelled,
+    )
+    .await;
+    let (sold, _) = order("MATIC", &a, "4", CREATOR, 2, "500000000000000000").await;
+    exec(
+        "UPDATE shop.trade_chain_state SET status = 'sold' WHERE trade_id = $1::uuid",
+        &sold,
+    )
+    .await;
+    // Item 5's order is signed by another wallet; collection b's item no
+    // longer names the marketplace among its minters.
+    order("MATIC", &a, "5", WALLET_A, 2, "100000000000000000").await;
+    order("MATIC", &b, "1", CREATOR, 2, "100000000000000000").await;
+    // Item 7's order is a mirror's copy from two days ago.
+    let (mirrored, _) = order("MATIC", &a, "7", CREATOR, 2, "200000000000000000").await;
+    exec(
+        "UPDATE shop.trades SET mirrored_from = 'grid-mirror', mirrored_at = timezone('UTC', now()) - interval '2 days' WHERE id = $1::uuid",
+        &mirrored,
+    )
+    .await;
+    // Item 9 asks more than a credit amount holds.
+    order(
+        "MATIC",
+        &a,
+        "9",
+        CREATOR,
+        2,
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    )
+    .await;
+    order("MATIC", &a, "11", CREATOR, 2, "100000000000000000").await;
+    order("MATIC", &a, "12", CREATOR, 2, "8000000000000000000").await;
+    order("ETHEREUM", &a, "12", CREATOR, 2, "900000000000000000").await;
+    order("MATIC", &a, "13", CREATOR, 2, "2000000000000000000").await;
+    order("MATIC", &a, "14", CREATOR, 1, "2000000000000000000").await;
+
+    let mut requests = Vec::new();
+    for page in ["first=3", "first=3&skip=3", "first=48"] {
+        for sort in ["newest", "cheapest", "most_expensive", "name"] {
+            for status in ["", "&isOnSale=false", "&isOnSale=true"] {
+                requests.push(format!("{page}&sortBy={sort}{status}"));
+            }
+        }
+    }
+    requests.extend(
+        [
+            // `/v1/search`'s items section sends the search and `first` alone.
+            "first=3&search=hat",
+            "first=48&search=hat",
+            "first=3&skip=3&search=hat&sortBy=relevance",
+            "first=3&search=hat&sortBy=cheapest",
+            "first=3&search=hat&sortBy=newest&isOnSale=false",
+            "first=3&sortBy=cheapest&minPriceCredits=1",
+            "first=3&sortBy=newest&maxPriceCredits=5",
+            "first=48&minPriceCredits=1&maxPriceCredits=10",
+            "first=3&sortBy=newest&minPrice=1000000000000000000",
+            "first=48&maxPrice=5000000000000000000",
+            "first=48&sortBy=cheapest&minPrice=1",
+            "first=3&sortBy=cheapest&isSoldOut=true",
+            "first=48&isSoldOut=true&isOnSale=false",
+            "first=3&category=wearable&sortBy=cheapest",
+            "first=3&category=emote&sortBy=cheapest&isOnSale=false",
+            "first=48&category=wearable&wearableCategory=hat&sortBy=most_expensive",
+            "first=3&rarity=epic&sortBy=cheapest",
+            "first=48&includeSocialEmotes=true&sortBy=cheapest",
+            "first=48&includeSocialEmotes=false&sortBy=most_expensive&isOnSale=true",
+        ]
+        .map(str::to_owned),
+    );
+    requests.extend([
+        format!("first=3&creator={CREATOR}&sortBy=cheapest"),
+        format!("first=3&skip=3&creator={CREATOR}&isOnSale=false"),
+        format!("first=3&contractAddress={a}&sortBy=most_expensive"),
+        format!("contractAddress={a}&itemId=1&sortBy=cheapest"),
+        format!("contractAddress={a}&itemId=12&sortBy=cheapest&isOnSale=true"),
+        format!("first=1&skip=1&contractAddress={a}&itemId=12&sortBy=cheapest"),
+    ]);
+    // Which requests read the winners: the default pages, a key-fixed filter
+    // and `ids=` keep the lateral.
+    for (query, winners) in [
+        ("first=48&sortBy=newest".to_owned(), false),
+        ("first=48&sortBy=name".to_owned(), false),
+        ("first=3&search=hat&sortBy=newest".to_owned(), false),
+        (
+            format!("contractAddress={a}&itemId=1&sortBy=cheapest"),
+            false,
+        ),
+        (format!("id={a}-1&sortBy=cheapest"), false),
+        ("first=48&sortBy=cheapest".to_owned(), true),
+        ("first=48&sortBy=most_expensive".to_owned(), true),
+        ("first=48&sortBy=newest&isOnSale=false".to_owned(), true),
+        ("first=48&sortBy=name&maxPriceCredits=5".to_owned(), true),
+        ("first=48&minPrice=1".to_owned(), true),
+        ("first=3&search=hat".to_owned(), true),
+    ] {
+        let pairs: Vec<(String, String)> = query
+            .split('&')
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap();
+                (k.to_owned(), v.to_owned())
+            })
+            .collect();
+        let f = parse_filters(&pairs).unwrap();
+        let catalog = parse_catalog_items_params(&pairs);
+        assert_eq!(
+            reads_winners(&f, Some("0.5"), Some(&catalog), false),
+            winners,
+            "{query}"
+        );
+    }
+
+    let now = chrono::Utc::now().naive_utc();
+    let floor = Some(now - chrono::Duration::days(1));
+    // Winners: items 1, 2, 3, 4, 9, 11, 13, 14, 12 on each network, and 7
+    // until the floor leaves its copy out.
+    // Two rates: which of a MANA and a USD-pegged order is cheaper, and the
+    // credit ranges, move with it.
+    let mainnets = super::items::ServedItems::mainnets();
+    let check = async |phase: &str, expected: usize| {
+        for rate in ["0.5", "0.123456789"] {
+            for legs in [false, true] {
+                for (since, winners) in [(None, expected + 1), (floor, expected)] {
+                    let run = assert_grid_reads_its_winners(
+                        pool,
+                        &requests,
+                        now,
+                        since,
+                        legs,
+                        (&mainnets, rate),
+                        phase,
+                    )
+                    .await;
+                    assert_eq!(
+                        run.winners, winners,
+                        "{phase}, legs {legs}, floor {since:?}, rate {rate}"
+                    );
+                    assert!(run.reading > requests.len() / 2, "{phase}");
+                }
+            }
+        }
+    };
+    check("before the drain", 10).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    check("after the drain", 10).await;
+    // A cheaper order of the sold-out item after the drain: the journal names it.
+    order("MATIC", &a, "3", CREATOR, 2, "100000000000000000").await;
+    check("journaled", 10).await;
+    // A testnet node serves only the rows proven on its chains: the Polygon
+    // items moved to Amoy, half of them proven, answer as the lateral does;
+    // the Ethereum twin of item 12 stays on mainnet, so it isn't served (and
+    // can't tie with its Polygon copy on the cheapest sort, which breaks no
+    // tie across networks).
+    sqlx::query(
+        "UPDATE shop.items SET chain_id = 80002, testnet_verified = (item_id % 2 = 0) \
+         WHERE network = 'matic' AND contract_address = ANY($1)",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .execute(pool)
+    .await
+    .unwrap();
+    let proven: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.items WHERE contract_address = ANY($1) AND testnet_verified",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(proven > 0, "no proven testnet item to serve");
+    let testnets = super::items::ServedItems::testnets();
+    for legs in [false, true] {
+        let run = assert_grid_reads_its_winners(
+            pool,
+            &requests,
+            now,
+            None,
+            legs,
+            (&testnets, "0.5"),
+            "testnet",
+        )
+        .await;
+        // The pages aren't empty: the winners' statements answer with rows,
+        // the proven items among them, and never an unproven one.
+        assert!(run.reading > requests.len() / 2, "testnet, legs {legs}");
+        assert!(run.reading_answered > 0, "testnet, legs {legs}");
+        let even = |item: &str| item.parse::<u32>().unwrap() % 2 == 0;
+        assert!(
+            run.shown.iter().any(|(_, item)| even(item)),
+            "testnet, legs {legs}: {:?}",
+            run.shown
+        );
+        assert!(
+            run.shown.iter().all(|(_, item)| even(item)),
+            "testnet, legs {legs}: an unproven item served: {:?}",
+            run.shown
+        );
+    }
+    own.drop().await;
 }
 
 /// A read that names a contract reads only that contract's open trades; its
@@ -4845,7 +6424,7 @@ async fn account_inventory_pages_indexed_participants_and_excludes_sender_only_w
     sqlx::query(
         "INSERT INTO shop.committee_event(network,block_number,log_index,block_time,contract_address,member,is_member)
          VALUES('matic',$1-1,2,99,$2,$3,true),('matic',$1,2,100,$2,$3,false)",
-    ).bind(height).bind(super::committee_index::CONTRACTS[0]).bind(FORMER_MEMBER).execute(pool).await.unwrap();
+    ).bind(height).bind(super::committee_index::POLYGON.contracts[0]).bind(FORMER_MEMBER).execute(pool).await.unwrap();
     // A trade with an unsupported token proves both parties. The payer
     // has no other evidence and paid for a different NFT recipient.
     let assets = json!({
@@ -5292,6 +6871,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
         .await
         .unwrap();
     assert_eq!(ids_of(rows), vec![land.clone()]);
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
 
     super::owned_items::test_support::publish(
         &pool,
@@ -5328,6 +6908,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
             "exclude {sold}, {burned}, and {elsewhere}"
         );
     }
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
     sqlx::query(
         "UPDATE shop.chain_cursor SET chain_id=80002 WHERE indexer='nft' AND network='matic'",
     )
@@ -5347,6 +6928,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
         vec![land],
         "other-chain ownership cannot back the v3 listing"
     );
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
     own.drop().await;
 }
 
@@ -5396,6 +6978,7 @@ async fn an_item_listing_requires_creator_and_minter_rows_on_its_chain() {
     .await
     .unwrap();
     let listed = async |expected: bool| {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         let seller = format!("0x{}", CREATOR[2..].to_uppercase());
         let uri = format!("/v3/catalog/importable?seller={seller}");
         let (status, body) = get(market_router(state.clone()), &uri).await;
@@ -5439,6 +7022,38 @@ async fn an_item_listing_requires_creator_and_minter_rows_on_its_chain() {
             .unwrap();
         listed(true).await;
     }
+    pool.close().await;
+}
+
+/// The waitlist's watcher reads a creator's sale as the item page does: an
+/// open v3 order puts an item the store never sold on sale, another item of
+/// the contract or a resale does not.
+#[tokio::test]
+async fn the_waitlist_sees_an_item_its_creator_lists_by_a_trade() {
+    use crate::subscriptions::delivery::catalogue_sales;
+    let up = FakeGraph::new();
+    let Some((pool, state, contract)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    seed_item_row(&pool, &contract, "1234", CREATOR).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true, search_is_store_minter = false WHERE contract_address = $1")
+        .bind(&contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let keys: Vec<(String, String)> = ["0", "1234"]
+        .map(|item| (contract.clone(), item.to_string()))
+        .into();
+    let on_sale = async || {
+        let sales = catalogue_sales(state.clone(), keys.clone()).await.unwrap();
+        let mut items: Vec<String> = sales.into_keys().map(|(_, item)| item).collect();
+        items.sort();
+        items
+    };
+    backed_resale(&pool, "matic", 137, &contract, "1").await;
+    assert_eq!(on_sale().await, Vec::<String>::new(), "a resale of item 0");
+    item_listing(&pool, "MATIC", 137, &contract, "0", "1000000000000000000").await;
+    assert_eq!(on_sale().await, ["0"]);
     pool.close().await;
 }
 
@@ -5514,6 +7129,7 @@ async fn listing_routes_stop_serving_a_trade_as_soon_as_its_proof_is_withdrawn()
         format!("/v1/orders/open-by-items?item={contract}-0"),
     ];
     let assert_listed = async |expected: bool| {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         for route in &routes {
             let (status, body) = get(market_router(state.clone()), route).await;
             assert_eq!(status, StatusCode::OK, "{route}: {body}");
@@ -5769,6 +7385,7 @@ async fn a_sold_listing_stays_out_through_a_rewind_and_its_refill() {
         )
     };
     let routes = || async {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         let (orders, _) = super::orders::list_orders(&state, &open)
             .await
             .unwrap_or_else(|_| panic!("/v1/orders answers"));
@@ -6495,7 +8112,9 @@ async fn an_earlier_writers_unpublished_transfer_never_reopens_an_order() {
     let app = || market_router(state.clone());
     let read = |status: &'static str| {
         let router = app();
+        let pool = pool.clone();
         async move {
+            super::trade_listing::test_support::assert_matches_live(&pool).await;
             let (code, body) =
                 get(router, &format!("/v1/orders?network=MATIC&status={status}")).await;
             (
@@ -7567,6 +9186,53 @@ async fn open_orders_batch_preserves_each_contracts_cheapest_window() {
     own.drop().await;
 }
 
+/// The graph refuses a filter with a field beside an `and`, which the expiry
+/// filter needs: the page's keyset past what `skip` reaches and the count's
+/// past its first page go under it.
+#[tokio::test]
+async fn the_unexpired_legacy_orders_are_read_and_counted_past_the_graphs_skip() {
+    const UNEXPIRED: i64 = 7_000;
+    const EXPIRED: i64 = 500;
+    let up = FakeGraph::new();
+    up.set(
+        "orders",
+        (0..UNEXPIRED + EXPIRED)
+            .map(|i| {
+                let expires_at = match i {
+                    i if i >= UNEXPIRED => "1600000000",
+                    i if i % 2 == 0 => "4102444800",
+                    _ => "4102444800000",
+                };
+                json!({
+                    "id": format!("order-{i:05}"), "status": "open", "price": "1",
+                    "expiresAt": expires_at, "createdAt": (1_700_000_000 + i).to_string(),
+                })
+            })
+            .collect(),
+    );
+    let state = state_without_db_settings(Settings {
+        matic_collections_subgraph_url: Some(serve_graph(up.clone()).await),
+        ..Settings::for_tests()
+    });
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    for status in [Some("open".to_string()), None] {
+        let filters = super::orders::OrderFilters {
+            status,
+            network: Some(super::wire::Network::Matic),
+            ..Default::default()
+        };
+        let window = super::readers::GRAPH_MAX_SKIP + 1_500;
+        let (rows, total) = super::orders::legacy_leg(&state, &filters, window, 1_700_000_000_000)
+            .await
+            .unwrap();
+        assert_eq!(total, UNEXPIRED, "{filters:?}");
+        let ids: std::collections::HashSet<String> =
+            rows.into_iter().map(|row| row.order.id).collect();
+        assert_eq!(ids.len() as i64, window, "{filters:?}");
+        assert!(ids.contains("order-06999") && !ids.contains("order-07000"));
+    }
+}
+
 #[tokio::test]
 async fn open_orders_batch_keeps_the_newest_v3_cap_per_contract() {
     let url = serve_empty_graph().await;
@@ -7706,9 +9372,7 @@ async fn order_publication_counters_name_the_route_of_each_check() {
     .await
     .unwrap();
 
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = market_router(state.clone());
     let uri = "/v1/orders?network=MATIC&status=sold";
@@ -8201,7 +9865,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
             search,
             ..Default::default()
         };
-        let (sql, args) = build_items_query(&f, None, None, now, None, false);
+        let (sql, args) = build_items_query(
+            &f,
+            &super::items::ServedItems::mainnets(),
+            None,
+            None,
+            now,
+            None,
+            false,
+        );
         sqlx::query_scalar_with::<_, serde_json::Value, _>(
             sqlx::AssertSqlSafe(format!("SELECT to_jsonb(p) FROM ({sql}) p")),
             args,
@@ -8238,7 +9910,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
             first: Some(1),
             ..f
         };
-        let (sql, args) = build_items_query(&f, None, None, now, None, false);
+        let (sql, args) = build_items_query(
+            &f,
+            &super::items::ServedItems::mainnets(),
+            None,
+            None,
+            now,
+            None,
+            false,
+        );
         let id: String = sqlx::query_scalar_with(
             sqlx::AssertSqlSafe(format!("SELECT p.item_id FROM ({sql}) p")),
             args,
@@ -8266,7 +9946,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
     assert!(eth[0]["trade_id"].is_null());
     assert_eq!(matic[0]["network"], "matic");
     assert_eq!(matic[0]["trade_id"], listed);
-    let (sql, args) = build_items_query(&ItemFilters::default(), None, None, now, None, true);
+    let (sql, args) = build_items_query(
+        &ItemFilters::default(),
+        &super::items::ServedItems::mainnets(),
+        None,
+        None,
+        now,
+        None,
+        true,
+    );
     let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_one(&db.pool)
         .await
@@ -8794,6 +10482,17 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(collection_contracts(&body), vec![ethereum.clone()]);
 
+    // Static Ethereum contracts and the Polygon catalogue share one page. An
+    // Ethereum row retained in the database cannot enter the Polygon result.
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"][0]["address"], polygon);
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC&skip=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"], json!([]));
+
     // A testnet reader: Polygon owned again, its projection bound to 137.
     sqlx::query("UPDATE shop.collection_projection SET owned_at = timezone('UTC', now())")
         .execute(&pool)
@@ -8811,7 +10510,8 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
 
 /// The lambdas catalogue never stands in a subgraph for a network the index
 /// owns: rewound, it answers the index's envelope; published beside an
-/// Ethereum mirror with no pass, the mirror's; neither asks the graph. With
+/// Ethereum mirror with no pass, only wearables require that mirror.
+/// Neither route asks the graph while the index owns Polygon. With
 /// nothing owned and the mirrors refusing, the legacy graph path answers.
 #[tokio::test]
 async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
@@ -8862,11 +10562,12 @@ async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
         .execute(&pool)
         .await
         .unwrap();
-    for route in routes {
-        let (code, body) = get(app(), route).await;
-        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{route}: {body}");
-        assert_eq!(body["source"], "items-mirror", "{route}");
-    }
+    let (code, body) = get(app(), routes[0]).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "items-mirror");
+    let (code, body) = get(app(), routes[1]).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["emotes"], json!([]));
     assert_eq!(
         asked(),
         0,
@@ -8979,6 +10680,109 @@ async fn owned_polygon_market(up: &Arc<FakeGraph>) -> Option<(PgPool, SharedStat
     .await
     .unwrap();
     Some((pool, state, polygon))
+}
+
+#[tokio::test]
+async fn polygon_catalogue_routes_keep_serving_during_late_collection_intake() {
+    let up = FakeGraph::new();
+    let Some((pool, state, existing)) = owned_market(&up).await else {
+        return;
+    };
+    let late = contract_of(&tag(), 2);
+    let marker: i64 = sqlx::query_scalar(
+        "SELECT block_number FROM shop.sale_publication WHERE network = 'matic'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+        .bind(&existing).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE shop.chain_cursor SET last_block_time = 1000 WHERE network = 'matic' AND indexer = 'nft'")
+        .execute(&pool).await.unwrap();
+    seed_item_row(&pool, &late, "1", CREATOR).await;
+    let check = async |stage: &str, expected: StatusCode| {
+        for route in ["trending", "creators", "suggested"] {
+            let (status, body) = get(
+                market_router(state.clone()),
+                &format!("/v3/catalog/{route}"),
+            )
+            .await;
+            assert_eq!(status, expected, "{route} during {stage}: {body}");
+            if expected == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(body["source"], "sales-index", "{body}");
+            } else if route == "trending" {
+                assert_eq!(body["data"][0]["trendingSales"], 1, "{stage}: {body}");
+            }
+        }
+    };
+    check("missing creation proof", StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+                 VALUES ('matic', $1, 0, 500, 'proxy_created', $2)")
+        .bind(marker + 3).bind(&late).execute(&pool).await.unwrap();
+    check("undiscovered", StatusCode::OK).await;
+    sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block)
+                 VALUES ('matic', $1, $2, $3)")
+        .bind(&late).bind(marker + 8).bind(marker + 3).execute(&pool).await.unwrap();
+    check("backfill above publication", StatusCode::OK).await;
+    // The time-based estimate can predate the publication even for a new contract.
+    sqlx::query("UPDATE shop.nft_contract SET backfill_from_block = $2 WHERE network = 'matic' AND contract_address = $1")
+        .bind(&late).bind(marker - 2).execute(&pool).await.unwrap();
+    check("estimated overlap", StatusCode::OK).await;
+    sqlx::query("INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+                 VALUES ('matic', $1, 1, 490, 'proxy_created', $2)")
+        .bind(marker).bind(&late).execute(&pool).await.unwrap();
+    check("creation at publication", StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("DELETE FROM shop.collection_event WHERE network = 'matic' AND contract_address = $1 AND block_number = $2")
+        .bind(&late).bind(marker).execute(&pool).await.unwrap();
+    check("backfill owed", StatusCode::OK).await;
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = $2 WHERE contract_address = $1",
+    )
+    .bind(&late)
+    .bind(marker + 7)
+    .execute(&pool)
+    .await
+    .unwrap();
+    check("backfilled before sales coverage", StatusCode::OK).await;
+    sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision = sale_history_revision + 1 WHERE network = 'matic' AND indexer = 'nft'")
+        .execute(&pool).await.unwrap();
+    check("rewind after warm reads", StatusCode::SERVICE_UNAVAILABLE).await;
+
+    // Model the next complete publication. Trending must now include the late sale.
+    let net = super::chain_walk::ChainNet::Matic;
+    let sale = signal_sale(
+        net,
+        marker + 5,
+        chrono::Utc::now().timestamp() - 60,
+        "store",
+        &late,
+        "1",
+        "1000000000000000000",
+    );
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true, search_is_store_minter = true,
+          price = 1000000000000000000 WHERE contract_address = $1",
+    )
+    .bind(&late)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.sale_covered_collection (network, contract_address, backfill_from_block)
+        SELECT network, contract_address, backfill_from_block FROM shop.nft_contract WHERE contract_address = $1")
+        .bind(&late).execute(&pool).await.unwrap();
+    append_sales(&pool, net, &[sale], 100).await;
+    super::sale_fold::test_support::publish(&pool, net, 100).await;
+    let (status, body) = get(market_router(state.clone()), "/v3/catalog/trending").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["itemId"] == "1" && row["trendingSales"] == 1),
+        "{body}"
+    );
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -9230,6 +11034,550 @@ async fn ranked_creators_market(
     Some((pool, state, creators))
 }
 
+/// Compare the native home rail to the original signal-row tally, including a
+/// catalogue publication that removes the leader without changing a sale.
+#[tokio::test]
+async fn creators_ranking_matches_signal_rows_after_a_catalogue_only_change() {
+    let up = FakeGraph::new();
+    let Some((pool, state, creators)) = ranked_creators_market(&up).await else {
+        return;
+    };
+    let (leader, contract) = &creators[0];
+    // All five sales are of item 0. Only its ten unsold siblings count
+    // towards the catalogue floor. Approval does not filter the sales.
+    seed_item_row(&pool, contract, "10", leader).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved=(item_id <> 0) WHERE network='matic' AND contract_address=$1")
+        .bind(contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for withdraw in [false, true] {
+        if withdraw {
+            let mut tx = pool.begin().await.unwrap();
+            let changed = sqlx::query("UPDATE shop.items SET search_is_collection_approved=false WHERE network='matic' AND contract_address=$1 AND item_id=1")
+                .bind(contract).execute(&mut *tx).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            sqlx::query("UPDATE shop.collection_projection SET generation=generation+1 WHERE network='matic'")
+                .execute(&mut *tx).await.unwrap();
+            super::creator_rail::publish(
+                &mut tx,
+                super::chain_walk::ChainNet::Matic,
+                super::creator_rail::Writer::Catalogue,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        if !withdraw {
+            // Start the two writers on both networks together. All four must
+            // attest their own publication before the route can use the page.
+            let both = |net| {
+                [
+                    (net, super::creator_rail::Writer::Sales),
+                    (net, super::creator_rail::Writer::Catalogue),
+                ]
+            };
+            futures::future::try_join_all(
+                super::chain_walk::ChainNet::ALL
+                    .into_iter()
+                    .flat_map(both)
+                    .map(|(net, writer)| {
+                        let pool = &pool;
+                        async move {
+                            let mut tx = pool.begin().await?;
+                            super::creator_rail::publish(&mut tx, net, writer).await?;
+                            tx.commit().await
+                        }
+                    }),
+            )
+            .await
+            .unwrap();
+        }
+        let from = super::items::midnight_days_ago(30);
+        let mut read = super::items::priced_preflight(&state, None).await.unwrap();
+        let published = super::trending_sales::published(&state, &mut read.tx)
+            .await
+            .unwrap();
+        let signals = published.sales_since(&mut read.tx, from).await.unwrap();
+        let expected = super::shop::top_creators(
+            &state,
+            &mut Some(read),
+            Some(30),
+            Some(30),
+            from,
+            super::shop::CreatorSales::Fetched(&signals),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(expected.len(), 30);
+        assert_eq!(expected.iter().any(|row| row.id == *leader), !withdraw);
+        if withdraw {
+            assert_eq!(expected[29].id, creators[30].0);
+        } else {
+            assert_eq!(expected[0].id, *leader);
+            assert_eq!((expected[0].sales, expected[0].items), (5, 10));
+        }
+        let before = creators_window_reads();
+        let (status, body) = get(
+            market_router(state.clone()),
+            "/v3/catalog/creators?first=30&days=30",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            creators_window_reads(),
+            before,
+            "the admitted standings served the page"
+        );
+        assert_eq!(body["data"], serde_json::to_value(expected).unwrap());
+    }
+    drop(state);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_tracks_rotation_bootstrap_midnight_and_handback() {
+    use super::chain_walk::ChainNet;
+    use super::creator_rail::{self, Writer};
+    let Some((pool, state, creators)) = ranked_creators_market(&FakeGraph::new()).await else {
+        return;
+    };
+    let from = super::items::midnight_days_ago(30);
+    async fn covered(pool: &PgPool, from: i64) -> bool {
+        creator_rail::coverage(&mut pool.acquire().await.unwrap(), from)
+            .await
+            .unwrap()
+            .0
+    }
+    assert!(!covered(&pool, from).await);
+    // One leader sale is exactly at tomorrow's cutoff, and drops out then.
+    sqlx::query("UPDATE shop.sale_execution SET block_time=$1 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .bind(from+86400).execute(&pool).await.unwrap();
+    for net in ChainNet::ALL {
+        for writer in [Writer::Sales, Writer::Catalogue] {
+            let mut tx = pool.begin().await.unwrap();
+            creator_rail::publish(&mut tx, net, writer).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+    for (start, expected) in [(from, &creators[0].0), (from + 86400, &creators[1].0)] {
+        assert!(covered(&pool, start).await);
+        assert_eq!(
+            &creator_rail::page(&mut pool.acquire().await.unwrap(), start, 1)
+                .await
+                .unwrap()[0]
+                .id,
+            expected
+        );
+    }
+    assert!(!covered(&pool, from + 2 * 86400).await);
+    // Reuse yesterday's approved roster during rollover, then independently
+    // rebuild it from items and compare both complete network contributions.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let tomorrow = from + 86400;
+        let rows = "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY window_start,creator),'[]')
+            FROM shop.creator_rail_part p WHERE network='matic' AND window_start >= $1";
+        let mut results = Vec::<Value>::new();
+        for previous in [Some(from), None] {
+            creator_rail::build_parts(&mut tx, ChainNet::Matic, 100, tomorrow, 50_000, previous)
+                .await
+                .unwrap();
+            results.push(
+                sqlx::query_scalar(rows)
+                    .bind(tomorrow)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(!results[0].as_array().unwrap().is_empty());
+        assert_eq!(results[0], results[1]);
+        tx.rollback().await.unwrap();
+    }
+
+    // The Rust tally parses the price's text as u128. A numerically equal
+    // decimal representation still changes the contribution to zero.
+    let before: String = sqlx::query_scalar("SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2")
+        .bind(from).bind(&creators[0].0).fetch_one(&pool).await.unwrap();
+    let amount: String = sqlx::query_scalar("UPDATE shop.sale_asset SET price=price*1.0 WHERE network='matic' AND block_number=2 AND log_index=300 RETURNING trunc(price)::text")
+        .fetch_one(&pool).await.unwrap();
+    assert!(!covered(&pool, from).await);
+    for (correction, expected) in [
+        (
+            false,
+            before.parse::<u128>().unwrap() - amount.parse::<u128>().unwrap(),
+        ),
+        (true, before.parse::<u128>().unwrap()),
+    ] {
+        if correction {
+            sqlx::query("UPDATE shop.sale_asset SET price=trunc(price) WHERE network='matic' AND block_number=2 AND log_index=300")
+                .execute(&pool).await.unwrap();
+        }
+        let (status, body) = get(
+            market_router(state.clone()),
+            "/v3/catalog/creators?first=60&days=30",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let leader = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == creators[0].0)
+            .unwrap();
+        assert_eq!(
+            leader["volumeWei"],
+            expected.to_string(),
+            "fallback memo observes the correction"
+        );
+    }
+    sqlx::query("UPDATE shop.sale_asset SET price=price*1.0 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let after: String=sqlx::query_scalar("SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2")
+        .bind(from).bind(&creators[0].0).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        before.parse::<u128>().unwrap() - amount.parse::<u128>().unwrap(),
+        after.parse::<u128>().unwrap()
+    );
+    // Simulate an older writer rotating a marker, then the native publisher certifying it.
+    sqlx::query(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid() WHERE network='matic'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!covered(&pool, from).await);
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(covered(&pool, from).await);
+    sqlx::query("TRUNCATE shop.sale_asset")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!covered(&pool, from).await);
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Ethereum, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(covered(&pool, from).await);
+    assert!(
+        creator_rail::page(&mut pool.acquire().await.unwrap(), from, 30)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        super::collections_projection::hand_back(&pool, ChainNet::Matic)
+            .await
+            .unwrap()
+    );
+    assert!(!covered(&pool, from).await);
+    drop(state);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_failure_preserves_source_markers_and_exact_http_tally() {
+    use super::{
+        chain_walk::ChainNet,
+        creator_rail::{self, Writer},
+    };
+    let Some((pool, state, creators)) = ranked_creators_market(&FakeGraph::new()).await else {
+        return;
+    };
+    let from = super::items::midnight_days_ago(30);
+    let uri = "/v3/catalog/creators?first=30&days=30";
+    let (status, reference) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let publish = async |net, writer| {
+        let mut tx = pool.begin().await.unwrap();
+        creator_rail::publish(&mut tx, net, writer).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    for net in ChainNet::ALL {
+        publish(net, Writer::Sales).await;
+        publish(net, Writer::Catalogue).await;
+    }
+    let covered = async || {
+        creator_rail::coverage(&mut pool.acquire().await.unwrap(), from)
+            .await
+            .unwrap()
+            .0
+    };
+    assert!(covered().await);
+
+    // Every repair must invalidate the route on its own, before another
+    // publication. These rows do not belong to a creator in the ranked page.
+    for (net, change) in [
+        (ChainNet::Ethereum, "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,amount,detail)
+            VALUES ('ethereum',2,901,1,'issue_v1','repair','repair',1,1,'one')"),
+        (ChainNet::Ethereum, "UPDATE shop.nft_event SET detail='two' WHERE network='ethereum' AND log_index=901"),
+        (ChainNet::Matic, "UPDATE shop.collections SET urn=urn||':repair' WHERE network='matic'"),
+    ] {
+        assert!(sqlx::query(change).execute(&pool).await.unwrap().rows_affected()>0);
+        assert!(!covered().await);
+        let before = creators_window_reads();
+        let (status, fallback) = get(market_router(state.clone()), uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fallback, reference);
+        assert!(creators_window_reads()>before);
+        publish(net, Writer::Catalogue).await;
+        assert!(covered().await);
+    }
+
+    // A competing writer can also hold the attestation itself. The timed-out
+    // build and its invalidation must let the primary marker advance anyway.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT network FROM shop.creator_rail_publication WHERE network='matic' FOR UPDATE",
+    )
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let changed: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid()
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!covered().await);
+    assert_eq!(
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT generation FROM shop.sale_publication WHERE network='matic'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        changed
+    );
+    blocker.rollback().await.unwrap();
+    publish(ChainNet::Matic, Writer::Sales).await;
+    assert!(covered().await);
+
+    // Reject the final attestation after the build has already updated parts.
+    sqlx::raw_sql("CREATE FUNCTION shop.reject_test_attestation() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected derived write failure'; END $$;
+        CREATE TRIGGER reject_test_attestation BEFORE UPDATE ON shop.creator_rail_publication
+        FOR EACH ROW WHEN (NEW.window_start IS NOT NULL) EXECUTE FUNCTION shop.reject_test_attestation()")
+        .execute(&pool).await.unwrap();
+    let part = "SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2";
+    let before_part: String = sqlx::query_scalar(part)
+        .bind(from)
+        .bind(&creators[0].0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.sale_asset SET price=1 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .execute(&mut *tx).await.unwrap();
+    let rotated: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid()
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    let advanced: i64 = sqlx::query_scalar(
+        "UPDATE shop.collection_projection SET generation=generation+1
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Catalogue)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let markers: (uuid::Uuid, i64, Option<i64>) = sqlx::query_as(
+        "SELECT s.generation,k.generation,p.window_start
+        FROM shop.sale_publication s JOIN shop.collection_projection k USING(network)
+        JOIN shop.creator_rail_publication p USING(network) WHERE s.network='matic'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(markers, (rotated, advanced, None));
+    let after_part: String = sqlx::query_scalar(part)
+        .bind(from)
+        .bind(&creators[0].0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_part, before_part);
+    let (status, corrected) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(corrected["data"], reference["data"]);
+
+    // The failed coverage SELECT poisons only its savepoint. There is no
+    // trusted witness key, so each request tallies again on its admitted read.
+    sqlx::query("ALTER TABLE shop.creator_rail_publication RENAME TO inaccessible_test_rail")
+        .execute(&pool)
+        .await
+        .unwrap();
+    publish(ChainNet::Matic, Writer::Sales).await;
+    for _ in 0..2 {
+        let before = creators_window_reads();
+        let (status, fallback) = get(market_router(state.clone()), uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fallback, corrected);
+        assert!(creators_window_reads() > before);
+    }
+}
+
+#[tokio::test]
+async fn creator_rail_bulk_witnesses_mark_networks_in_order_and_skip_unrelated_updates() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE observed_mark(seq bigserial, network text);
+        CREATE FUNCTION pg_temp.observe_mark() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN INSERT INTO observed_mark(network) VALUES (NEW.network); RETURN NULL; END $$;
+        CREATE TRIGGER observe_test_mark AFTER INSERT OR UPDATE ON shop.creator_rail_change
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.observe_mark()",
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let observe = async |c: &mut sqlx::PgConnection, statement: &'static str| {
+        sqlx::query("DELETE FROM observed_mark")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        sqlx::raw_sql(statement).execute(&mut *c).await.unwrap();
+        sqlx::query_scalar::<_, String>("SELECT network FROM observed_mark ORDER BY seq")
+            .fetch_all(c)
+            .await
+            .unwrap()
+    };
+    let both = ["ethereum", "matic"];
+    let rows = "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,amount,detail)
+            VALUES ('matic',2,901,1,'issue_v1','repair','repair',1,1,'one'),
+                   ('ethereum',2,901,1,'issue_v1','repair','repair',1,1,'one')";
+    assert_eq!(observe(&mut c, rows).await, both);
+    assert_eq!(
+        observe(&mut c, "UPDATE shop.nft_event SET detail='two'").await,
+        both
+    );
+    assert!(
+        observe(&mut c, "UPDATE shop.nft_event SET block_time=3")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        observe(
+            &mut c,
+            "UPDATE shop.nft_event SET kind='transfer' WHERE network='matic'"
+        )
+        .await,
+        ["matic"]
+    );
+    assert_eq!(
+        observe(&mut c, "DELETE FROM shop.nft_event").await,
+        ["ethereum"]
+    );
+}
+
+#[tokio::test]
+async fn creator_rail_catalogue_and_sales_witness_ranges_do_not_collide() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let mut catalogue = pool.begin().await.unwrap();
+    let slot: i32 = sqlx::query_scalar("SELECT pg_backend_pid()%32")
+        .fetch_one(&mut *catalogue)
+        .await
+        .unwrap();
+    let mut sales = pool.begin().await.unwrap();
+    // Model a sales backend with the same PID modulo 32. Keep its witness
+    // locked while the catalogue writer holds its own transaction open.
+    sqlx::query("INSERT INTO shop.creator_rail_change(network,slot,changed)
+        VALUES ('ethereum',$1,pg_current_xact_id()) ON CONFLICT(network,slot) DO UPDATE SET changed=excluded.changed")
+        .bind(slot).execute(&mut *sales).await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='500ms'")
+        .execute(&mut *catalogue)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,minters,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','c',1,'c','a','a','urn:c',true,true,false,'{}',1,1,1,now())")
+        .execute(&mut *catalogue).await.unwrap();
+    let marked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM shop.creator_rail_change
+        WHERE network='ethereum' AND slot=$1 AND changed=pg_current_xact_id())",
+    )
+    .bind(64 + slot)
+    .fetch_one(&mut *catalogue)
+    .await
+    .unwrap();
+    assert!(marked);
+    catalogue.commit().await.unwrap();
+    sales.commit().await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_combines_networks_before_floors_and_clamps_only_the_display_sum() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::raw_sql("INSERT INTO shop.creator_rail_part(network,window_start,creator,volume,sales,items,collections)
+        VALUES('ethereum',0,'c',340282366920938463463374607431768211455,2,5,1),('matic',0,'c',10,3,5,1)").execute(&pool).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let page = super::creator_rail::page(&mut c, 0, 30).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(
+        (page[0].sales, page[0].items, page[0].collections),
+        (5, 10, 2)
+    );
+    assert_eq!(page[0].volume_wei, u128::MAX.to_string());
+    sqlx::query("UPDATE shop.creator_rail_part SET volume=1 WHERE network='ethereum'")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        super::creator_rail::page(&mut c, 0, 30).await.unwrap()[0].volume_wei,
+        "11"
+    );
+    sqlx::query("DELETE FROM shop.creator_rail_part WHERE network='matic'")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    assert!(
+        super::creator_rail::page(&mut c, 0, 30)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// The creators ranking's window reads on this test's thread.
 fn creators_window_reads() -> usize {
     super::shop::CREATORS_WINDOW_READS.with(std::cell::Cell::get)
@@ -9413,25 +11761,32 @@ async fn expiring_publication_and_lock(
     (lock, pid)
 }
 
-/// The query a request blocked on `holder`'s lock is running.
+/// The query a request blocked on `holder`'s lock is running. Its text is read
+/// once the request waits: one statement can see the wait and the text of the
+/// query before.
 async fn blocked_query(pool: &PgPool, holder: i32) -> String {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let blocked: i32 = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let query: Option<String> = sqlx::query_scalar(
-                "SELECT query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
+            let pid = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
             )
             .bind(holder)
             .fetch_optional(pool)
             .await
             .unwrap();
-            if let Some(query) = query {
-                break query;
+            if let Some(pid) = pid {
+                break pid;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("a request waits on the lock")
+    .expect("a request waits on the lock");
+    sqlx::query_scalar("SELECT query FROM pg_stat_activity WHERE pid = $1")
+        .bind(blocked)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// A ranking answers only while the sales history its snapshot took is
@@ -10324,8 +12679,9 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     let (status, body) = import().await;
     assert_eq!(refused(status, &body), index, "a rewind: import: {body}");
 
-    // The creator directory: filed under the index serving Polygon, then
-    // anew under the mirrors once Polygon is handed back.
+    // The creator directory, which creator search reads: filed under the
+    // index serving Polygon, then anew under the mirrors once Polygon is
+    // handed back.
     sqlx::query("UPDATE shop.chain_cursor SET folded_block = 100, folded_at = timezone('UTC', now()) WHERE indexer = 'collections'")
         .execute(&pool)
         .await
@@ -10343,7 +12699,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
             .is_ok()
         }
     };
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(filed("mirror|index:matic").await);
     assert!(
@@ -10364,7 +12720,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     .execute(&pool)
     .await
     .unwrap();
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         filed("mirror").await,
@@ -10885,6 +13241,277 @@ async fn sepolia_owner_pages_require_the_matching_publications_and_keep_the_wire
     db.drop().await;
 }
 
+/// `tenant` narrows a rented LAND page to what the wallet rents now, and
+/// `rentalDays` an `isOnRent` page to listings with a period that takes them.
+#[tokio::test]
+async fn rented_land_pages_apply_the_tenant_and_the_rental_days() {
+    use crate::land_authz::LAND_MAINNET;
+    use crate::rentals::index::{RENTALS_MAINNET as VENUE, tests::seed_listing};
+    const DAY: i64 = 86_400;
+
+    let Some(db) = super::tests::support::OwnDb::create("tenant_land_pages").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut settings = Settings::for_tests();
+    settings.eth_network = "mainnet".into();
+    settings.market.indexes.nft_enabled = true;
+    let app = market_router(Arc::new(super::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    let land = LAND_MAINNET.land_registry;
+    let estate = LAND_MAINNET.estate_registry;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.index_cursor(network,land_registry,estate_registry,last_block,folded_block,folded_at,full_replay_started)
+         VALUES ('ethereum-mainnet','{land}','{estate}',40,40,timezone('UTC',now()),true);
+         INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id)
+         VALUES ('nft','ethereum',0,40,40,timezone('UTC',now()),true,1),
+                ('rentals','ethereum',0,40,40,timezone('UTC',now()),true,1);
+         INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+         SELECT '{land}',id,'{VENUE}',0,id,1,0 FROM generate_series(1,7) id;"
+    ))).execute(pool).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut listings = Vec::new();
+    // Token, tenant, days since the rent, its days, whether it extends one.
+    for (block, (token, tenant, ago, days, extension)) in [
+        ("1", WALLET_A, 1, 7, false),
+        // Over, and not claimed by its lessor yet.
+        ("2", WALLET_A, 9, 7, false),
+        ("3", WALLET_B, 1, 7, false),
+        // The extension's own days are over; the whole period is not.
+        ("4", WALLET_A, 9, 9, false),
+        ("4", WALLET_A, 2, 1, true),
+        // Rented again by another wallet, with no claim in between.
+        ("5", WALLET_A, 9, 7, false),
+        ("5", WALLET_B, 1, 7, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let signature = format!("0xa{block}");
+        let started = now - ago * DAY;
+        sqlx::query(
+            "INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,signer,tenant,rental_days,price_per_day,is_extension,signature,tx_hash)
+             VALUES ('ethereum',$1,'rented',$2,$3::numeric,$4,0,$5,$6,$7,$8,1,$9,$10,'0x02')",
+        )
+        .bind(VENUE).bind(land).bind(token).bind(block as i64 + 1).bind(started).bind(CREATOR)
+        .bind(tenant).bind(days).bind(extension).bind(&signature)
+        .execute(pool).await.unwrap();
+        let id = seed_listing(pool, land, token, ["0"; 3], &signature, CREATOR, VENUE).await;
+        sqlx::query(
+            "WITH l AS (UPDATE signatures.rental_listings SET tenant=$2 WHERE id=$1)
+             UPDATE signatures.rentals SET status='executed',rented_days=$3,
+               started_at=timezone('UTC',to_timestamp($4)),created_at=timezone('UTC',to_timestamp($4)) WHERE id=$1",
+        )
+        .bind(id).bind(tenant).bind(days).bind(started)
+        .execute(pool).await.unwrap();
+        listings.push(id.to_string());
+    }
+    // Two open listings: 1 to 30 days, and 60 to 90.
+    seed_listing(pool, land, "6", ["0"; 3], "0xb6", CREATOR, VENUE).await;
+    let long = seed_listing(pool, land, "7", ["0"; 3], "0xb7", CREATOR, VENUE).await;
+    sqlx::query("UPDATE signatures.rental_periods SET min_days=60,max_days=90 WHERE rental_id=$1")
+        .bind(long)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let page = |query: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) =
+                get(app, &format!("/v1/nfts?isLand=true&isOnRent=true&{query}")).await;
+            assert_eq!(code, StatusCode::OK, "{query}: {body}");
+            let mut rows: Vec<(String, String)> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    (text(&r["nft"]["tokenId"]), text(&r["rental"]["id"]))
+                })
+                .collect();
+            assert_eq!(body["total"], rows.len(), "{query}: {body}");
+            rows.sort();
+            rows
+        }
+    };
+    let row = |token: &str, listing: usize| (token.to_owned(), listings[listing].clone());
+    let rented = |tenant: &str| format!("tenant={tenant}&rentalStatus=executed");
+    assert_eq!(page(rented(WALLET_A)).await, [row("1", 0), row("4", 4)]);
+    assert_eq!(page(rented(WALLET_B)).await, [row("3", 2), row("5", 6)]);
+    assert_eq!(page(rented(CREATOR)).await, []);
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    let tokens = |rows: Vec<(String, String)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(tokens(page("rentalDays=7".into()).await), ["6"]);
+    assert_eq!(tokens(page("rentalDays=75".into()).await), ["7"]);
+    assert_eq!(
+        tokens(page("rentalDays=7&rentalDays=75".into()).await),
+        ["6", "7"]
+    );
+    assert_eq!(
+        tokens(page("rentalDays=45".into()).await),
+        Vec::<String>::new()
+    );
+    // A repeated day counts once; more than fifty different ones are refused.
+    let days = |n: i64| (0..n).map(|d| format!("&rentalDays={}", d % 60 + 1));
+    assert_eq!(tokens(page("rentalDays=7&".repeat(60)).await), ["6"]);
+    assert_eq!(tokens(page(days(50).collect()).await), ["6"]);
+    let query: String = days(60).collect();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true{query}");
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        "The value of the rentalDays parameter is invalid: 60 days (max 50)"
+    );
+
+    // What a wallet rents now comes from the published rentals index.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block=NULL WHERE indexer='rentals'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let uri = format!("/v1/nfts?isLand=true&isOnRent=true&{}", rented(WALLET_A));
+    let (code, body) = get(app.clone(), &uri).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "rentals-index");
+    assert_eq!(page("rentalStatus=executed".into()).await.len(), 5);
+    db.drop().await;
+}
+
+/// The emote gender narrows the catalogue, and a category the catalogue does
+/// not hold has no rows.
+#[tokio::test]
+async fn the_catalogue_applies_the_emote_gender_and_the_category() {
+    let graph = FakeGraph::new();
+    let url = serve_graph(graph).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let contract = contract_of(&tag(), 1);
+    for (id, kind, shapes) in [
+        ("1", "emote_v1", vec!["BaseMale"]),
+        ("2", "emote_v1", vec!["BaseMale", "BaseFemale"]),
+        ("3", "wearable_v2", vec!["BaseMale", "BaseFemale"]),
+    ] {
+        seed_item_row(pool, &contract, id, CREATOR).await;
+        sqlx::query(
+            "UPDATE shop.items SET item_type=$3, body_shapes=$4, price=item_id, search_is_collection_approved=true,
+             search_is_store_minter=true WHERE contract_address=$1 AND item_id=$2::numeric",
+        )
+        .bind(&contract)
+        .bind(id)
+        .bind(kind)
+        .bind(shapes)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT m, n, 'test', timezone('UTC', now())
+         FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        pool,
+        &super::chain_walk::ChainNet::ALL,
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let app = || market_router(state.clone());
+    for version in [1, 2] {
+        for (query, expected) in [
+            ("", vec!["1", "2", "3"]),
+            ("&emoteGender=male", vec!["1", "2"]),
+            ("&emoteGender=female", vec!["2"]),
+            ("&emoteGender=unisex", vec!["2"]),
+            ("&category=wearable", vec!["3"]),
+            ("&category=ens", vec![]),
+            ("&category=parcel", vec![]),
+            ("&category=estate", vec![]),
+        ] {
+            let uri = format!("/v{version}/catalog?isOnSale=true{query}");
+            let (code, page) = get(app(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {page}");
+            let ids: Vec<&str> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["itemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{uri}");
+            assert_eq!(page["total"], expected.len(), "{uri}");
+        }
+    }
+    own.drop().await;
+}
+
+/// The favorites hold item ids in lower case. A caller may send the contract
+/// with its checksum, in the path it signed or in the query.
+#[tokio::test]
+async fn favorites_take_an_item_id_in_any_case() {
+    let Some((state, own)) = state_over_own("http://127.0.0.1", true).await else {
+        return;
+    };
+    let pool = &own.pool;
+    let lower = "0x00000000000000000000000000000000000000ab-0";
+    let sent = "0x00000000000000000000000000000000000000AB-0";
+    seed_item_row(pool, lower.trim_end_matches("-0"), "0", CREATOR).await;
+    let path = format!("/v1/picks/{sent}");
+    let write = async |method: &str| {
+        let headers = signed_headers(&method.to_lowercase(), &path, "{}", true).await;
+        call(market_router(state.clone()), method, &path, headers, None).await
+    };
+    let count = async |id: &str| {
+        let uri = format!("/v1/picks/stats?itemId={id}");
+        let (status, body) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["itemId"], id);
+        body["data"][0]["count"].as_i64().unwrap()
+    };
+    let (status, body) = write("POST").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["pickedByUser"], true);
+    assert_eq!((count(sent).await, count(lower).await), (1, 1));
+    let (status, body) = write("DELETE").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((count(sent).await, count(lower).await), (0, 0));
+
+    // The routes of a list, as the picks routes above.
+    state.set_marketplace_features(true);
+    let picks = format!("/v1/lists/{}/picks", lists::DEFAULT_LIST_ID);
+    let listed = async |id: &str| {
+        let headers = signed_headers("get", "/v1/lists", "{}", true).await;
+        let uri = format!("/v1/lists?itemId={id}");
+        let (status, body) = call(market_router(state.clone()), "GET", &uri, headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"]["results"][0]["isItemInList"].as_bool()
+    };
+    let headers = signed_headers("post", &picks, "{}", true).await;
+    let pick = Some(json!({ "itemId": sent }));
+    let (status, body) = call(market_router(state.clone()), "POST", &picks, headers, pick).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["data"]["itemId"], lower);
+    assert_eq!(
+        (listed(sent).await, listed(lower).await),
+        (Some(true), Some(true))
+    );
+    let path = format!("{picks}/{sent}");
+    let headers = signed_headers("delete", &path, "{}", true).await;
+    let (status, body) = call(market_router(state.clone()), "DELETE", &path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(sent).await, Some(false));
+    own.drop().await;
+}
+
 /// Cancelling an optional V3 statement leaves the parcel page's required
 /// rental read usable on the same snapshot.
 #[tokio::test]
@@ -10967,6 +13594,7 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
         return;
     };
     let mut settings = Settings::for_tests();
+    settings.data_writes_enabled = true;
     settings.eth_network = "mainnet".into();
     settings.market.indexes.nft_enabled = true;
     let state = Arc::new(super::MarketplaceState::new(
@@ -11012,6 +13640,52 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     // Rentals has walked to 38 but published through 30. The owner page
     // stays available and the event at 35 cannot change its published answer.
     run(rent(land, 2, 35, 0, WALLET_B, false)).await;
+    // The Account route includes a venue-listed parcel for its current
+    // lessor. Admission still depends on the global Rentals/LAND frontier.
+    super::trade_events::tests::publish_cursors(&db.pool).await;
+    run(format!("INSERT INTO shop.nft_order(network,contract_address,token_id,order_id,marketplace_address,
+                    status,seller,price,expires_at,created_at,updated_at,updated_block,updated_log)
+        VALUES ('ethereum','{land}',2,'venue-order','{VENUE}','open','{VENUE}',42,4102444800000,1,1,1,0)")).await;
+    republish_nft(&db.pool).await;
+    let account_url = format!("{owner_url}&isOnSale=true&first=24&skip=0");
+    let (status, exact) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{exact}");
+    assert_eq!(exact["total"], 1, "{exact}");
+    assert_eq!(exact["data"][0]["nft"]["owner"], VENUE);
+    assert_eq!(exact["data"][0]["order"]["id"], "venue-order");
+    let generation = super::account_listing::build(&db.pool).await.unwrap();
+    super::account_listing::activate(&db.pool, generation)
+        .await
+        .unwrap();
+    let (status, fast) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{fast}");
+    assert_eq!(fast, exact);
+    run(format!("INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+        VALUES ('{land}',7,'{VENUE}',0,7,31,0);
+        INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
+        VALUES ('{land}',7,'transfer',31,0,310,'{VENUE}')")).await;
+    let (status, unrelated_arrival) = get(app.clone(), &account_url).await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{unrelated_arrival}"
+    );
+    assert_eq!(unrelated_arrival["source"], "rentals-index");
+    run("UPDATE shop.chain_cursor SET folded_block=31 WHERE indexer='rentals'".into()).await;
+    let (status, caught_up) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{caught_up}");
+    assert_eq!(caught_up, exact);
+    run(format!("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
+         VALUES ('ethereum',11,0,500,'order_successful','{VENUE}','{land}',2),
+                ('ethereum',13,0,400,'order_successful','{VENUE}','{land}',2)")).await;
+    let (status, sold) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{sold}");
+    assert_eq!(sold["data"][0]["nft"]["soldAt"], 500_000);
+    run("DELETE FROM shop.nft_event WHERE network='ethereum' AND block_number=11".into()).await;
+    let (status, rewound) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{rewound}");
+    assert_eq!(rewound["data"][0]["nft"]["soldAt"], 400_000);
+
     let mut tokens = std::collections::BTreeMap::new();
     for skip in 0..3 {
         let (code, result) = get(app.clone(), &format!("{owner_url}&first=1&skip={skip}")).await;
@@ -11059,6 +13733,9 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     let (code, result) = get(app.clone(), &owner_url).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 2, "a claim removes the parcel");
+    let (status, after_claim) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{after_claim}");
+    assert_eq!(after_claim["total"], 0);
     let transfer = |block: i64, log: i32, owner: &str| {
         format!(
         "INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
@@ -11089,6 +13766,9 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
          VALUES ('{land}',2,'transfer',36,1,360,'{VENUE}');
          UPDATE land_authz.token_right SET updated_block=36,updated_log=1 WHERE token_address='{land}' AND token_id=2"
     )).await;
+    let (status, lagged) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{lagged}");
+    assert_eq!(lagged["source"], "rentals-index");
     for owner in [
         WALLET_A,
         WALLET_B,
@@ -11103,16 +13783,33 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     )
     .await;
     // The latest rent for B preceded the new arrival, even with a rent
-    // earlier in the same block. A later log reestablishes custody.
+    // earlier in the same block. The arrival log itself qualifies.
     run(rent(land, 2, 36, 0, WALLET_B, false)).await;
     let url_b = format!("/v1/nfts?owner={WALLET_B}&category=parcel");
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 0);
-    run(rent(land, 2, 36, 2, WALLET_B, false)).await;
+    run(rent(land, 2, 36, 1, WALLET_B, false)).await;
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 1);
+    let account_b = format!("/v1/nfts?owner={WALLET_B}&isOnSale=true&first=24&skip=0");
+    let (status, reattributed) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::OK, "{reattributed}");
+    assert_eq!(reattributed["total"], 1);
+    assert_eq!(reattributed["data"][0]["nft"]["owner"], VENUE);
+    assert_eq!(reattributed["data"][0]["order"]["id"], "venue-order");
+    // Rewinding the rental fold hides the qualifying rent. Once the fold
+    // returns to the arrival height, the venue order belongs on B's page again.
+    run("UPDATE shop.chain_cursor SET folded_block=35 WHERE indexer='rentals'".into()).await;
+    let (status, rewound_rental) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rewound_rental}");
+    assert_eq!(rewound_rental["source"], "rentals-index");
+    run("UPDATE shop.chain_cursor SET folded_block=36 WHERE indexer='rentals'".into()).await;
+    let (status, restored) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored, reattributed);
+    run("UPDATE shop.chain_cursor SET folded_block=40 WHERE indexer='rentals'".into()).await;
     run(format!("INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,tx_hash)
         VALUES ('ethereum','{VENUE}','claimed','{estate}',3,38,1,380,'0x04')")).await;
     let (code, result) = get(app.clone(), &format!("{owner_url}&category=estate")).await;
@@ -11141,6 +13838,46 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     assert_eq!(result["source"], "rentals-index");
     let (code, result) = get(app.clone(), &format!("{owner_url}&category=wearable")).await;
     assert_eq!(code, StatusCode::OK, "{result}");
+    // One registry can also name a collection. Both source rows appear,
+    // but the post-page v3 order is consumed once, in response order.
+    let trade_market =
+        super::trade_events::marketplaces(super::chain_walk::ChainNet::Ethereum)[0].0;
+    run(format!("INSERT INTO shop.chain_cursor(indexer, network, start_block,last_block,folded_block,folded_at,full_history,chain_id)
+        VALUES ('rentals','ethereum',0,40,40,timezone('UTC',now()),true,1);
+        INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','{land}',1,'collection','{WALLET_A}','{WALLET_A}','test:land',true,true,false,1,1,1,now());
+        INSERT INTO shop.items(network,contract_address,item_id,chain_id,item_type,urn,creator,rarity,total_supply,max_supply,available,price,name,category,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','{land}',1,1,'wearable_v1','test:land:item','{WALLET_A}','rare',1,1,0,1,'item','hat',1,1,1,now());
+        INSERT INTO shop.nft(network,contract_address,token_id,owner,wearable_id,issued_id,minted_at,minted_block,transferred_at,transferred_block,transferred_log)
+        VALUES ('ethereum','{land}',20,'{WALLET_A}','item',20,200,20,200,20,0);
+        INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+        VALUES ('{land}',20,'{WALLET_A}',0,20,20,9);
+        INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
+        VALUES ('{land}',20,'transfer',20,9,200,'{WALLET_A}');
+        INSERT INTO shop.trades(id,network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since,contract)
+        VALUES (md5('overlap')::uuid,'ETHEREUM',1,'overlap-sig','overlap-hash','{{}}','{WALLET_A}','public_nft_order','2100-01-01','2000-01-01','{trade_market}');
+        INSERT INTO shop.trade_assets(id,trade_id,direction,asset_type,contract_address,extra)
+        VALUES (md5('overlap-sent')::uuid,md5('overlap')::uuid,'sent',3,'{land}','0x'),
+               (md5('overlap-payment')::uuid,md5('overlap')::uuid,'received',1,'{CREATOR}','0x');
+        INSERT INTO shop.trade_assets_erc721(asset_id,token_id) VALUES (md5('overlap-sent')::uuid,'20');
+        INSERT INTO shop.trade_assets_erc20(asset_id,amount) VALUES (md5('overlap-payment')::uuid,11);
+        INSERT INTO shop.trade_chain_state(trade_id,network,status,folded_block)
+        VALUES (md5('overlap')::uuid,'ethereum','open',0)")).await;
+    republish_nft(&db.pool).await;
+    super::account_listing::deactivate(&db.pool).await.unwrap();
+    let (status, overlap) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{overlap}");
+    assert_eq!(overlap["total"], 2, "{overlap}");
+    assert_eq!(overlap["data"][0]["nft"]["category"], "wearable");
+    assert_eq!(overlap["data"][1]["nft"]["category"], "parcel");
+    assert!(overlap["data"][0]["order"].is_object());
+    assert!(overlap["data"][1]["order"].is_null());
+    super::account_listing::activate(&db.pool, generation)
+        .await
+        .unwrap();
+    let (status, published) = get(app, &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    assert_eq!(published, overlap);
     db.drop().await;
 }
 
@@ -12137,7 +14874,7 @@ async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publica
             CREATOR,
             Asset {
                 asset_type: 1,
-                contract: "0x2222222222222222222222222222222222222222".into(),
+                contract: listings::mana_token(1).unwrap().into(),
                 value: "100".into(),
             },
             Asset {
@@ -12271,7 +15008,7 @@ async fn a_mirrored_ethereum_nft_bid_read_skips_the_land_cursor() {
         CREATOR,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(1).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -12335,7 +15072,7 @@ async fn a_mirrored_token_bid_waits_for_its_sellers_nft_publication() {
         CREATOR,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -12480,7 +15217,7 @@ async fn a_mirrored_ethereum_bid_waits_for_its_sellers_fresh_published_owner() {
     .unwrap();
     let mana = || Asset {
         asset_type: 1,
-        contract: "0x2222222222222222222222222222222222222222".into(),
+        contract: listings::mana_token(1).unwrap().into(),
         value: "100".into(),
     };
     let token = |contract: &str, id: &str| Asset {
@@ -12632,7 +15369,7 @@ async fn item_only_bids_on_a_walker_do_not_require_an_ethereum_graph() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -12676,7 +15413,7 @@ async fn an_item_bid_takes_its_creator_from_an_item_of_its_chain() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -12968,7 +15705,7 @@ async fn ethereum_bids_come_from_the_bid_book_with_land_sellers_from_the_land_in
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(1).unwrap().into(),
             value: "100".into(),
         },
         Asset {
@@ -13152,7 +15889,7 @@ async fn an_amoy_item_bid_requires_a_verified_amoy_creator() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(80_002).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -13297,7 +16034,7 @@ async fn a_graph_backed_bids_page_releases_its_local_snapshot_before_the_graph()
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -13369,7 +16106,7 @@ async fn the_bids_legs_read_the_snapshot_their_readiness_checked() {
         WALLET_B,
         Asset {
             asset_type: 1,
-            contract: "0x2222222222222222222222222222222222222222".into(),
+            contract: listings::mana_token(137).unwrap().into(),
             value: "9000000000000000000".into(),
         },
         Asset {
@@ -13900,6 +16637,11 @@ async fn catalog_resales_read_the_published_legacy_book_and_v3_listings() {
     .execute(pool)
     .await
     .unwrap();
+    // The price sorts need a rate.
+    sqlx::query("INSERT INTO economy.price_snapshots (mana_usd) VALUES (0.02)")
+        .execute(pool)
+        .await
+        .unwrap();
 
     let token = |item: u64, serial: u64| {
         ((alloy_primitives::U256::from(item) << 216u32) | alloy_primitives::U256::from(serial))
@@ -14584,6 +17326,747 @@ async fn catalog_serves_the_verified_amoy_rows_with_their_chain_id() {
     own.drop().await;
 }
 
+/// `items` of `contract` on Polygon by [`CREATOR`], approved, behind fresh
+/// mirror passes, nft publication and trade cursors, with a MANA spot at 0.02
+/// for the credit routes.
+async fn served_items_market(pool: &PgPool, contract: &str, items: &[&str]) {
+    for item in items {
+        seed_item_row(pool, contract, item, CREATOR).await;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = '{contract}';
+         INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
+         SELECT m,n,'test',timezone('UTC',now())
+         FROM unnest(ARRAY['collections','items']) m CROSS JOIN unnest(ARRAY['ethereum','matic']) n;
+         INSERT INTO economy.price_snapshots (source, mana_usd, taken_at)
+         VALUES ('coingecko', 0.02, timezone('UTC', now()))"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    super::trade_events::tests::publish_cursors(pool).await;
+}
+
+/// An order that asks in US dollars is compared with the MANA ones at the
+/// current rate, in the filters and the price sorts, and each row names the
+/// unit of its own `price`.
+#[tokio::test]
+async fn item_prices_are_compared_in_mana_and_name_their_currency() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    served_items_market(pool, &contract, &["1", "2", "3", "4", "5"]).await;
+    let ether = |amount: u64| format!("{amount}000000000000000000");
+    let order_of =
+        async |contract: &str, creator: &str, item: &str, asset_type: i32, amount: u64| {
+            insert_trade(
+                pool,
+                "public_item_order",
+                creator,
+                Asset {
+                    asset_type: 4,
+                    contract: contract.to_owned(),
+                    value: item.into(),
+                },
+                Asset {
+                    asset_type,
+                    contract: listings::mana_token(137).unwrap().into(),
+                    value: ether(amount),
+                },
+            )
+            .await
+            .0
+        };
+    let order = async |item: &str, asset_type: i32, amount: u64| {
+        order_of(&contract, CREATOR, item, asset_type, amount).await
+    };
+    // At 0.02 USD per MANA: 2,000, 100 and, of the two orders of item 4, 500 and
+    // 300 MANA. `/v1/items` shows the one with the highest id: 300.
+    order("1", 2, 40).await;
+    order("2", 1, 100).await;
+    let shown = order("4", 2, 10).await.max(order("4", 2, 10).await);
+    sqlx::query(
+        "WITH asked AS (UPDATE shop.trade_assets SET asset_type = 1
+                        WHERE trade_id = $1::uuid AND direction = 'received' RETURNING id)
+         UPDATE shop.trade_assets_erc20 e SET amount = $2::numeric FROM asked WHERE e.asset_id = asked.id",
+    )
+    .bind(shown)
+    .bind(ether(300))
+    .execute(pool)
+    .await
+    .unwrap();
+    // Item 3 is sold by the store; nothing sells item 5.
+    sqlx::query(
+        "UPDATE shop.items SET search_is_store_minter = true, price = $2::numeric
+         WHERE contract_address = $1 AND item_id = 3",
+    )
+    .bind(&contract)
+    .bind(ether(400))
+    .execute(pool)
+    .await
+    .unwrap();
+    let app = || market_router(state.clone());
+    let ids = |body: &Value| -> Vec<String> {
+        let rows = body["data"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["itemId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (query, page) in [
+        ("sortBy=cheapest", vec!["2", "4", "3", "1", "5"]),
+        ("sortBy=cheapest&first=2", vec!["2", "4"]),
+        ("isOnSale=true&sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("maxPrice=350&sortBy=cheapest", vec!["2", "4"]),
+        ("minPrice=350&sortBy=cheapest", vec!["3", "1"]),
+        ("minPrice=2000", vec!["1"]),
+        ("minPrice=2001", vec![]),
+        ("isOnSale=true&sortBy=name", vec!["1", "2", "3", "4"]),
+        ("isOnSale=false", vec!["5"]),
+        ("sortBy=recently_listed", vec!["4", "2", "1", "3", "5"]),
+    ] {
+        let uri = format!("/v1/items?contractAddress={contract}&{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+    }
+    // Another creator's contract, with more items than are read one by one: a
+    // read that names contracts, URNs or creators takes the orders of only the
+    // contracts it reaches, at once.
+    let other = contract_of(&tag(), 2);
+    let other_creator = "0xdddddddddddddddddddddddddddddddddddddddd";
+    for item in 6..=16 {
+        seed_item_row(pool, &other, &item.to_string(), other_creator).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = $1",
+    )
+    .bind(&other)
+    .execute(pool)
+    .await
+    .unwrap();
+    order_of(&other, other_creator, "6", 1, 200).await;
+    order_of(&other, other_creator, "7", 2, 1).await;
+    let urn = |contract: &str, item: &str| {
+        format!("urn:decentraland:matic:collections-v2:{contract}:{item}")
+    };
+    let both = format!("contractAddress={contract}&contractAddress={other}");
+    let upper = other.to_uppercase().replace("0X", "0x");
+    let (second, seventh) = (urn(&contract, "2"), urn(&other, "7"));
+    for (query, page, orders) in [
+        (
+            "isOnSale=true&sortBy=cheapest".to_owned(),
+            vec!["7", "2", "6", "4", "3", "1"],
+            Some(5),
+        ),
+        (
+            format!("{both}&isOnSale=true&sortBy=cheapest"),
+            vec!["7", "2", "6", "4", "3", "1"],
+            Some(5),
+        ),
+        (
+            format!("{both}&sortBy=recently_listed&first=5"),
+            vec!["7", "6", "4", "2", "1"],
+            Some(5),
+        ),
+        (
+            format!("contractAddress={upper}&sortBy=cheapest&first=2"),
+            vec!["7", "6"],
+            Some(2),
+        ),
+        (
+            format!("creator={other_creator}&minPrice=100"),
+            vec!["6"],
+            Some(2),
+        ),
+        (
+            format!("creator={CREATOR}&maxPrice=350&sortBy=cheapest"),
+            vec!["2", "4"],
+            None,
+        ),
+        (
+            format!("urn={second}&urn={seventh}&sortBy=cheapest"),
+            vec!["7", "2"],
+            None,
+        ),
+        (
+            "urn=urn:decentraland:matic:none&isOnSale=true".to_owned(),
+            vec![],
+            None,
+        ),
+    ] {
+        let uri = format!("/v1/items?{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+        let price = |id: &str| match id {
+            "1" => ether(40),
+            "2" => ether(100),
+            "3" => ether(400),
+            "4" => ether(300),
+            "6" => ether(200),
+            _ => ether(1),
+        };
+        for row in body["data"].as_array().unwrap() {
+            let id = row["itemId"].as_str().unwrap();
+            assert_eq!(row["price"], price(id).as_str(), "{uri}: {row}");
+        }
+        let pairs: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let f = super::items::parse_filters(&pairs).unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let now = chrono::Utc::now().naive_utc();
+        let read = super::items::read_newest_offers(&mut conn, &f, now, None)
+            .await
+            .unwrap();
+        assert_eq!(read.map(|read| read.len()), orders, "{uri}");
+    }
+    let (_, body) = get(app(), "/v1/items?isOnSale=false&first=100").await;
+    assert_eq!(body["total"], 10, "{body}");
+    for (query, page) in [
+        ("sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("sortBy=most_expensive", vec!["1", "3", "4", "2"]),
+        ("onlyMinting=true&sortBy=cheapest", vec!["2", "4", "3", "1"]),
+        ("maxPrice=350&sortBy=cheapest", vec!["2", "4"]),
+        // Item 4 by its order in the range, which is then the one it shows.
+        ("minPrice=350&sortBy=cheapest", vec!["3", "4", "1"]),
+    ] {
+        let uri = format!("/v2/catalog?contractAddress={contract}&isOnSale=true&{query}");
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(ids(&body), page, "{uri}: {body}");
+    }
+    // The amounts stay as signed, beside their unit.
+    for route in ["/v1/items?", "/v2/catalog?isOnSale=true&"] {
+        let (_, body) = get(app(), &format!("{route}contractAddress={contract}")).await;
+        for (item, price, currency) in [
+            ("1", ether(40), "USD"),
+            ("2", ether(100), "MANA"),
+            ("3", ether(400), "MANA"),
+            ("4", ether(300), "MANA"),
+        ] {
+            let rows = body["data"].as_array().unwrap();
+            let row = rows.iter().find(|row| row["itemId"] == item).unwrap();
+            assert_eq!(row["price"], price.as_str(), "{route} {row}");
+            assert_eq!(row["priceCurrency"], currency, "{route} {row}");
+        }
+    }
+    let (_, body) = get(
+        app(),
+        &format!("/v1/items?contractAddress={contract}&itemId=5"),
+    )
+    .await;
+    assert!(body["data"][0].get("priceCurrency").is_none(), "{body}");
+    let histogram = format!("/v1/prices?contractAddress={contract}&category=wearable");
+    let (status, body) = get(app(), &histogram).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({ (ether(100)): 1, (ether(300)): 1, (ether(400)): 1, (ether(2000)): 1 }),
+    );
+
+    // Without a rate, what asks by price is refused as `/v3/catalog/items` is.
+    sqlx::query("DELETE FROM economy.price_snapshots")
+        .execute(pool)
+        .await
+        .unwrap();
+    state.readers.clear();
+    for (uri, served) in [
+        (format!("/v1/items?contractAddress={contract}"), true),
+        (
+            format!("/v1/items?contractAddress={contract}&sortBy=cheapest"),
+            false,
+        ),
+        (
+            format!("/v1/items?contractAddress={contract}&minPrice=1"),
+            false,
+        ),
+        // What is not on sale is sorted by no price.
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=cheapest"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&sortBy=most_expensive"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=false&minPrice=1"),
+            false,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true"),
+            true,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true&sortBy=cheapest"),
+            false,
+        ),
+        (
+            format!("/v2/catalog?contractAddress={contract}&isOnSale=true&maxPrice=5"),
+            false,
+        ),
+        (histogram, false),
+    ] {
+        let (status, body) = get(app(), &uri).await;
+        if served {
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        } else {
+            assert_eq!(
+                (status, body["source"].as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, Some("mana-price-poll")),
+                "{uri}: {body}"
+            );
+        }
+    }
+    own.drop().await;
+}
+
+/// A catalogue row's cheapest and dearest prices are those by their value in
+/// MANA, each with its amount as signed and the unit of that amount.
+#[tokio::test]
+async fn catalogue_price_bounds_are_chosen_in_mana_and_name_their_currency() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    let ether = |amount: u64| format!("{amount}000000000000000000");
+    let mana = listings::mana_token(137).unwrap();
+    let token = |item: u64, serial: u64| {
+        ((alloy_primitives::U256::from(item) << 216u32) | alloy_primitives::U256::from(serial))
+            .to_string()
+    };
+    let nft = async |item: u64, serial: u64| {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id,
+             minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+             VALUES ('matic', $1, $2::numeric, $3, $4, 1, 1, 1, 0, 1)",
+        )
+        .bind(&contract)
+        .bind(token(item, serial))
+        .bind(WALLET_A)
+        .bind(item as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    for (item, serial) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        nft(item, serial).await;
+    }
+    let venue =
+        super::nft_index::deployments::Deployments::mainnet(super::chain_walk::ChainNet::Matic)
+            .markets[1]
+            .0;
+    sqlx::query(
+        "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address,
+         token_id, seller, price, expires_at, status, created_block, created_log, created_at,
+         updated_block, updated_log, updated_at)
+         VALUES ('matic', $1, $2, $3, $2::numeric, $4, $5::numeric, $6, 'open', 1, 0, 1, 1, 0, 1)",
+    )
+    .bind(venue)
+    .bind(token(2, 2))
+    .bind(&contract)
+    .bind(WALLET_A)
+    .bind(ether(30))
+    .bind((chrono::Utc::now().timestamp() + 3600) * 1000)
+    .execute(pool)
+    .await
+    .unwrap();
+    served_items_market(pool, &contract, &["1", "2", "3", "4"]).await;
+    let order = async |kind: &str, sent: (i32, String), asset_type: i32, amount: u64| {
+        let signer = if sent.0 == 3 { WALLET_A } else { CREATOR };
+        let sent = Asset {
+            asset_type: sent.0,
+            contract: contract.clone(),
+            value: sent.1,
+        };
+        let received = Asset {
+            asset_type,
+            contract: mana.into(),
+            value: ether(amount),
+        };
+        insert_trade(pool, kind, signer, sent, received).await;
+    };
+    // At 0.02 USD per MANA. Item 1: minted at 40 USD (2,000 MANA), resold at
+    // 3 USD (150 MANA) and at 100 MANA.
+    order("public_item_order", (4, "1".into()), 2, 40).await;
+    for (serial, asset_type, amount) in [(1, 2, 3), (2, 1, 100)] {
+        order(
+            "public_nft_order",
+            (3, token(1, serial)),
+            asset_type,
+            amount,
+        )
+        .await;
+    }
+    // Item 2: resold at 1 USD (50 MANA), and at 30 MANA by a legacy order.
+    order("public_nft_order", (3, token(2, 1)), 2, 1).await;
+    // Item 3: minted at 100 MANA and not resold. Nothing sells item 4.
+    order("public_item_order", (4, "3".into()), 1, 100).await;
+
+    let app = || market_router(state.clone());
+    let bounds = async |uri: String, item: &str| -> [Option<(String, String)>; 3] {
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let rows = body["data"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["itemId"] == item).unwrap();
+        ["minPrice", "minListingPrice", "maxListingPrice"].map(|field| {
+            let currency = row.get(format!("{field}Currency"));
+            let Some(amount) = row.get(field).and_then(Value::as_str) else {
+                assert_eq!(currency, None, "{field}: {row}");
+                return None;
+            };
+            Some((
+                amount.to_owned(),
+                currency
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ))
+        })
+    };
+    let price = |amount: u64, currency: &str| Some((ether(amount), currency.to_owned()));
+    let page = format!("/v2/catalog?contractAddress={contract}");
+    let of_item_1 = [price(100, "MANA"), price(100, "MANA"), price(3, "USD")];
+    assert_eq!(bounds(page.clone(), "1").await, of_item_1);
+    assert_eq!(
+        bounds(page.clone(), "2").await,
+        [price(30, "MANA"), price(30, "MANA"), price(1, "USD")]
+    );
+    assert_eq!(
+        bounds(page.clone(), "3").await,
+        [price(100, "MANA"), None, None]
+    );
+    assert_eq!(bounds(page.clone(), "4").await, [None, None, None]);
+    // The bounds are those of the offers in the range asked.
+    assert_eq!(
+        bounds(format!("{page}&isOnSale=true&minPrice=120"), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(3, "USD")]
+    );
+    assert_eq!(
+        bounds(
+            format!("{page}&isOnSale=true&onlyListing=true&sortBy=cheapest"),
+            "2"
+        )
+        .await[0],
+        price(30, "MANA")
+    );
+    // V1 reads the legacy orders alone.
+    let legacy = [price(30, "MANA"), price(30, "MANA"), price(30, "MANA")];
+    let v1 = format!("/v1/catalog?contractAddress={contract}&onlyListing=true");
+    assert_eq!(bounds(v1, "2").await, legacy);
+
+    // Without a rate the amounts are compared as signed, and each still names
+    // its unit.
+    sqlx::query("DELETE FROM economy.price_snapshots")
+        .execute(pool)
+        .await
+        .unwrap();
+    state.readers.clear();
+    assert_eq!(
+        bounds(page.clone(), "1").await,
+        [price(3, "USD"), price(3, "USD"), price(100, "MANA")]
+    );
+    own.drop().await;
+}
+
+/// On the Sepolia/Amoy pair `/v3/catalog/items` and `/v1/items` serve only the
+/// catalogue rows of the served chain that are proven there, in the page and
+/// in the total: the rows of a short page, and the count a full page runs. A
+/// row left on Polygon mainnet (its proof flag set, so only its chain refuses
+/// it) and an Amoy row not yet verified are in neither, and each row served
+/// names its own chain.
+#[tokio::test]
+async fn item_routes_serve_only_the_proven_rows_of_the_served_chain() {
+    // Install the process-wide served pair without changing the mainnet tests.
+    const CHILD: &str = "CATALYST_AMOY_ITEMS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::item_routes_serve_only_the_proven_rows_of_the_served_chain"
+                )
+                .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("ETH_NETWORK")
+            .env_remove("POLYGON_CHAIN_ID")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    served_items_market(pool, &contract, &["1", "2", "3", "4"]).await;
+    let mut settings = state.settings.clone();
+    settings.eth_network = "sepolia".into();
+    settings.market.indexes.chain_id_ethereum = 11_155_111;
+    settings.market.indexes.chain_id_matic = 80_002;
+    super::catalog::install_served_chains(&settings.market.indexes);
+    let testnet = market_router(Arc::new(super::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    for statement in [
+        "UPDATE shop.mirror_state SET chain_id=CASE network WHEN 'matic' THEN 80002 ELSE 11155111 END, marks_item_rows=true",
+        // 1 and 4 proven on Amoy, 2 on Amoy unproven, 3 left on Polygon mainnet.
+        "UPDATE shop.items SET chain_id = CASE WHEN item_id = 3 THEN 137 ELSE 80002 END, testnet_verified = (item_id <> 2)",
+        "UPDATE shop.collections SET chain_id=80002,testnet_verified=true WHERE network='matic'",
+        "UPDATE shop.chain_cursor SET chain_id=CASE network WHEN 'matic' THEN 80002 ELSE 11155111 END,
+          sepolia_trade_v1=(network='ethereum' AND indexer='trade_events')",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+    let urns: String = (1..=4)
+        .map(|item| format!("&urn=urn:decentraland:matic:collections-v2:{contract}:{item}"))
+        .collect();
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        for (query, page) in [
+            // A short page: its rows are the total.
+            (format!("creator={CREATOR}&first=10"), vec!["1", "4"]),
+            // A full page and the page past it: the count statement.
+            (format!("creator={CREATOR}&first=1"), vec!["1"]),
+            (format!("creator={CREATOR}&first=1&skip=1"), vec!["4"]),
+            (format!("network=MATIC{urns}&first=1&skip=2"), vec![]),
+        ] {
+            let uri = format!("{route}?{query}");
+            let (code, body) = get(testnet.clone(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 2, "{uri}: {body}");
+            let rows = body["data"].as_array().unwrap();
+            let ids: Vec<&str> = rows
+                .iter()
+                .map(|row| row["itemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, page, "{uri}: {body}");
+            assert!(
+                rows.iter().all(|row| row["chainId"] == 80_002),
+                "{uri}: {body}"
+            );
+        }
+    }
+
+    // A search reads an item's collection name only from a served collection: on
+    // the item's chain and proven there. Every item below is a proven Amoy row.
+    // `named`'s collection is served, `retained`'s is left on Polygon mainnet
+    // and `unproven`'s is an Amoy one not yet verified; one item of `retained`
+    // matches by its own name.
+    let t = tag();
+    let (named, retained, unproven) = (contract_of(&t, 2), contract_of(&t, 3), contract_of(&t, 4));
+    for (c, item) in [
+        (&named, "1"),
+        (&retained, "1"),
+        (&retained, "2"),
+        (&unproven, "1"),
+    ] {
+        seed_item_row(pool, c, item, CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET chain_id = 80002, testnet_verified = true, search_is_collection_approved = true,
+           name = CASE WHEN contract_address = $2 AND item_id = 2 THEN 'Gala hat' ELSE 'Item' END
+         WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![named.clone(), retained.clone(), unproven.clone()])
+    .bind(&retained)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.collections c SET name = v.name, chain_id = v.chain, testnet_verified = v.proven
+         FROM (VALUES ($1, 'Alpha Gala', 80002, true), ($2, 'Beta Gala', 137, true),
+                      ($3, 'Gamma Gala', 80002, false)) AS v(contract, name, chain, proven)
+         WHERE c.network = 'matic' AND c.contract_address = v.contract",
+    )
+    .bind(&named)
+    .bind(&retained)
+    .bind(&unproven)
+    .execute(pool)
+    .await
+    .unwrap();
+    let expected = [format!("{named}-1"), format!("{retained}-2")];
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        let mut paged = Vec::new();
+        for query in [
+            "search=gala&first=10",
+            // A full page and the page past it: the count statement.
+            "search=gala&first=1",
+            "search=gala&first=1&skip=1",
+        ] {
+            let uri = format!("{route}?{query}");
+            let (code, body) = get(testnet.clone(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 2, "{uri}: {body}");
+            let mut ids: Vec<String> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect();
+            if query.contains("first=1&") || query.ends_with("first=1") {
+                assert_eq!(ids.len(), 1, "{uri}: {body}");
+                paged.append(&mut ids);
+            } else {
+                ids.sort();
+                let mut all = expected.to_vec();
+                all.sort();
+                assert_eq!(ids, all, "{uri}: {body}");
+            }
+        }
+        paged.sort();
+        let mut all = expected.to_vec();
+        all.sort();
+        assert_eq!(paged, all, "{route}: the two one-row pages");
+    }
+    own.drop().await;
+}
+
+/// `/v3/catalog/items` carries an item's cheapest open item order at the value
+/// its credit price comes from, whatever the orders' ids or payments; `/v1/items`
+/// keeps the newest by id. Of a 5 USD order and a newer 9 USD one the credit
+/// catalogue carries the 5, then a 100 MANA one (2 USD at the 0.02 spot) over
+/// both. Both routes repair a thumbnail stored as a bare Polygon collection URN,
+/// as the catalog does, and keep a canonical one byte for byte, a port included.
+#[tokio::test]
+async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thumbnails() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
+    served_items_market(pool, &contract, &["1", "2", "3"]).await;
+    let usd = "5000000000000000000";
+    let offers = vec![
+        item_listing(pool, "MATIC", 137, &contract, "1", usd).await,
+        item_listing(pool, "MATIC", 137, &contract, "1", usd).await,
+    ];
+    // The newer by id asks 9 USD.
+    let newer: String = sqlx::query_scalar(
+        "WITH newer AS (SELECT max(id::text) AS id FROM shop.trades WHERE id::text = ANY($1))
+         UPDATE shop.trade_assets_erc20 e SET amount = 9000000000000000000
+         FROM shop.trade_assets a, newer
+         WHERE e.asset_id = a.id AND a.direction = 'received' AND a.trade_id::text = newer.id
+         RETURNING newer.id",
+    )
+    .bind(&offers)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let older = offers.iter().find(|id| **id != newer).unwrap().clone();
+    let app = || market_router(state.clone());
+    let item = |route: &str, item: &str| {
+        let uri = format!("{route}?contractAddress={contract}&itemId={item}");
+        let app = app();
+        async move {
+            let (code, body) = get(app, &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 1, "{uri}: {body}");
+            body["data"][0].clone()
+        }
+    };
+    let row = item("/v3/catalog/items", "1").await;
+    assert_eq!(
+        (
+            row["tradeId"].as_str(),
+            row["price"].as_str(),
+            &row["priceCredits"]
+        ),
+        (Some(older.as_str()), Some(usd), &json!(50)),
+        "{row}"
+    );
+    let row = item("/v1/items", "1").await;
+    assert_eq!(row["tradeId"].as_str(), Some(newer.as_str()), "{row}");
+    let (mana, _) = insert_trade_on(
+        pool,
+        "MATIC",
+        137,
+        "public_item_order",
+        CREATOR,
+        Asset {
+            asset_type: 4,
+            contract: contract.clone(),
+            value: "1".into(),
+        },
+        Asset {
+            asset_type: 1,
+            contract: listings::mana_token(137).unwrap().into(),
+            value: "100000000000000000000".into(),
+        },
+    )
+    .await;
+    let row = item("/v3/catalog/items", "1").await;
+    assert_eq!(
+        (row["tradeId"].as_str(), &row["priceCredits"]),
+        (Some(mana.as_str()), &json!(20)),
+        "{row}"
+    );
+
+    // Item 2's thumbnail is a bare Polygon URN behind a host with a port; item
+    // 3's is already canonical behind the same host.
+    let bare = contract.trim_start_matches("0x");
+    let contents = "https://peer.example:443/lambdas/collections/contents";
+    let canonical =
+        format!("{contents}/urn:decentraland:matic:collections-v2:{contract}:3/thumbnail");
+    for (item, image) in [
+        (
+            "2",
+            format!("{contents}/urn:decentraland:polygon:collections-v2:{bare}/thumbnail"),
+        ),
+        ("3", canonical.clone()),
+    ] {
+        sqlx::query(
+            "UPDATE shop.items SET image = $3 WHERE contract_address = $1 AND item_id = $2::numeric",
+        )
+        .bind(&contract)
+        .bind(item)
+        .bind(image)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let repaired = format!("{contents}/urn:decentraland:matic:collections-v2:0x{bare}:2/thumbnail");
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        for (item_id, thumbnail) in [("2", &repaired), ("3", &canonical)] {
+            let row = item(route, item_id).await;
+            assert_eq!(
+                row["thumbnail"].as_str(),
+                Some(thumbnail.as_str()),
+                "{route}: {row}"
+            );
+            assert_eq!(row["chainId"], 137, "{route}: {row}");
+        }
+    }
+    own.drop().await;
+}
+
 #[tokio::test]
 async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     use super::chain_walk::ChainNet;
@@ -14695,6 +18178,56 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
         (on_sale("hat").await, on_sale("shoes").await),
         (Some("42".to_string()), None)
     );
+    // A page by the hat's URN, in its `mainnet` spelling too, reads both of
+    // its orders as the page by its ID does, naming its network as the
+    // first-wear lookup does or naming none: like an ID, a URN narrows the
+    // networks that must be ready to its items', and only Ethereum is
+    // published here.
+    for version in [1, 2] {
+        for scope in ["&network=ETHEREUM", ""] {
+            let by_id = get(
+                market_router(state.clone()),
+                &format!("/v{version}/catalog?id={contract}-42{scope}&isOnSale=true"),
+            )
+            .await;
+            assert_eq!(by_id.1["total"], 1, "{}", by_id.1);
+            for network in ["ethereum", "mainnet"] {
+                let (code, data) = get(
+                    market_router(state.clone()),
+                    &format!(
+                        "/v{version}/catalog?urn=urn:decentraland:{network}:collections-v1:test:hat{scope}&isOnSale=true"
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    code,
+                    StatusCode::OK,
+                    "v{version} {network} {scope:?}: {data}"
+                );
+                assert_eq!(
+                    data["data"], by_id.1["data"],
+                    "v{version} {network} {scope:?}"
+                );
+            }
+        }
+    }
+    // A URN no item holds narrows to no network: an empty page, as for an
+    // unknown ID, not the unpublished Polygon index's 503.
+    for version in [1, 2] {
+        let (code, data) = get(
+            market_router(state.clone()),
+            &format!(
+                "/v{version}/catalog?urn=urn:decentraland:ethereum:collections-v1:test:nothing&isOnSale=true"
+            ),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "v{version}: {data}");
+        assert_eq!(
+            (&data["total"], &data["data"]),
+            (&json!(0), &json!([])),
+            "v{version}"
+        );
+    }
     sqlx::query("DELETE FROM shop.legacy_order WHERE order_id = 'legacy'")
         .execute(pool)
         .await
@@ -14735,3 +18268,87 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     }
     own.drop().await;
 }
+
+/// On a node that reads its legacy orders and bids from the subgraphs, the
+/// requests of one 30 s expiry window share their memoized pages and counts,
+/// and `/v1/orders/open-by-items` asks each network once per 5,000 rows
+/// instead of twice per contract. An order past its expiry inside the window
+/// is still left out.
+#[tokio::test]
+async fn subgraph_order_readers_bound_their_upstream_requests() {
+    let Some(own) = super::tests::support::OwnDb::create("subgraph_bounds").await else {
+        return;
+    };
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let state = Arc::new(super::MarketplaceState::new(
+        own.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        market_settings(&url, &url, true),
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    assert!(!super::owned_items::walks_here(&state));
+    super::trade_events::tests::publish_cursors(&own.pool).await;
+    // Both calls of each pair below land in one expiry window, and the order
+    // that expired a millisecond ago is past that window's start.
+    let now_ms = loop {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if (50..25_000).contains(&now_ms.rem_euclid(30_000)) {
+            break now_ms;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let contract = |i: usize| format!("0x{i:040x}");
+    let token = (alloy_primitives::U256::from(1) << 216usize) + alloy_primitives::U256::from(7);
+    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" } });
+    up.set(
+        "orders",
+        vec![
+            order("open", now_ms + 86_400_000),
+            order("expired", now_ms - 1),
+        ],
+    );
+    let app = || market_router(state.clone());
+    let upstream = || std::mem::take(&mut *up.requests.lock().unwrap()).len();
+    let ids = |body: &Value| -> Vec<String> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for uri in ["/v1/orders?status=open", "/v1/orders", "/v1/bids"] {
+        let (status, first) = get(app(), uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {first}");
+        assert_eq!(upstream(), 4, "{uri}: a page and a count on each network");
+        let (_, again) = get(app(), uri).await;
+        assert_eq!(upstream(), 0, "{uri}: answered from the memo");
+        assert_eq!(first, again, "{uri}");
+        if uri != "/v1/bids" {
+            assert_eq!(ids(&first), ["open", "open"], "{uri}: one per network");
+        }
+    }
+    let items = |n: usize| {
+        (1..=n)
+            .map(|i| format!("item={}-1", contract(i)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let by_items = format!("/v1/orders/open-by-items?{}", items(200));
+    let (status, first) = get(app(), &by_items).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(ids(&first), ["open", "open"]);
+    assert_eq!(upstream(), 40, "200 contracts of 500 rows: 20 per network");
+    let (_, again) = get(app(), &by_items).await;
+    assert_eq!(upstream(), 0, "answered from the memo");
+    assert_eq!(first, again);
+    let (status, small) = get(app(), &format!("{by_items}&perContract=25")).await;
+    assert_eq!(status, StatusCode::OK, "{small}");
+    assert_eq!(ids(&small), ["open", "open"]);
+    assert_eq!(upstream(), 2, "5,000 rows: one request per network");
+    own.drop().await;
+}
+
+#[path = "trade_listing_checks/fixture_routes.rs"]
+mod fixture_routes;

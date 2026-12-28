@@ -209,10 +209,12 @@ export function useTransformInput(sdk: SdkContextValue | null): TransformInputVi
     if (!events) return;
     const close = () => setState(null);
     events.on('pick', close);
+    events.on('areaSelect', close);
     events.on('gizmoDrag', close);
     events.on('gizmoCommit', close);
     return () => {
       events.off('pick', close);
+      events.off('areaSelect', close);
       events.off('gizmoDrag', close);
       events.off('gizmoCommit', close);
     };

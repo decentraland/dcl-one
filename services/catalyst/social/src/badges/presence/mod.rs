@@ -6,7 +6,7 @@
 //! Input: every verified LiveKit join and leave, which the gatekeeper hands
 //! to [`sink::EventSink`]; it stores them in `social.presence_events` before
 //! the webhook is acknowledged. The
-//! leased `badges-presence` job applies the stored events in order, one
+//! leased `badges-presence` handler applies the stored events in order, one
 //! transaction per event that also deletes it ([`engine`]); the leased
 //! `badges-presence-sweep` job closes visits whose leave was lost
 //! ([`sweeper`]) against this process's LiveKit occupancy. Grants go through
@@ -346,23 +346,15 @@ fn gives_up(failures: &mut HashMap<i64, u32>, seq: i64, error: &sqlx::Error, age
 /// Errors a later pass can clear: the connection or pool, a timeout or
 /// cancel, a serialization or deadlock conflict, a read-only failover.
 fn is_transient(error: &sqlx::Error) -> bool {
-    match error {
-        sqlx::Error::Io(_)
-        | sqlx::Error::Tls(_)
-        | sqlx::Error::Protocol(_)
-        | sqlx::Error::PoolTimedOut
-        | sqlx::Error::PoolClosed
-        | sqlx::Error::WorkerCrashed
-        | sqlx::Error::BeginFailed => true,
-        sqlx::Error::Database(e) => e.code().is_some_and(|code| {
-            // 08 connection, 53 resources, 57 cancel/shutdown
-            ["08", "53", "57"]
-                .iter()
-                .any(|class| code.starts_with(class))
-                || matches!(code.as_ref(), "40001" | "40P01" | "55P03" | "25006")
-        }),
-        _ => false,
-    }
+    crate::shared::postgres::write_connection_unavailable(error)
+        || error
+            .as_database_error()
+            .and_then(|db| db.code())
+            .is_some_and(|code| {
+                code.starts_with("53")
+                    || code.starts_with("57")
+                    || matches!(code.as_ref(), "40001" | "40P01" | "55P03")
+            })
 }
 
 async fn apply_one(pool: &PgPool, flow: &Flow<'_>, seq: i64) -> sqlx::Result<Option<EventOutcome>> {
@@ -400,7 +392,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The two leased jobs; every process that receives webhooks stores events ([`EventSink`]).
+/// The two handlers hold separate leases. Every webhook receiver stores events ([`EventSink`]).
 pub fn spawn_jobs(
     pool: PgPool,
     asset_base: String,
@@ -412,9 +404,11 @@ pub fn spawn_jobs(
     let asset_base = Arc::new(asset_base);
     let retries = Arc::new(tokio::sync::Mutex::new(Retries::default()));
     let (p, s, a) = (pool.clone(), settings.clone(), asset_base.clone());
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "badges-presence",
         crate::jobs::PeriodicCfg::every(settings.poll_interval)
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::PRESENCE)
             .with_error_backoff(Duration::from_secs(60)),
         move |_ctx| {
             let (pool, settings, asset_base, retries) =
@@ -425,12 +419,12 @@ pub fn spawn_jobs(
             }
         },
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "badges-presence-sweep",
         crate::jobs::PeriodicCfg::every(settings.sweep_interval)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
-        move |_ctx| {
+        move |ctx| {
             let (pool, settings, asset_base, occupancy) = (
                 pool.clone(),
                 settings.clone(),
@@ -445,7 +439,8 @@ pub fn spawn_jobs(
                     wait_for_scenes: false,
                 };
                 let occupancy = settings.sweeper_enabled.then_some(occupancy.as_ref());
-                let summary = sweep(&pool, &flow, occupancy).await?;
+                // Dropping the open transaction rolls back incomplete batches.
+                let summary = ctx.interruptible(sweep(&pool, &flow, occupancy)).await??;
                 if summary != SweepSummary::default() {
                     tracing::info!(?summary, "presence visits swept");
                 }

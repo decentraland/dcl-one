@@ -76,6 +76,8 @@ Note: the `StateOutdatedTimestamp` / `StateOutdatedData` paths (where local stat
 
 This ensures that after a remote update, a local `getMutable()` without changes correctly detects "no change" relative to the remotely-updated state.
 
+One case does not keep the incoming bytes as last sent: the message has the timestamp of the local state and wins by its bytes (`StateUpdatedData`), while the entity is marked as changed since the last tick. That happens when the scene changes a component between two ticks, for example after an `await`. The message was compared with a value no peer was sent. A peer compares it with the value it was sent before, which can win there, so the two would keep different values. `lastSentData` is deleted instead, and the next flush sends the winning value with a newer timestamp, which every peer takes.
+
 #### `deleteFrom` / `entityDeleted`
 
 Both now call `lastSentData.delete(entity)` to clean up the snapshot when an entity is removed.

@@ -26,11 +26,12 @@
 //! than a revert) is a failure of that contract, never "nothing owned", and
 //! is remembered `FAILED_TTL`. The dedicated routes and the by-owner list
 //! answer it with the old lambdas' 502 `FetcherError`; the explorer leaves
-//! that contract's items out (`OnFailure`). The NFT worker answers as the
+//! that contract's items out (`OnFailure`). A provider whose items could not
+//! be read is a failure of the same kind. The NFT worker answers as the
 //! old fetcher read it: a non-2xx answer reports nothing for that network,
 //! a transport failure or an unreadable body is a failure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,23 +46,23 @@ use serde_json::{Value, json};
 use crate::content::queries::{
     active_entity_docs_by_pointers, active_entity_docs_by_prefix, retain_non_denylisted,
 };
+use crate::db::read_scope;
 use crate::shared::cache::TtlMap;
 use crate::shared::query_params::{
     JsPagination, parse_pagination_js, parse_query_string, qs_get_array, qs_get_string,
 };
 
 use super::definitions::{extract_wearable_definition, locale_cmp};
-use super::graph::graph_query;
 use super::listings::{ETHEREUM_MAINNET, ETHEREUM_SEPOLIA, MATIC_AMOY, MATIC_MAINNET};
-use super::third_party_registry::{self, ProviderReadError, ReadError};
+use super::third_party_registry::{self, ReadError};
 use super::{MarketplaceState, SharedState, bad_request};
 
-const PROVIDER_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const COLLECTION_ENTITIES_TTL: Duration = Duration::from_secs(300);
 const OWNED_TTL: Duration = Duration::from_secs(60);
-/// A holdings read that failed is answered from memory this long, so a
-/// burst of requests does not ask the failing endpoint again.
-const FAILED_TTL: Duration = Duration::from_secs(5);
+/// A holdings or items read that failed is answered from memory this long, so
+/// a burst of requests does not repeat it. A test ends it itself
+/// ([`Caches::forget_failures`]).
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 const OWNED_MAX_ENTRIES: usize = 4096;
 
 sol! {
@@ -108,12 +109,14 @@ type OwnedKey = (String, String, u64);
 /// why they could not be read.
 type ContractRead = (String, Result<Vec<String>, String>);
 
-/// The third-party readers' memo: the provider list (6 h), each provider's
-/// mapped entities (5 min), the owner's tokens per network (60 s, a failed
-/// read `FAILED_TTL`).
+/// Why a provider's items could not be read, and the cut that read met.
+type UnreadItems = (Arc<str>, Option<read_scope::SharedCut>);
+
+/// The third-party readers' memo: each provider's mapped entities (5 min) and
+/// the owner's tokens per network (60 s); a failed read of either `FAILED_TTL`.
 pub struct Caches {
-    providers: TtlMap<(), Arc<Vec<ThirdPartyProvider>>>,
     collection_entities: TtlMap<String, Arc<Vec<Value>>>,
+    unread_entities: TtlMap<String, UnreadItems>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
 }
@@ -121,11 +124,25 @@ pub struct Caches {
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            providers: TtlMap::bounded(PROVIDER_TTL, 1),
             collection_entities: TtlMap::bounded(COLLECTION_ENTITIES_TTL, 256),
+            unread_entities: TtlMap::bounded(FAILED_TTL, 256),
             owned: TtlMap::bounded(OWNED_TTL, OWNED_MAX_ENTRIES),
             failed: TtlMap::bounded(FAILED_TTL, OWNED_MAX_ENTRIES),
         }
+    }
+}
+
+#[cfg(test)]
+impl Caches {
+    /// Ends every [`FAILED_TTL`] at once.
+    pub(super) fn forget_failures(&self) {
+        self.unread_entities.clear();
+        self.failed.clear();
+    }
+
+    /// Reads every provider's items again.
+    pub(super) fn forget_items(&self) {
+        self.collection_entities.clear();
     }
 }
 
@@ -141,91 +158,6 @@ pub struct ThirdPartyProvider {
     pub description: Option<Value>,
 }
 
-const TP_QUERY: &str = r#"
-{
-  thirdParties(where: {isApproved: true}) {
-    id
-    resolver
-    metadata {
-      thirdParty {
-        name
-        description
-        contracts {
-          network
-          address
-        }
-      }
-    }
-  }
-}"#;
-
-fn parse_providers(data: &Value) -> Vec<ThirdPartyProvider> {
-    let arr = data
-        .get("thirdParties")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::with_capacity(arr.len());
-    for p in arr {
-        let id = p
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if id.is_empty() {
-            continue;
-        }
-        let mut contracts = Vec::new();
-        let third_party = p.get("metadata").and_then(|m| m.get("thirdParty"));
-        if let Some(cs) = third_party
-            .and_then(|t| t.get("contracts"))
-            .and_then(|c| c.as_array())
-        {
-            for c in cs {
-                let network = c.get("network").and_then(|v| v.as_str()).unwrap_or("");
-                let address = c.get("address").and_then(|v| v.as_str()).unwrap_or("");
-                if !network.is_empty() && !address.is_empty() {
-                    contracts.push(TpContract {
-                        network: network.to_string(),
-                        address: address.to_lowercase(),
-                    });
-                }
-            }
-        }
-        out.push(ThirdPartyProvider {
-            id,
-            contracts,
-            name: third_party.and_then(|t| t.get("name")).cloned(),
-            description: third_party.and_then(|t| t.get("description")).cloned(),
-        });
-    }
-    out
-}
-
-/// The approved subgraph catalogue keeps the last successful list when a refresh fails.
-async fn subgraph_providers(
-    state: &MarketplaceState,
-    url: &str,
-) -> Result<Vec<ThirdPartyProvider>, String> {
-    let cache = &state.third_party.providers;
-    match cache
-        .get_or_fetch((), || async {
-            let data = graph_query(&state.index, url, TP_QUERY, json!({})).await?;
-            Ok::<_, String>(Arc::new(parse_providers(&data)))
-        })
-        .await
-    {
-        Ok(p) => Ok((*p).clone()),
-        Err(e) => match cache.get_stale(&()) {
-            Some(p) => {
-                tracing::warn!(error = %e, "third-party registry lookup failed: serving the last list");
-                Ok((*p).clone())
-            }
-            None => Err(format!("third-party registry: {e}")),
-        },
-    }
-}
-
 pub fn mappings_includes_nft(
     mappings: &Value,
     network: &str,
@@ -239,6 +171,10 @@ pub fn mappings_includes_nft(
     else {
         return false;
     };
+    mapping_list_includes_token(list, token_id)
+}
+
+fn mapping_list_includes_token(list: &[Value], token_id: &str) -> bool {
     list.iter()
         .any(|m| match m.get("type").and_then(|t| t.as_str()) {
             Some("single") => m.get("id").and_then(|v| v.as_str()) == Some(token_id),
@@ -430,7 +366,7 @@ pub async fn owned_via_rpc(
             let reads = state
                 .third_party
                 .owned
-                .get_or_fetch(key.clone(), || async {
+                .get_or_fetch_shared(key.clone(), || async {
                     let reads = Arc::new(
                         owned_on_network(state, &rpc, owner_addr, &network, &contracts).await,
                     );
@@ -1018,12 +954,13 @@ impl TpwElement {
     }
 }
 
-/// What a holdings read does with a provider contract it could not read.
+/// What a holdings read does with a provider contract, or a provider's items,
+/// it could not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnFailure {
     /// Fail the whole read: the dedicated routes' 502 `FetcherError`.
     Fail,
-    /// Leave that contract's items out (logged): the explorer.
+    /// Leave those items out (logged): the explorer.
     Skip,
 }
 
@@ -1034,6 +971,9 @@ pub enum FetchFailure {
     Fetch(String),
     /// The provider name a route asked for is not an approved provider.
     ThirdPartyNotFound(String),
+    /// The third-party registry index is switched off, so no provider is
+    /// known: the index's own answer, as its provider routes give it.
+    RegistryDisabled,
 }
 
 impl FetchFailure {
@@ -1047,8 +987,29 @@ impl FetchFailure {
                 FETCHER_ERROR,
                 &format!("Third Party not found: {name}"),
             ),
+            Self::RegistryDisabled => ReadError::Disabled.response(),
         }
     }
+}
+
+pub(super) enum CollectionIdError {
+    InvalidUrn,
+    WrongType,
+}
+
+/// The two Lambdas filters resolve only the first five parts. The suffix
+/// can name a collection or item and never changes the selected provider.
+pub(super) fn resolve_provider(id: &str) -> Result<String, CollectionIdError> {
+    let prefix = id
+        .match_indices(':')
+        .nth(4)
+        .map_or(id, |(end, _)| &id[..end]);
+    crate::content::validator::parse_urn(prefix)
+        .ok()
+        .flatten()
+        .ok_or(CollectionIdError::InvalidUrn)?
+        .into_third_party_name()
+        .ok_or(CollectionIdError::WrongType)
 }
 
 /// The provider name from a collection or asset URN on a supported registry network.
@@ -1076,12 +1037,12 @@ pub(super) fn collection_provider(id: &str) -> Option<&str> {
 }
 
 /// Every third-party wearable `owner` holds through a mapped NFT, optionally
-/// only the provider identified by `only_provider`. With a
-/// registry configured, a name no approved provider has is
-/// `ThirdPartyNotFound`, as the old lambdas threw. A contract that could not
-/// be read fails the fetch or is left out, per `on_failure`. An `owner` that
-/// is not an Ethereum address holds nothing (lamb2 takes any `:address`)
-/// and no holdings reader is asked.
+/// only the provider identified by `only_provider`. A name no approved
+/// provider has is `ThirdPartyNotFound`, as the old lambdas threw; a registry
+/// index that cannot answer is the index's own failure, never an empty list.
+/// A contract or a provider's items that could not be read fail the fetch or
+/// are left out, per `on_failure`. An `owner` that is not an Ethereum address
+/// holds nothing (lamb2 takes any `:address`) and no holdings reader is asked.
 pub async fn fetch_all_third_party_wearables(
     state: &MarketplaceState,
     owner: &str,
@@ -1089,27 +1050,14 @@ pub async fn fetch_all_third_party_wearables(
     on_failure: OnFailure,
 ) -> Result<Vec<TpwElement>, FetchFailure> {
     let owner = owner.to_lowercase();
-    let native_registry = third_party_registry::configured(state);
-    let has_registry =
-        native_registry.is_ok() || state.settings.third_party_registry_subgraph_url.is_some();
-    let mut providers = match third_party_registry::read_with_fallback(
-        state,
-        native_registry,
-        third_party_registry::approved_providers(&state.pool),
-        async |url| subgraph_providers(state, url).await,
-    )
-    .await
-    {
+    let mut providers = match third_party_registry::approved_providers(state).await {
         Ok(providers) => providers,
-        Err(ProviderReadError::Registry(ReadError::Disabled)) => Vec::new(),
-        Err(ProviderReadError::Registry(error)) => {
-            return Err(FetchFailure::Fetch(error.to_string()));
-        }
-        Err(ProviderReadError::Subgraph(error)) => return Err(FetchFailure::Fetch(error)),
+        Err(ReadError::Disabled) => return Err(FetchFailure::RegistryDisabled),
+        Err(error) => return Err(FetchFailure::Fetch(error.to_string())),
     };
     if let Some(name) = only_provider {
         providers.retain(|p| collection_provider(&p.id) == Some(name));
-        if providers.is_empty() && has_registry {
+        if providers.is_empty() {
             return Err(FetchFailure::ThirdPartyNotFound(name.to_string()));
         }
     }
@@ -1141,13 +1089,13 @@ pub async fn fetch_all_third_party_wearables(
                 .map(|p| p.id.as_str())
                 .collect();
             (
-                collection_entity_lists(state, hit.into_iter()).await,
+                collection_entity_lists(state, hit.into_iter(), on_failure).await?,
                 holdings,
             )
         }
         None => {
-            let lists =
-                collection_entity_lists(state, providers.iter().map(|p| p.id.as_str())).await;
+            let ids = providers.iter().map(|p| p.id.as_str());
+            let lists = collection_entity_lists(state, ids, on_failure).await?;
             let mut candidates = candidates_from_mappings(lists.iter().flat_map(|l| l.iter()));
             candidates.retain(|(network, contract), _| {
                 contracts_by_network
@@ -1174,50 +1122,90 @@ pub async fn fetch_all_third_party_wearables(
 }
 
 fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<TpwElement> {
+    let mut by_contract: HashMap<_, Vec<_>> = HashMap::new();
+    for (idx, nft) in owned_nft_urns.iter().enumerate() {
+        let mut parts = nft.split(':');
+        let (Some(network), Some(contract), Some(token_id)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        by_contract
+            .entry((network, contract))
+            .or_default()
+            .push((idx, nft.as_str(), token_id));
+    }
+    if by_contract.is_empty() {
+        return Vec::new();
+    }
+
     let mut by_urn: HashMap<String, TpwElement> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
+    let mut matched: Vec<(usize, &str)> = Vec::new();
     for entity in lists.iter().flat_map(|l| l.iter()) {
         let Some(meta) = entity.get("metadata") else {
             continue;
         };
-        let mappings = match meta.get("mappings") {
-            Some(m) if !m.is_null() => m,
-            _ => continue,
-        };
-        let Some(entity_urn) = meta.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+        let Some(mappings) = meta.get("mappings").and_then(Value::as_object) else {
             continue;
         };
-        for nft in owned_nft_urns {
-            let parts: Vec<&str> = nft.split(':').collect();
-            if parts.len() < 3 {
+        let Some(entity_urn) = meta.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        matched.clear();
+        let mut matched_buckets = 0usize;
+        for (network, contracts) in mappings {
+            let Some(contracts) = contracts.as_object() else {
                 continue;
-            }
-            let (network, contract, token_id) = (parts[0], parts[1], parts[2]);
-            if !mappings_includes_nft(mappings, network, contract, token_id) {
-                continue;
-            }
-            let elem = by_urn.entry(entity_urn.clone()).or_insert_with(|| {
-                order.push(entity_urn.clone());
-                TpwElement {
-                    urn: entity_urn.clone(),
-                    individual_data: Vec::new(),
-                    name: meta
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    category: meta
-                        .get("data")
-                        .and_then(|d| d.get("category"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    entity: entity.clone(),
+            };
+            for (contract, rules) in contracts {
+                let Some(list) = rules.as_array() else {
+                    continue;
+                };
+                let Some(nfts) = by_contract.get(&(network.as_str(), contract.as_str())) else {
+                    continue;
+                };
+                let before = matched.len();
+                for &(idx, nft, token_id) in nfts {
+                    if mapping_list_includes_token(list, token_id) {
+                        matched.push((idx, nft));
+                    }
                 }
-            });
-            elem.individual_data
-                .push(json!({ "id": format!("{}:{}", entity_urn, nft), "tokenId": nft }));
+                if matched.len() > before {
+                    matched_buckets += 1;
+                }
+            }
         }
+        if matched.is_empty() {
+            continue;
+        }
+        if matched_buckets > 1 {
+            matched.sort_unstable_by_key(|&(idx, _)| idx);
+        }
+        let elem = by_urn.entry(entity_urn.to_string()).or_insert_with(|| {
+            order.push(entity_urn.to_string());
+            TpwElement {
+                urn: entity_urn.to_string(),
+                individual_data: Vec::new(),
+                name: meta
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                category: meta
+                    .get("data")
+                    .and_then(|d| d.get("category"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                entity: entity.clone(),
+            }
+        });
+        elem.individual_data.extend(
+            matched
+                .iter()
+                .map(|&(_, nft)| json!({ "id": format!("{entity_urn}:{nft}"), "tokenId": nft })),
+        );
     }
     order
         .into_iter()
@@ -1225,24 +1213,54 @@ fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<Tp
         .collect()
 }
 
+/// The providers' items, each list kept for [`COLLECTION_ENTITIES_TTL`]. A
+/// failed read is never an empty list: it is remembered [`FAILED_TTL`], and
+/// fails the whole or leaves that provider out, per `on_failure`.
 async fn collection_entity_lists<'a>(
     state: &MarketplaceState,
     providers: impl Iterator<Item = &'a str>,
-) -> Vec<Arc<Vec<Value>>> {
-    futures::future::join_all(providers.map(|id| {
-        let id = id.to_string();
-        async move {
-            state
-                .third_party
-                .collection_entities
-                .get_or_fetch(id.clone(), || async {
-                    Ok::<_, ()>(Arc::new(fetch_collection_entities(state, &id).await))
-                })
-                .await
-                .unwrap_or_default()
+    on_failure: OnFailure,
+) -> Result<Vec<Arc<Vec<Value>>>, FetchFailure> {
+    let caches = &state.third_party;
+    let reads = futures::future::join_all(providers.map(|id| async move {
+        let id = id.to_owned();
+        if let Some((error, cut)) = caches.unread_entities.get_fresh(&id) {
+            if let Some(cut) = &cut {
+                read_scope::count_shared_cut(cut);
+            }
+            return Err(error);
         }
+        let read = || async {
+            let read = async {
+                let read = fetch_collection_entities(state, &id).await;
+                read.inspect_err(|e| {
+                    read_scope::observe(e);
+                })
+            };
+            let (read, cut) = read_scope::cut_during(read).await;
+            read.map(Arc::new).map_err(|e| {
+                tracing::warn!(provider = %id, error = %e, "third-party items read failed");
+                let error: Arc<str> = format!("the items of {id}: {e}").into();
+                let unread = (error.clone(), cut);
+                caches.unread_entities.insert(id.clone(), unread);
+                error
+            })
+        };
+        caches
+            .collection_entities
+            .get_or_fetch_shared(id.clone(), read)
+            .await
     }))
-    .await
+    .await;
+    let mut lists = Vec::with_capacity(reads.len());
+    for read in reads {
+        match (read, on_failure) {
+            (Ok(list), _) => lists.push(list),
+            (Err(error), OnFailure::Fail) => return Err(FetchFailure::Fetch(error.to_string())),
+            (Err(_), OnFailure::Skip) => {}
+        }
+    }
+    Ok(lists)
 }
 
 fn has_mappings(entity: &Value) -> bool {
@@ -1255,15 +1273,15 @@ fn has_mappings(entity: &Value) -> bool {
 
 /// The provider's active entities that carry mappings, 1,000 per page in
 /// pointer order.
-async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str) -> Vec<Value> {
+async fn fetch_collection_entities(
+    state: &MarketplaceState,
+    collection_id: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
     const PAGE: i64 = 1000;
     const PAGE_CONCURRENCY: usize = 4;
     use futures::stream::StreamExt;
     // A page is short by its own length; its denylisted entities leave it after.
-    let Ok(mut first) = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await
-    else {
-        return Vec::new();
-    };
+    let mut first = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await?;
     let short = crate::market::casts::len_i64(first.entities.len()) < PAGE;
     retain_non_denylisted(&mut first.entities, &state.denylist);
     let mut out: Vec<Value> = first
@@ -1273,16 +1291,14 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
         .filter(has_mappings)
         .collect();
     if short || first.total <= PAGE {
-        return out;
+        return Ok(out);
     }
     let rest = (PAGE..first.total)
         .step_by(crate::market::casts::page(PAGE))
         .map(|offset| active_entity_docs_by_prefix(&state.pool, collection_id, offset, PAGE));
     let mut pages = futures::stream::iter(rest).buffered(PAGE_CONCURRENCY);
     while let Some(page) = pages.next().await {
-        let Ok(mut page) = page else {
-            break;
-        };
+        let mut page = page?;
         let short = crate::market::casts::len_i64(page.entities.len()) < PAGE;
         retain_non_denylisted(&mut page.entities, &state.denylist);
         out.extend(
@@ -1295,7 +1311,7 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 fn tpw_passes_filter(e: &TpwElement, categories: &[String], name: &Option<String>) -> bool {
@@ -1372,10 +1388,18 @@ pub async fn user_third_party_collection_wearables(
     Path((address, collection_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let Some(provider) = collection_provider(&collection_id) else {
-        return bad_request(&format!(
-            "Invalid collection id: {collection_id} not a valid URN"
-        ));
+    let provider = match resolve_provider(&collection_id) {
+        Ok(provider) => provider,
+        Err(CollectionIdError::InvalidUrn) => {
+            return bad_request(&format!(
+                "Invalid collection id: {collection_id} not a valid URN"
+            ));
+        }
+        Err(CollectionIdError::WrongType) => {
+            return bad_request(
+                "Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN",
+            );
+        }
     };
     let (params, pagination) = match pagination_object(request.uri().query().unwrap_or("")) {
         Ok(p) => p,
@@ -1384,7 +1408,7 @@ pub async fn user_third_party_collection_wearables(
     // The fetcher's order, unsorted, as lamb2 pages it
     // (decentraland/lamb2:src/controllers/handlers/third-party-wearables-handler.ts:102-105).
     let elements =
-        match fetch_all_third_party_wearables(&state, &address, Some(provider), OnFailure::Fail)
+        match fetch_all_third_party_wearables(&state, &address, Some(&provider), OnFailure::Fail)
             .await
         {
             Ok(elements) => elements,
@@ -1443,17 +1467,12 @@ fn integration_of(p: &ThirdPartyProvider) -> Value {
 }
 
 /// `GET /lambdas/third-party-integrations`: `{data: [...]}` over approved
-/// providers. The native Polygon read requires a current publication.
+/// providers, from the index of the node's Polygon chain, which requires a
+/// current publication.
 pub async fn third_party_integrations(State(state): State<SharedState>) -> Response {
-    let providers = match third_party_registry::read_api(
-        &state,
-        third_party_registry::approved_providers(&state.pool),
-        async |url| subgraph_providers(&state, url).await,
-    )
-    .await
-    {
+    let providers = match third_party_registry::approved_providers(&state).await {
         Ok(providers) => providers,
-        Err(response) => return response,
+        Err(error) => return error.response(),
     };
     let data: Vec<Value> = providers.iter().map(integration_of).collect();
     Json(json!({ "data": data })).into_response()
@@ -1475,18 +1494,17 @@ pub(crate) async fn owned_third_party_urns(
 }
 
 /// A worn URN naming a third-party collection (it contains
-/// `collections-thirdparty`, the old lambdas' test), as their checker split
-/// them: only items of an L2 collection (`matic`, `amoy`) count. The one
-/// classifier the profiles and the outfits share.
+/// `collections-thirdparty`, the old lambdas' test): only linked items of an
+/// L2 collection (`matic`, `amoy`) count. The one classifier the profiles and
+/// the outfits share.
 #[derive(Debug, PartialEq, Eq)]
 enum WornThirdParty {
-    /// `urn:decentraland:<l2>:collections-thirdparty:<tp>:<collection>:<item>`:
-    /// kept unchecked.
-    V1,
     /// `...:<item>:<nftChain>:<contract>:<tokenId>`: a linked item, kept when
     /// its NFT is owned.
     Linked(LinkedItem),
-    /// Any other shape: never kept.
+    /// Any other shape, including an item without its NFT
+    /// (`...:<tp>:<collection>:<item>`), whose ownership cannot be checked:
+    /// never kept.
     Unrecognised,
 }
 
@@ -1515,7 +1533,6 @@ fn worn_third_party(urn: &str) -> Option<WornThirdParty> {
         return Some(WornThirdParty::Unrecognised);
     }
     match p.len() {
-        7 => Some(WornThirdParty::V1),
         10 => {
             let network = p[7].to_lowercase();
             let on_l1 = match network.as_str() {
@@ -1541,18 +1558,9 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
-/// The v1 items among worn URNs, which need no check: what a profile keeps
-/// of its third-party items when its linked items could not be read.
-pub(crate) fn v1_third_party_urns(urns: &[String]) -> Vec<String> {
-    urns.iter()
-        .filter(|u| worn_third_party(u) == Some(WornThirdParty::V1))
-        .cloned()
-        .collect()
-}
-
-/// The worn third-party URNs `owner` may keep, in the order the old lambdas
-/// answered them (`tpw-ownership-checker.ts`): the v1 items unchecked, then
-/// the linked items whose NFT is on L1, then those on L2. A linked item is
+/// The worn third-party URNs `owner` may keep, each once, in the order the old lambdas
+/// answered them (`tpw-ownership-checker.ts`): the linked items whose NFT is
+/// on L1, then those on L2. A linked item is
 /// kept when its entity's mappings include the NFT and the chain confirms it
 /// (`ownerOf` is the owner, or an ERC-1155 `balanceOf` above zero); any
 /// other URN is not kept. A linked item on a network with no RPC endpoint
@@ -1562,13 +1570,11 @@ pub async fn sanitize_third_party_urns(
     owner: &str,
     urns: &[String],
 ) -> Result<Vec<String>, String> {
-    let mut v1 = Vec::new();
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
-    for urn in urns {
-        match worn_third_party(urn) {
-            Some(WornThirdParty::V1) => v1.push(urn.clone()),
-            Some(WornThirdParty::Linked(item)) => linked.push((urn, item)),
-            Some(WornThirdParty::Unrecognised) | None => {}
+    let mut seen: HashSet<&String> = HashSet::new();
+    for urn in urns.iter().filter(|urn| seen.insert(*urn)) {
+        if let Some(WornThirdParty::Linked(item)) = worn_third_party(urn) {
+            linked.push((urn, item));
         }
     }
     let items: Vec<&LinkedItem> = linked.iter().map(|(_, item)| item).collect();
@@ -1580,11 +1586,7 @@ pub async fn sanitize_third_party_urns(
             .filter(move |((_, item), owned)| item.on_l1 == l1 && **owned)
             .map(|((urn, _), _)| (*urn).clone())
     };
-    Ok(v1
-        .into_iter()
-        .chain(kept(true))
-        .chain(kept(false))
-        .collect())
+    Ok(kept(true).chain(kept(false)).collect())
 }
 
 /// Per item, whether `owner` holds its NFT (`third-party-item-checker.ts`).
@@ -2005,6 +2007,71 @@ mod tests {
         state
     }
 
+    /// With the registry index off the holder's third-party wearables answer
+    /// the index's own 503, as the provider routes do, named or not: never an
+    /// empty list, and never `Third Party not found`.
+    #[tokio::test]
+    async fn a_disabled_registry_refuses_the_holder_wearables() {
+        let state = state_with(crate::market::Settings::for_tests());
+        assert!(!state.settings.market.indexes.third_party_registry_enabled);
+        let owner = "0x0000000000000000000000000000000000000001";
+        for only in [None, Some("anyprovider")] {
+            let Err(failure) =
+                fetch_all_third_party_wearables(&state, owner, only, OnFailure::Fail).await
+            else {
+                panic!("a disabled registry index answers no list: {only:?}");
+            };
+            let response = failure.response(owner);
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "{only:?}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["source"], "third-party-registry-index", "{only:?}");
+        }
+    }
+
+    /// A node that indexes a Polygon chain its catalogue does not serve holds
+    /// another chain's providers: every registry read answers the index's own
+    /// 503, as the builder's read of the same index does.
+    #[tokio::test]
+    async fn a_registry_index_of_another_chain_refuses_the_reads() {
+        let state = state_with(crate::market::Settings {
+            eth_network: "sepolia".to_string(),
+            market: crate::market::MarketSettings {
+                indexes: crate::market::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    chain_id_matic: 137,
+                    ..crate::market::chain_walk::IndexSettings::default()
+                },
+                ..crate::market::MarketSettings::default()
+            },
+            ..crate::market::Settings::for_tests()
+        });
+        let Err(error) = crate::market::third_party_registry::approved_providers(&state).await
+        else {
+            panic!("an index of another chain answers no providers");
+        };
+        let response = error.response();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["source"], "third-party-registry-index");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m.contains("137")),
+            "{body}"
+        );
+    }
+
     fn with_rpcs(rpcs: &str) -> crate::market::Settings {
         crate::market::Settings {
             market: crate::market::MarketSettings {
@@ -2264,6 +2331,42 @@ mod tests {
         );
     }
 
+    /// A linked item worn more than once is asked and answered once, in the order first worn.
+    #[tokio::test]
+    async fn a_repeated_linked_item_is_checked_once() {
+        let (rpc, posts) = serve_chain().await;
+        let settings = with_rpcs(&format!("80002={rpc}"));
+        let Some(state) = crate::market::tests::support::state_with_db(settings).await else {
+            return;
+        };
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let asset = |item: &str| {
+            let tag = uuid::Uuid::new_v4().simple().to_string();
+            format!("urn:decentraland:amoy:collections-thirdparty:tp:c{tag}:{item}")
+        };
+        let contract = PLAIN_721.to_string().to_lowercase();
+        let (hat, shoes) = (asset("hat"), asset("shoes"));
+        for urn in [&hat, &shoes] {
+            crate::market::lambdas_tests::deploy(
+                &state.pool,
+                &format!("bafy{urn}"),
+                "wearable",
+                urn,
+                json!({ "id": urn, "mappings": { "amoy": { &contract: [{ "type": "any" }] } } }),
+                &[],
+            )
+            .await;
+        }
+        let worn = |asset: &str| format!("{asset}:amoy:{contract}:7");
+        let urns: Vec<String> = (0..60).flat_map(|_| [worn(&shoes), worn(&hat)]).collect();
+        let kept = sanitize_third_party_urns(&state, &OWNER.to_string(), &urns).await;
+        assert_eq!(kept, Ok(vec![worn(&shoes), worn(&hat)]));
+        // One batch of probes and one of owners.
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     #[tokio::test]
     async fn the_nft_worker_is_asked_per_network_as_the_old_lambdas_did() {
         use axum::routing::post;
@@ -2312,10 +2415,6 @@ mod tests {
     #[test]
     fn worn_third_party_urns_split_as_the_old_checker_did() {
         assert_eq!(
-            worn_third_party("urn:decentraland:matic:collections-thirdparty:tp:c1:hat"),
-            Some(WornThirdParty::V1)
-        );
-        assert_eq!(
             worn_third_party(
                 "urn:decentraland:amoy:collections-thirdparty:tp:c1:hat:sepolia:0xAbC:12"
             ),
@@ -2328,6 +2427,8 @@ mod tests {
             }))
         );
         for unrecognised in [
+            // An item without its NFT: its ownership cannot be checked.
+            "urn:decentraland:matic:collections-thirdparty:tp:c1:hat",
             // An L1 collection: not checked, so not kept.
             "urn:decentraland:mainnet:collections-thirdparty:tp:c1:hat",
             "urn:decentraland:ethereum:collections-thirdparty:tp:c1:hat",
@@ -2348,36 +2449,20 @@ mod tests {
         ] {
             assert_eq!(worn_third_party(other), None, "{other}");
         }
-        assert_eq!(
-            v1_third_party_urns(&[
-                "urn:decentraland:matic:collections-thirdparty:tp:c1:hat".to_string(),
-                "urn:decentraland:matic:collections-thirdparty:tp:c1:hat:matic:0xabc:1".to_string(),
-            ]),
-            ["urn:decentraland:matic:collections-thirdparty:tp:c1:hat"]
-        );
     }
     #[test]
-    fn providers_parse_the_registry_answer() {
-        let data = json!({ "thirdParties": [
-            { "id": "urn:decentraland:matic:collections-thirdparty:cryptomotors", "metadata": { "thirdParty": { "contracts": [
-                { "network": "matic", "address": "0xABC" }, { "network": "", "address": "0x1" } ] } } },
-            { "id": "", "metadata": null },
-            { "id": "urn:decentraland:matic:collections-thirdparty:empty", "metadata": null }
-        ] });
-        let got = parse_providers(&data);
-        assert_eq!(got.len(), 2);
-        assert_eq!(
-            got[0].contracts,
-            vec![TpContract {
-                network: "matic".into(),
-                address: "0xabc".into()
-            }]
-        );
-        assert!(got[1].contracts.is_empty());
-        let tpi: Vec<Value> = parse_providers(&json!({ "thirdParties": [
-            { "id": "urn:x", "metadata": { "thirdParty": { "name": "N", "description": "D" } } },
-            { "id": "urn:y", "metadata": { "thirdParty": { "name": null } } }
-        ] }))
+    fn an_integration_keeps_a_null_name_and_leaves_a_missing_description_out() {
+        let provider =
+            |id: &str, name: Option<Value>, description: Option<Value>| ThirdPartyProvider {
+                id: id.into(),
+                contracts: Vec::new(),
+                name,
+                description,
+            };
+        let tpi: Vec<Value> = [
+            provider("urn:x", Some(json!("N")), Some(json!("D"))),
+            provider("urn:y", Some(Value::Null), None),
+        ]
         .iter()
         .map(integration_of)
         .collect();
@@ -2386,8 +2471,7 @@ mod tests {
             vec![
                 json!({ "name": "N", "description": "D", "urn": "urn:x" }),
                 json!({ "name": null, "urn": "urn:y" }),
-            ],
-            "a null name stays null and a missing description is left out"
+            ]
         );
     }
 
@@ -2416,5 +2500,57 @@ mod tests {
             "urn:decentraland:matic:collections-thirdparty:tp:c1:hat:matic:0xabc:2"
         );
         assert_eq!(got[1].category, "upper_body");
+    }
+
+    #[test]
+    fn elements_from_preserves_order_and_exact_case_across_networks_and_contracts() {
+        let multi = json!({ "metadata": {
+            "id": "urn:decentraland:matic:collections-thirdparty:tp:c1:multi",
+            "name": "Multi",
+            "data": { "category": "hat" },
+            "mappings": {
+                "matic": {
+                    "0xabc": [{ "type": "multiple", "ids": ["2", "8"] }],
+                    "0xAbC": [{ "type": "single", "id": "7" }]
+                },
+                "mainnet": {
+                    "0xdef": [{ "type": "any" }]
+                }
+            }
+        } });
+        let unmatched = json!({ "metadata": {
+            "id": "urn:decentraland:matic:collections-thirdparty:tp:c1:none",
+            "name": "None",
+            "data": { "category": "hat" },
+            "mappings": { "matic": { "0x999": [{ "type": "any" }] } }
+        } });
+        let lists = vec![Arc::new(vec![multi, unmatched])];
+        let owned = vec![
+            "malformed".to_string(),
+            "matic:0xabc:8".to_string(),
+            "mainnet:0xdef:1".to_string(),
+            "matic:0xAbC:7".to_string(),
+            "matic:0xabc:7".to_string(),
+            "matic:0xAbC:2".to_string(),
+            "matic:0xabc:2:extra".to_string(),
+            "mainnet:0xdef:9".to_string(),
+        ];
+        let got = elements_from(&lists, &owned);
+        assert_eq!(got.len(), 1);
+        let tokens: Vec<&str> = got[0]
+            .individual_data
+            .iter()
+            .map(|d| d["tokenId"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                "matic:0xabc:8",
+                "mainnet:0xdef:1",
+                "matic:0xAbC:7",
+                "matic:0xabc:2:extra",
+                "mainnet:0xdef:9",
+            ]
+        );
     }
 }

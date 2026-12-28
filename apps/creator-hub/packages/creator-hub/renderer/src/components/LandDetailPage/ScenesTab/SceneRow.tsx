@@ -2,9 +2,10 @@ import {
   CloseIcon,
   FileDownloadOutlinedIcon as DownloadIcon,
   GridViewOutlinedIcon as GridIcon,
-} from '@ui/atoms/icons-material';
-import IconButton from '@ui/atoms/IconButton';
+} from '/@/atoms/icons-material';
+import IconButton from '/@/atoms/IconButton';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import type { LandScene } from '/@/modules/store/management/utils';
 import { t } from '/@/modules/store/translation/utils';
@@ -82,6 +83,7 @@ export function SceneRow(props: Props) {
       <td>
         <Meta>
           <Tooltip
+            {...LIGHT_REGULAR_TOOLTIP}
             label={date.long}
             side="bottom"
             portal

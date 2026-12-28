@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  categoryForType,
+  humanizeType,
   notificationBody,
   notificationImage,
   notificationLink,
@@ -22,6 +24,18 @@ const row = (over: Partial<Notification> = {}): Notification => ({
   updated_at: "",
   metadata: {},
   ...over,
+});
+
+describe("when presenting notification types", () => {
+  it("should categorize and label a sale", () => {
+    expect(categoryForType("item_sold")).toBe("marketplace");
+    expect(humanizeType("item_sold")).toBe("Item Sold");
+  });
+
+  it("should use the system category and an empty label for a missing type", () => {
+    expect(categoryForType(undefined)).toBe("system");
+    expect(humanizeType(undefined)).toBe("");
+  });
 });
 
 describe("parseNotificationsLoose", () => {
@@ -84,6 +98,21 @@ describe("the row view", () => {
     expect(notificationLink(row({ metadata: { link: "//evil.example/x" } }))).toBeNull();
     expect(notificationLink(row({ metadata: { link: "javascript:alert(1)" } }))).toBeNull();
     expect(notificationLink(row())).toBeNull();
+  });
+
+  it("leads a friend request to its sender's profile", () => {
+    const request = (metadata: Record<string, unknown>) =>
+      notificationLink(row({ type: "social_service_friendship_request", metadata }));
+    const sender = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+    expect(request({ sender: { address: sender } })).toBe(`/profile/${sender.toLowerCase()}`);
+    expect(request({ sender: { address: sender }, link: "/social" })).toBe("/social");
+    expect(request({ sender: { address: "0x123" } })).toBeNull();
+    expect(request({ sender: null })).toBeNull();
+    expect(request({})).toBeNull();
+    // Only the request names someone to answer; an accepted one keeps no link.
+    expect(
+      notificationLink(row({ type: "social_service_friendship_accepted", metadata: { sender: { address: sender } } })),
+    ).toBeNull();
   });
 
   it("takes the first non-blank image field in order", () => {

@@ -9,9 +9,9 @@
 //! "entries": [HoverEntryReport], "events": [{"event", "button", "tick"}], "diagnosis": string |
 //! null}`
 //!
-//! A diagnosis (the entity is blocked, out of reach of the ray, gone, the HUD holds the input, a
-//! stage timed out) still answers with that JSON; a refusal (a press is already held, a gamepad
-//! binding, nothing to release) fails the command.
+//! A diagnosis (the entity is blocked or gone, the HUD holds the input, the press got no
+//! `PetDown`, a stage timed out) still answers with that JSON; a refusal (a press is already held,
+//! a gamepad binding, nothing to release) fails the command.
 
 use std::collections::HashSet;
 
@@ -32,13 +32,16 @@ use common::{
     sets::SceneSets,
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
-use dcl_component::{proto_components::sdk::components::common::PointerEventType, SceneEntityId};
+use dcl_component::{
+    proto_components::sdk::components::common::{InputAction, PointerEventType},
+    SceneEntityId,
+};
 use input_manager::{InputManager, InputPriority};
 use scene_inspector::{parse_entity_id, SceneResolver};
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_scene::{
-        pointer_results::{PointerTarget, PointerTargetInfo},
+        pointer_results::{IaToCommon, PointerTarget, PointerTargetInfo},
         synthetic_pointer::{
             anchor_point, hover_entries, Anchor, Hold, HoverEntryReport, PointerEventLog,
             SyntheticAim, SyntheticPointer,
@@ -57,6 +60,31 @@ const DEFAULT_HOVER_FRAMES: u32 = 30;
 const DEFAULT_TIMEOUT_FRAMES: u32 = 600;
 /// The id a hit reports when it is no entity of the job's scene (an avatar, another scene).
 const FOREIGN_HIT: u32 = u32::MAX;
+
+/// The scene input action `/click_entity --button` presses: its SDK name in lowercase without
+/// the `IA_` prefix.
+fn button_action(name: &str) -> Option<CommonInputAction> {
+    pressable_actions()
+        .find(|action| button_name(*action) == name)
+        .map(|action| action.to_common())
+}
+
+/// The names `--button` takes, in the SDK's order.
+fn button_names() -> Vec<String> {
+    pressable_actions().map(button_name).collect()
+}
+
+/// The SDK's input actions but `IA_ANY`, which matches any action in a scene's entry and is
+/// bound to no input.
+fn pressable_actions() -> impl Iterator<Item = InputAction> {
+    (0..)
+        .map_while(InputAction::from_i32)
+        .filter(|action| *action != InputAction::IaAny)
+}
+
+fn button_name(action: InputAction) -> String {
+    action.as_str_name()["IA_".len()..].to_lowercase()
+}
 
 mod machine;
 pub use machine::{
@@ -168,6 +196,25 @@ impl PointerJob {
             "a pointer command is still running on entity {entity}; wait for its reply or send /hover_entity --clear"
         ))
     }
+
+    /// The refusal `/drag_at` gets while a pointer command holds the mouse and the aim: a running
+    /// job, a release still to land, or a press `--event down` left held. Under an aim the HUD
+    /// gets no button edge, so it would never see the drag's release.
+    pub(crate) fn drag_refusal(&self) -> Option<String> {
+        let holder = match &self.job {
+            Some(job) if matches!(job.machine.kind(), ClickKind::Hover(_)) => "hover_entity",
+            Some(_) => "click_entity",
+            None if self.releasing.is_some() => "click_entity",
+            None if self.held.is_some() => "click_entity --event down",
+            None => return None,
+        };
+        Some(console::reply::refusal(
+            format!(
+                "a pointer command holds the mouse ({holder}); wait for its reply or send /hover_entity --clear"
+            ),
+            Some(serde_json::json!({ "holder": holder })),
+        ))
+    }
 }
 
 type PendingAnswer = (
@@ -211,6 +258,8 @@ pub struct Job {
     seen_events: HashSet<(i32, i32, u32)>,
     /// the hit entity of the latest target, whose events count with the asked entity's
     hit_entity: Option<u32>,
+    /// the input script step number of the press the machine asked for
+    press_step: Option<u64>,
     /// the input script step number of the release the machine asked for
     release_step: Option<u64>,
 }
@@ -362,8 +411,9 @@ pub struct HoverEntityCommand {
 
 /// Click a scene entity of the active scene through the pointer pipeline, pressing the key or
 /// mouse button bound to the action, and answer, as JSON, with the hit, the hover entries, the
-/// pointer events the scene got and a diagnosis when the click did not land. `--event down` keeps
-/// the press held until `--event up` or /hover_entity --clear
+/// pointer events the scene got and a diagnosis when the click did not land. A press that brings
+/// no PetDown for the entity is released once the scene has ticked after it was played.
+/// `--event down` keeps the press held until `--event up` or /hover_entity --clear
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/click_entity")]
 pub struct ClickEntityCommand {
@@ -373,7 +423,8 @@ pub struct ClickEntityCommand {
     /// rather than at its origin (the origin when it has none)
     #[arg(long)]
     bounds: bool,
-    /// The action to press: pointer, primary or secondary
+    /// The scene input action to press, by its SDK name in lowercase without IA_ (pointer, jump,
+    /// action_3...); an unknown name is refused with the list
     #[arg(long, default_value = "pointer")]
     button: String,
     /// click (down then up), down or up
@@ -450,7 +501,7 @@ impl PointerControl<'_, '_> {
             Err(e) => return Answer::Failed(e),
         };
         let requested = id.as_proto_u32().unwrap_or_default();
-        if let Some(refusal) = self.jobs.busy() {
+        if let Some(refusal) = self.jobs.busy().or_else(|| self.script.drag_refusal()) {
             return Answer::Failed(refusal);
         }
         let held_on = self
@@ -530,6 +581,7 @@ impl PointerControl<'_, '_> {
             events: Vec::new(),
             seen_events: HashSet::new(),
             hit_entity: None,
+            press_step: None,
             release_step: None,
         });
         Answer::Pending(rx)
@@ -598,15 +650,12 @@ fn click_request(
         "up" => ClickKind::Up,
         other => return Answer::Failed(format!("unknown event `{other}`: use click, down or up")),
     };
-    let action = match command.button.as_str() {
-        "pointer" => CommonInputAction::IaPointer,
-        "primary" => CommonInputAction::IaPrimary,
-        "secondary" => CommonInputAction::IaSecondary,
-        other => {
-            return Answer::Failed(format!(
-                "unknown button `{other}`: use pointer, primary or secondary"
-            ));
-        }
+    let Some(action) = button_action(&command.button) else {
+        return Answer::Failed(format!(
+            "unknown button `{}`: use one of {}",
+            command.button,
+            button_names().join(", ")
+        ));
     };
     let (binding, hud_holds) = if kind == ClickKind::Up {
         (None, false)
@@ -753,6 +802,7 @@ fn drive_pointer_job(
             });
         }
     }
+    let press_played = job.press_step.is_some_and(|step| script.played() >= step);
     let logged = |event: PointerEventType| {
         let name = format!("{event:?}");
         job.events.iter().any(|e| e.event == name)
@@ -764,6 +814,7 @@ fn drive_pointer_job(
         scene_tick: ctx.map(|ctx| ctx.tick_number),
         down_logged: logged(PointerEventType::PetDown),
         up_logged: logged(PointerEventType::PetUp),
+        press_played,
         release_played: job.release_step.is_some_and(|step| script.played() >= step),
         entity_live: ctx.and_then(|ctx| ctx.bevy_entity(job.entity)) == Some(job.target),
     };
@@ -781,9 +832,11 @@ fn drive_pointer_job(
                     .binding
                     .and_then(|binding| binding_step(&binding, state))
                 {
-                    let step = script.push(step);
+                    let step = Some(script.push(step));
                     if effect == Effect::Release {
-                        job.release_step = Some(step);
+                        job.release_step = step;
+                    } else {
+                        job.press_step = step;
                     }
                 }
             }
@@ -841,10 +894,18 @@ fn drive_pointer_job(
 mod tests {
     use bevy::{
         ecs::system::SystemState,
-        input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
+        input::{
+            keyboard::KeyboardInput,
+            mouse::{MouseButtonInput, MouseMotion},
+        },
+        math::FloatOrd,
     };
+    use common::structs::PointerTargetType;
+    use dcl_types::SceneId;
+    use scene_runner::update_scene::synthetic_pointer::LoggedPointerEvent;
 
     use super::super::input::play_input_script;
+    use super::machine::NO_PET_DOWN;
     use super::*;
 
     type Control<'w> = (
@@ -859,6 +920,7 @@ mod tests {
         let mut app = App::new();
         app.add_event::<KeyboardInput>()
             .add_event::<MouseButtonInput>()
+            .add_event::<MouseMotion>()
             .init_resource::<InputScript>()
             .init_resource::<SyntheticPointer>()
             .init_resource::<PointerEventLog>()
@@ -868,6 +930,155 @@ mod tests {
             .add_systems(PreUpdate, play_input_script)
             .add_systems(Update, (settle_release, drive_pointer_job).chain());
         app
+    }
+
+    const CLICKED: SceneEntityId = SceneEntityId {
+        id: 7,
+        generation: 0,
+    };
+
+    /// A hit on `container`, in the player's scene, a metre from the player and the camera.
+    fn hit(container: Entity) -> PointerTargetInfo {
+        PointerTargetInfo {
+            container,
+            mesh_name: None,
+            distance: FloatOrd(1.0),
+            camera_distance: FloatOrd(1.0),
+            in_scene: true,
+            position: None,
+            normal: None,
+            face: None,
+            ty: PointerTargetType::World,
+            screen_space: false,
+        }
+    }
+
+    /// A scene whose entity 7 is under the aim, and a click of the pointer button on it started
+    /// at frame 0. Returns the scene, the entity and the click's reply.
+    fn clicking(app: &mut App) -> (Entity, Entity, RpcResultReceiver<Result<String, String>>) {
+        let scene = app.world_mut().spawn_empty().id();
+        let target = app
+            .world_mut()
+            .spawn(SceneEntity {
+                root: scene,
+                scene_id: SceneId::DUMMY,
+                id: CLICKED,
+            })
+            .id();
+        let mut context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "sdk7",
+            false,
+            false,
+        );
+        context.associate_bevy_entity(CLICKED, target);
+        app.world_mut().entity_mut(scene).insert(context);
+        app.insert_resource(PointerTarget(Some(hit(target))));
+        app.world_mut().resource_mut::<SyntheticPointer>().0 = Some(SyntheticAim {
+            scene,
+            entity: CLICKED,
+            target,
+            anchor: Anchor::Origin,
+            hold: Hold::Open,
+            started_frame: 0,
+        });
+        let (reply, rx) = RpcResultSender::channel();
+        app.world_mut().resource_mut::<PointerJob>().job = Some(Job {
+            machine: ClickMachine::new(ClickKind::Click, 7, 600, 0),
+            reply,
+            binding: Some(InputIdentifier::Mouse(MouseButton::Left)),
+            scene,
+            entity: CLICKED,
+            target,
+            started: 0,
+            hit: None,
+            entries: Vec::new(),
+            events: Vec::new(),
+            seen_events: HashSet::new(),
+            hit_entity: None,
+            press_step: None,
+            release_step: None,
+        });
+        (scene, target, rx)
+    }
+
+    /// Runs frame `frame`: the input script, then the driver.
+    fn run_frame(app: &mut App, frame: u32) {
+        app.world_mut().resource_mut::<FrameCount>().0 = frame;
+        app.update();
+    }
+
+    /// The scene answers a tick.
+    fn tick(app: &mut App, scene: Entity) {
+        let mut context = app
+            .world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .expect("the scene has a context");
+        context.tick_number += 1;
+    }
+
+    /// The click's reply, once it has answered.
+    fn reply(rx: &mut RpcResultReceiver<Result<String, String>>) -> serde_json::Value {
+        let json = rx
+            .try_recv()
+            .ok()
+            .and_then(Result::ok)
+            .expect("the click answered with its JSON");
+        serde_json::from_str(&json).expect("the reply is JSON")
+    }
+
+    #[test]
+    fn an_unanswered_click_is_released_and_answers_with_what_the_release_brought() {
+        let mut app = app();
+        let (scene, target, mut rx) = clicking(&mut app);
+        // the aim is on the entity: the press is queued
+        run_frame(&mut app, 2);
+        // the press plays and no PetDown is logged for it
+        run_frame(&mut app, 3);
+        assert!(rx.try_recv().is_err());
+        tick(&mut app, scene);
+        // the scene has ticked since the press: the release is queued
+        run_frame(&mut app, 4);
+        assert!(rx.try_recv().is_err());
+        // the release plays, and the pipeline logs the PetUp it brings an entity that listens
+        // for one
+        app.world_mut()
+            .resource_mut::<PointerEventLog>()
+            .0
+            .push(LoggedPointerEvent {
+                container: target,
+                entity: CLICKED,
+                event: PointerEventType::PetUp,
+                button: InputAction::IaPointer,
+                tick: 1,
+                frame: 5,
+            });
+        run_frame(&mut app, 5);
+
+        let reply = reply(&mut rx);
+        assert_eq!(reply["diagnosis"], NO_PET_DOWN);
+        assert_eq!(
+            reply["events"],
+            serde_json::json!([{"event": "PetUp", "button": "IaPointer", "tick": 1}])
+        );
+        assert_eq!(reply["hit"]["entity"], 7);
+        // the press and its release were both played, and the job and its aim are over
+        assert_eq!(app.world().resource::<InputScript>().played(), 2);
+        assert_eq!(app.world().resource::<PointerJob>().busy(), None);
+        assert!(app.world().resource::<SyntheticPointer>().0.is_none());
     }
 
     #[test]
@@ -920,6 +1131,48 @@ mod tests {
         assert_eq!(app.world().resource::<PointerJob>().busy(), None);
         assert!(app.world().resource::<SyntheticPointer>().0.is_none());
         assert_eq!(rx.try_recv().ok(), Some(Ok("cleared".to_owned())));
+    }
+
+    #[test]
+    fn a_held_press_refuses_a_drag_naming_its_holder() {
+        let mut app = app();
+        assert_eq!(app.world().resource::<PointerJob>().drag_refusal(), None);
+        let scene = app.world_mut().spawn_empty().id();
+        let target = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<PointerJob>().held = Some(Held {
+            scene,
+            entity: SceneEntityId::new(7, 0),
+            target,
+            binding: InputIdentifier::Mouse(MouseButton::Left),
+        });
+        let refusal = app.world().resource::<PointerJob>().drag_refusal();
+        let refusal: serde_json::Value =
+            serde_json::from_str(&refusal.expect("a held press holds the mouse")).unwrap();
+        assert_eq!(
+            refusal["refused"],
+            "a pointer command holds the mouse (click_entity --event down); wait for its reply or send /hover_entity --clear"
+        );
+        assert_eq!(refusal["cause"]["holder"], "click_entity --event down");
+    }
+
+    #[test]
+    fn button_takes_each_sdk_input_action_by_its_lowercase_name_but_any() {
+        assert_eq!(
+            button_action("action_3"),
+            Some(CommonInputAction::IaAction3)
+        );
+        assert_eq!(
+            button_action("modifier"),
+            Some(CommonInputAction::IaModifier)
+        );
+        assert_eq!(button_action("any"), None);
+        assert_eq!(button_action("JUMP"), None);
+        assert_eq!(button_action("nope"), None);
+        let names = button_names();
+        assert_eq!(names.len(), 14);
+        assert_eq!(names.first().map(String::as_str), Some("pointer"));
+        assert!(!names.iter().any(|name| name == "any"));
+        assert!(names.iter().all(|name| button_action(name).is_some()));
     }
 
     #[test]

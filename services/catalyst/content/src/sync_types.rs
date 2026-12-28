@@ -190,6 +190,10 @@ pub enum SyncError {
     #[error("Storage error: {0}")]
     Storage(String),
 
+    /// The database refused a value of the row, which no retry of the same batch changes.
+    #[error("Storage error: {0}")]
+    RefusedValue(String),
+
     #[error("Deployment rejected: {0}")]
     DeploymentRejected(String),
 
@@ -225,7 +229,7 @@ impl From<crate::http::SendError> for SyncError {
     fn from(e: crate::http::SendError) -> Self {
         match e {
             crate::http::SendError::Http(e) => Self::Http(e),
-            refused @ crate::http::SendError::Refused(_) => Self::Other(refused.to_string()),
+            unsent => Self::Other(unsent.to_string()),
         }
     }
 }
@@ -265,6 +269,17 @@ impl From<crate::storage::StorageError> for SyncError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store that could not keep its stored blob fails the deployment as a retried error,
+    /// never a refusal.
+    #[test]
+    fn a_stored_blob_that_could_not_be_kept_is_retried() {
+        let error = SyncError::from(crate::storage::StorageError::NotRefreshed(
+            std::io::ErrorKind::PermissionDenied.into(),
+        ));
+        assert!(matches!(error, SyncError::Storage(_)), "{error:?}");
+        assert_eq!(error.failure_reason(), FailureReason::DeploymentError);
+    }
 
     #[test]
     fn a_snapshot_line_parses_integer_and_float_timestamps() {

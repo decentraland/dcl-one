@@ -8,7 +8,10 @@ import { describe, expect, it } from 'vitest'
 const STYLESHEETS = [
   'components/WearableCard/WearableCard.module.css',
   'components/EquippedItemCard/EquippedItemCard.module.css',
-  'components/PagedRail/PagedRail.module.css'
+  'components/PagedRail/PagedRail.module.css',
+  'apps/sites/events/AllEvents.module.css',
+  // The carousels' pill: its current dot slides to the page in view.
+  'components/PaginationDots/PaginationDots.module.css'
 ]
 const QUERY = '@media (prefers-reduced-motion: no-preference)'
 
@@ -60,6 +63,24 @@ describe('EquippedItemCard', () => {
     const start = outside.indexOf('\n.shopBtn {')
     expect(start).toBeGreaterThanOrEqual(0)
     expect(motion(outside.slice(start, outside.indexOf('}', start)))).toEqual(['transition: none'])
+  })
+})
+
+describe('the Sites carousel', () => {
+  it.each([
+    {
+      file: 'apps/sites/shared/Carousel.module.css',
+      selectors: ['.track', ".track[data-animated='true']", '.slide', '.active']
+    },
+    { file: 'components/NavArrow/NavArrow.module.css', selectors: ['.root'] }
+  ])('should disable transitions in $file under reduced motion', ({ file, selectors }) => {
+    const css = readFileSync(join(process.cwd(), file), 'utf8')
+    const start = css.indexOf('@media (prefers-reduced-motion: reduce)')
+    expect(start).toBeGreaterThanOrEqual(0)
+    const block = css.slice(start, css.indexOf('}', start))
+    const rules = block.slice(block.indexOf('{') + 1, block.lastIndexOf('{'))
+    expect(rules.split(',').map((rule) => rule.trim())).toEqual(expect.arrayContaining(selectors))
+    expect(motion(block)).toEqual(['transition: none'])
   })
 })
 

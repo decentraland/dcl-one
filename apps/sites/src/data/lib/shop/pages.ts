@@ -1,16 +1,20 @@
 // What the /shop routes tell crawlers and the first paint: per page, its title, description,
 // whether it may be indexed, and the canonical URL. The page components themselves come from
-// ui3/src/shop (SHOP.md "One implementation"); sites only adds SSR data and the document head.
+// src/features/shop (SHOP.md "One implementation"); sites only adds SSR data and the document head.
 
-import { SHOP_PAGES, type ShopPageId } from "@ui/shop/routes";
+import { SHOP_ROUTES, type ShopPageId } from "@shop/route-pages";
 
 /** A primed answer for the page's own query cache: its key, the data, when the server read it. */
 export type PrimedQuery = [key: readonly unknown[], data: unknown, at: number];
 
 export type ShopSeo = {
   title: string;
+  /** The card's title when it says more than the tab's, which stays the page's own (its useSeo writes the same text). */
+  socialTitle?: string;
   description: string;
   image?: string;
+  /** What the image shows, for a card read aloud. */
+  imageAlt?: string;
   /** The image is a wide picture (a LAND map), shown as a large card rather than a thumbnail's small one. */
   largeImage?: boolean;
   /** Absolute URL of the page without its query (the canonical identity of the asset or list). */
@@ -68,14 +72,14 @@ const PRIVATE: ReadonlySet<ShopPageId> = new Set<ShopPageId>([
 ]);
 
 export function shopPageTitle(page: ShopPageId): string {
-  return SHOP_PAGES.find((p) => p.id === page)?.title ?? "Shop";
+  return SHOP_ROUTES.find((p) => p.id === page)?.title ?? "Shop";
 }
 
 export function isPrivateShopPage(page: ShopPageId): boolean {
   return PRIVATE.has(page);
 }
 
-/** The Marketplace's public pages: drawn only for a web3 wallet session with its rollout on (ui3 market/access.tsx).
+/** The Marketplace's public pages: drawn only for a web3 wallet session with its rollout on (src/features/shop/market/access.tsx).
  * The server reads for no one, so it renders nothing for them, reads nothing and keeps them out of the index. */
 const MARKETPLACE: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["lands", "account", "rankings"]);
 

@@ -43,6 +43,7 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-storage/ts", "catalyst-conten
 test-support = ["catalyst-shared/test-support", "catalyst-storage/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
+catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 dcl-http = { workspace = true, features = ["db"] }
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-storage = { path = "../storage", features = ["test-support"] }

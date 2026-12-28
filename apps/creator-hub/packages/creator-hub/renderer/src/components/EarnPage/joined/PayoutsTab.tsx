@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { cx } from '/@/lib/cx';
 
-import { Toast } from '@ui/atoms/Toast';
+import { Toast } from '/@/atoms/Toast';
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
@@ -10,7 +10,7 @@ import type { TranslationPath } from '/@/modules/store/translation/types';
 import { t } from '/@/modules/store/translation/utils';
 
 import modalStyles from '../EarnModal.module.css';
-import { SnackbarCheckIcon } from '../icons';
+import { SnackbarAlert } from '/@/components/Snackbar/Alert';
 
 import { ListState } from './parts';
 import { ContactCard, WalletCard, type WalletLock } from './PayoutCards';
@@ -198,15 +198,13 @@ export function PayoutsTab({
         onClose={() => setNotice(null)}
         placement="bottom-center"
         role="none"
-        className={styles.toast}
       >
-        <div
-          className={styles.notice}
+        <SnackbarAlert
+          severity="success"
           aria-hidden
         >
-          <SnackbarCheckIcon />
           {notice && t(notice.message)}
-        </div>
+        </SnackbarAlert>
       </Toast>
     </div>
   );

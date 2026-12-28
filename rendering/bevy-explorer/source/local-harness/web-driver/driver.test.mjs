@@ -13,9 +13,10 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -127,6 +128,20 @@ describe('findChrome', () => {
   test('takes CHROME_PATH when a file is there, and nothing when it is not', () => {
     assert.equal(findChrome({ CHROME_PATH: process.execPath }), process.execPath);
     assert.equal(findChrome({ CHROME_PATH: path.join(HERE, 'no-such-chrome') }), null);
+  });
+
+  // Only Linux looks through PATH, and root can read every directory.
+  const noClosedDirectory = process.platform !== 'linux' || process.getuid() === 0;
+  test('skips a PATH directory it cannot read', { skip: noClosedDirectory }, () => {
+    const scratch = mkdtempSync(path.join(tmpdir(), 'web-driver-path-'));
+    const closed = path.join(scratch, 'closed');
+    mkdirSync(closed, { mode: 0o000 });
+    try {
+      assert.equal(findChrome({ PATH: closed }), null);
+    } finally {
+      chmodSync(closed, 0o700);
+      rmSync(scratch, { recursive: true });
+    }
   });
 });
 
@@ -257,6 +272,24 @@ for (const isolated of [true, false]) {
       assert.ok(!middle.some((event) => event.type === 'click'));
     });
 
+    test('a drag presses at its start, moves with the button held and releases at its end', async () => {
+      const at = (x, y) => ({ x: CANVAS.left + x, y: CANVAS.top + y });
+      const seen = await during(page.driver, async () => {
+        await send(page.driver, { op: 'mouse', type: 'down', ...at(100, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'move', ...at(150, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'move', ...at(200, 80), button: 'left' });
+        await send(page.driver, { op: 'mouse', type: 'up', ...at(200, 80), button: 'left' });
+      });
+      assert.ok(trusted(seen));
+      const line = (event) => `${event.type}:${event.offsetX},${event.offsetY}:${event.buttons}`;
+      // the browser may merge moves that land in one frame into one pointermove, the last
+      const moves = seen.filter((event) => event.type === 'pointermove');
+      assert.deepEqual(seen.filter((event) => event.type === 'pointerdown' || event.type === 'mousedown').map(line), ['pointerdown:100,80:1', 'mousedown:100,80:1']);
+      assert.ok(moves.length >= 1 && moves.every((event) => event.buttons === 1), JSON.stringify(moves));
+      assert.equal(line(moves.at(-1)), 'pointermove:200,80:1');
+      assert.equal(line(seen.find((event) => event.type === 'mouseup')), 'mouseup:200,80:0');
+    });
+
     test('a key with text types it, and one without does not', async () => {
       await reset(page.driver, '');
       await send(page.driver, { op: 'click', at: '#search', button: 'left' });
@@ -334,6 +367,8 @@ for (const isolated of [true, false]) {
       await assert.rejects(send(page.driver, { op: 'click', x: 10, y: 10, button: 'back' }), /unknown button `back`: use left, right or middle/);
       await assert.rejects(send(page.driver, { op: 'click', x: 'ten', y: 10, button: 'left' }), /needs numeric "x" and "y"/);
       await assert.rejects(send(page.driver, { op: 'insertText' }), /needs "text"/);
+      await assert.rejects(send(page.driver, { op: 'mouse', type: 'hold', x: 10, y: 10, button: 'left' }), /unknown mouse type `hold`: use down, move or up/);
+      await assert.rejects(send(page.driver, { op: 'mouse', type: 'move', x: 10, button: 'left' }), /a trusted mouse needs numeric "x" and "y"/);
       assert.deepEqual(await events(page.driver), [], 'nothing reached the page');
     });
 
@@ -399,6 +434,22 @@ for (const isolated of [true, false]) {
       assert.equal(down.trusted, true);
       assert.equal(down.target, 'canvas');
       assert.deepEqual([down.offsetX, down.offsetY], [100, 80]);
+    });
+
+    test('/drag_at drags across the world with real input and always releases', async () => {
+      const reply = JSON.parse(await page.driver.console(`/drag_at ${CANVAS.left + 100} ${CANVAS.top + 80} ${CANVAS.left + 300} ${CANVAS.top + 80} --frames 4`));
+      assert.equal(reply.input, 'trusted');
+      assert.equal(reply.frames, 4);
+      const seen = await events(page.driver);
+      assert.ok(trusted(seen));
+      const down = seen.find((event) => event.type === 'pointerdown');
+      const moves = seen.filter((event) => event.type === 'pointermove');
+      const up = seen.find((event) => event.type === 'mouseup');
+      assert.deepEqual([down.target, down.offsetX, down.offsetY], ['canvas', 100, 80]);
+      // moves the browser merged into one frame arrive as one pointermove, the last
+      assert.ok(moves.length >= 1 && moves.every((event) => event.buttons === 1), JSON.stringify(moves));
+      assert.equal(moves.at(-1).offsetX, 300);
+      assert.deepEqual([up.offsetX, up.buttons], [300, 0]);
     });
 
     test('/click_at --button right opens the context menu', async () => {

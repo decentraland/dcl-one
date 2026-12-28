@@ -3,8 +3,9 @@
 //! The driver knows nothing about protobuf, identity, the decoder, or the parcel grid. Its whole
 //! contract is: connect to `host:port`, then move bytes between two channels — outbound
 //! [`PulseFrame`]s (with a reliability tag the driver maps to ENet channel flags / WebTransport
-//! stream-vs-datagram, and a [`FrameKind`] it reads only to collapse queued inputs) and inbound raw
-//! `ServerMessage` bytes — and report [`PulseStatus`]. Because the seam is bytes, everything above
+//! stream-vs-datagram, and a [`FrameKind`] it reads only to supersede queued inputs and to hold
+//! frames back) and inbound raw `ServerMessage` bytes, stamped with the time it read them
+//! ([`PulseInbound`]) — and report [`PulseStatus`]. Because the seam is bytes, everything above
 //! it (handshake, decode, state, glue) is shared and written once, regardless of whether the driver
 //! is the native ENet thread or the wasm WebTransport task.
 
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bevy::platform::time::Instant;
 use tokio::sync::mpsc;
 
 /// Channel/reliability selector, mirroring the server's `PacketMode`. The driver maps this to its
@@ -31,8 +33,10 @@ pub enum PulseReliability {
 /// and pacing (teleports, emotes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
-    /// A `PlayerStateInput`. A newer one supersedes the input queued right before it; an input
-    /// with another frame between them is kept.
+    /// A `PlayerStateInput`, carrying the player's whole state, so a newer one can supersede one
+    /// still queued. The native driver drops an input queued right before a newer one and keeps one
+    /// with another frame between them, unless its uplink gate holds both; the web driver keeps
+    /// only the newest. A teleport that goes drops an input queued before it in both.
     Input,
     /// A `TeleportRequest`.
     Teleport,
@@ -55,7 +59,8 @@ pub struct PulseFrame {
 
 /// In each run of consecutive `Input` frames only the newest survives, since each carries the
 /// player's whole state; every other frame keeps its place.
-pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
     let mut collapsed: Vec<PulseFrame> = Vec::with_capacity(frames.len());
     for frame in frames {
         // An input replaces the input right before it, so each run shrinks to its newest.
@@ -69,6 +74,30 @@ pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
         collapsed.push(frame);
     }
     collapsed
+}
+
+/// One inbound `ServerMessage`'s bytes, stamped with the time the driver read them off the
+/// transport. Each driver stamps on its own read, the earliest point both share: the protocol
+/// layer drains the queue once a frame, and a receive time taken there would count a slow frame
+/// of this client as network lateness.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PulseInbound {
+    pub bytes: Vec<u8>,
+    /// The monotonic clock `Time<Real>` also reads.
+    pub received_at: Instant,
+    /// Read off the reliable stream rather than as a datagram.
+    pub reliable: bool,
+}
+
+impl PulseInbound {
+    /// `bytes`, read now, off the reliable stream or not.
+    pub fn now(bytes: Vec<u8>, reliable: bool) -> Self {
+        Self {
+            bytes,
+            received_at: Instant::now(),
+            reliable,
+        }
+    }
 }
 
 /// Connection lifecycle, surfaced from the driver to the protocol layer.
@@ -120,7 +149,8 @@ pub enum PulseDisconnect {
     InvalidTeleportField,
     /// A handshake with the same (wallet, timestamp) was replayed inside the anti-replay window.
     HandshakeReplayRejected,
-    /// `HandshakeRequest` carried a malformed `PlayerInitialState`.
+    /// A handshake carried an invalid field: a `HandshakeRequest`'s malformed `PlayerInitialState`,
+    /// or a `SceneListenerHandshakeRequest`'s AoI (malformed, or over the server's parcel budget).
     InvalidHandshakeField,
     /// Sustained corrupt/oversized packets (buggy client, fuzzer, or amplification probe).
     PacketCorrupted,
@@ -133,6 +163,9 @@ pub enum PulseDisconnect {
     /// `SceneListenerUpdate` carried an invalid AoI (no rects, inverted/out-of-range rect, or over
     /// the server's parcel budget). The AoI in force when it arrived is untouched.
     InvalidSceneListenerField,
+    /// The scene-listener grant was refused (missing, expired, wrongly signed or bound, or the
+    /// AoI outside it). Never retried with the same grant.
+    SceneListenerGrantRejected,
     /// A code this client build doesn't recognise. Treated as terminal to be safe.
     Unknown(u32),
 }
@@ -166,6 +199,7 @@ impl PulseDisconnect {
             17 => Self::IpConnectionLimitExceeded,
             18 => Self::SceneListenerIpLimitExceeded,
             19 => Self::InvalidSceneListenerField,
+            20 => Self::SceneListenerGrantRejected,
             other => Self::Unknown(other),
         }
     }
@@ -184,13 +218,15 @@ pub struct PulseTransportConfig {
     pub cert_hash: Option<Vec<u8>>,
 }
 
-/// What the native driver's uplink gate holds back, as of its last pass, for the debug panel and
-/// the Pulse state reply.
+/// What the driver holds back, as of its last pass, for the debug panel and the Pulse state reply.
+/// The native driver fills every field from its uplink gate. The web driver has no
+/// acknowledgements to gate on and fills only `unacknowledged_reliable` and `held_input`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UplinkSnapshot {
     /// Reliable traffic has gone unacknowledged long enough that inputs are held.
     pub stalled: bool,
-    /// Reliable messages unacknowledged; teleports and emotes wait at 8.
+    /// Reliable messages unacknowledged; teleports and emotes wait at 8. On the web: reliable
+    /// writes queued behind the network, which close the session past its cap.
     pub unacknowledged_reliable: usize,
     pub held_teleport: bool,
     pub held_emote: bool,
@@ -211,7 +247,7 @@ pub struct UplinkSnapshot {
     pub longest_input_hold: Duration,
 }
 
-/// The driver's latest [`UplinkSnapshot`]; `None` from a driver without a gate (WebTransport).
+/// The driver's latest [`UplinkSnapshot`]; `None` until it reports.
 pub type UplinkReport = Arc<Mutex<Option<UplinkSnapshot>>>;
 
 /// Protocol-layer end of the boundary (held by the Bevy plugin). `Send + Sync`, so it lives in a
@@ -220,7 +256,7 @@ pub struct PulseLink {
     outbound: mpsc::Sender<PulseFrame>,
     pub(super) traffic: crate::traffic::PayloadTraffic,
     pub(super) uplink: UplinkReport,
-    pub inbound: mpsc::Receiver<Vec<u8>>,
+    pub(crate) inbound: mpsc::Receiver<PulseInbound>,
     pub status: mpsc::Receiver<PulseStatus>,
 }
 
@@ -234,10 +270,10 @@ impl PulseLink {
         true
     }
 
-    pub(crate) fn receive(&mut self) -> Option<Vec<u8>> {
-        let bytes = self.inbound.try_recv().ok()?;
-        self.traffic.record_received(bytes.len());
-        Some(bytes)
+    pub(crate) fn receive(&mut self) -> Option<PulseInbound> {
+        let inbound = self.inbound.try_recv().ok()?;
+        self.traffic.record_received(inbound.bytes.len());
+        Some(inbound)
     }
 
     /// Tell the driver to drop a teleport it holds back. In band, so a teleport sent after this is
@@ -261,7 +297,7 @@ impl PulseLink {
 /// Driver end of the boundary (moved into the native thread / wasm task).
 pub struct PulseDriverChannels {
     pub outbound: mpsc::Receiver<PulseFrame>,
-    pub inbound: mpsc::Sender<Vec<u8>>,
+    pub(crate) inbound: mpsc::Sender<PulseInbound>,
     pub status: mpsc::Sender<PulseStatus>,
     pub uplink: UplinkReport,
 }
@@ -304,6 +340,9 @@ impl PulseDriverHandle {
     }
 }
 
+// R14 exception: the join is short and ordered on purpose. `PulseSession` drops the link before
+// this handle, which ends the driver's loop; the driver then sends its graceful disconnect and
+// exits, so the old peer is gone before the next dial.
 impl Drop for PulseDriverHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

@@ -648,6 +648,9 @@ async fn paged_lists_carry_an_exact_total_in_one_statement() {
         ["a", "b"]
     );
     assert_eq!(total, 3);
+    let (empty, total) = store.world_list_page(&scope, 0, 0, None).await.unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(total, 3);
     let (past_end, total) = store.world_list_page(&scope, 2, 10, None).await.unwrap();
     assert!(past_end.is_empty());
     assert_eq!(
@@ -3542,6 +3545,33 @@ async fn metadata_accepts_what_json_parse_accepts() {
     assert_eq!((status, body), (StatusCode::OK, json!({ "value": 1 })));
 }
 
+#[tokio::test]
+async fn a_comms_handshake_is_refused_however_its_intent_is_spelled() {
+    for (intent_key, intent, shape) in [
+        ("intent", "dcl:explorer:comms-handshake", Shape::V6),
+        ("intent", "dcl:explorer:comms-handshake", Shape::Legacy),
+        ("Intent", "dcl:explorer:comms-handshake", Shape::V6),
+        ("INTENT", " DCL:EXPLORER:COMMS-HANDSHAKE", Shape::Legacy),
+    ] {
+        let mut object: serde_json::Map<String, Value> =
+            serde_json::from_str(&posture_metadata("dcl:explorer")).unwrap();
+        object.insert(intent_key.to_string(), json!(intent));
+        let metadata = Value::Object(object).to_string();
+        let err = verify(&signed_as(KEY, shape, METHOD, PATH, &metadata, &metadata).await)
+            .await
+            .expect_err("a comms handshake must not be served");
+        assert!(
+            matches!(err, AuthChainError::SceneSignerRejected(_)),
+            "{shape:?} {metadata}: {err:?}"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+    let ordinary = posture_metadata("dcl:explorer");
+    verify(&signed_as(KEY, Shape::V6, METHOD, PATH, &ordinary, &ordinary).await)
+        .await
+        .expect("the same wallet's ordinary request verifies");
+}
+
 /// The gate answers before signature verification, so a refused request pays
 /// no catalyst round-trip for an EIP-1654 chain.
 #[tokio::test]
@@ -6080,4 +6110,77 @@ async fn independent_storage_replicas_observe_writes_deletes_and_scope_clears() 
     );
     reader_pool.close().await;
     assert!(restarted.world_get(&scope, "restart").await.is_err());
+}
+
+/// A new world scene identity is the id Places derives for the same
+/// deployment; a redeployment over that one scene keeps it. An id already on
+/// record is not given out again: the creating entity published once more
+/// gets a random identity, whether the first one moved to other parcels and
+/// is still active or was retired.
+#[tokio::test]
+async fn a_new_scene_identity_is_derived_from_the_deployment_that_creates_it() {
+    let Some(pool) = scratch().await else { return };
+    let world = world_name();
+    seed_world(&pool, &world, None).await;
+    let derived =
+        |entity: &str| crate::explore::places::world_deployment_place_id(world.key(), entity);
+
+    seed_scene(
+        &pool,
+        &world,
+        "bafkrei-first",
+        &["0,0", "0,1"],
+        Some("0,0"),
+        false,
+    )
+    .await;
+    let first = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_eq!(first, derived("bafkrei-first"));
+
+    // A moved base over the one scene it replaces is the same place.
+    redeploy(
+        &pool,
+        &world,
+        &["bafkrei-first"],
+        "bafkrei-second",
+        &["0,1", "0,2"],
+        Some("0,1"),
+    )
+    .await;
+    assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+
+    // The identity moved off 0,0. Its creating entity published again there
+    // overlaps nothing: the derived id is the active identity's, so this
+    // scene gets a random one and the moved identity is untouched.
+    seed_scene(&pool, &world, "bafkrei-first", &["0,0"], Some("0,0"), false).await;
+    let again = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_ne!(again, first);
+    assert_eq!(again.get_version_num(), 4);
+    assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+    delete_scene(&pool, &world, "bafkrei-first").await;
+
+    delete_scene(&pool, &world, "bafkrei-second").await;
+    assert_eq!(active_identity(&pool, &world, "0,1").await, None);
+
+    // The creating entity comes back: its derived id belongs to the retired
+    // identity, which stays retired.
+    seed_scene(
+        &pool,
+        &world,
+        "bafkrei-first",
+        &["0,0", "0,1"],
+        Some("0,0"),
+        false,
+    )
+    .await;
+    let returned = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_ne!(returned, first);
+    assert_eq!(returned.get_version_num(), 4);
+    let retired: bool =
+        sqlx::query_scalar("SELECT NOT active FROM explore.world_scene_place WHERE identity = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(retired);
 }

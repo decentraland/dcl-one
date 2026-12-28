@@ -24,6 +24,11 @@ export type TrackContext = {
    */
   conversion?: boolean;
   /**
+   * The message carries only its properties and the library: no page (URL, path, title, referrer, search), campaign,
+   * user agent, locale, timezone or `direct` flag. For an event whose page could name what the visitor was looking at.
+   */
+  minimalContext?: boolean;
+  /**
    * A legacy-parity event (a name the legacy site sent): it follows the legacy exempt-session gate,
    * as `page` and `identify` always do. Events without it are never held back by that gate.
    */
@@ -93,6 +98,8 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   "magic_credential",
   // The e-mail confirmation pages carry the wallet in the query: a wallet reaches Segment only as `userId`.
   "address",
+  // Invite links carry the inviter's wallet.
+  "referrer",
 ]);
 
 function withoutSensitivePairs(part: string): string {
@@ -113,11 +120,12 @@ function withoutSensitivePairs(part: string): string {
 
 /** Path segments that are credentials: a Cast stream link's streaming key (`/cast/s/{key}`) is
  * all `POST /cast/streamer-token` checks, and an e-mail confirmation link's code confirms the
- * address it was sent to. */
+ * address it was sent to. An invite link's path names the inviter, as its `referrer` parameter does. */
 const SENSITIVE_PATHS: Array<[RegExp, string]> = [
   // Routes match case-insensitively, so `/Cast/S/{key}` serves the same page.
   [/\/cast\/s\/[^/?#]+/gi, "/cast/s/:key"],
   [/\/account\/(confirm-email-challenge|confirm-email|credits-email-confirmed)\/[^/?#]+/gi, "/account/$1/:code"],
+  [/\/invite\/[^/?#]+/gi, "/invite/:referrer"],
 ];
 
 export function withoutSensitivePath(path: string): string {
@@ -451,6 +459,7 @@ export function buildSegmentPayload<B extends SegmentBody>(
   writeKey: string,
   now: Date = new Date(),
   source: TelemetrySource = "sites",
+  minimalContext = false,
 ): SegmentPayload<B> {
   const at = now.toISOString();
   const integrations: Record<string, never> = {};
@@ -461,7 +470,7 @@ export function buildSegmentPayload<B extends SegmentBody>(
     messageId: messageId(),
     timestamp: at,
     sentAt: at,
-    context: context(source),
+    context: minimalContext ? { library: LIBRARY } : context(source),
   };
 }
 
@@ -524,7 +533,7 @@ function exemptSession(): boolean {
   return isAnalyticsExemptPath(initialPath());
 }
 
-type GateContext = Pick<TrackContext, "source" | "conversion" | "legacy" | "requestUserAgent">;
+type GateContext = Pick<TrackContext, "source" | "conversion" | "legacy" | "requestUserAgent" | "minimalContext">;
 
 /**
  * The browser gates: a bot, for every source; and, for Sites only, an exempt session, which holds
@@ -551,7 +560,7 @@ function sendToSegment(body: SegmentBody, ctx: GateContext): boolean {
   }
 
   const url = segmentApiUrl(body.type);
-  const payload = JSON.stringify(buildSegmentPayload(body, writeKey, new Date(), ctx.source));
+  const payload = JSON.stringify(buildSegmentPayload(body, writeKey, new Date(), ctx.source, ctx.minimalContext === true));
 
   if (browser) {
     try {
@@ -649,7 +658,10 @@ function devValidate(event: string, props: Record<string, unknown>): void {
     .catch(() => {});
 }
 
-/** The Sites event contract does not cover the Shop's event names, so only Sites events are validated. */
+/**
+ * Only Sites-source events are validated here, in development. The contract lists the Shop-source events Sites sends too
+ * (`mk_action_failed`); their tests check them against it.
+ */
 function sendEvent(event: string, props: Record<string, unknown>, ctx: TrackContext): void {
   try {
     if ((ctx.source ?? "sites") === "sites") devValidate(event, props);

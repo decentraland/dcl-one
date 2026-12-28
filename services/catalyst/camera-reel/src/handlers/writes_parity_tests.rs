@@ -1,5 +1,6 @@
 use super::*;
 use crate::dto::{ScreenRect, User};
+use crate::storage::Storage;
 use std::sync::Arc;
 
 async fn state(pool: sqlx::PgPool) -> (SharedState, std::path::PathBuf) {
@@ -145,6 +146,40 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
     .await
     .unwrap_err();
     assert!(matches!(error, ApiError::Internal(_)), "{error:?}");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn uploads_publish_to_the_outbox_without_a_seasonal_wakeup() {
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (state, dir) = state(pool).await;
+    let address = "0x0000000000000000000000000000000000000001";
+    let response = finalize_upload(
+        &state,
+        address,
+        png(),
+        Some("image/png".into()),
+        Some("shot.png"),
+        metadata(address, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    crate::jobs::assert_no_hint(state.db.pool(), &mut listener, "photo_taken").await;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM camera_reel.photo_events WHERE kind='photo-taken'",
+    )
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
 

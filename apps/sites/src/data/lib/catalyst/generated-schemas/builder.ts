@@ -25,6 +25,7 @@ import type { PublicationPreparation } from "@catalyst-api/builder/PublicationPr
 import type { PublicationState } from "@catalyst-api/builder/PublicationState";
 import type { ReviewCurationOut } from "@catalyst-api/builder/ReviewCurationOut";
 import type { ReviewRowOut } from "@catalyst-api/builder/ReviewRowOut";
+import type { UnsentChanges } from "@catalyst-api/builder/UnsentChanges";
 
 export const BulkItemStatusPatchOutSchema = z.object({
   collection_id: z.string(),
@@ -171,6 +172,8 @@ export const CurationCollectionsOutSchema = z.object({
   committee: z.array(CommitteeMemberOutSchema),
 });
 
+export const UnsentChangesSchema = z.enum(["visible", "approved", "withheld"]);
+
 export const FullItemOutSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -200,6 +203,8 @@ export const FullItemOutSchema = z.object({
   content_hash: z.string().nullable(),
   catalyst_content_hash: z.string().nullable(),
   isMappingComplete: z.boolean().optional(),
+  unsent_changes: UnsentChangesSchema.optional(),
+  approved_thumbnail: z.string().optional(),
 });
 
 export const ItemCurationOpenedSchema = z.object({
@@ -301,3 +306,4 @@ export type _AssertPublicationPreparation = Assert<Mutual<PublicationPreparation
 export type _AssertPublicationState = Assert<Mutual<PublicationState, z.infer<typeof PublicationStateSchema>>>;
 export type _AssertReviewCurationOut = Assert<Mutual<ReviewCurationOut, z.infer<typeof ReviewCurationOutSchema>>>;
 export type _AssertReviewRowOut = Assert<Mutual<ReviewRowOut, z.infer<typeof ReviewRowOutSchema>>>;
+export type _AssertUnsentChanges = Assert<Mutual<UnsentChanges, z.infer<typeof UnsentChangesSchema>>>;

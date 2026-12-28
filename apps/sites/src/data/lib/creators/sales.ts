@@ -3,6 +3,10 @@
 // order, priced in credits (USD-pegged MANA) or plain MANA. Ported from the legacy builder's
 // SellCollectionModal + PutForSaleOffchainModal.
 import { Network, TradeAssetType, TradeType, type Trade, type TradeCreation } from '@dcl/schemas'
+import { marketplaceForTrade } from '@shop/market/lib/contracts'
+import { confirmIntent, frozenCopy, type ConfirmedIntent } from '@shop/market/lib/intentProvider'
+import type { OnChainTrade } from '@shop/market/lib/sendIntent'
+import type { ListingIntent, TradeCancelIntent } from '@shop/market/lib/signingIntent'
 import { ContractName, getCollectionContract, getContract } from './chain/contracts'
 import { isAddress, maxUint256, parseEther, toHex, zeroAddress } from 'viem'
 import type { ContractCall, ContractData } from './auth'
@@ -16,6 +20,7 @@ import {
   TradeNotFoundError,
   getOffchainMarketplaceContract,
   getTradeContract,
+  isTradeSignedBy,
   toOnChainTrade,
   type SignatureIndexes,
   type UnsignedTrade
@@ -53,9 +58,24 @@ export function isValidManaWei(wei: bigint): boolean {
   return wei >= MIN_SALE_MANA_WEI && wei <= MAX_SALE_MANA_WEI
 }
 
+function numberSeparator(locale: string, type: 'group' | 'decimal'): string {
+  return new Intl.NumberFormat(locale).formatToParts(12345.6).find(part => part.type === type)?.value ?? ''
+}
+
+/** A sanitized MANA amount with the decimal separator of the language. */
+export function localizeManaInput(amount: string, locale: string): string {
+  return amount.replace('.', numberSeparator(locale, 'decimal'))
+}
+
 /** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
-export function sanitizeManaInput(value: string): string {
-  const cleaned = value.replace(/[^\d.]/g, '')
+export function sanitizeManaInput(value: string, locale: string): string {
+  // A whole price pasted in the English format: "1,250.50".
+  const plain = /^\d{1,3}(,\d{3})+\.\d{0,2}$/.test(value.trim()) ? value.replace(/,/g, '') : value.trim()
+  // Where prices group with a dot, "12.500" is twelve thousand five hundred, never 12.50.
+  const grouped = numberSeparator(locale, 'group') === '.' && /^[1-9]/.test(plain)
+  const ungrouped = grouped ? plain.replace(/\.(?=\d{3}(?!\d))/g, '') : plain
+  const dotted = numberSeparator(locale, 'decimal') === ',' ? ungrouped.replace(/,/g, '.') : ungrouped
+  const cleaned = dotted.replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')
   if (dot === -1) return cleaned
   const whole = cleaned.slice(0, dot)
@@ -106,8 +126,8 @@ export function creditsToUsdWei(credits: number): string {
   return (BigInt(credits) * USD_WEI_PER_CREDIT).toString()
 }
 
-function formatUsd(dollars: number): string {
-  return dollars.toLocaleString('en-US', {
+function formatUsd(dollars: number, locale: string): string {
+  return dollars.toLocaleString(locale, {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
@@ -116,15 +136,15 @@ function formatUsd(dollars: number): string {
 }
 
 /** Whole US dollars with cents — "$5.00" — for a credits amount. */
-export function formatCreditsAsUsd(credits: number): string {
-  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100)
+export function formatCreditsAsUsd(credits: number, locale: string): string {
+  return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100, locale)
 }
 
 /** "$5.00" for a MANA amount at `rate` USD wei per whole MANA (see `lib/manaRate`). */
-export function formatManaAsUsd(manaWei: bigint, rate: bigint): string {
+export function formatManaAsUsd(manaWei: bigint, rate: bigint, locale: string): string {
   // MANA wei × USD wei per MANA is 1e36 per dollar; rounded to the nearest cent.
   const usdCents = (manaWei * rate + 5n * 10n ** 33n) / 10n ** 34n
-  return formatUsd(Number(usdCents) / 100)
+  return formatUsd(Number(usdCents) / 100, locale)
 }
 
 /** A 0x address in one case, or mixed case with a valid checksum; callers lowercase it before use. */
@@ -178,14 +198,14 @@ export function buildEnableSalesCall(collection: Collection, chainId: number): C
   return { contract, method: 'setMinters', args: [[getOffchainMarketplaceContract(chainId).address], [true]] }
 }
 
-/** The collection as builder-server will report it once the subgraph catches up with the minters change. */
+/** The collection as the builder will report it once its chain copy catches up with the minters change. */
 export function withSalesEnabled(collection: Collection, chainId: number): Collection {
   const minter = getOffchainMarketplaceContract(chainId).address.toLowerCase()
   if (isSalesEnabled(collection, chainId)) return collection
   return { ...collection, minters: [...collection.minters, minter] }
 }
 
-export type SellFailureReason = 'rejected' | 'wallet' | 'sold_out' | 'not_published' | 'not_listed' | 'generic'
+export type SellFailureReason = 'rejected' | 'wallet' | 'sold_out' | 'not_published' | 'not_listed' | 'review_ended' | 'generic'
 
 export class SellItemError extends Error {
   reason: SellFailureReason
@@ -269,6 +289,30 @@ export function buildItemOrder(
   }
 }
 
+/**
+ * The listing as the creator confirmed it: the item, its price and who is paid, every remaining unit, until the chosen
+ * expiry. A signer that asks the creator nothing signs `buildItemOrder`'s order only if it is exactly this.
+ */
+export function listingIntent(params: SellItemParams): ListingIntent {
+  const { address, chainId, collection, item, price, beneficiary, expiresAt } = params
+  const sales = getItemSales(item)
+  return {
+    kind: 'listing',
+    account: address,
+    chainId,
+    asset: { kind: 'item', contract: collection.contractAddress ?? '', itemId: BigInt(item.tokenId ?? '0') },
+    price:
+      price.kind === 'free'
+        ? { kind: 'free' }
+        : price.kind === 'mana'
+          ? { kind: 'mana', wei: price.manaWei }
+          : { kind: 'usdPegged', wei: BigInt(creditsToUsdWei(price.credits)) },
+    beneficiary,
+    uses: sales ? sales.maxSupply - sales.minted : 0,
+    expiresAtMs: expiresAt
+  }
+}
+
 function toReceivedAsset(price: SalePrice, mana: string, beneficiary: string): UnsignedTrade['received'][number] {
   switch (price.kind) {
     case 'free':
@@ -317,7 +361,8 @@ export function randomSalt(): string {
 /** The chain reads, wallet signature and server call the sequence needs, so it can run against fakes in tests. */
 export type SellItemDeps = {
   fetchSignatureIndexes: (signer: string, chainId: number) => Promise<SignatureIndexes>
-  signTrade: (trade: UnsignedTrade) => Promise<string>
+  /** Signs `trade`, which must be exactly `intent`: the listing the creator confirmed (`listingIntent`). */
+  signTrade: (trade: UnsignedTrade, intent: ConfirmedIntent<ListingIntent>) => Promise<string>
   createTrade: (trade: TradeCreation) => Promise<string>
   /** The wallet prompt is over; the order is being stored. */
   onSigned?: () => void
@@ -329,7 +374,10 @@ export async function sellItem(params: SellItemParams, deps: SellItemDeps): Prom
   try {
     const indexes = await deps.fetchSignatureIndexes(params.address, params.chainId)
     const trade = buildItemOrder(params, indexes, (deps.randomSalt ?? randomSalt)())
-    const signature = await deps.signTrade(trade)
+    // The creator confirmed these params: the sell form's, or a new price on the terms of an order they signed. Until the
+    // creators' pages build the intent from the form themselves, it mirrors the order's own params: it pins what is
+    // signed to them, not to what the screen showed.
+    const signature = await deps.signTrade(trade, confirmIntent(listingIntent(params)))
     deps.onSigned?.()
     const tradeId = await deps.createTrade({ ...trade, signature })
     // The trade id is what lets the row's menu re-price or cancel the listing without a refetch.
@@ -354,9 +402,108 @@ export type CancelListingDeps = {
   /** The item's current order id, for when the cached one has been retired by the server. */
   fetchItemTradeId: (contractAddress: string, itemId: string) => Promise<string | null>
   sendTransaction: (call: ContractCall) => Promise<string>
+  /** Sends a prepared order's cancellation through the wallet bound to what the creator confirmed (`intent`). */
+  sendCancel?: (call: ContractCall, intent: ConfirmedIntent<TradeCancelIntent>) => Promise<string>
   waitForTransaction: (txHash: string) => Promise<boolean>
   /** The wallet prompt is over; the cancellation is mining. */
   onSigned?: () => void
+}
+
+/**
+ * The order a managed session confirms taking down (`prepareOrderCancel`): read and matched before the creator confirmed,
+ * frozen, with the account and the chain it was matched for.
+ */
+export type ReviewedOrder = { readonly trade: Trade; readonly address: string; readonly chainId: number }
+
+/** The listing's order isn't the one the page shows any more, or can't be shown exactly. Nothing was asked of the wallet. */
+export class ListingChangedError extends Error {
+  constructor() {
+    super('The listing changed since the page read it')
+    this.name = 'ListingChangedError'
+  }
+}
+
+/**
+ * Whether `trade` is exactly the order of `listing` the page shows `address`: its id, on `chainId`'s marketplace the
+ * listing names, the one item of the collection, at the price kind and amount shown, signed by `address` for that
+ * marketplace. Who is paid and until when are the order's own: a new price keeps them.
+ */
+async function isShownOrder(
+  trade: Trade,
+  ref: ListingRef,
+  listing: ItemListing,
+  address: string,
+  chainId: number
+): Promise<boolean> {
+  if (trade.id !== ref.tradeId || Number(trade.chainId) !== chainId || trade.type !== TradeType.PUBLIC_ITEM_ORDER)
+    return false
+  if (trade.signer.toLowerCase() !== address.toLowerCase()) return false
+  // The marketplace by the chain it is matched for, not the configured one; the deployment its signature is recovered
+  // under and its cancellation sent to must be that same one.
+  const venue = marketplaceForTrade({ contract: trade.contract, chainId })
+  if (!venue || (listing.tradeContract && venue.address !== listing.tradeContract.toLowerCase())) return false
+  let deployment: ContractData
+  try {
+    deployment = getTradeContract(trade)
+  } catch {
+    return false
+  }
+  if (deployment.address.toLowerCase() !== venue.address) return false
+  const [sent, ...moreSent] = trade.sent
+  const [received, ...moreReceived] = trade.received
+  if (!sent || moreSent.length > 0 || !received || moreReceived.length > 0) return false
+  if (
+    sent.assetType !== TradeAssetType.COLLECTION_ITEM ||
+    sent.contractAddress.toLowerCase() !== ref.contractAddress.toLowerCase() ||
+    sent.itemId !== ref.itemId
+  )
+    return false
+  const price = listingToSalePrice(listing)
+  const shown = toReceivedAsset(price, getManaContract(chainId).address, received.beneficiary)
+  if (!('amount' in received) || !('amount' in shown)) return false
+  if (
+    received.assetType !== shown.assetType ||
+    received.contractAddress.toLowerCase() !== shown.contractAddress.toLowerCase() ||
+    received.amount !== shown.amount
+  )
+    return false
+  // A giveaway pays nobody; a sale pays an address the new order keeps.
+  if (price.kind === 'free' ? received.beneficiary.toLowerCase() !== zeroAddress : !isValidAddress(received.beneficiary))
+    return false
+  if (!Number.isSafeInteger(trade.checks.expiration) || trade.checks.expiration <= 0) return false
+  return isTradeSignedBy(trade, address)
+}
+
+/**
+ * A managed session's cancellation of its item's order, prepared as its dialog opens, before anything is confirmed: the
+ * order read by the id the page shows (never another one in its place) and matched to exactly the listing shown
+ * (`isShownOrder`), frozen. That order is what the creator confirms taking down, and the only one its in-app wallet
+ * then cancels. Throws `not_listed` when the order is gone, `ListingChangedError` when it isn't the listing's, and the
+ * read's own error when it can't be read.
+ */
+export async function prepareOrderCancel(
+  ref: ListingRef,
+  listing: ItemListing,
+  address: string,
+  chainId: number,
+  deps: Pick<CancelListingDeps, 'fetchTrade'>
+): Promise<ReviewedOrder> {
+  let trade: Trade
+  try {
+    trade = await deps.fetchTrade(ref.tradeId)
+  } catch (error) {
+    if (error instanceof TradeNotFoundError) throw new SellItemError('not_listed', `Item ${ref.itemId} is no longer on sale`)
+    throw error
+  }
+  if (!(await isShownOrder(trade, ref, listing, address, chainId))) throw new ListingChangedError()
+  return frozenCopy({ trade, address: address.toLowerCase(), chainId })
+}
+
+/** What the creator confirmed by taking `order` down: that one order, on the marketplace it was signed for, by its signer. */
+function orderCancelIntent({ trade, address, chainId }: ReviewedOrder): TradeCancelIntent {
+  const venue = marketplaceForTrade({ contract: trade.contract, chainId })
+  if (!venue) throw new ListingChangedError()
+  return { kind: 'tradeCancel', account: address, chainId, venue: venue.address, trade: toOnChainTrade(trade) as unknown as OnChainTrade }
 }
 
 /** The listing's live order: the cached id first, then the server's current one when that id is gone. */
@@ -376,17 +523,29 @@ async function resolveOrder(
   }
 }
 
-async function cancelOrder(trade: Trade, deps: CancelListingDeps): Promise<void> {
-  const txHash = await deps.sendTransaction(buildCancelListingCall(trade))
+/** Cancels `trade`; a prepared order (`reviewed`) only as the creator confirmed it, through `sendCancel`. */
+async function cancelOrder(trade: Trade, deps: CancelListingDeps, reviewed?: ReviewedOrder): Promise<void> {
+  const call = buildCancelListingCall(trade)
+  let txHash: string
+  if (reviewed) {
+    if (!deps.sendCancel) throw new SellItemError('generic', 'Nothing can send a confirmed cancellation here')
+    txHash = await deps.sendCancel(call, confirmIntent(orderCancelIntent(reviewed)))
+  } else {
+    txHash = await deps.sendTransaction(call)
+  }
   deps.onSigned?.()
   const mined = await deps.waitForTransaction(txHash)
   if (!mined) throw new SellItemError('generic', 'The cancel listing transaction reverted')
 }
 
-/** Removes a listing: reads the stored order, cancels its signature on chain and waits for the receipt. */
-export async function removeListing(ref: ListingRef, deps: CancelListingDeps): Promise<void> {
+/**
+ * Removes a listing: reads the stored order, cancels its signature on chain and waits for the receipt. A prepared order
+ * (`reviewed`, a managed session's) is cancelled as it is, never read again in its place.
+ */
+export async function removeListing(ref: ListingRef, deps: CancelListingDeps, reviewed?: ReviewedOrder): Promise<void> {
   try {
-    await cancelOrder(await resolveOrder(ref, deps), deps)
+    if (reviewed) await cancelOrder(reviewed.trade, deps, reviewed)
+    else await cancelOrder(await resolveOrder(ref, deps), deps)
   } catch (error) {
     throw toSellItemError(error)
   }
@@ -419,6 +578,12 @@ export type UpdatePriceDeps = Omit<CancelListingDeps, 'onSigned'> &
     onSigned?: (step: 'cancel' | 'sign') => void
     /** The old listing is gone; a failure from here on leaves the item off sale. */
     onCancelled?: (terms: ListingTerms) => void
+    /**
+     * The wallet signs without asking (an email account's in-app wallet): the new order reuses the old one's payee and
+     * expiry, so they are read only from an order this account provably signed. A browser wallet shows the new order
+     * to its user, so any order the account can cancel will do (a contract wallet's included).
+     */
+    signsWithoutAsking: boolean
   }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -445,7 +610,7 @@ export function withConflictRetry(
  * An order is immutable, so a new price (or currency) means cancelling the current order (one
  * transaction) and signing a fresh one with the same beneficiary and expiration.
  */
-export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDeps): Promise<ItemListing> {
+export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDeps, reviewed?: ReviewedOrder): Promise<ItemListing> {
   const { tradeId, price, ...rest } = params
   // A sold-out item can't be re-listed: refuse before taking the current order down.
   const sales = getItemSales(params.item)
@@ -453,12 +618,18 @@ export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDe
     throw new SellItemError('sold_out', `Item "${params.item.id}" is sold out`)
   let terms: ListingTerms
   try {
-    const trade = await resolveOrder(
-      { tradeId, contractAddress: params.collection.contractAddress!, itemId: params.item.tokenId! },
-      deps
-    )
+    // A prepared order (a managed session's) is the one the creator confirmed, matched and frozen as the dialog opened.
+    const trade =
+      reviewed?.trade ??
+      (await resolveOrder({ tradeId, contractAddress: params.collection.contractAddress!, itemId: params.item.tokenId! }, deps))
+    if (reviewed && (trade.id !== tradeId || reviewed.address !== params.address.toLowerCase()))
+      throw new SellItemError('generic', `The prepared listing of item ${params.item.id} is not the one being re-priced`)
+    // The new order keeps the old one's beneficiary and expiry, which the creator confirmed when they signed it. For a
+    // wallet that signs without asking, they are read only from an order provably theirs, before it is taken down.
+    if (!reviewed && deps.signsWithoutAsking && !(await isTradeSignedBy(trade, params.address)))
+      throw new SellItemError('generic', `The current listing of item ${params.item.id} is not one this account signed`)
     terms = getListingTerms(trade, params.address)
-    await cancelOrder(trade, { ...deps, onSigned: () => deps.onSigned?.('cancel') })
+    await cancelOrder(trade, { ...deps, onSigned: () => deps.onSigned?.('cancel') }, reviewed)
   } catch (error) {
     throw toSellItemError(error)
   }

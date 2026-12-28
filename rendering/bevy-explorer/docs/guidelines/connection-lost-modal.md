@@ -50,8 +50,10 @@ Unity uses width-based canvas scaling; the HUD uses its existing bounded
 width/height scale. Unity's hover/click audio and Animator controller are not
 ported. CSS and Unity's UI renderer can differ in alpha blending, font rasterization
 and antialiasing; prefab values and original textures are preserved, but pixel parity
-with a running Unity client has not been established. Exit Application follows the
-HUD's existing session sign-out rather than terminating the browser or native process.
+with a running Unity client has not been established. Exit Application leaves the Explorer
+(`features/gate/exitApplication.ts`), as the loading's Connection Error does: the desktop engine
+quits, `/play` asks its shell to exit, and the web goes to the host's exit page. The popup stays up
+meanwhile.
 
 The capture is an isolated React fixture with forced disconnected state:
 

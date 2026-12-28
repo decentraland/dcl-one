@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '/@/lib/cx';
-import { ChevronRightIcon } from '@ui/atoms/icons-material';
-import Checkbox from '@ui/atoms/Checkbox';
-import Radio from '@ui/atoms/Radio';
-import Text from '@ui/atoms/Text';
+import { ChevronRightIcon } from '/@/atoms/icons-material';
+import Checkbox from '/@/atoms/Checkbox';
+import Radio from '/@/atoms/Radio';
+import Text from '/@/atoms/Text';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { scene } from '#preload';
 
@@ -141,6 +142,7 @@ export function PreviewOptions({
             <div className={cx('client-submenu', { 'align-left': submenuAlign === 'left' })}>
               <div className="options">
                 <Tooltip
+                  {...LIGHT_REGULAR_TOOLTIP}
                   className="tooltip-row"
                   label={t(
                     'editor.header.actions.preview_options.landscape_terrain_disabled_by_scene',

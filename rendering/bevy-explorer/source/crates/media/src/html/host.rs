@@ -4,10 +4,13 @@
 //! [`MediaSourceMsg`]s for [`update`], [`execute`] carries out the [`MediaSourceCmd`] it returns,
 //! and changes to its [`view`] are reported to the engine.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::Rc,
+};
 
 use bevy::{
-    log::{debug, error, warn},
+    log::{debug, error, info, warn},
     platform::collections::HashMap,
 };
 use common::util::ReportErr;
@@ -16,14 +19,18 @@ use futures_lite::StreamExt;
 use js_sys::{Function, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AddEventListenerOptions, HtmlMediaElement, HtmlVideoElement, VideoFrame, Worker};
+use web_sys::{
+    AddEventListenerOptions, AudioContext, AudioContextState, ChannelCountMode,
+    ChannelInterpretation, GainNode, HtmlMediaElement, HtmlVideoElement,
+    MediaElementAudioSourceNode, VideoFrame, Worker,
+};
 
 use super::{HOST, HostCommand, HostHandle, MediaEvent, MediaId};
 use crate::{
     AVCommand, first_reopen_delay,
     source_state::{
         ElementObservation, ElementSnapshot, MediaFailureKind, MediaReopenPolicy, MediaSourceCmd,
-        MediaSourceMsg, MediaSourceState, MediaSourceView, init, update, view,
+        MediaSourceMsg, MediaSourceState, MediaSourceView, SoundRoute, init, update, view,
     },
 };
 
@@ -34,6 +41,8 @@ thread_local! {
     static MEDIA: RefCell<HashMap<MediaId, HostMedia>> = RefCell::new(HashMap::default());
     /// The event sender and render worker, set by [`media_host_main`].
     static PAGE: RefCell<Option<(UnboundedSender<MediaEvent>, Worker)>> = const { RefCell::new(None) };
+    /// Scene sounds and panned scene media play through this context ([`page_audio_context`]).
+    static AUDIO_CONTEXT: OnceCell<AudioContext> = const { OnceCell::new() };
 }
 
 /// Page entry: starts serving media commands, transferring video frames to `render_worker`.
@@ -72,11 +81,17 @@ pub fn media_host_main(render_worker: Worker) {
     wasm_bindgen_futures::spawn_local(async move {
         while let Some(command) = commands_rx.next().await {
             match command {
-                HostCommand::Create { id, url, has_video } => {
+                HostCommand::Create {
+                    id,
+                    url,
+                    has_video,
+                    spatial,
+                } => {
                     let media = HostMedia::new(
                         id,
                         url,
                         has_video,
+                        spatial,
                         events_tx.clone(),
                         render_worker.clone(),
                     );
@@ -93,6 +108,9 @@ pub fn media_host_main(render_worker: Worker) {
                             MediaSourceMsg::SceneSeekRequested { position_seconds }
                         }
                         AVCommand::Volume(volume) => MediaSourceMsg::SceneVolumeChanged { volume },
+                        AVCommand::Panning(panning) => {
+                            MediaSourceMsg::ScenePanningChanged { panning }
+                        }
                         // no msg: only `HostCommand::Drop` removes the element
                         AVCommand::Dispose => continue,
                     };
@@ -111,7 +129,7 @@ pub fn media_host_main(render_worker: Worker) {
 /// Registers `on_gesture` on `document` in the capture phase for user gestures (`pointerdown`,
 /// `keydown`, `touchend`), so handlers that call `stopPropagation()` do not hide them. The
 /// listener lives for the page's lifetime.
-pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
+fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -131,6 +149,47 @@ pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
     callback.forget();
 }
 
+/// The page's audio context, created on first use and resumed on every gesture until it runs.
+///
+/// Autoplay policy: a context created before the page has had a user gesture starts `suspended`
+/// and stays silent. A sound started before the first gesture (a loop especially) never gets
+/// another `start()`, so the context is resumed explicitly.
+pub fn page_audio_context() -> AudioContext {
+    AUDIO_CONTEXT.with(|context| {
+        context
+            .get_or_init(|| {
+                let context = AudioContext::new().unwrap();
+                resume_on_gesture(context.clone());
+                context
+            })
+            .clone()
+    })
+}
+
+/// The page's per-channel gains for a sound at `volume` and `panning`: kira's own pan law, so a
+/// web sound plays as loud and as far to one side as the native mixer plays it.
+pub fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
+    kira::Frame::from_mono(volume).panned(panning)
+}
+
+fn resume_on_gesture(context: AudioContext) {
+    on_page_gesture(move || {
+        if matches!(
+            context.state(),
+            AudioContextState::Running | AudioContextState::Closed
+        ) {
+            return;
+        }
+        if let Ok(promise) = context.resume() {
+            // `resume()` can reject or stay pending without activation; await and drop it so no
+            // unhandled rejection surfaces.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = JsFuture::from(promise).await;
+            });
+        }
+    });
+}
+
 /// Registers an existing page `<video>` element (e.g. one a livekit track is attached to) as the
 /// media `id` ([`super::adopt_video`]), so its frames flow to the render worker like any other
 /// media. The host owns the element from here.
@@ -141,8 +200,69 @@ pub fn adopt_video_element(id: MediaId, element: HtmlVideoElement) {
     };
     insert(
         id,
-        HostMedia::from_element(id, element, None, true, events, render_worker),
+        HostMedia::from_element(id, element, None, true, false, events, render_worker),
     );
+    // No scene command plays an adopted element, and the `autoplay` attribute alone does not
+    // start every detached element: play it here, so a refusal is retried on the next gesture.
+    dispatch(id, MediaSourceMsg::ScenePlayRequested);
+    let callback = Closure::once_into_js(move || report_missing_first_frame(id));
+    if let Some(window) = web_sys::window() {
+        window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                callback.unchecked_ref(),
+                ADOPTED_FIRST_FRAME_CHECK_MS,
+            )
+            .report();
+    }
+}
+
+/// How long after its adoption an element that drew no frame has its state logged.
+const ADOPTED_FIRST_FRAME_CHECK_MS: i32 = 5_000;
+
+/// Logs why the adopted media `id` may have drawn no frame yet: the element's and its stream
+/// track's state. A muted track sends no frames (a camera turned off), so that is no warning.
+fn report_missing_first_frame(id: MediaId) {
+    let Some((media, video)) = MEDIA.with(|m| {
+        m.borrow()
+            .get(&id)
+            .filter(|m| m.frames.get() == 0)
+            .map(|m| (m.media.clone(), m.video.clone()))
+    }) else {
+        return;
+    };
+    let track = Reflect::get(&media, &"srcObject".into())
+        .ok()
+        .and_then(|stream| {
+            let tracks = Reflect::get(&stream, &"getVideoTracks".into())
+                .ok()?
+                .dyn_into::<Function>()
+                .ok()?
+                .call0(&stream)
+                .ok()?;
+            Reflect::get_u32(&tracks, 0).ok().filter(|t| t.is_object())
+        });
+    let field = |name: &str| {
+        track
+            .as_ref()
+            .and_then(|track| Reflect::get(track, &name.into()).ok())
+    };
+    let track_muted = field("muted").and_then(|muted| muted.as_bool());
+    let track_state = field("readyState").and_then(|state| state.as_string());
+    let message = format!(
+        "media {id}: no video frame {}s after it was adopted (paused={}, ready_state={}, network_state={}, size={}x{}, error={:?}, track_muted={track_muted:?}, track_state={track_state:?})",
+        ADOPTED_FIRST_FRAME_CHECK_MS / 1000,
+        media.paused(),
+        media.ready_state(),
+        media.network_state(),
+        video.video_width(),
+        video.video_height(),
+        media.error().map(|error| error.code()),
+    );
+    if track_muted == Some(true) {
+        debug!("{message}");
+    } else {
+        warn!("{message}");
+    }
 }
 
 /// Adds `media` to [`MEDIA`] and carries out its first command.
@@ -178,13 +298,14 @@ fn execute(cmd: MediaSourceCmd) {
             }
             return;
         }
-        MediaSourceCmd::AttachSource { media_id }
+        MediaSourceCmd::AttachSource { media_id, .. }
         | MediaSourceCmd::DetachSource { media_id }
         | MediaSourceCmd::StartPlayback { media_id }
         | MediaSourceCmd::PausePlayback { media_id }
         | MediaSourceCmd::SeekTo { media_id, .. }
         | MediaSourceCmd::SetLooping { media_id, .. }
         | MediaSourceCmd::SetVolume { media_id, .. }
+        | MediaSourceCmd::SetPanning { media_id, .. }
         | MediaSourceCmd::ClearScreen { media_id }
         | MediaSourceCmd::ScheduleReopen { media_id, .. } => media_id,
     };
@@ -196,8 +317,9 @@ fn execute(cmd: MediaSourceCmd) {
         return;
     };
     match cmd {
-        MediaSourceCmd::AttachSource { .. } => {
-            debug!("media {media_id}: attaching the source");
+        MediaSourceCmd::AttachSource { with_cors, .. } => {
+            debug!("media {media_id}: attaching the source, with CORS: {with_cors}");
+            media.set_cross_origin(with_cors.then_some("anonymous"));
             // the browser plays HLS natively
             if let Some(url) = url {
                 media.set_src(&url);
@@ -214,6 +336,7 @@ fn execute(cmd: MediaSourceCmd) {
         } => media.set_current_time(position_seconds),
         MediaSourceCmd::SetLooping { looping, .. } => media.set_loop(looping),
         MediaSourceCmd::SetVolume { volume, .. } => media.set_volume(volume.clamp(0.0, 1.0) as f64),
+        MediaSourceCmd::SetPanning { panning, .. } => set_panning(media_id, panning),
         MediaSourceCmd::ClearScreen { .. } => clear_screen(media_id),
         MediaSourceCmd::ScheduleReopen {
             delay,
@@ -235,6 +358,83 @@ fn execute(cmd: MediaSourceCmd) {
             }
         }
         MediaSourceCmd::None | MediaSourceCmd::Multi(_) => (),
+    }
+}
+
+/// Pans media `id`'s sound, routing it through the page's audio context the first time; `None`
+/// plays it as it is.
+fn set_panning(id: MediaId, panning: Option<f32>) {
+    MEDIA.with(|media| {
+        let Ok(mut media) = media.try_borrow_mut() else {
+            error!("media {id}: panned during another update; dropped");
+            return;
+        };
+        let Some(m) = media.get_mut(&id) else {
+            return;
+        };
+        if m.panner.is_none() && panning.is_some() {
+            match Panner::new(&page_audio_context(), &m.media) {
+                Ok(panner) => m.panner = Some(panner),
+                Err(e) => {
+                    warn!("media {id}: its sound cannot be panned: {e:?}");
+                    return;
+                }
+            }
+        }
+        if let Some(panner) = &m.panner {
+            panner.set(panning);
+        }
+    });
+}
+
+/// An element's sound through the page's audio context: mixed to one channel while it is panned,
+/// then one gain per output channel, as the native output does. The element's own volume still
+/// applies, before these.
+struct Panner {
+    source: MediaElementAudioSourceNode,
+    mix: GainNode,
+    left: GainNode,
+    right: GainNode,
+}
+
+impl Panner {
+    fn new(context: &AudioContext, media: &HtmlMediaElement) -> Result<Self, JsValue> {
+        let mix = context.create_gain()?;
+        // the splitter takes channels as they come: a mono sound plays on both before it
+        let stereo = context.create_gain()?;
+        for node in [&mix, &stereo] {
+            node.set_channel_count(2);
+            node.set_channel_count_mode(ChannelCountMode::Explicit);
+            node.set_channel_interpretation(ChannelInterpretation::Speakers);
+        }
+        mix.connect_with_audio_node(&stereo)?;
+        let splitter = context.create_channel_splitter_with_number_of_outputs(2)?;
+        let left = context.create_gain()?;
+        let right = context.create_gain()?;
+        let merger = context.create_channel_merger_with_number_of_inputs(2)?;
+        stereo.connect_with_audio_node(&splitter)?;
+        splitter.connect_with_audio_node_and_output(&left, 0)?;
+        splitter.connect_with_audio_node_and_output(&right, 1)?;
+        left.connect_with_audio_node_and_output_and_input(&merger, 0, 0)?;
+        right.connect_with_audio_node_and_output_and_input(&merger, 0, 1)?;
+        merger.connect_with_audio_node(&context.destination())?;
+        // last: from here on the element is heard only through these nodes
+        let source = context.create_media_element_source(media)?;
+        source.connect_with_audio_node(&mix)?;
+        Ok(Self {
+            source,
+            mix,
+            left,
+            right,
+        })
+    }
+
+    fn set(&self, panning: Option<f32>) {
+        self.mix
+            .set_channel_count(if panning.is_some() { 1 } else { 2 });
+        let gains = channel_gains(1.0, panning.unwrap_or(0.5));
+        self.left.gain().set_value(gains.left);
+        self.right.gain().set_value(gains.right);
     }
 }
 
@@ -263,14 +463,13 @@ enum PlayRefusal {
     NotRefused,
 }
 
-fn set_play_refusal(id: MediaId, play_refusal: PlayRefusal) {
+/// Sets media `id`'s refusal and returns the previous one, if the media is on the page.
+fn set_play_refusal(id: MediaId, play_refusal: PlayRefusal) -> Option<PlayRefusal> {
     MEDIA.with(|media| {
-        if let Ok(mut media) = media.try_borrow_mut()
-            && let Some(m) = media.get_mut(&id)
-        {
-            m.play_refusal = play_refusal;
-        }
-    });
+        let mut media = media.try_borrow_mut().ok()?;
+        let m = media.get_mut(&id)?;
+        Some(std::mem::replace(&mut m.play_refusal, play_refusal))
+    })
 }
 
 /// Calls `play()`; a rejection by the autoplay policy (`NotAllowedError`) sets
@@ -285,8 +484,11 @@ fn try_play(id: MediaId, media: &HtmlMediaElement) {
                 .ok()
                 .and_then(|name| name.as_string());
             debug!("play rejected: {e:?}");
-            if name.as_deref() == Some("NotAllowedError") {
-                set_play_refusal(id, PlayRefusal::Refused);
+            if name.as_deref() == Some("NotAllowedError")
+                && set_play_refusal(id, PlayRefusal::Refused) == Some(PlayRefusal::NotRefused)
+            {
+                // expected before the first gesture, so no warning
+                info!("media {id}: the browser refused to play it; retrying on the next gesture");
             }
         }
     });
@@ -327,11 +529,15 @@ struct HostMedia {
     /// The view last sent to the engine.
     reported: MediaSourceView,
     play_refusal: PlayRefusal,
+    /// Set by the first panning of a source loaded with CORS.
+    panner: Option<Panner>,
     events: UnboundedSender<MediaEvent>,
     /// The element's event listeners, removed on drop.
     listeners: Vec<(&'static str, Closure<dyn FnMut()>)>,
     frame_closure: RcClosure,
     frame_callback_handle: Rc<RefCell<Option<u32>>>,
+    /// Frames sent to the render worker.
+    frames: Rc<Cell<u32>>,
 }
 
 impl HostMedia {
@@ -339,6 +545,7 @@ impl HostMedia {
         id: MediaId,
         url: Option<String>,
         has_video: bool,
+        spatial: bool,
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) -> (Self, MediaSourceCmd) {
@@ -348,7 +555,7 @@ impl HostMedia {
             .unwrap()
             .dyn_into::<HtmlVideoElement>()
             .unwrap();
-        Self::from_element(id, video, url, has_video, events, render_worker)
+        Self::from_element(id, video, url, has_video, spatial, events, render_worker)
     }
 
     /// The element `video` as media `id`, and the command that opens it.
@@ -357,6 +564,7 @@ impl HostMedia {
         video: HtmlVideoElement,
         url: Option<String>,
         has_video: bool,
+        spatial: bool,
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) -> (Self, MediaSourceCmd) {
@@ -365,7 +573,17 @@ impl HostMedia {
             Some(_) => MediaReopenPolicy::Reopen,
             None => MediaReopenPolicy::Never,
         };
-        let (state, cmd) = init(id, reopen_policy);
+        // a video's frames are read, which needs a CORS load: an audio stream loads without, so
+        // that one from a server without CORS headers still plays (one that is panned is loaded
+        // again with CORS)
+        let sound_route = if has_video {
+            SoundRoute::Pannable
+        } else if spatial {
+            SoundRoute::Requested
+        } else {
+            SoundRoute::Direct
+        };
+        let (state, cmd) = init(id, reopen_policy, sound_route);
 
         let mut listeners = Vec::default();
         for event in [
@@ -406,14 +624,14 @@ impl HostMedia {
             reported: view(&state),
             state,
             play_refusal: PlayRefusal::NotRefused,
+            panner: None,
             events: events.clone(),
             listeners,
             frame_closure: Default::default(),
             frame_callback_handle: Default::default(),
+            frames: Default::default(),
         };
 
-        // only a video's frames are read, which needs a CORS load: an audio stream from a server
-        // without CORS headers still plays
         if has_video {
             slf.video_init(id, video, events, render_worker);
         }
@@ -445,6 +663,9 @@ impl HostMedia {
         } else if status.failures > self.reported.retry_status.failures {
             warn!("media {id}: {error}; failure {}", status.failures);
         }
+        if status.panning_refused && !self.reported.retry_status.panning_refused {
+            info!("media {id}: it could not be loaded with CORS; it plays without panning");
+        }
         if current.retry_status != self.reported.retry_status {
             let _ = self.events.unbounded_send(MediaEvent::Retry {
                 id,
@@ -461,8 +682,6 @@ impl HostMedia {
         events: UnboundedSender<MediaEvent>,
         render_worker: Worker,
     ) {
-        video.set_cross_origin(Some("anonymous"));
-
         // video frame callback - no wasm_bindgen for this!
         let rvc_prop = Reflect::get(&video, &"requestVideoFrameCallback".into()).unwrap();
         if rvc_prop.is_undefined() {
@@ -476,6 +695,9 @@ impl HostMedia {
         let handle_clone = callback_handle.clone();
         let rvc_clone = rvc_fn.clone();
 
+        let frames = self.frames.clone();
+        // a frame that cannot be read or sent is warned about once per element
+        let mut warned = false;
         *callback.borrow_mut() = Some(Closure::wrap(Box::new({
             let video = video.clone();
             move |_now: f64, metadata: JsValue| {
@@ -497,6 +719,7 @@ impl HostMedia {
                             .post_message_with_transfer(&message, &transfer)
                             .is_ok()
                         {
+                            frames.set(frames.get().saturating_add(1));
                             let _ = events.unbounded_send(MediaEvent::Frame {
                                 id,
                                 media_time,
@@ -505,7 +728,13 @@ impl HostMedia {
                             });
                         } else {
                             frame.close();
+                            if !std::mem::replace(&mut warned, true) {
+                                warn!("media {id}: a frame could not be sent to the render worker");
+                            }
                         }
+                    }
+                    Err(e) if !std::mem::replace(&mut warned, true) => {
+                        warn!("media {id}: no frame: {e:?}")
                     }
                     Err(e) => debug!("media {id}: no frame: {e:?}"),
                 }
@@ -532,6 +761,8 @@ impl HostMedia {
     }
 }
 
+// R14 exception: nothing else owns the element. This is dropped by `HostCommand::Drop`, outside
+// the map's borrow, on the page's thread.
 impl Drop for HostMedia {
     fn drop(&mut self) {
         debug!("shutdown");
@@ -550,8 +781,14 @@ impl Drop for HostMedia {
                 .report();
         }
         let _ = self.media.pause();
+        if let Some(panner) = self.panner.take() {
+            panner.source.disconnect().report();
+        }
         if self.url.is_some() {
             detach(&self.media);
+        } else {
+            // an adopted element: stop being a sink of its stream, which outlives it
+            let _ = Reflect::set(&self.media, &"srcObject".into(), &JsValue::NULL);
         }
         self.media.remove();
     }

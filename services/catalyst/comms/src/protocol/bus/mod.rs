@@ -12,10 +12,8 @@
 //! | discovery beacon | `engine.discovery` | Pulse -> connector | [`topology`] |
 //! | control position | `archipelago.control.position.v1` | connector -> Pulse | [`control_position::ControlPosition`] |
 //! | legacy room intent | `archipelago.control.position.v2` | connector -> Pulse | [`control_position::LegacyRoomIntent`] |
-//! | statistics producer control | `archipelago.statistics.producer.v2` | connector <-> Pulse | [`statistics::ProducerRequest`], [`statistics::ProducerReply`] |
-//! | statistics observation | `archipelago.statistics.observations.v2` | connector -> Pulse | [`statistics::Observation`] |
 //! | statistics snapshot chunks | `archipelago.statistics.snapshots.v1` | Pulse -> statistics readers | [`statistics::Snapshot`] |
-//! | room event | `comms.room_events.v1` | gatekeeper -> every `serve`, `multiplayer-hosting` | [`room_events::RoomEvent`] |
+//! | room event | `comms.room_events.v1` | gatekeeper -> every `serve`, multiplayer controller | [`room_events::RoomEvent`] |
 //!
 //! A session's connect and its island assignment are not messages: inside `serve` the
 //! connector and the gatekeeper's island subscriber exchange them by call. Their former
@@ -23,13 +21,14 @@
 //! `engine.peer.{wallet}.island_changed[.{session}]`) are retired.
 //!
 //! Delivery is core NATS, at most once, for every subject, so no message is a promise.
-//! Each is a hint that the next message or a read recovers: the lookup for a cluster
-//! change, the next snapshot or heartbeat, the next position, `GET /scene-participants`
-//! for a room event. Subjects are internal to the monorepo, so a payload changes with both
-//! of its ends in one commit and has no compatibility form.
+//! Recovery uses the cluster lookup, the next snapshot, heartbeat or position, or
+//! the occupancy reads described in [`room_events`]. Subjects are internal to
+//! the monorepo. A payload changes with its producer and consumers in one
+//! commit and has no compatibility form.
 //!
-//! Statistics preserves exact identifiers and IEEE position bits; its process epochs and
-//! sequences affect transport ordering only, never admission. Other wallets and sessions travel as lower-case `0x` and 40 hex digits. Every builder
+//! Statistics preserves IEEE position bits; its producer epochs and sequences affect transport
+//! ordering only, never admission. Wallets and sessions travel as lower-case `0x` and 40 hex
+//! digits. Every builder
 //! lower-cases; every parser accepts upper-case hex and a `0X` prefix and hands back the
 //! lower-case form ([`wallet_token`]). The cluster parsers refuse a subject of another shape
 //! and a payload over [`MAX_PAYLOAD_BYTES`]; a control position is held to

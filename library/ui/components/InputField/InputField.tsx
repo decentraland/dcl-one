@@ -1,4 +1,5 @@
 import { hasRenderableContent } from '../../content.helpers'
+import { GeneralCalendar } from '../../foundations/icons/general'
 import { PasswordVisibilityIcon, InputErrorIcon } from './InputField.icons'
 import {
   useEffect,
@@ -30,15 +31,19 @@ export type InputFieldProps = Omit<
   hint?: string
   hintIcon?: ReactNode
   action?: ReactNode
-  description?: string
+  /** The line under the label: text, or elements such as a form's own styled note. */
+  description?: ReactNode
   error?: string
   counter?: string
   suffix?: string
   leadingIcon?: ReactNode
+  /** At the field's end. A web date field without one shows the design's calendar in place of the browser's own. */
   trailingIcon?: ReactNode
   allowPasswordReveal?: boolean
   revealLabel?: string
   hideLabel?: string
+  /** `false` hides a number field's native increment and decrement arrows, for amounts typed by hand. */
+  steppers?: boolean
 }
 
 export function InputField({
@@ -57,6 +62,7 @@ export function InputField({
   allowPasswordReveal = false,
   revealLabel = 'Show password',
   hideLabel = 'Hide password',
+  steppers = true,
   type = 'text',
   id,
   className,
@@ -107,6 +113,13 @@ export function InputField({
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
   const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
+  // Drawn over the browser's own button, at the input's end: with a suffix there, that button stays.
+  const showsCalendar =
+    surface === 'web' && type === 'date' && !suffixId && !hasRenderableContent(trailingIcon)
+  // A field the caller marks invalid without a message of its own (a pair refused together, whose message sits
+  // under both) still draws the invalid border, as the shared select and textarea do.
+  const ariaInvalid = nativeInput['aria-invalid']
+  const invalid = !!errorId || Boolean(ariaInvalid && ariaInvalid !== 'false')
   const ids =
     [describedBy, descriptionId, errorId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
     undefined
@@ -115,7 +128,7 @@ export function InputField({
       surface={surface}
       inputId={inputId}
       label={label}
-      labelHidden={surface === 'explorer' || labelHidden}
+      labelHidden={labelHidden}
       ids={messageIds}
       description={description}
       error={error}
@@ -125,10 +138,11 @@ export function InputField({
       className={className}
     >
       <div className={styles.fieldRow}>
-        <div
-          className={surface === 'web' ? `${styles.field} ${styles.webField}` : styles.field}
-          data-invalid={!!errorId || undefined}
-        >
+        <ExplorerOutline surface={surface}>
+          <div
+            className={surface === 'web' ? `${styles.field} ${styles.webField}` : styles.field}
+            data-invalid={invalid || undefined}
+          >
           {hasRenderableContent(leadingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
               {leadingIcon}
@@ -142,6 +156,7 @@ export function InputField({
             aria-invalid={errorId ? true : nativeInput['aria-invalid']}
             aria-describedby={ids}
             className={styles.input}
+            data-steppers={steppers ? undefined : 'hidden'}
           />
           {suffixId ? (
             <span id={suffixId} className={styles.suffix}>
@@ -151,6 +166,10 @@ export function InputField({
           {hasRenderableContent(trailingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
               {trailingIcon}
+            </span>
+          ) : showsCalendar ? (
+            <span className={`${styles.icon} ${styles.calendar}`} aria-hidden="true">
+              <GeneralCalendar size={20} />
             </span>
           ) : null}
           {type === 'password' && allowPasswordReveal ? (
@@ -166,14 +185,26 @@ export function InputField({
               <PasswordVisibilityIcon revealed={revealed} />
             </button>
           ) : null}
-        </div>
+          </div>
+        </ExplorerOutline>
         {hasRenderableContent(action) ? <div className={styles.action}>{action}</div> : null}
       </div>
     </FieldChrome>
   )
 }
 
-type FieldMessages = { description?: string; error?: string; counter?: string; hint?: string }
+/** The Explorer field's outline: 4px around the field, where its hover, focus and error rings are drawn. */
+export function ExplorerOutline({
+  surface,
+  children
+}: {
+  surface: 'explorer' | 'web'
+  children: ReactNode
+}) {
+  return surface === 'explorer' ? <div className={styles.outline}>{children}</div> : <>{children}</>
+}
+
+type FieldMessages = { description?: ReactNode; error?: string; counter?: string; hint?: string }
 
 /** Whether a label renders: any node but nothing, `undefined`, `null` or a boolean. An empty string still does. */
 export function hasLabel(label: ReactNode): boolean {
@@ -182,8 +213,11 @@ export function hasLabel(label: ReactNode): boolean {
 
 /** The ids of a field's description and status lines, set only for the lines that have text. */
 export function fieldMessageIds(inputId: string, messages: FieldMessages) {
-  const id = (part: keyof FieldMessages) =>
-    messages[part]?.trim() ? `${inputId}-${part}` : undefined
+  const id = (part: keyof FieldMessages) => {
+    const message = messages[part]
+    const shown = typeof message === 'string' ? message.trim() !== '' : hasLabel(message)
+    return shown ? `${inputId}-${part}` : undefined
+  }
   return {
     descriptionId: id('description'),
     errorId: id('error'),

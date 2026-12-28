@@ -430,3 +430,45 @@ describe('when InputWebCreatorTools receives a label given as elements with a re
     expect(container.querySelectorAll('label')).toHaveLength(1)
   })
 })
+
+describe('when the caller marks a field invalid without a message', () => {
+  it.each([
+    [true, 'true'],
+    ['true', 'true'],
+    ['grammar', 'true'],
+    ['false', null],
+    [undefined, null]
+  ] as const)('should draw the invalid frame for aria-invalid %s, as the shared select does', (invalid, expected) => {
+    render(<InputWebCreatorTools label="Max" aria-invalid={invalid} />)
+    expect(screen.getByRole('textbox', { name: 'Max' }).parentElement?.getAttribute('data-invalid')).toBe(expected)
+  })
+})
+
+describe('when a field takes a date', () => {
+  const icon = (input: HTMLElement) => input.nextElementSibling
+
+  it('should show the design calendar at the end of a web field, hidden from assistive technology', () => {
+    render(<InputWebCreatorTools label="Expiration date" type="date" />)
+    const calendar = icon(screen.getByLabelText('Expiration date'))
+    expect(calendar).toHaveAttribute('aria-hidden', 'true')
+    expect(calendar?.querySelector('svg')).not.toBeNull()
+  })
+
+  it('should show the icon a caller gives in its place', () => {
+    render(<InputWebCreatorTools label="Expiration date" type="date" trailingIcon={<b>icon</b>} />)
+    const given = icon(screen.getByLabelText('Expiration date'))
+    expect(given).toHaveTextContent('icon')
+    expect(given?.nextElementSibling).toBeNull()
+  })
+
+  it('should leave the other web fields and the Explorer one without it', () => {
+    render(
+      <>
+        <InputWebCreatorTools label="Name" />
+        <InputExplorerNames label="Explorer date" type="date" />
+      </>
+    )
+    expect(icon(screen.getByLabelText('Name'))).toBeNull()
+    expect(icon(screen.getByLabelText('Explorer date'))).toBeNull()
+  })
+})

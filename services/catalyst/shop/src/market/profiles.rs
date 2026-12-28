@@ -11,14 +11,23 @@
 //! testnet) serves the items as deployed. One that walks it reads the
 //! networks the items name once their index is complete
 //! (`owned_items::Rule::Complete`: an index published once since its last
-//! rewind, however long ago); before that the request fails closed (503)
-//! rather than serving cosmetics nobody proved or stripping items their
-//! owners hold. The one exception is a linked third-party item whose chain
-//! read failed: only that profile's linked items are left out.
+//! rewind, however long ago); before that the ownership read fails rather
+//! than serving cosmetics nobody proved or stripping items their owners
+//! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
+//! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
+//! in `profiles_lookup_failures_total`. Two exceptions: a linked
+//! third-party item whose chain read failed leaves out only that profile's
+//! linked items, and while the nft walk holds its fold for a collection it
+//! took in late (`nft_index`), that collection's items are left out until
+//! its backfill folds, within `READY_WINDOW`; past it the reads fail as
+//! above.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.
+//! `POST /v1/profiles/faces` ([`faces`]) serves the same profiles without
+//! their items, for callers that show a name and a face.
 
+pub mod faces;
 pub mod registry;
 
 use std::collections::{HashMap, HashSet};
@@ -249,7 +258,7 @@ fn worn_wearables(metadata: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Appends the owner's confirmed third-party wearables to every avatar's
+/// Appends the owner's confirmed third-party wearables, each once, to every avatar's
 /// validated ones, without repeats (`profiles.ts`: `new Set(validated.concat(thirdParty))`).
 fn append_third_party(avatars: &mut [Value], third_party: &[String]) {
     for avatar in avatars.iter_mut() {
@@ -426,7 +435,8 @@ fn translate_body_shapes(metadata: &mut Value) {
 }
 
 /// The deployed metadata of a profile entity, links and snapshots fixed and
-/// its avatars carrying the pointer's identity; `None` without metadata.
+/// its avatars carrying the pointer's identity; `None` without metadata, as
+/// one past the size a stored profile is read with comes.
 fn prepare_profile(state: &MarketplaceState, entity: &Value) -> Option<(String, Value)> {
     let mut metadata = entity.get("metadata").filter(|m| !m.is_null())?.clone();
     let eid = entity.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -468,11 +478,7 @@ async fn process_profiles_observed(
     entities: &[Value],
 ) -> Result<Vec<(Option<Value>, Option<owned_items::Publications>)>, String> {
     let collections = owned_items::walks_here(state);
-    // A node that walks the nft index reads the NAMEs in the items'
-    // snapshot (one observation for the whole answer); one that does not
-    // reads them from the subgraph beside the items, or claims none, as it
-    // serves the items as deployed.
-    let index_names = collections && state.name_authority.as_ref().is_some_and(|a| a.observes());
+    let index_names = names_from_index(state);
     state.warm_faces(
         entities
             .iter()
@@ -503,27 +509,15 @@ async fn process_profiles_observed(
         let mut names_by_address: HashMap<String, Vec<String>> = HashMap::new();
         let mut third_party_by_address: HashMap<String, Vec<String>> = HashMap::new();
         if !addresses.is_empty() {
-            // Without the subgraph an address that is not read from the
-            // index claims no name.
-            let names_futs = addresses.iter().map(|a| async move {
-                match state.name_authority.as_ref() {
-                    Some(authority) if !authority.observes() => authority
-                        .owned_names(a, crate::chain_index::names::Purpose::Display)
-                        .await
-                        .map(|answer| answer.value)
-                        .map_err(|e| e.to_string()),
-                    _ => Ok(std::sync::Arc::new(Vec::new())),
-                }
-            });
-            // A profile whose linked items could not be checked keeps
-            // its v1 items only; the others in the batch are unaffected.
+            // A profile whose linked items could not be checked keeps none
+            // of them; the others in the batch are unaffected.
             let third_party_futs = addresses.iter().zip(&worn).map(|(a, worn)| async move {
                 let kept = if collections {
                     third_party::sanitize_third_party_urns(state, a, worn)
                         .await
                         .unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, address = %a, "profiles: third-party items could not be checked; keeping the v1 items only");
-                            third_party::v1_third_party_urns(worn)
+                            tracing::warn!(error = %e, address = %a, "profiles: third-party items could not be checked; leaving them out");
+                            Vec::new()
                         })
                 } else {
                     Vec::new()
@@ -563,7 +557,7 @@ async fn process_profiles_observed(
                         Ok((HashMap::new(), None, None))
                     }
                 },
-                futures::future::join_all(names_futs),
+                authority_names(state, &addresses),
                 futures::stream::iter(third_party_futs)
                     .buffer_unordered(THIRD_PARTY_CONCURRENCY)
                     .collect::<HashMap<String, Vec<String>>>()
@@ -583,10 +577,7 @@ async fn process_profiles_observed(
                 }
                 None => {
                     for (address, names) in addresses.iter().zip(names) {
-                        names_by_address.insert(
-                            address.clone(),
-                            names?.iter().map(|n| n.name.clone()).collect(),
-                        );
+                        names_by_address.insert(address.clone(), names?);
                     }
                 }
             }
@@ -639,6 +630,35 @@ async fn process_profiles_observed(
     Ok(profiles)
 }
 
+/// Whether this node reads the display NAMEs from the nft index. A node
+/// that walks the index reads them there, in the items' snapshot when it
+/// reads items (one observation for the whole answer); one that does not
+/// reads them from the NAME authority beside the items, or claims none, as it
+/// serves the items as deployed ([`authority_names`]).
+fn names_from_index(state: &MarketplaceState) -> bool {
+    owned_items::walks_here(state) && state.name_authority.as_ref().is_some_and(|a| a.observes())
+}
+
+/// The display NAMEs of `addresses`, in their order, on a node that does not
+/// read them from the nft index ([`names_from_index`]): from a NAME authority
+/// that does not observe the index. Without one an address claims no name.
+async fn authority_names(
+    state: &MarketplaceState,
+    addresses: &[String],
+) -> Vec<Result<Vec<String>, String>> {
+    futures::future::join_all(addresses.iter().map(|a| async move {
+        match state.name_authority.as_ref() {
+            Some(authority) if !authority.observes() => authority
+                .owned_names(a, crate::chain_index::names::Purpose::Display)
+                .await
+                .map(|answer| answer.value.iter().map(|n| n.name.clone()).collect())
+                .map_err(|e| e.to_string()),
+            _ => Ok(Vec::new()),
+        }
+    }))
+    .await
+}
+
 /// The active entities on `pointers`, through the read-through when one is
 /// configured (the node's full view, as the lambdas' content client sees it),
 /// without the denylisted ones.
@@ -658,6 +678,7 @@ pub(super) async fn active_entities(
     )
     .await
     .map_err(|e| {
+        crate::db::read_scope::observe(&e);
         tracing::error!(error = %e, "lambdas: active entities query failed");
     })?;
     Ok(docs.iter().filter_map(|d| d.to_value()).collect())
@@ -667,7 +688,8 @@ pub(super) async fn active_entities(
 /// pointers). A profile whose items were checked is filed under the
 /// publications that check observed; one that named no on-chain item, and
 /// an absent pointer, under `looked_up` (the key read before, which they do
-/// not depend on).
+/// not depend on). An entity that came without its metadata is not filed: a
+/// read of fewer ids may bring it.
 pub(super) async fn process_and_cache_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -697,7 +719,10 @@ async fn process_and_cache_observed(
     for (entity, (profile, observed)) in entities.iter().zip(processed) {
         let key = entity_eth_address(entity).unwrap_or_default();
         let profile = profile.unwrap_or(Value::Null);
-        if !key.is_empty() && filled.insert(key.clone()) {
+        let first = !key.is_empty() && filled.insert(key.clone());
+        if entity.get("metadata").is_none() {
+            tracing::warn!(address = %key, asked = pointers.len(), "a stored profile past its share of the read was left out");
+        } else if first {
             state.profile_cache.insert(
                 (key.clone(), observed.unwrap_or(looked_up)),
                 profile.clone(),
@@ -751,6 +776,8 @@ impl Failure {
 /// Reads `pointers`' entities and processes them under `looked_up`
 /// ([`process_and_cache_observed`], which fills the per-id cache): pointer
 /// -> its profile, `Null` (depending on nothing) for a pointer without one.
+/// One whose entity came without its metadata is not there: a read of fewer
+/// pointers may bring it.
 async fn read_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -767,8 +794,15 @@ async fn read_profiles(
     {
         read.entry(key).or_insert((profile, observed));
     }
+    let left_out: HashSet<String> = entities
+        .iter()
+        .filter(|entity| entity.get("metadata").is_none())
+        .filter_map(entity_eth_address)
+        .collect();
     for pointer in pointers {
-        read.entry(pointer.clone()).or_insert((Value::Null, None));
+        if !left_out.contains(pointer) {
+            read.entry(pointer.clone()).or_insert((Value::Null, None));
+        }
     }
     Ok(read)
 }
@@ -780,9 +814,9 @@ async fn read_profiles(
 /// read answered another request, so it is served only as a cache hit would
 /// be: a profile read under the publications this request looked up (or
 /// depending on none). A joined failure (a wallet of the other request's own
-/// may have failed it), a profile read under another publication, and a key
-/// whose read was dropped are read again here, for this request's keys
-/// alone.
+/// may have failed it), a profile read under another publication or left out
+/// for its size, and a key whose read was dropped are read again here, for
+/// this request's keys alone.
 async fn profiles_via_cache(
     state: &MarketplaceState,
     pointers: &[String],
@@ -1333,11 +1367,22 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+        // The faces route reads the same view (another address: the read-through
+        // remembers the first one's miss).
+        let other = format!("0x{}{}", uuid::Uuid::new_v4().simple(), "00000000");
+        assert!(
+            super::faces::faces(&with, std::slice::from_ref(&other))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
         // The outfits read the same view (lamb2's content client).
         let with = Arc::new(with);
         let resp = super::super::lambdas_catalog::outfits(State(with), Path(address.clone())).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -1411,6 +1456,48 @@ mod tests {
                 .is_ok()
         );
         Some((Arc::new(state), reads, gate, tmp))
+    }
+
+    /// A profile asked for alone while a read of many holds it: that read's share leaves it out, so
+    /// it is read again with the limits of one.
+    #[tokio::test]
+    async fn a_large_profile_joined_to_a_read_of_many_is_read_again() {
+        let Some((state, _, gate, tmp)) = gated_read_through_state().await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let (address, entity_id) = (format!("0x{tag}00000000"), format!("bafyshare{tag}"));
+        let avatar =
+            json!({ "name": "tester", "avatar": {}, "description": "x".repeat(3_500_000) });
+        let metadata = json!({ "avatars": [avatar] });
+        super::super::tests::seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let many: Vec<String> = std::iter::once(address.clone())
+            .chain((1..PROFILE_BATCH_MAX).map(|i| format!("0x{tag}{i:08x}")))
+            .collect();
+        let batch = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                profiles_via_cache(&state, &many)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.reads_started() > 0).await;
+        let alone = {
+            let (state, address) = (state.clone(), address.clone());
+            tokio::spawn(async move {
+                fetch_profile_for_id(&state, &address)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.joins() >= 1).await;
+        gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        assert_eq!(batch.await.unwrap(), Ok(Vec::new()));
+        assert!(alone.await.unwrap().unwrap().is_some());
+        super::super::tests::unseed_profile(&state.pool, &address, &entity_id).await;
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     /// Concurrent misses of one profile under one publication share one read

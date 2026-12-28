@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Explorer web engine, HUD and bridge scene."""
+"""Build the Explorer web engine, HUD, bridge scene and movement scene."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
@@ -159,7 +159,8 @@ def web_features(performance_profiler):
     return ['livekit', 'social', *(['performance-profiler'] if performance_profiler else [])]
 
 
-def web(no_opt=False, engine_cache=None, shared_build=False, performance_profiler=False, preview_cache=None):
+def web(no_opt=False, engine_cache=None, shared_build=False, performance_profiler=False, preview_cache=None,
+        scene_runtime_cache=None):
     # the release engine leaves out `performance-profiler`: its spans and allocation counter cost
     # every frame even while the profiler records nothing
     features = web_features(performance_profiler)
@@ -167,15 +168,18 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     revision = os.environ.get('GITHUB_SHA', 'local')
     with ThreadPoolExecutor(max_workers=2) as pool:
         installations = [
-            pool.submit(run, *pnpm(), '--dir', 'react-web',
-                        'install', '--frozen-lockfile', '--ignore-scripts', env=env),
-            pool.submit(run, *pnpm(), '--dir', 'react-web/bridge-scene',
-                        'install', '--frozen-lockfile', '--ignore-scripts', env=env),
+            pool.submit(run, *pnpm(), '--dir', scene,
+                        'install', '--frozen-lockfile', '--ignore-scripts', env=env)
+            for scene in ('react-web', 'react-web/bridge-scene', 'movement-scene')
         ]
         engine = prepare_engine(no_opt, engine_cache, shared_build, features, env)
         preview = prepare_preview(no_opt, preview_cache, shared_build, env)
         for installation in installations:
             installation.result()
+    # What scenes run in (engine/pkg-guest, engine/pkg-rewrite): built here, or taken from a build
+    # CI made for the same inputs.
+    run(sys.executable, str(APP / 'build-scene-runtime.py'), '--web', '--sdk',
+        *(['--cache', str(scene_runtime_cache), '--require-cache'] if scene_runtime_cache else []), cwd=ROOT, env=env)
     run('node', './react-web/scripts/shared-inputs.mjs', '--check', env=env)
     metadata = SOURCE / 'target/sandbox-worker.meta.json'
     metadata.parent.mkdir(exist_ok=True)
@@ -197,13 +201,18 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     node_options = ' '.join(filter(None, [env.get('NODE_OPTIONS'), '--no-experimental-webstorage']))
     run(*pnpm(), '--dir', 'react-web', 'run', 'test', env={**web_env, 'NODE_OPTIONS': node_options})
     run(*pnpm(), '--dir', 'react-web/bridge-scene', 'run', 'bundle', env=web_env)
+    # The engine's default portable on every web host, versioned with it (scripts/scene-export.mjs).
+    run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
     output = APP / 'dist/web'
     if output.exists():
         shutil.rmtree(output)
     shutil.copytree(SOURCE / 'deploy/web', output,
                     ignore=shutil.ignore_patterns('node_modules', '.env', '.gitignore', 'package*.json', 'scripts', '*.md'))
     for name in ('index.html', 'app.html', 'engine/pkg/webgpu_build_bg.wasm',
-                 'engine/pkg-scene/dcl_scene_wasm_bg.wasm', 'service_worker.js'):
+                 'engine/pkg-scene/dcl_scene_wasm_bg.wasm', 'engine/pkg-guest/js_guest.wasm',
+                 'engine/pkg-rewrite/scene_rewrite.wasm', 'engine/pkg-rewrite/tables.txt',
+                 'engine/pkg-rewrite/library.js', 'service_worker.js',
+                 'movement-scene/static/MovementScene/about'):
         if not (output / name).is_file():
             raise SystemExit(f'Missing web build output: {name}')
     # Sites serves the page at /avatar-preview/ and its content-hashed files at /assets/avatar-preview/.
@@ -228,6 +237,8 @@ def main():
                         help='Compile both WASM modules in one Cargo feature graph; requires wasm-bindgen and wasm-opt')
     parser.add_argument('--performance-profiler', action='store_true',
                         help="Compile in the Profiler section's spans and allocation counter (off in release builds)")
+    parser.add_argument('--scene-runtime-cache', type=Path,
+                        help='CI-only scene runtime (build-scene-runtime.py --cache), required to be for this tree')
     parser.add_argument('--target-only', action='store_true',
                         help='Run only the Cargo steps of a shared build (the two modules and the bindings '
                              'test build) and stop; CI fills a target cache with them')
@@ -244,7 +255,8 @@ def main():
         run('bash', './scripts/gen-ts-bindings.sh', env=env)
         return
     web(args.no_opt, args.engine_cache.resolve() if args.engine_cache else None, args.shared_build,
-        args.performance_profiler, args.preview_cache.resolve() if args.preview_cache else None)
+        args.performance_profiler, args.preview_cache.resolve() if args.preview_cache else None,
+        args.scene_runtime_cache.resolve() if args.scene_runtime_cache else None)
 
 
 if __name__ == '__main__':

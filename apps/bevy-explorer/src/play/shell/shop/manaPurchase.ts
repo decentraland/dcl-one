@@ -17,7 +17,7 @@
 // before its relay request), and then `refused` when the relay answers that it sent nothing, or `declined` when the
 // buyer said no to its signature in the wallet (EIP-1193 4001). Nothing leaves this page without its checkpoint held: a request whose checkpoint couldn't be
 // kept is answered here as never sent, and nothing more is sent. So a record with no send `dispatched` provably sent
-// nothing. One with a send `dispatched` may have: the chain says how it ended (./manaEvidence), never a timer.
+// nothing. One with a send `dispatched` may have: the chain says how it ended (chain/manaEvidence), never a timer.
 //
 // The approve (MANA's allowance for the venue) is not the sale: it needs no checkpoint, and goes only while the buyer's
 // own AUTHORIZE runs it (`authorize`): the guard asks `approving()`, and the relay transport takes a request for MANA
@@ -25,15 +25,15 @@
 // purchase is closed (the buyer cancelled), nothing more goes, an approve included.
 
 import { encodeAbiParameters, keccak256, type Hex } from 'viem'
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { CartGroup } from '@shop/cart/partition'
-import { refusedBeforeBroadcast } from '@ui/shop/checkout/chain/metatx'
-import { purchaseTargetFor, toUnits, type ResolvedLine } from '@ui/shop/checkout/purchase/cart'
-import { encodeMarketplaceCall } from '@ui/shop/checkout/purchase/encoding'
-import { manaSpenderFor } from '@ui/shop/checkout/purchase/mana'
+import { refusedBeforeBroadcast } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { purchaseTargetFor, toUnits, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
+import { encodeMarketplaceCall } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
+import { manaSpenderFor } from '@dcl/one-ui/apps/shop/checkout/purchase/mana'
 import { tokenRefId } from '@shop/model/asset'
 import type { ManaHandOff, ManaSaleTerms } from './manaGuard'
-import { deadline, DeadlineError } from './manaEvidence'
+import { deadline, DeadlineError } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 type SendStage = 'signing' | 'dispatched' | 'refused' | 'declined'
 

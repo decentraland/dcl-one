@@ -1,7 +1,8 @@
 // Where the editor package comes from and which services it talks to (react-web/AGENTS.md, "The
 // scene editor host"). Read by the Create page's chunk only; config.ts holds what the HUD itself needs.
 
-import { isLoopback, PINNED_EDITOR, RELEASED_EDITOR } from './config'
+import { isLoopback } from '../../lib/loopback'
+import { PINNED_EDITOR, RELEASED_EDITOR } from './config'
 
 /** An editor package the page runs from one directory. */
 export interface EditorPin {
@@ -134,8 +135,9 @@ export async function editorSource(search: string, hostname: string, pageDir: st
   }
 }
 
-/** `?editor` opens the editor once in-world; `?editor=<projectId>` also names the project to
- *  open. The engine's url sync rewrites a bare flag as `editor=true`, so that is no project. */
+/** `?editor` opens Create, over the startup lobby or once in-world when the link names a place too;
+ *  `?editor=<projectId>` also names the project to open. The engine's url sync rewrites a bare flag
+ *  as `editor=true`, so that is no project. */
 export function editorEntry(search: string): { open: boolean; project: string | null } {
   const value = new URLSearchParams(search).get('editor')
   return { open: value != null, project: value != null && value !== 'true' && PROJECT_ID.test(value) ? value : null }

@@ -1,15 +1,20 @@
 import { useCallback } from 'react';
-import { NotificationImportantIcon, CloseIcon } from '@ui/atoms/icons-material';
-import Button from '@ui/atoms/Button';
-import IconButton from '@ui/atoms/IconButton';
+
+import type { DependencyState } from '/shared/types/projects';
 
 import { t } from '/@/modules/store/translation/utils';
+import { describeSdkUpdate } from '/@/modules/store/workspace/utils';
 import { useEditor } from '/@/hooks/useEditor';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
-import { SnackbarAlert } from '../Alert';
+import { SnackbarAction, SnackbarAlert } from '../Alert';
 
-export function NewDependencyVersion({ onClose }: { onClose: () => void }) {
+type Props = {
+  updates: DependencyState;
+  onClose: () => void;
+};
+
+export function NewDependencyVersion({ updates, onClose }: Props) {
   const { project, isInstallingProject } = useEditor();
   const { updatePackages } = useWorkspace();
 
@@ -21,32 +26,19 @@ export function NewDependencyVersion({ onClose }: { onClose: () => void }) {
     onClose();
   }, [project, isInstallingProject]);
 
-  const renderActions = useCallback(
-    () => (
-      <>
-        <Button
-          variant="text"
+  return (
+    <SnackbarAlert
+      severity="info"
+      note={describeSdkUpdate(updates)}
+      action={
+        <SnackbarAction
           onClick={handleClickUpdate}
           disabled={isInstallingProject}
         >
           {t('snackbar.new_dependency_version.actions.update')}
-        </Button>
-        <IconButton
-          aria-label={t('modal.close')}
-          onClick={onClose}
-        >
-          <CloseIcon tone="secondary" />
-        </IconButton>
-      </>
-    ),
-    [project, isInstallingProject, handleClickUpdate],
-  );
-
-  return (
-    <SnackbarAlert
-      icon={<NotificationImportantIcon tone="secondary" />}
-      severity="info"
-      action={renderActions()}
+        </SnackbarAction>
+      }
+      onClose={onClose}
     >
       {t('snackbar.new_dependency_version.title')}
     </SnackbarAlert>

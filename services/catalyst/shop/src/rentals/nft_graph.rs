@@ -31,8 +31,8 @@ fn parse(
     contract: &str,
     token: &str,
     estate: bool,
-) -> Result<Option<LandNft>, NftReadError> {
-    let incomplete = || NftReadError::Subgraph("incomplete listing asset response".into());
+) -> Result<Option<LandNft>, String> {
+    let incomplete = || "incomplete listing asset response".to_owned();
     let rows = data["nfts"].as_array().ok_or_else(incomplete)?;
     let Some(nft) = rows.first() else {
         return Ok(None);
@@ -103,18 +103,18 @@ pub(super) async fn read(
     let decimal = token.trim_start_matches('0');
     let token = if decimal.is_empty() { "0" } else { decimal };
     cache
-        .get_or_fetch((contract.clone(), token.into()), || async {
+        .get_or_fetch_shared((contract.clone(), token.into()), || async {
             let data = graph_query(
                 &market.index,
                 url,
                 QUERY,
                 json!({"contract": contract, "tokenId": token}),
             )
-            .await
-            .map_err(NftReadError::Subgraph)?;
+            .await?;
             parse(&data, &contract, token, estate)
         })
         .await
+        .map_err(NftReadError::Subgraph)
 }
 
 #[cfg(test)]
@@ -142,19 +142,10 @@ mod tests {
         ] {
             let mut other = response.clone();
             other["nfts"][0][field] = json!(value);
-            assert!(
-                matches!(
-                    parse(&other, registry, "7", true),
-                    Err(NftReadError::Subgraph(_))
-                ),
-                "{field}"
-            );
+            assert!(parse(&other, registry, "7", true).is_err(), "{field}");
         }
         let mut missing_block = response;
         missing_block["_meta"] = json!({});
-        assert!(matches!(
-            parse(&missing_block, registry, "7", true),
-            Err(NftReadError::Subgraph(_))
-        ));
+        assert!(parse(&missing_block, registry, "7", true).is_err());
     }
 }

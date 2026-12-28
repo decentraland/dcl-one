@@ -6,7 +6,6 @@ WITH catalog AS NOT MATERIALIZED (
     FROM shop.nft_contract WHERE network=$1
     UNION ALL SELECT address, 0 FROM unnest($9::text[]) address
 )
-INSERT INTO shop.sale_execution (network, block_number, log_index, tx_hash, venue, kind, block_time)
 SELECT network, block_number, log_index, tx_hash, emitter, 'order', block_time
 FROM shop.nft_event e
 WHERE network = $1 AND block_number > $2 AND block_number <= $3
@@ -34,4 +33,4 @@ WHERE network = $1 AND block_number > $2 AND block_number <= $3
   AND (SELECT bool_and(EXISTS (SELECT FROM catalog c
                      WHERE c.contract_address=a->>'contractAddress' AND c.first_block<=t.block_number))
        FROM jsonb_array_elements((assets->'sent') || (assets->'received')) a
-       WHERE a->>'assetType' IN ('3','4'));
+       WHERE a->>'assetType' IN ('3','4'))

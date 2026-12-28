@@ -37,9 +37,10 @@
 //! Every write is an operator decision behind `OPS_WRITES_ENABLED`: disable,
 //! highlight and rating through `places::moderation` (the console's writer),
 //! the rankings through `places::ranking`; both are overlays the mirror
-//! re-applies. A POI is its parcel in the `dcl-lists` `pois` list, as the
-//! console keeps it (`explore::api::lists`): the old row's title,
-//! description and entity id have nowhere to be served and answer `null`.
+//! re-applies. The Places POI routes edit the local parcel overrides used by
+//! `explore::api::lists`. The operator console can also hide stored base
+//! parcels. The POI response fields for title, description and entity ID
+//! answer `null`.
 //! The content rating body takes the old route's codes (`PR`, `E`, `T`,
 //! `A`, `R`, places `Place/schemas.ts:343`) and the stored pending code
 //! `RP`; `RP` is what is stored and answered (`places::moderation`). As the
@@ -1079,13 +1080,11 @@ pub struct PoiRow {
     pub updated_at: chrono::DateTime<Utc>,
 }
 
-const POIS_LIST: &str = "pois";
-
 async fn poi_row(state: &SharedState, position: &str) -> Result<Option<PoiRow>, ApiError> {
     let row: Option<(bool, chrono::NaiveDateTime)> = sqlx::query_as(
         "SELECT present, updated_at FROM explore_api.lists_local WHERE list = $1 AND value = $2",
     )
-    .bind(POIS_LIST)
+    .bind(crate::api::lists::POIS)
     .bind(position)
     .fetch_optional(&state.pool)
     .await?;
@@ -1106,7 +1105,7 @@ pub async fn get_pois(
     _admin: RequireAdmin,
 ) -> Result<Json<ApiData<Vec<PoiRow>>>, ApiError> {
     let rows: Vec<(String, bool, chrono::NaiveDateTime)> = sqlx::query_as("SELECT value, present, updated_at FROM explore_api.lists_local WHERE list = $1 ORDER BY value ASC")
-        .bind(POIS_LIST)
+        .bind(crate::api::lists::POIS)
         .fetch_all(&state.pool)
         .await?;
     Ok(Json(ApiData::ok(
@@ -1144,7 +1143,7 @@ pub async fn post_poi(
     }
     crate::api::lists::set_local(
         &state.pool,
-        POIS_LIST,
+        crate::api::lists::POIS,
         position,
         body.enabled.unwrap_or(true),
     )
@@ -1172,7 +1171,8 @@ pub async fn patch_poi(
         return Err(ApiError::not_found(format!("POI \"{position}\" not found")));
     };
     if let Some(enabled) = body.enabled {
-        crate::api::lists::set_local(&state.pool, POIS_LIST, &position, enabled).await?;
+        crate::api::lists::set_local(&state.pool, crate::api::lists::POIS, &position, enabled)
+            .await?;
         return Ok(Json(ApiData::ok(
             poi_row(&state, &position).await?.unwrap_or(current),
         )));
@@ -1189,7 +1189,7 @@ pub async fn delete_poi(
     if poi_row(&state, &position).await?.is_none() {
         return Err(ApiError::not_found(format!("POI \"{position}\" not found")));
     }
-    crate::api::lists::set_local(&state.pool, POIS_LIST, &position, false).await?;
+    crate::api::lists::set_local(&state.pool, crate::api::lists::POIS, &position, false).await?;
     Ok(Json(
         json!({ "ok": true, "data": { "position": position } }),
     ))
@@ -1766,7 +1766,7 @@ mod tests {
     /// queue round trip.
     #[tokio::test]
     async fn the_admin_routes_decide_with_their_credentials_and_outlive_a_pass() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
         let (place, other, plain) = (
@@ -2579,7 +2579,7 @@ mod tests {
     /// place records nothing but echoes it.
     #[tokio::test]
     async fn the_highlight_routes_set_keep_and_clear_the_highlighted_image() {
-        let Some(pool) = crate::db::scratch::pool(2).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         let (place, disabled) = (
@@ -3085,8 +3085,9 @@ mod tests {
         );
     }
 
-    /// The data team cannot rank an excluded world-scene place, and a retired
-    /// identity takes a decision without a notice.
+    /// The data team cannot rank an excluded world-scene place. A retired
+    /// identity takes a decision without a notice while no scene stands on its
+    /// parcels; one that was replaced refuses it, naming the current scene.
     #[tokio::test]
     async fn world_scene_curation_holds_for_the_data_team_and_retired_ids_stay_quiet() {
         let _outbox = crate::moderation_hooks::TEST_LOCK.lock().await;
@@ -3180,6 +3181,18 @@ mod tests {
             .unwrap();
             assert_eq!(queued, notices, "{id}");
         }
+
+        let replaced = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('curated.dcl.eth', $1::uuid, ARRAY['1,1', '1,2'], NULL, false)")
+            .bind(&replaced)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let path = format!("/api/places/{replaced}/disable");
+        let (status, body) = call(&app, "PATCH", &path, Some("admin"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(&active), "{body}");
+        assert_eq!(moderation::overlay(&pool, &replaced).await.unwrap(), None);
     }
 
     /// A scene identity that is also a catalogue id: the score path waits on

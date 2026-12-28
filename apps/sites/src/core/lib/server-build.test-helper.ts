@@ -1,4 +1,4 @@
-// The request pipeline that `react-router-serve` runs (`createRequestHandler`), over a test build of route modules.
+// The request pipeline that the Sites server runs (`createRequestHandler`), over a test build of route modules.
 import { createRequestHandler, type ServerBuild } from "react-router";
 
 export type TestRoute = {

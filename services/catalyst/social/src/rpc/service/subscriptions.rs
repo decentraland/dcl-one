@@ -3,6 +3,7 @@ use super::{ServerStreamResponse, SocialServiceImpl};
 use crate::rpc::context::Context;
 use crate::rpc::drpc::service_module_definition::ProcedureContext;
 use crate::rpc::drpc::stream_protocol::Generator;
+use crate::rpc::profiles::friend_profile;
 use crate::rpc::proto::v2::*;
 use crate::rpc::pubsub::SocialEvent;
 use tokio::sync::broadcast::error::RecvError;
@@ -58,12 +59,11 @@ impl SocialServiceImpl {
                 };
                 // The source RPC subscription retrieves a profile for every action.
                 // The raw event remains available to the address-only JSON stream.
-                let Ok(Some(profile)) = ctx.profiles().get_profile_result(&actor).await else {
+                let Some(friend) = ctx.profiles().existing_friend_profile(&actor).await else {
                     continue;
                 };
                 if let Some(friendship_update::Update::Request(request)) = update.update.as_mut() {
-                    request.friend =
-                        Some(crate::rpc::profiles::friend_profile(&actor, Some(&profile)));
+                    request.friend = Some(friend);
                 }
                 if yielder.r#yield(update).await.is_err() {
                     break;
@@ -94,16 +94,18 @@ impl SocialServiceImpl {
 
         let (generator, yielder) = Generator::bounded_with_frame_limit(
             1,
-            crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+            crate::comms::topology::STATUS_DELIVERY_DEADLINE,
             usize::MAX,
         );
         let closed = yielder.clone();
         let updates = async move {
             let mut after = String::new();
+            // After one failed read the other pages wait for none.
+            let mut profiles_readable = true;
             loop {
                 let Ok(Ok(page)) = tokio::time::timeout(
-                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
-                    ctx.db().connectivity_friends_page(&me, &after, true),
+                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
+                    ctx.db().connectivity_friends_page(&me, &after, true, None),
                 )
                 .await
                 else {
@@ -113,16 +115,36 @@ impl SocialServiceImpl {
                     break;
                 };
                 after = last.clone();
-                let Ok(Ok(profiles)) = tokio::time::timeout(
-                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
-                    ctx.profiles().get_profiles_with_actors_result(&page),
-                )
-                .await
-                else {
-                    break;
+                let mut profiles = Vec::new();
+                if profiles_readable {
+                    let read = tokio::time::timeout(
+                        crate::comms::topology::STATUS_DELIVERY_DEADLINE,
+                        ctx.profiles().get_profiles_with_actors_result(&page),
+                    )
+                    .await
+                    .map_err(|late| late.to_string())
+                    .and_then(|read| read.map_err(|error| error.to_string()));
+                    match read {
+                        Ok(read) => profiles = read,
+                        Err(error) => {
+                            tracing::error!(
+                                error,
+                                "friend profiles unavailable; sending addresses alone"
+                            );
+                            profiles_readable = false;
+                        }
+                    }
+                }
+                let friends: Vec<_> = if profiles_readable {
+                    let named = profiles.into_iter();
+                    named
+                        .map(|(actor, profile)| (actor, Some(profile)))
+                        .collect()
+                } else {
+                    page.iter().map(|actor| (actor.clone(), None)).collect()
                 };
-                for (actor, profile) in profiles {
-                    let friend = crate::rpc::profiles::friend_profile(&actor, Some(&profile));
+                for (actor, profile) in friends {
+                    let friend = friend_profile(&actor, profile.as_ref());
                     let (online, generation) = {
                         let snapshot = ctx.topology().snapshot();
                         (snapshot.is_online(&actor), snapshot.generation)
@@ -168,12 +190,11 @@ impl SocialServiceImpl {
                                 continue;
                             };
                             let actor = friend.address.clone();
-                            let Ok(Some(profile)) = ctx.profiles().get_profile_result(&actor).await
+                            let Some(friend) = ctx.profiles().existing_friend_profile(&actor).await
                             else {
                                 continue;
                             };
-                            update.friend =
-                                Some(crate::rpc::profiles::friend_profile(&actor, Some(&profile)));
+                            update.friend = Some(friend);
                             let generation = match &*ev {
                                 SocialEvent::TopologyFriendConnectivity(_, generation) => {
                                     *generation
@@ -188,7 +209,7 @@ impl SocialServiceImpl {
                             );
                             if !matches!(
                                 tokio::time::timeout(
-                                    crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+                                    crate::comms::topology::STATUS_DELIVERY_DEADLINE,
                                     yielder.yield_confirmed(update, guard)
                                 )
                                 .await,
@@ -249,7 +270,7 @@ impl SocialServiceImpl {
             .subscribe_updates::<CommunityMemberConnectivityUpdate>(&me);
         let (generator, yielder) = Generator::bounded_with_frame_limit(
             1,
-            crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
+            crate::comms::topology::STATUS_DELIVERY_DEADLINE,
             usize::MAX,
         );
         let closed = yielder.clone();
@@ -295,25 +316,53 @@ impl SocialServiceImpl {
         cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<ServerStreamResponse<PrivateVoiceChatUpdate>, SocialError> {
         let me = Self::caller(&context)?;
-        // Upstream `parseEmittedUpdateToPrivateVoiceChatUpdate`
-        // (`subscribe-to-private-voice-chat-updates.ts:36-41`): the caller only
-        // on REQUESTED, never the callee.
-        Ok(stream_for(
-            context.server_context.pubsub(),
-            &me,
-            |e| match e {
-                SocialEvent::PrivateVoice(u) => Some(PrivateVoiceChatUpdate {
-                    caller: u
-                        .caller
-                        .clone()
-                        .filter(|_| u.status == PrivateVoiceChatStatus::VoiceChatRequested as i32),
-                    callee: None,
-                    ..u.clone()
-                }),
-                _ => None,
-            },
-            cancellation,
-        ))
+        let ctx = context.server_context.clone();
+        let mut rx = ctx
+            .pubsub()
+            .subscribe_updates::<PrivateVoiceChatUpdate>(&me);
+        let (generator, yielder) = Generator::create();
+        let closed = yielder.clone();
+        let updates = async move {
+            while let Ok(event) = rx.recv().await {
+                let result = match &*event {
+                    SocialEvent::PendingPrivateRing(update, claim) => {
+                        let guard =
+                            crate::rpc::private_rings::delivery_guard(&ctx, &me, update, claim);
+                        yielder
+                            .yield_guarded_for(
+                                update.clone(),
+                                guard,
+                                crate::rpc::private_rings::recovery_window(&ctx),
+                            )
+                            .await
+                    }
+                    SocialEvent::PrivateVoice(update) => {
+                        yielder
+                            .r#yield(PrivateVoiceChatUpdate {
+                                caller: update.caller.clone().filter(|_| {
+                                    update.status
+                                        == PrivateVoiceChatStatus::VoiceChatRequested as i32
+                                }),
+                                callee: None,
+                                ..update.clone()
+                            })
+                            .await
+                    }
+                    _ => continue,
+                };
+                if result.is_err() {
+                    break;
+                }
+            }
+        };
+        crate::shared::task::spawn(async move {
+            tokio::select! {
+                _ = cancellation.cancelled() => {},
+                _ = closed.closed() => {},
+                _ = updates => {},
+            }
+        });
+        Ok(generator)
     }
 
     pub(crate) async fn subscribe_to_community_voice_chat_updates(

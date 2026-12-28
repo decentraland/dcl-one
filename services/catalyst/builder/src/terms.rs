@@ -4,8 +4,8 @@
 //! (`WAREHOUSE_URL`, `x-token: WAREHOUSE_TOKEN`) as builder-server sends it:
 //! `{context, event, body}`. The acceptance is stored first; the forward is
 //! tried once right after, through the guarded client that follows no
-//! redirect, and then by [`forward_due`] (the leased `builder-terms-forward`
-//! job) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
+//! redirect, and then by [`dispatch`] (the leased `builder-terms-forward`
+//! handler) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
 //! Only a status that refuses the body ([`BODY_REFUSED`]) ends its attempts;
 //! every other answer, and a failure on the way, is retried, so a rotated
 //! token or a moved address costs nothing that is fixed within the attempts.
@@ -16,6 +16,7 @@
 //! collection has items.
 
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::State;
@@ -23,6 +24,10 @@ use crate::access::{self, CollectionManage};
 use crate::chain_state;
 use crate::http::ApiError;
 use crate::newsletter::is_valid_email;
+
+pub(crate) const FORWARD: &str = "builder-terms-forward";
+pub(crate) const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const IDLE_INTERVAL: Duration = Duration::from_secs(300);
 
 /// The most attempts an acceptance's forward gets.
 pub const MAX_ATTEMPTS: i32 = 6;
@@ -33,6 +38,8 @@ pub const MAX_ATTEMPTS: i32 = 6;
 const BODY_REFUSED: [u16; 3] = [400, 413, 422];
 /// The most due acceptances one pass forwards.
 pub const PASS_LIMIT: i64 = 50;
+pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CLAIM_SECONDS: i32 = 60;
 /// The most hashes an acceptance names (builder-server's bound).
 pub const MAX_HASHES: usize = 40_000;
 /// The longest hash an acceptance names: a third-party item's keccak-256
@@ -144,24 +151,15 @@ pub async fn accept(
     {
         return Err(invalid_body());
     }
-    sqlx::query(
-        "DELETE FROM builder.terms_acceptances \
-         WHERE collection_id = $1 AND signer = $2 AND event = $3 AND forwarded_at IS NOT NULL",
+    let existing: Option<(Uuid, Value, bool)> = sqlx::query_as(
+        "SELECT id, body, forwarded_at IS NOT NULL FROM builder.terms_acceptances
+         WHERE collection_id=$1 AND signer=$2 AND event=$3 ORDER BY forwarded_at NULLS FIRST, created_at DESC LIMIT 1 FOR UPDATE",
     )
-    .bind(manage.id())
-    .bind(manage.signer())
-    .bind(acceptance.event)
-    .execute(&mut *tx)
-    .await?;
-    let waiting: Option<(Uuid, Value)> = sqlx::query_as(
-        "SELECT id, body FROM builder.terms_acceptances \
-         WHERE collection_id = $1 AND signer = $2 AND event = $3 AND forwarded_at IS NULL",
-    )
-    .bind(manage.id())
-    .bind(manage.signer())
-    .bind(acceptance.event)
-    .fetch_optional(&mut *tx)
-    .await?;
+    .bind(manage.id()).bind(manage.signer()).bind(acceptance.event)
+    .fetch_optional(&mut *tx).await?;
+    sqlx::query("DELETE FROM builder.terms_acceptances WHERE collection_id=$1 AND signer=$2 AND event=$3 AND forwarded_at IS NOT NULL")
+        .bind(manage.id()).bind(manage.signer()).bind(acceptance.event).execute(&mut *tx).await?;
+    let waiting = existing.and_then(|(id, body, done)| (!done).then_some((id, body)));
     let body = match acceptance.event {
         THIRD_PARTY_EVENT => json!({
             "email": acceptance.email,
@@ -179,24 +177,26 @@ pub async fn accept(
         }),
     };
     let id = waiting.map_or_else(Uuid::new_v4, |(id, _)| id);
-    let configured = state.settings.warehouse.is_some();
+    let claim = state.settings.warehouse.as_ref().map(|_| Uuid::new_v4());
     sqlx::query(
-        "INSERT INTO builder.terms_acceptances (id, collection_id, signer, event, body, attempts, next_attempt_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, timezone('UTC', now()) + make_interval(mins => $6)) \
-         ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body, attempts = EXCLUDED.attempts, \
-           next_attempt_at = EXCLUDED.next_attempt_at",
+        "INSERT INTO builder.terms_acceptances (id,collection_id,signer,event,body,attempts,forward_claim,next_attempt_at)
+         VALUES ($1,$2,$3,$4,$5,0,$6,timezone('UTC',clock_timestamp()) + make_interval(secs => $7))
+         ON CONFLICT (id) DO UPDATE SET body=EXCLUDED.body, attempts=0, forward_claim=EXCLUDED.forward_claim,
+           next_attempt_at=EXCLUDED.next_attempt_at, forwarded_at=NULL",
     )
-    .bind(id)
-    .bind(manage.id())
-    .bind(manage.signer())
-    .bind(acceptance.event)
-    .bind(&body)
-    .bind(i32::from(configured))
-    .execute(&mut *tx)
-    .await?;
+    .bind(id).bind(manage.id()).bind(manage.signer()).bind(acceptance.event)
+    .bind(&body).bind(claim).bind(if claim.is_some() { CLAIM_SECONDS } else { 0 })
+    .execute(&mut *tx).await?;
     tx.commit().await?;
-    if configured {
-        forward(state, id, acceptance.event, &body).await?;
+    if let Some(token) = claim {
+        let outcome = send(state, acceptance.event, &body).await;
+        let retry = matches!(outcome, Sent::Retried);
+        settle(state.items.pool(), id, token, &body, outcome).await?;
+        if retry {
+            // Wake the lease holder only after the retry deadline is visible.
+            let pool = state.items.pool().clone();
+            tokio::spawn(async move { catalyst_jobs::notify(&pool, FORWARD).await });
+        }
     }
     Ok(())
 }
@@ -223,48 +223,48 @@ fn merged(waiting: Option<&Value>, new: Option<Vec<String>>, limit: usize) -> Op
     Some(hashes.split_off(excess))
 }
 
-/// Marks acceptance `id` forwarded, unless a newer acceptance merged into
-/// it after `body` was sent.
-pub(crate) async fn delivered(state: &State, id: Uuid, body: &Value) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE builder.terms_acceptances SET forwarded_at = timezone('UTC', now()) WHERE id = $1 AND body = $2",
-    )
-    .bind(id)
-    .bind(body)
-    .execute(state.items.pool())
-    .await?;
-    Ok(())
-}
-
 /// What one delivery to the warehouse came to.
-enum Sent {
+pub(super) enum Sent {
     Delivered,
     Retried,
     Refused,
 }
 
-/// Sends acceptance `id` and records the outcome: forwarded once the
-/// warehouse took it, no attempts left once it refused it, unless a newer
-/// acceptance merged into it after `body` was sent; whether it was taken.
-async fn forward(state: &State, id: Uuid, event: &str, body: &Value) -> Result<bool, sqlx::Error> {
-    match send(state, event, body).await {
-        Sent::Delivered => {
-            delivered(state, id, body).await?;
-            Ok(true)
-        }
-        Sent::Refused => {
-            sqlx::query(
-                "UPDATE builder.terms_acceptances SET attempts = $3 WHERE id = $1 AND body = $2",
-            )
-            .bind(id)
-            .bind(body)
-            .bind(MAX_ATTEMPTS)
-            .execute(state.items.pool())
-            .await?;
-            Ok(false)
-        }
-        Sent::Retried => Ok(false),
-    }
+pub(super) async fn settle(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    token: Uuid,
+    body: &Value,
+    outcome: Sent,
+) -> sqlx::Result<bool> {
+    let delivered = matches!(outcome, Sent::Delivered);
+    let rows = sqlx::query(
+        "UPDATE builder.terms_acceptances SET forward_claim=NULL,
+            attempts=CASE WHEN $3 THEN $4 ELSE attempts+1 END,
+            forwarded_at=CASE WHEN $5 THEN timezone('UTC',clock_timestamp()) END,
+            next_attempt_at=timezone('UTC',clock_timestamp()) + make_interval(mins => power(2,attempts)::int)
+         WHERE id=$1 AND forward_claim=$2 AND body=$6",
+    )
+    .bind(id).bind(token).bind(matches!(outcome, Sent::Refused)).bind(MAX_ATTEMPTS).bind(delivered).bind(body)
+    .execute(pool).await?.rows_affected();
+    Ok(delivered && rows == 1)
+}
+
+async fn forward(
+    state: &State,
+    id: Uuid,
+    token: Uuid,
+    event: &str,
+    body: &Value,
+) -> sqlx::Result<bool> {
+    settle(
+        state.items.pool(),
+        id,
+        token,
+        body,
+        send(state, event, body).await,
+    )
+    .await
 }
 
 /// One delivery to the warehouse.
@@ -279,6 +279,7 @@ async fn send(state: &State, event: &str, body: &Value) -> Sent {
     let sent = state
         .guarded
         .post(&warehouse.url)
+        .timeout(SEND_TIMEOUT)
         .header("x-token", &warehouse.token)
         .json(&json!({ "context": context, "event": event, "body": body }))
         .send()
@@ -304,11 +305,67 @@ async fn send(state: &State, event: &str, body: &Value) -> Sent {
     }
 }
 
-/// One pass of the forward: claims up to [`PASS_LIMIT`] due acceptances,
-/// counting the attempt and setting the next one before sending, and
-/// answers how many the warehouse took. Nothing without a warehouse or
-/// while creator writes are off.
-pub async fn forward_due(state: &State) -> anyhow::Result<u64> {
+/// Reserve only the next send. An interrupted delivery becomes due again after
+/// its reservation expires, without consuming an attempt. A newer reservation
+/// or replacement acceptance invalidates the old completion token.
+pub(super) async fn claim_due(
+    pool: &sqlx::PgPool,
+    token: Uuid,
+    visited: &[Uuid],
+) -> sqlx::Result<Option<(Uuid, String, Value)>> {
+    // Keep the literal partial-index predicate visible to generic prepared plans.
+    sqlx::query_as(
+        "WITH due AS (
+            SELECT id FROM builder.terms_acceptances
+            WHERE forwarded_at IS NULL AND attempts < 6
+              AND next_attempt_at <= timezone('UTC',now()) AND id <> ALL($3::uuid[])
+            ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE builder.terms_acceptances t SET forward_claim=$1,
+            next_attempt_at=timezone('UTC',clock_timestamp()) + make_interval(secs => $2)
+         FROM due WHERE t.id=due.id RETURNING t.id,t.event,t.body",
+    )
+    .bind(token)
+    .bind(CLAIM_SECONDS)
+    .bind(visited)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Read the earliest retry using the same database clock as the claim.
+async fn next_delay(state: &State) -> sqlx::Result<Option<Duration>> {
+    let seconds = sqlx::query_scalar::<_, i64>(
+        "SELECT ceil(extract(epoch FROM next_attempt_at - timezone('UTC', now())))::bigint
+         FROM builder.terms_acceptances WHERE forwarded_at IS NULL AND attempts < 6
+         ORDER BY next_attempt_at LIMIT 1",
+    )
+    .fetch_optional(state.items.pool())
+    .await?;
+    Ok(seconds.map(|s| Duration::from_secs(u64::try_from(s).unwrap_or_default())))
+}
+
+/// A wake never overrides the row deadline. Recheck after a pass so a
+/// backlog can drain promptly even when the pass reached its row limit.
+pub(crate) async fn dispatch(
+    state: &State,
+    cancelled: impl Fn() -> bool,
+) -> anyhow::Result<Duration> {
+    let mut delay = next_delay(state).await?;
+    if delay == Some(Duration::ZERO) {
+        forward_until(state, cancelled).await?;
+        delay = next_delay(state).await?;
+    }
+    Ok(delay.map_or(IDLE_INTERVAL, |d| {
+        d.clamp(Duration::from_secs(1), ACTIVE_INTERVAL)
+    }))
+}
+
+#[cfg(test)]
+pub(crate) async fn forward_due(state: &State) -> anyhow::Result<u64> {
+    forward_until(state, || false).await
+}
+
+async fn forward_until(state: &State, cancelled: impl Fn() -> bool) -> anyhow::Result<u64> {
     if state.settings.warehouse.is_none()
         || !state
             .terms_forward_gate
@@ -316,21 +373,19 @@ pub async fn forward_due(state: &State) -> anyhow::Result<u64> {
     {
         return Ok(0);
     }
-    let due: Vec<(Uuid, String, Value)> = sqlx::query_as(
-        "UPDATE builder.terms_acceptances t SET attempts = t.attempts + 1, \
-           next_attempt_at = timezone('UTC', now()) + make_interval(mins => power(2, t.attempts)::int) \
-         WHERE t.id IN (SELECT id FROM builder.terms_acceptances \
-           WHERE forwarded_at IS NULL AND attempts < $1 AND next_attempt_at <= timezone('UTC', now()) \
-           ORDER BY next_attempt_at LIMIT $2 FOR UPDATE SKIP LOCKED) \
-         RETURNING t.id, t.event, t.body",
-    )
-    .bind(MAX_ATTEMPTS)
-    .bind(PASS_LIMIT)
-    .fetch_all(state.items.pool())
-    .await?;
     let mut forwarded = 0;
-    for (id, event, body) in due {
-        if forward(state, id, &event, &body).await? {
+    let mut visited = Vec::new();
+    for _ in 0..PASS_LIMIT {
+        // Finish settling an in-flight send before yielding the lease.
+        if cancelled() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        let token = Uuid::new_v4();
+        let Some((id, event, body)) = claim_due(state.items.pool(), token, &visited).await? else {
+            break;
+        };
+        visited.push(id);
+        if forward(state, id, token, &event, &body).await? {
             forwarded += 1;
         }
     }

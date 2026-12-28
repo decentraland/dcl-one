@@ -19,6 +19,7 @@ pub mod minted;
 pub mod places;
 pub mod save;
 pub mod schema;
+pub(crate) mod sent;
 pub mod upload;
 pub mod urn;
 pub mod video;
@@ -42,7 +43,11 @@ use super::http::{ApiError, iso_timestamp};
 pub struct ItemsComponent {
     pub(crate) pool: PgPool,
     pub(crate) blobs: Arc<Storage>,
+    /// The content tree, which keeps the files of what is deployed.
+    pub(crate) content: Arc<Storage>,
     pub(crate) denylist: Arc<crate::content::Denylist>,
+    /// The pins of the file bodies this process is streaming.
+    pub(crate) pins: crate::storage::gc::handoff::HandoffPins,
     /// What one wallet's drafts may hold.
     pub documents: crate::limits::Documents,
     /// The Polygon chain its URNs name ([`crate::network`]).
@@ -65,13 +70,21 @@ impl ItemsComponent {
     pub fn new(pool: PgPool, blobs: Arc<Storage>) -> Self {
         Self {
             pool,
+            content: blobs.clone(),
             blobs,
             denylist: Arc::default(),
+            pins: Default::default(),
             documents: crate::limits::Documents::default(),
             network: crate::network::Network::default(),
             clock: chain_state::Clock::default(),
             released: AtomicBool::new(false),
         }
+    }
+
+    /// The store that also serves the deployed files of `content`.
+    pub fn with_content(mut self, content: Arc<Storage>) -> Self {
+        self.content = content;
+        self
     }
 
     /// The store whose URNs name `network`'s chain.
@@ -117,9 +130,11 @@ impl ItemsComponent {
         &self,
         read: &CollectionRead,
     ) -> Result<Option<CollectionMetaRow>, ApiError> {
-        let mut conn = self.pool.acquire().await?;
-        let view = chain_state::for_read(&mut conn, &self.clock, self.network.chain_id).await?;
-        collection_meta(&mut conn, &view, read).await
+        let (mut tx, view) =
+            chain_state::read_catalogue(&self.pool, &self.clock, self.network.chain_id).await?;
+        let result = collection_meta(&mut tx, &view, read).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 }
 

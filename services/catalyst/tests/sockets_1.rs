@@ -15,6 +15,11 @@ mod archipelago;
 mod db;
 #[path = "support/gate.rs"]
 mod gate;
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "support/held_port.rs"]
+mod held_port;
+#[path = "support/lost_commit.rs"]
+mod lost_commit;
 
 #[path = "archipelago_ban_check.rs"]
 mod archipelago_ban_check;
@@ -22,6 +27,8 @@ mod archipelago_ban_check;
 mod archipelago_ban_eviction;
 #[path = "archipelago_hot_scenes.rs"]
 mod archipelago_hot_scenes;
+#[path = "archipelago_login_credit.rs"]
+mod archipelago_login_credit;
 #[path = "archipelago_proto_wire.rs"]
 mod archipelago_proto_wire;
 #[path = "archipelago_upstream_parity.rs"]
@@ -37,6 +44,9 @@ mod pulse_generation;
 mod pulse_loopback;
 #[path = "pulse_quantize_differential.rs"]
 mod pulse_quantize_differential;
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "pulse_startup.rs"]
+mod pulse_startup;
 
 #[path = "internal_request_replay.rs"]
 mod internal_request_replay;

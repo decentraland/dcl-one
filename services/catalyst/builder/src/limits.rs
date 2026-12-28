@@ -1,6 +1,7 @@
 //! The builder's request budgets, one token bucket per key
 //! (`shared::limits::RateLimiter`), kept in process memory and spent by the
-//! node's clock (`State.now`).
+//! node's clock (`State.now`). The newsletter's per-email and node-wide ones
+//! are shared by every process (`shared::fleet_limit`).
 //!
 //! - Every request from a source address ([`source`]) spends from that
 //!   source's read (`GET`, `HEAD`) or write budget before anything else
@@ -50,7 +51,8 @@ use futures::TryStreamExt;
 use crate::SharedState;
 use crate::http::ApiError;
 use crate::shared::client_ip::{client_ip, is_internal, source_key};
-use crate::shared::limits::RateLimiter;
+use crate::shared::fleet_limit::FleetLimiter;
+use crate::shared::limits::{RateLimitDenial, RateLimiter};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -72,7 +74,7 @@ pub const REVIEW_READS: u32 = 120;
 pub const NEWSLETTER_PER_SOURCE: u32 = 10;
 /// Newsletter subscriptions of one email a day.
 pub const NEWSLETTER_PER_EMAIL: u32 = 3;
-/// Newsletter subscriptions through the node an hour.
+/// Newsletter subscriptions through the node an hour, over all its processes.
 pub const NEWSLETTER_PER_NODE: u32 = 1_000;
 /// Read tokens `GET /v1/addresses` and the public collection search spend
 /// beyond their first: their query takes some 50 times the database time of
@@ -147,8 +149,8 @@ pub struct Limits {
     pub review_writes: RateLimiter,
     pub review_reads: RateLimiter,
     pub newsletter_sources: RateLimiter,
-    pub newsletter_emails: RateLimiter,
-    pub newsletter_node: RateLimiter,
+    pub newsletter_emails: FleetLimiter,
+    pub newsletter_node: FleetLimiter,
     /// [`WALLET_BYTES`], or a test's own.
     pub wallet_bytes: u64,
     /// [`WALLET_FILES`], or a test's own.
@@ -228,12 +230,22 @@ struct Tally {
 struct Tallies {
     last: Mutex<Option<Arc<Tally>>>,
     added: Mutex<Held<i64>>,
-    counting: tokio::sync::Mutex<()>,
+    counting: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// `per` tokens every `window`, refilled continuously.
 pub fn budget(per: u32, window: Duration) -> RateLimiter {
     RateLimiter::new(per, window).with_max_buckets(KEYS)
+}
+
+/// The budget of each email, under its hash.
+pub fn newsletter_emails(per: u32, window: Duration) -> FleetLimiter {
+    FleetLimiter::new("builder.newsletter_email", per, window).with_max_buckets(KEYS)
+}
+
+/// The budget of every subscription the node forwards, under one key.
+pub fn newsletter_node(per: u32, window: Duration) -> FleetLimiter {
+    FleetLimiter::new("builder.newsletter_node", per, window)
 }
 
 impl Default for Limits {
@@ -247,8 +259,8 @@ impl Default for Limits {
             review_writes: budget(REVIEW_WRITES, MINUTE),
             review_reads: budget(REVIEW_READS, MINUTE),
             newsletter_sources: budget(NEWSLETTER_PER_SOURCE, HOUR),
-            newsletter_emails: budget(NEWSLETTER_PER_EMAIL, DAY),
-            newsletter_node: budget(NEWSLETTER_PER_NODE, HOUR),
+            newsletter_emails: newsletter_emails(NEWSLETTER_PER_EMAIL, DAY),
+            newsletter_node: newsletter_node(NEWSLETTER_PER_NODE, HOUR),
             wallet_bytes: WALLET_BYTES,
             wallet_files: WALLET_FILES,
             node_bytes: NODE_BYTES,
@@ -278,8 +290,8 @@ impl Limits {
             review_writes: all(),
             review_reads: all(),
             newsletter_sources: all(),
-            newsletter_emails: all(),
-            newsletter_node: all(),
+            newsletter_emails: newsletter_emails(1_000_000, MINUTE),
+            newsletter_node: newsletter_node(1_000_000, MINUTE),
             wallet_bytes: u64::MAX,
             wallet_files: u64::MAX,
             node_bytes: u64::MAX,
@@ -420,12 +432,25 @@ pub fn spend_newsletter_source(state: &SharedState, source: &str) -> Result<(), 
     limits.take(&limits.newsletter_sources, source, state.now())
 }
 
-/// A valid subscription's budgets of its email and of the node.
-pub fn spend_newsletter_email(state: &SharedState, email: &str) -> Result<(), ApiError> {
-    let limits = &state.limits;
-    let now = state.now();
-    limits.take(&limits.newsletter_emails, email, now)?;
-    limits.take(&limits.newsletter_node, "node", now)
+/// A valid subscription's budgets of its email and of the node. The shared
+/// table holds the email's hash, never the email.
+pub async fn spend_newsletter_email(state: &SharedState, email: &str) -> Result<(), ApiError> {
+    let (limits, pool) = (&state.limits, state.items.pool());
+    let refused = |denial| {
+        ApiError::Limited(match denial {
+            RateLimitDenial::RetryAfter(wait) => wait,
+            RateLimitDenial::CostExceedsCapacity => HOUR,
+        })
+    };
+    let email = hex::encode(alloy_primitives::keccak256(email));
+    let of_email = limits.newsletter_emails.reserve(pool, &email, 1).await;
+    let of_email = of_email.map_err(refused)?;
+    // A receipt that is dropped keeps its charge.
+    if let Err(denial) = limits.newsletter_node.reserve(pool, "node", 1).await {
+        of_email.refund(pool).await;
+        return Err(refused(denial));
+    }
+    Ok(())
 }
 
 /// The source an upload came from: [`source`], with an IPv6 address
@@ -643,10 +668,13 @@ impl Tallies {
         let Some(last) = lock(&self.last).clone() else {
             return self.fresh(state).await;
         };
-        if !state.limits.fresh(&last, state.now()) && self.counting.try_lock().is_ok() {
+        if !state.limits.fresh(&last, state.now())
+            && let Ok(guard) = self.counting.clone().try_lock_owned()
+        {
             let state = state.clone();
             tokio::spawn(async move {
-                if let Err(error) = state.limits.tallies.fresh(&state).await {
+                let _counting = guard;
+                if let Err(error) = state.limits.tallies.refresh_if_stale(&state).await {
                     tracing::warn!(%error, "builder: counting the unpublished uploads failed");
                 }
             });
@@ -658,6 +686,11 @@ impl Tallies {
     /// running or making one.
     async fn fresh(&self, state: &SharedState) -> Result<Arc<Tally>, ApiError> {
         let _counting = self.counting.lock().await;
+        self.refresh_if_stale(state).await
+    }
+
+    /// Called with the count reserved by the foreground or background caller.
+    async fn refresh_if_stale(&self, state: &SharedState) -> Result<Arc<Tally>, ApiError> {
         if let Some(last) = lock(&self.last).clone()
             && state.limits.fresh(&last, state.now())
         {
@@ -792,14 +825,8 @@ mod tally_tests {
 
     use super::{Held, lock};
 
-    /// A count that fails keeps what this process stored since the last
-    /// one, so the node's figure still holds it.
-    #[tokio::test]
-    async fn a_failed_count_keeps_what_this_process_stored() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        let state = Arc::new(
+    async fn tally_state(pool: sqlx::PgPool) -> crate::SharedState {
+        Arc::new(
             crate::State::new(
                 pool.clone(),
                 crate::tests::support::temp_storage().await,
@@ -812,7 +839,41 @@ mod tally_tests {
                 crate::Settings::default(),
             )
             .unwrap(),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn a_stale_tally_reserves_the_refresh_before_the_task_runs() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut state = tally_state(pool).await;
+        let at = state.limits.instant(state.now());
+        Arc::get_mut(&mut state).unwrap().items.clock.now =
+            || chrono::Utc::now() + chrono::Duration::minutes(2);
+        let tallies = &state.limits.tallies;
+        let old = Arc::new(super::Tally {
+            at,
+            generation: 1,
+            node: Held::default(),
+            wallets: Default::default(),
+        });
+        *lock(&tallies.last) = Some(old.clone());
+        for _ in 0..5 {
+            assert!(Arc::ptr_eq(&tallies.latest(&state).await.unwrap(), &old));
+            assert!(tallies.counting.try_lock().is_err());
+        }
+        assert_eq!(tallies.fresh(&state).await.unwrap().generation, 2);
+    }
+
+    /// A count that fails keeps what this process stored since the last
+    /// one, so the node's figure still holds it.
+    #[tokio::test]
+    async fn a_failed_count_keeps_what_this_process_stored() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state = tally_state(pool.clone()).await;
         let tallies = &state.limits.tallies;
         tallies.count(&state).await.unwrap();
         super::stored(&state, 10, 1);

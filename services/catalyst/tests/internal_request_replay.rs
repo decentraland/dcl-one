@@ -1,4 +1,5 @@
 //! Real database replay authority checks with independent connection pools.
+use crate::lost_commit;
 use crate::{db, gate};
 use axum::{
     Router,
@@ -390,9 +391,6 @@ async fn additive_migration_and_reapplication_preserve_consumed_requests() {
     );
     db.teardown().await;
 }
-
-#[path = "support/lost_commit.rs"]
-mod lost_commit;
 
 #[tokio::test]
 async fn lost_commit_acknowledgment_refuses_work_but_preserves_exclusion() {
@@ -825,6 +823,10 @@ async fn independent_shards_progress_while_seen_and_stale_requests_do_not_write(
     )
     .await
     .unwrap();
+    // Let PostgreSQL finish the blocked statement before releasing the row.
+    // A client timeout alone leaves the server free to commit after unlock.
+    let hold = catalyst::shared::test_wait::hold_paused_clock();
+    tokio::time::pause();
     assert_eq!(
         signed_replay::admit(
             &other,
@@ -835,6 +837,8 @@ async fn independent_shards_progress_while_seen_and_stale_requests_do_not_write(
         .await,
         Err(Refusal::Unavailable)
     );
+    tokio::time::resume();
+    drop(hold);
     locked.rollback().await.unwrap();
     let after: String = sqlx::query_scalar(
         "SELECT xmin::text FROM social.internal_request_shard WHERE scope=$1 AND shard=0",

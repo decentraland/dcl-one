@@ -2,6 +2,7 @@ import { getDataLayerInterface } from '../../redux/data-layer';
 import { getConfig } from '../logic/config';
 import type { AssetPack } from '../logic/catalog';
 import type { InspectorPreferences } from '../logic/preferences/types';
+import type { ReadRange } from '../utils/gltf';
 import { registerBabylonRenderer } from './babylon/register';
 import { registerBevyRenderer } from './bevy/register';
 import { connectReverseChannel } from './reverse-channel';
@@ -70,6 +71,23 @@ async function loadAssetFromDataLayer(src: string): Promise<Uint8Array | null> {
   }
 }
 
+/** Ranged asset reading via the data layer. A read rejects when the file is unavailable. */
+export function openAssetFromDataLayer(src: string): ReadRange {
+  // A data-layer host that predates ranges answers every request with the whole file. It is
+  // kept, so the next range of the same asset doesn't transfer it again.
+  let whole: Uint8Array | undefined;
+  return async (offset, length) => {
+    if (!whole) {
+      const dataLayer = getDataLayerInterface();
+      if (!dataLayer) throw new Error('The data layer is not connected');
+      const { content } = await dataLayer.getFile({ path: src, offset, length });
+      if (content.byteLength <= length) return content;
+      whole = content;
+    }
+    return whole.subarray(offset, offset + length);
+  };
+}
+
 /**
  * Build the selected renderer through the open plugin registry. The id resolves
  * to a registered {@link RendererPlugin} (built-in or third-party); its `mount`
@@ -89,6 +107,7 @@ export async function buildRenderer(
     canvas,
     container,
     loadAsset: loadAssetFromDataLayer,
+    openAsset: openAssetFromDataLayer,
     connectReverseChannel,
   };
   const mounted = await plugin.mount(ctx);
