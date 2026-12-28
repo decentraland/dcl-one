@@ -61,15 +61,25 @@ describe("itemsGrid", () => {
     };
 
     it("starts Ethereum on what is on sale, as the other networks, and reads it by its copies", () => {
-      const grid = read("network=ethereum&priceMin=50&priceMax=100");
+      const grid = read("network=ethereum&manaMin=50&manaMax=100");
       expect(grid).toMatchObject({ defaultStatus: "on_sale", status: "on_sale", resold: true, isUnified: false });
       expect(grid.key).toEqual(["ethereum-items", expect.objectContaining({ isOnSale: true, minPriceMana: 50, maxPriceMana: 100 })]);
       expect(read("network=ethereum", {}, "hat").status).toBe("all");
     });
 
+    it("reads a range in the money it was typed in, and none in the other's", () => {
+      const both = "priceMin=5&priceMax=20&manaMin=50&manaMax=100";
+      expect(read(`network=ethereum&${both}`)).toMatchObject({ priceKeys: ["manaMin", "manaMax"], priceMin: "50", priceMax: "100", min: 50, max: 100 });
+      for (const [query, scope] of [["network=ethereum", { ethereumResales: false }], ["network=ethereum&deals=true", {}], ["network=ethereum&category=emote", {}], ["network=polygon", {}], ["", {}]] as const) {
+        expect(read(`${query}&${both}`, scope), query).toMatchObject({ priceKeys: ["priceMin", "priceMax"], priceMin: "5", priceMax: "20", min: 5, max: 20 });
+      }
+      expect(read("network=ethereum&priceMin=5&priceMax=20").key).toEqual(read("network=ethereum").key);
+      expect(read("network=polygon&manaMin=50&manaMax=100").key).toEqual(read("network=polygon").key);
+    });
+
     it("tells apart every status, with no range on what isn't for sale", () => {
       expect(read("network=ethereum&status=all").key?.[1]).toMatchObject({ isOnSale: undefined });
-      expect(read("network=ethereum&status=not_for_sale&priceMin=5").key?.[1]).toMatchObject({ isOnSale: false, minPriceMana: undefined });
+      expect(read("network=ethereum&status=not_for_sale&manaMin=5").key?.[1]).toMatchObject({ isOnSale: false, minPriceMana: undefined });
     });
 
     it("offers only the sorts that read has, and falls back to the newest", () => {

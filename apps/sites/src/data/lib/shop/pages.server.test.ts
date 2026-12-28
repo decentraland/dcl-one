@@ -514,6 +514,10 @@ describe("the other pages", () => {
     const polygon = await loadShopPage("items", { request: request("/shop/items?network=polygon"), params: {}, client, now, env: {} });
     expect(own(polygon.data.queries)[0]![0]).toMatchObject(["shop-items", { network: "MATIC" }]);
     expect(asked.at(-1)).toContain("network=MATIC");
+    // A range in MANA is for Ethereum's resales: here it asks for nothing.
+    const ranged = await loadShopPage("items", { request: request("/shop/items?network=polygon&manaMin=50&manaMax=80"), params: {}, client, now, env: {} });
+    expect(own(ranged.data.queries)[0]![0]).toEqual(own(polygon.data.queries)[0]![0]);
+    expect(asked.at(-1)).not.toContain("Price");
     for (const query of ["network=ethereum", "network=ethereum&status=on_sale", "network=ethereum&status=all", "status=not_for_sale"]) {
       const before = asked.length;
       const ethereum = await loadShopPage("items", { request: request(`/shop/items?${query}`), params: {}, client, now, env: {} });

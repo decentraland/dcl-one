@@ -54,6 +54,8 @@ export type ItemsProps = {
   paginated?: boolean;
 };
 
+const NO_RANGE = { priceMin: "", priceMax: "", manaMin: "", manaMax: "" };
+
 export default function Items({ contracts, itemIds, hideNames = false, seo, lockStatus, paginated = true }: ItemsProps = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -77,11 +79,12 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   // "All" is the default only in a search, or on Ethereum without its resales: picked by hand, it stays when either goes.
   const pickStatus = (status: string) => setFilters({ status }, status === "all" ? "status" : undefined);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
-  const { subCategory, rarities, priceMin, priceMax } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
-  // Ethereum's resales are priced in MANA and every other grid in Credits: a range typed for one says nothing of the other.
+  const { subCategory, rarities } = filterState;
+  const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, priceKeys, priceMin, priceMax, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
+  const [minKey, maxKey] = priceKeys;
+  // A range typed in MANA says nothing of a grid in Credits, nor the other way round.
   const inMana = (grid: { category: string; network: string; deals: boolean }) => ethereumResales && networkFor(grid.category, grid.network, contracts) === "ethereum" && !grid.deals;
-  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? { priceMin: "", priceMax: "" } : {}) });
+  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? NO_RANGE : {}) });
   const pickNetwork = (v: string) => setPriced({ network: v });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
@@ -141,7 +144,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const clearFilters = () => setFilters(filterDefaults);
 
   const chips: FilterChip[] = [];
-  if (status !== "not_for_sale" && (min != null || max != null)) chips.push({ key: "price", label: t("filter.price"), onRemove: () => setFilters({ priceMin: "", priceMax: "" }) });
+  if (status !== "not_for_sale" && (min != null || max != null)) chips.push({ key: "price", label: t("filter.price"), onRemove: () => setFilters(NO_RANGE) });
   for (const r of RARITIES) if (rarities.includes(r)) chips.push({ key: `rarity-${r}`, label: rarityLabel(r), onRemove: () => toggleRarity(r) });
   if (wearableGenders) chips.push({ key: "bodyShape", label: t(`itemDetail.gender${bodyShape[0]!.toUpperCase()}${bodyShape.slice(1)}`), onRemove: () => setFilters({ bodyShape: "all" }) });
   if (network !== "all") chips.push({ key: "network", label: t(`filter.${network}`), onRemove: () => pickNetwork("all") });
@@ -183,8 +186,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}
             priceMax={priceMax}
-            onPriceMin={(v) => setFilters({ priceMin: v })}
-            onPriceMax={(v) => setFilters({ priceMax: v })}
+            onPriceMin={(v) => setFilters({ [minKey]: v })}
+            onPriceMax={(v) => setFilters({ [maxKey]: v })}
             rarities={rarities}
             onToggleRarity={toggleRarity}
             bodyShape={bodyShape}

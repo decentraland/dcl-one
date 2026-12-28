@@ -204,7 +204,7 @@ describe("the collectibles grid", () => {
 
     it("asks for the range in MANA, and drops it when the network's money changes", async () => {
       const client = resold();
-      items("/shop/items?network=ethereum&priceMin=50", { client, marketplace: true });
+      items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });
       await screen.findByTestId("card");
       expect(lastUrl(client).searchParams.get("minPrice")).toBe("50");
       fireEvent.click(screen.getByRole("button", { name: "Price" }));
@@ -212,13 +212,13 @@ describe("the collectibles grid", () => {
       fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
       pick("Network", "Polygon");
       await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
-      expect(screen.getByTestId("where").textContent).not.toContain("priceMin");
+      expect(screen.getByTestId("where").textContent).not.toMatch(/priceMin|manaMin/);
       expect(screen.getByRole("spinbutton", { name: "Minimum price in Credits" })).toHaveValue(null);
     });
 
     it("drops the range as Deals moves the grid to Credits, and again as it comes back to MANA", async () => {
       const client = resold();
-      items("/shop/items?network=ethereum&priceMin=50", { client, marketplace: true });
+      items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });
       act(() => primeRemoteFlags({ "dapps-shop-marketplace-features": true, "dapps-shop-creator-sales": true }));
       const where = () => screen.getByTestId("where").textContent;
       const turn = (deals: boolean) => fireEvent.click(deals ? screen.getByRole("switch", { name: "Deals" }) : screen.getByRole("button", { name: "Remove Deals filter" }));
@@ -230,13 +230,50 @@ describe("the collectibles grid", () => {
       await screen.findByTestId("card");
       turn(true);
       await waitFor(() => expect(lastUrl(client).searchParams.get("discounted")).toBe("true"));
-      expect(where()).not.toContain("priceMin");
+      expect(where()).not.toMatch(/priceMin|manaMin/);
       setMinimum("20");
       await waitFor(() => expect(where()).toContain("priceMin=20"));
       turn(false);
       await waitFor(() => expect(where()).not.toContain("priceMin"));
       expect(where()).toContain("network=ethereum");
       expect(lastUrl(client).searchParams.get("minPrice")).toBeNull();
+    });
+
+    // The same link, opened by who sees the resales there and by who doesn't.
+    describe.each([
+      { reader: "an account that sees the resales", over: { session: "web3" as const }, route: "/shop-api/v2/catalog", unit: "MANA", bounds: ["minPrice", "maxPrice"], own: ["manaMin", "manaMax"], other: ["priceMin", "priceMax"] },
+      { reader: "an account that doesn't", over: { session: "web2" as const, manaHeld: false }, route: "/shop-api/v3/catalog/items", unit: "Credits", bounds: ["minPriceCredits", "maxPriceCredits"], own: ["priceMin", "priceMax"], other: ["manaMin", "manaMax"] },
+    ])("a range in a link, for $reader", ({ over, route, unit, bounds, own, other }) => {
+      const open = (query: string) => {
+        const client = resold();
+        items(`/shop/items?network=ethereum&status=all&${query}`, { client, marketplace: true, ...over });
+        return client;
+      };
+      const reads = (client: ReturnType<typeof resold>) => client.calls.map((c) => new URL(c.url)).filter((u) => /v2\/catalog$|v3\/catalog\/(items|unified)$/.test(u.pathname) && u.searchParams.has("sortBy"));
+      const box = (end: "Minimum" | "Maximum") => screen.getByRole("spinbutton", { name: `${end} price in ${unit}` });
+
+      it(`is asked for when it is in ${unit}`, async () => {
+        const client = open(`${own[0]}=50&${own[1]}=80`);
+        await screen.findAllByTestId("card");
+        expect(reads(client).map((u) => [u.pathname, ...bounds.map((bound) => u.searchParams.get(bound))])).toEqual([[route, "50", "80"]]);
+        fireEvent.click(screen.getByRole("button", { name: "Price" }));
+        expect([box("Minimum"), box("Maximum")].map((field) => (field as HTMLInputElement).value)).toEqual(["50", "80"]);
+        fireEvent.click(screen.getByRole("button", { name: "Remove Price filter" }));
+        await waitFor(() => expect(screen.getByTestId("where").textContent).not.toMatch(/Min|Max/));
+      });
+
+      it("is left out before anything is read when it isn't, and one typed then is", async () => {
+        const client = open(`${other[0]}=50&${other[1]}=80`);
+        await screen.findAllByTestId("card");
+        expect(reads(client).map((u) => [u.pathname, ...bounds.map((bound) => u.searchParams.get(bound))])).toEqual([[route, null, null]]);
+        expect(screen.queryByRole("button", { name: "Remove Price filter" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Price" }));
+        expect([box("Minimum"), box("Maximum")].map((field) => (field as HTMLInputElement).value)).toEqual(["", ""]);
+        fireEvent.change(box("Maximum"), { target: { value: "20" } });
+        await waitFor(() => expect(reads(client).at(-1)!.searchParams.get(bounds[1]!)).toBe("20"));
+        expect(reads(client).at(-1)!.searchParams.get(bounds[0]!)).toBeNull();
+        expect(screen.getByTestId("where")).toHaveTextContent(`${own[1]}=20`);
+      });
     });
 
     it("keeps a range between two networks priced in Credits", async () => {
@@ -251,7 +288,7 @@ describe("the collectibles grid", () => {
 
     it("offers no network among emotes, ignores the one picked, and drops its range in MANA both ways", async () => {
       const client = resold();
-      items("/shop/items?category=wearable&network=ethereum&priceMin=50", { client, marketplace: true });
+      items("/shop/items?category=wearable&network=ethereum&manaMin=50", { client, marketplace: true });
       const where = () => screen.getByTestId("where").textContent;
       await screen.findByTestId("card");
       expect(screen.getByRole("button", { name: "Advanced filters" })).toBeTruthy();
@@ -259,7 +296,7 @@ describe("the collectibles grid", () => {
       await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
       expect(lastUrl(client).searchParams.get("category")).toBe("emote");
       for (const param of ["network", "minPriceCredits", "minPrice"]) expect(lastUrl(client).searchParams.has(param), param).toBe(false);
-      expect(where()).not.toContain("priceMin");
+      expect(where()).not.toMatch(/priceMin|manaMin/);
       expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
       expect(screen.queryByRole("radiogroup", { name: "Network" })).toBeNull();
       expect(screen.queryByRole("button", { name: /Remove Ethereum/ })).toBeNull();
@@ -268,7 +305,7 @@ describe("the collectibles grid", () => {
       await waitFor(() => expect(where()).toContain("priceMin=20"));
       fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
       await waitFor(() => expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog"));
-      expect(where()).not.toContain("priceMin");
+      expect(where()).not.toMatch(/priceMin|manaMin/);
       expect(lastUrl(client).searchParams.has("minPrice")).toBe(false);
     });
 

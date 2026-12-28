@@ -77,8 +77,11 @@ export function itemsFilterDefaults(q: string, dealsRequested: boolean, network 
     rarities: [] as string[],
     bodyShape: "all",
     network: "all",
+    // In Credits; the ones below are in MANA. A link means the same amounts to whoever opens it.
     priceMin: "",
     priceMax: "",
+    manaMin: "",
+    manaMax: "",
     smart: false,
     deals: false,
     creators: [] as string[],
@@ -104,7 +107,7 @@ export type ItemsFilterState = ReturnType<typeof itemsFilterDefaults>;
 export const dealsRequestedIn = (searchParams: FilterParams, creatorSales: boolean): boolean => creatorSales && searchParams.get("deals") === "true";
 
 export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales: boolean, { contracts, itemIds, hideNames = false, lockStatus, marketplace = false, ethereumResales = false }: ItemsGridScope = {}) {
-  const { subCategory, rarities, priceMin, priceMax, sort } = filterState;
+  const { subCategory, rarities, sort } = filterState;
   const network = networkFor(filterState.category, filterState.network, contracts);
   const defaultStatus = defaultStatusFor(!!q, network, ethereumResales);
   const bodyShape = ["male", "female", "unisex"].includes(filterState.bodyShape) ? filterState.bodyShape : "all";
@@ -122,6 +125,9 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   // With them, what is not for sale on every network leaves out an item whose copies are on sale there. No emote is there.
   const unsold = ethereumResales && network === "all" && category !== "emote" && status === "not_for_sale" && !deals;
   const isUnified = !resold && (status === "on_sale" || deals);
+  // Ethereum's resales are priced in MANA and every other grid in Credits: each reads the range in its own.
+  const priceKeys = resold ? (["manaMin", "manaMax"] as const) : (["priceMin", "priceMax"] as const);
+  const [priceMin, priceMax] = priceKeys.map((bound) => filterState[bound]) as [string, string];
   const min = priceMin && !Number.isNaN(Number(priceMin)) ? Number(priceMin) : undefined;
   const max = priceMax && !Number.isNaN(Number(priceMax)) ? Number(priceMax) : undefined;
   const wearableCategories = subCategory ? SUBCAT_MAP[subCategory] : undefined;
@@ -199,5 +205,5 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
         : isUnified
           ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts)
           : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
-  return { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, min, max, bodyShape, network, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
+  return { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, priceKeys, priceMin, priceMax, min, max, bodyShape, network, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };
 }

@@ -411,6 +411,17 @@ describe("the items not for sale on either network", () => {
     const client = catalogClient("ok", { "/v2/catalog": () => Promise.reject(new Error("down")) });
     await expect(read(client, 0)).rejects.toThrow();
   });
+
+  it("fails when Ethereum's part of a page of both couldn't be read, though its count was", async () => {
+    const answer = paged(ETHEREUM, (name) => ethereumRow("15", name, null));
+    let asked = 0;
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": paged(POLYGON, (name) => catalogRow({ ...PRIMARY_WEARABLE, name }, false)),
+      "/v2/catalog": (url: URL) => (++asked === 1 ? answer(url) : Promise.reject(new Error("down"))),
+    });
+    await expect(read(client, 3)).rejects.toThrow();
+    expect(asked).toBe(2);
+  });
 });
 
 describe("the detail reads", () => {
