@@ -2,49 +2,67 @@
 //! handle; the main thread, which owns kira's audio manager, plays the sound and sends the handle
 //! back, so the thread applies the volume and stops it ([`super::stream_processor::AudioOutput`]).
 
-use std::sync::Mutex;
-
 use bevy::prelude::*;
 use bevy_kira_audio::audio_output::AudioOutput;
-use common::{structs::AudioDecoderError, sync::MutexExt};
+use common::structs::AudioDecoderError;
 use kira::{
     manager::{AudioManager, backend::Backend},
     sound::streaming::StreamingSoundData,
     tween::Tween,
 };
-use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
 
 use super::AudioHandle;
 
-/// Sounds queued by decoder threads since [`start_media_sounds_system`] last took them.
-static NEW_SOUNDS: Mutex<Vec<PendingSound>> = Mutex::new(Vec::new());
-
-/// A stream's sound, waiting for its data; dropped once the sound plays or its thread is gone.
-pub(super) struct PendingSound {
+/// A stream's sound, waiting for its data. Dropping it closes the stream's audio, so the thread
+/// never blocks on frames nothing plays.
+pub(crate) struct PendingSound {
     pub(super) sound_data: tokio::sync::mpsc::Receiver<StreamingSoundData<AudioDecoderError>>,
     /// The thread's end of the handle; closed once the thread is gone.
     pub(super) handle_sender: tokio::sync::oneshot::Sender<AudioHandle>,
 }
 
-/// Queues `sound` for [`start_media_sounds_system`].
-pub(super) fn queue_sound(sound: PendingSound) {
-    NEW_SOUNDS.lock_ignore_poison().push(sound);
+/// The app's sounds that have not started.
+#[derive(Resource)]
+pub(super) struct PendingSounds {
+    queued: UnboundedReceiver<PendingSound>,
+    waiting: Vec<PendingSound>,
 }
 
-/// The queued sounds still waiting for their data.
-#[derive(Resource, Default)]
-pub(super) struct PendingSounds(Vec<PendingSound>);
+impl PendingSounds {
+    /// No sounds yet, and the sender that queues them.
+    pub(super) fn new() -> (UnboundedSender<PendingSound>, Self) {
+        let (sender, queued) = tokio::sync::mpsc::unbounded_channel();
+        (
+            sender,
+            Self {
+                queued,
+                waiting: Vec::new(),
+            },
+        )
+    }
+}
 
-/// Plays each queued sound whose data arrived. Without kira's audio output (an app without
-/// audio) sounds never start, and are dropped with their thread.
+pub(super) fn sounds_are_pending(pending: Res<PendingSounds>) -> bool {
+    !pending.queued.is_empty() || !pending.waiting.is_empty()
+}
+
+/// Plays each sound whose data arrived. Without kira's audio manager (no audio plugin, or no
+/// audio device) the sounds are dropped.
 pub(super) fn start_media_sounds_system(
     mut pending: ResMut<PendingSounds>,
     audio_output: Option<NonSendMut<AudioOutput>>,
 ) {
-    pending.0.append(&mut NEW_SOUNDS.lock_ignore_poison());
+    let PendingSounds { queued, waiting } = &mut *pending;
+    while let Ok(sound) = queued.try_recv() {
+        waiting.push(sound);
+    }
     match audio_output.and_then(|output| output.into_inner().manager.as_mut()) {
-        Some(manager) => start_ready_sounds(&mut pending.0, manager),
-        None => pending.0.retain(|sound| !sound.handle_sender.is_closed()),
+        Some(manager) => start_ready_sounds(waiting, manager),
+        None => {
+            warn!("no audio output: {} media sounds dropped", waiting.len());
+            waiting.clear();
+        }
     }
 }
 
@@ -123,6 +141,79 @@ mod tests {
                 handle: handle_receiver,
             },
         )
+    }
+
+    /// A sound that owns the receiving end of its thread's frame channel.
+    struct FrameQueue(tokio::sync::mpsc::Receiver<()>);
+
+    impl kira::sound::streaming::Decoder for FrameQueue {
+        type Error = AudioDecoderError;
+
+        fn sample_rate(&self) -> u32 {
+            1
+        }
+
+        fn num_frames(&self) -> usize {
+            1
+        }
+
+        fn decode(&mut self) -> Result<Vec<kira::Frame>, Self::Error> {
+            match self.0.try_recv() {
+                Ok(()) => Ok(vec![kira::Frame::ZERO]),
+                Err(_) => Err(AudioDecoderError::StreamClosed),
+            }
+        }
+
+        fn seek(&mut self, _index: usize) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+    }
+
+    /// An app without audio output.
+    fn silent_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(crate::MediaPlayerPlugin);
+        app
+    }
+
+    /// Queues a sound on `app` whose frame channel is already full.
+    fn queue_full_sound(app: &App) -> (Thread, tokio::sync::mpsc::Sender<()>) {
+        let (sound, thread) = pending_sound();
+        let (frames, receiver) = tokio::sync::mpsc::channel(1);
+        frames.try_send(()).unwrap();
+        thread
+            .sound_data
+            .try_send(StreamingSoundData::from_decoder(FrameQueue(receiver)))
+            .unwrap();
+        app.world()
+            .resource::<crate::MediaPlayerSpawner>()
+            .sounds
+            .send(sound)
+            .unwrap();
+        (thread, frames)
+    }
+
+    #[test]
+    fn without_an_audio_output_a_full_frame_channel_closes() {
+        let mut app = silent_app();
+        let (_thread, frames) = queue_full_sound(&app);
+
+        app.update();
+
+        assert!(frames.is_closed());
+    }
+
+    #[test]
+    fn an_apps_sounds_are_its_own_and_end_with_it() {
+        let app = silent_app();
+        let mut other = silent_app();
+        let (_thread, frames) = queue_full_sound(&app);
+
+        other.update();
+        assert!(!frames.is_closed());
+
+        drop(app);
+        assert!(frames.is_closed());
     }
 
     fn manager() -> AudioManager<MockBackend> {

@@ -1,13 +1,14 @@
 use bevy::prelude::*;
 use common::util::ReportErr;
 use ipfs::IpfsResource;
-use media_player::{AVCommand, MediaPlayer, MediaPlayerOutput, MediaPlayerSource};
+use media_player::{AVCommand, MediaPlayerOutput, MediaPlayerSource, MediaPlayerSpawner};
 
 use crate::{AVPlayer, AVSinks};
 
 /// Opens `source` (a content file of the entity `hash`, or an http(s) url) on the media player,
 /// keeping its video in `image`.
 pub fn av_sinks<T: AVPlayer>(
+    players: &MediaPlayerSpawner,
     ipfs: IpfsResource,
     source: String,
     hash: String,
@@ -15,7 +16,7 @@ pub fn av_sinks<T: AVPlayer>(
     playing: bool,
     repeat: bool,
 ) -> AVSinks<T> {
-    let player = MediaPlayer::spawn(
+    let player = players.spawn(
         &ipfs,
         MediaPlayerSource::Scene {
             path: source,
@@ -31,8 +32,12 @@ pub fn av_sinks<T: AVPlayer>(
 }
 
 /// Sinks that never play: an empty source.
-pub fn noop_sinks<T: AVPlayer>(ipfs: &IpfsResource, image: Option<Handle<Image>>) -> AVSinks<T> {
-    AVSinks::new(MediaPlayer::spawn(
+pub fn noop_sinks<T: AVPlayer>(
+    players: &MediaPlayerSpawner,
+    ipfs: &IpfsResource,
+    image: Option<Handle<Image>>,
+) -> AVSinks<T> {
+    AVSinks::new(players.spawn(
         ipfs,
         MediaPlayerSource::Placeholder,
         player_output::<T>(image),

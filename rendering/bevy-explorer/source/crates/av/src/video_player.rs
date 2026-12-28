@@ -19,7 +19,7 @@ use ipfs::IpfsResource;
 use livestream_manager::{
     ReceiverImage, ReceiverVolume, SelectedVideoReceiver, VideoTrackSource, LIVEKIT_CURRENT_STREAM,
 };
-use media_player::{AVCommand, MediaImageSizing};
+use media_player::{AVCommand, MediaImageSizing, MediaPlayerPlugin, MediaPlayerSpawner};
 use scene_runner::{
     automatic_testing::SnapshotInProgress,
     renderer_context::RendererSceneContext,
@@ -38,6 +38,9 @@ pub struct VideoPlayerPlugin;
 
 impl Plugin for VideoPlayerPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<MediaPlayerPlugin>() {
+            app.add_plugins(MediaPlayerPlugin);
+        }
         app.add_event::<RuntimeAnalytics>();
         app.add_systems(Update, play_videos.before(update_materials));
         app.add_systems(
@@ -80,6 +83,7 @@ fn new_audio_stream_source(
     av_players: Query<(&<AudioStream as AVPlayer>::Source, &ContainerEntity)>,
     scenes: Query<&RendererSceneContext>,
     ipfs: Res<IpfsResource>,
+    players: Res<MediaPlayerSpawner>,
 ) {
     let entity = trigger.target();
 
@@ -94,8 +98,9 @@ fn new_audio_stream_source(
     };
 
     let sinks = match &(**source) {
-        "" => noop_sinks::<AudioStream>(&ipfs, None),
+        "" => noop_sinks::<AudioStream>(&players, &ipfs, None),
         other => av_sinks::<AudioStream>(
+            &players,
             (*ipfs).clone(),
             other.to_owned(),
             context.hash.to_string(),
@@ -125,6 +130,7 @@ fn new_video_player_source(
     scenes: Query<&RendererSceneContext>,
     mut images: ResMut<Assets<Image>>,
     ipfs: Res<IpfsResource>,
+    players: Res<MediaPlayerSpawner>,
 ) {
     let entity = trigger.target();
 
@@ -168,8 +174,9 @@ fn new_video_player_source(
         (_, None) => images.add(video_output_image(basic::FUCHSIA)),
     };
     let sinks = match &(**source) {
-        "" => noop_sinks::<VideoPlayer>(&ipfs, Some(image.clone())),
+        "" => noop_sinks::<VideoPlayer>(&players, &ipfs, Some(image.clone())),
         other => av_sinks::<VideoPlayer>(
+            &players,
             (*ipfs).clone(),
             other.to_owned(),
             context.hash.to_string(),

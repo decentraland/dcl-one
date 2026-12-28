@@ -857,8 +857,6 @@ impl DecentralandApp {
             .add_plugins(EmbedAssetsPlugin)
             .add_plugins(ParticleSystemPlugin)
             .add_plugins(LivestreamManagerPlugin);
-        #[cfg(feature = "media-player")]
-        app.add_plugins(media_player::MediaPlayerPlugin);
 
         if !decentraland_app_config.arguments.launch.preview {
             app.add_plugins(DclImposterPlugin {

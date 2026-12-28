@@ -138,23 +138,19 @@ enum ImageResize {
     ExactSize,
 }
 
-/// One media source. Dropping the player releases the source: the native decoder thread
-/// leaves, the web element is dropped.
-pub struct MediaPlayer {
-    /// `None`: nothing listens (a native placeholder), and every command is accepted.
-    commands: Option<mpsc::UnboundedSender<AVCommand>>,
-    frames: mpsc::Receiver<VideoData>,
-    state: watch::Receiver<VideoState>,
-    image: Option<Handle<Image>>,
-    resize: ImageResize,
-    info: Option<VideoInfo>,
-    current_time_seconds: Option<f64>,
-    reopen: Option<watch::Receiver<MediaRetryStatus>>,
+/// Opens this app's [`MediaPlayer`]s. [`crate::MediaPlayerPlugin`] inserts it.
+#[derive(Resource)]
+#[non_exhaustive]
+pub struct MediaPlayerSpawner {
+    /// Where the decoder threads' sounds wait for the main thread to start them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sounds: mpsc::UnboundedSender<crate::ffmpeg::sound::PendingSound>,
 }
 
-impl MediaPlayer {
+impl MediaPlayerSpawner {
     /// Opens `source` on the target's backend; it starts paused, in `VsLoading`.
     pub fn spawn(
+        &self,
         ipfs: &IpfsResource,
         source: MediaPlayerSource,
         output: MediaPlayerOutput,
@@ -174,6 +170,7 @@ impl MediaPlayer {
                 state_sender,
                 path,
                 content_hash,
+                &self.sounds,
             );
             player.commands = Some(command_sender);
         }
@@ -201,7 +198,23 @@ impl MediaPlayer {
 
         player
     }
+}
 
+/// One media source. Dropping the player releases the source: the native decoder thread
+/// leaves, the web element is dropped.
+pub struct MediaPlayer {
+    /// `None`: nothing listens (a native placeholder), and every command is accepted.
+    commands: Option<mpsc::UnboundedSender<AVCommand>>,
+    frames: mpsc::Receiver<VideoData>,
+    state: watch::Receiver<VideoState>,
+    image: Option<Handle<Image>>,
+    resize: ImageResize,
+    info: Option<VideoInfo>,
+    current_time_seconds: Option<f64>,
+    reopen: Option<watch::Receiver<MediaRetryStatus>>,
+}
+
+impl MediaPlayer {
     /// A player for a page `<video>` element the page registers under the returned id with
     /// [`crate::page::adopt_video_element`]; its frames are kept in `image` at their exact size.
     #[cfg(target_arch = "wasm32")]
@@ -371,10 +384,15 @@ impl MediaPlayer {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::IpfsIo;
+
     use super::*;
 
-    /// A native placeholder: no backend listens.
-    fn placeholder() -> MediaPlayer {
+    /// A player no backend listens to.
+    fn unheard() -> MediaPlayer {
         MediaPlayer::unopened(Some(Handle::default()), ImageResize::SceneSource).0
     }
 
@@ -385,7 +403,27 @@ mod tests {
 
     #[test]
     fn a_placeholder_accepts_every_command_and_stays_loading() {
-        let player = placeholder();
+        let mut app = App::new();
+        app.add_plugins(crate::MediaPlayerPlugin);
+        let ipfs = IpfsResource {
+            inner: Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                mpsc::unbounded_channel().0,
+            )),
+        };
+        let player = app.world().resource::<MediaPlayerSpawner>().spawn(
+            &ipfs,
+            MediaPlayerSource::Placeholder,
+            MediaPlayerOutput::AudioAndVideo {
+                image: Handle::default(),
+            },
+        );
         for command in [
             AVCommand::Play,
             AVCommand::Pause,
@@ -396,12 +434,12 @@ mod tests {
         ] {
             assert_eq!(player.send(command), Ok(()));
         }
-        assert_eq!(*player.state().borrow(), VideoState::VsLoading);
+        assert_eq!(*player.state.borrow(), VideoState::VsLoading);
     }
 
     #[test]
     fn dropping_a_player_closes_its_backend() {
-        let mut player = placeholder();
+        let mut player = unheard();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         player.commands = Some(sender);
         drop(player);
@@ -413,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_gone_backend_refuses_commands_but_disposal() {
-        let mut player = placeholder();
+        let mut player = unheard();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         player.commands = Some(sender);
         assert_eq!(player.send(AVCommand::Play), Ok(()));

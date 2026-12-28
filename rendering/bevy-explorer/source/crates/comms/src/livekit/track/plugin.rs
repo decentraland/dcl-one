@@ -12,7 +12,7 @@ use livestream_manager::{
     TransmissionImageResized, TransmitterKind, VideoTrackSource,
 };
 #[cfg(target_arch = "wasm32")]
-use media_player::{MediaImageSizing, MediaPlayer};
+use media_player::{MediaImageSizing, MediaPlayer, MediaPlayerPlugin};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     bevy::ecs::world::OnDespawn,
@@ -89,7 +89,12 @@ impl Plugin for LivekitTrackPlugin {
         app.add_observer(video_track_is_now_unsubscribed);
         app.add_observer(resubscribe_demanded_video_track);
         #[cfg(target_arch = "wasm32")]
-        app.add_observer(start_video_outputs);
+        {
+            if !app.is_plugin_added::<MediaPlayerPlugin>() {
+                app.add_plugins(MediaPlayerPlugin);
+            }
+            app.add_observer(start_video_outputs);
+        }
         app.add_observer(video_output_demanded::<SelectedVideoTransmitter>);
         app.add_observer(selected_transmitter_removed);
         app.add_observer(video_output_demanded::<AutomaticVideoShown>);

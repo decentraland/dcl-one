@@ -1,5 +1,5 @@
 mod audio_context;
-mod sound;
+pub(crate) mod sound;
 mod stream_processor;
 mod util;
 mod video_context;
@@ -8,6 +8,7 @@ use std::path::Path;
 
 use bevy::{
     app::{App, PostUpdate},
+    ecs::schedule::IntoScheduleConfigs,
     log::{debug, info, warn},
 };
 use common::{structs::AudioDecoderError, sync::MutexExt};
@@ -15,13 +16,13 @@ use dcl_component::proto_components::sdk::components::VideoState;
 use ffmpeg_next::format::input_with_interrupt;
 use ipfs::{IpfsIo, IpfsResource};
 use kira::sound::streaming::StreamingSoundData;
-use tokio::sync::mpsc::WeakUnboundedSender;
+use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 use crate::{
-    AVCommand, VideoData,
+    AVCommand, MediaPlayerSpawner, VideoData,
     ffmpeg::{
         audio_context::{AudioContext, AudioError},
-        sound::{PendingSound, PendingSounds, queue_sound, start_media_sounds_system},
+        sound::{PendingSound, PendingSounds, sounds_are_pending, start_media_sounds_system},
         stream_processor::{AudioOutput, process_streams},
         util::InputWrapper,
         video_context::{VideoContext, VideoError},
@@ -31,12 +32,17 @@ use crate::{
 /// The kira sound playing a stream's audio.
 type AudioHandle = <StreamingSoundData<AudioDecoderError> as kira::sound::SoundData>::Handle;
 
-/// Initializes FFmpeg once, and starts the streams' kira sounds on the main thread, which owns
+/// Initializes FFmpeg, and starts the app's streams' kira sounds on the main thread, which owns
 /// kira's audio manager.
 pub(crate) fn build_ffmpeg_plugin(app: &mut App) {
     init_ffmpeg_once();
-    app.init_resource::<PendingSounds>()
-        .add_systems(PostUpdate, start_media_sounds_system);
+    let (sounds, pending) = PendingSounds::new();
+    app.insert_resource(MediaPlayerSpawner { sounds })
+        .insert_resource(pending)
+        .add_systems(
+            PostUpdate,
+            start_media_sounds_system.run_if(sounds_are_pending),
+        );
 }
 
 /// Initializes FFmpeg, on the first call only.
@@ -54,7 +60,7 @@ static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
 
 /// Decodes `path` (a content file of the entity `hash`, or an http(s) url) on a new thread,
 /// driven by `commands` and reporting frames on `frames` and its state on `state_sender`. Its
-/// audio plays in kira, at the volume `AVCommand::Volume` sets.
+/// audio is queued on `sounds` and plays in kira, at the volume `AVCommand::Volume` sets.
 pub(crate) fn spawn_av_thread(
     ipfs: IpfsResource,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
@@ -63,14 +69,19 @@ pub(crate) fn spawn_av_thread(
     state_sender: tokio::sync::watch::Sender<VideoState>,
     path: String,
     hash: String,
+    sounds: &UnboundedSender<PendingSound>,
 ) {
-    init_ffmpeg_once();
     let (audio_sender, audio_receiver) = tokio::sync::mpsc::channel(10);
     let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
-    queue_sound(PendingSound {
-        sound_data: audio_receiver,
-        handle_sender,
-    });
+    if sounds
+        .send(PendingSound {
+            sound_data: audio_receiver,
+            handle_sender,
+        })
+        .is_err()
+    {
+        debug!("the app is gone: {path} plays without sound");
+    }
     let thread = std::thread::spawn(move || {
         info!(
             "spawned av thread {:?}, path {path}",

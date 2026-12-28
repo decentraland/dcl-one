@@ -334,11 +334,11 @@ fn livekit_audio_stream_is_not_a_livestream_receiver() {
     {
         use dcl_component::proto_components::sdk::components::VideoState;
         let mut state = app
-            .world()
-            .get::<AVSinks<AudioStream>>(audio_stream)
+            .world_mut()
+            .get_mut::<AVSinks<AudioStream>>(audio_stream)
             .unwrap()
             .player
-            .state()
+            .state_mut()
             .clone();
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -1251,6 +1251,7 @@ pub(super) fn test_stalled_source_shutdown() {
     let mut app = min_test_app();
     let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
     let sinks = crate::video_stream::av_sinks::<VideoPlayer>(
+        app.world().resource::<media_player::MediaPlayerSpawner>(),
         ipfs,
         format!("http://{}/stalled.mp4", listener.local_addr().unwrap()),
         "hash".to_owned(),
@@ -1295,7 +1296,8 @@ pub(super) fn test_https_source_opens() {
 
     let app = min_test_app();
     let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
-    let player = media_player::MediaPlayer::spawn(
+    let players = app.world().resource::<media_player::MediaPlayerSpawner>();
+    let mut player = players.spawn(
         &ipfs,
         media_player::MediaPlayerSource::Scene {
             path: "https://vz-7c61c1b5-d59.b-cdn.net/ccea595a-b910-4de6-b160-092819db021d/play_480p.mp4"
@@ -1306,7 +1308,7 @@ pub(super) fn test_https_source_opens() {
             image: Handle::default(),
         },
     );
-    let mut state = player.state().clone();
+    let mut state = player.state_mut().clone();
     let reached = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()

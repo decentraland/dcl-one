@@ -101,7 +101,6 @@ pub fn add_avatar_plugins(app: &mut App) {
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         livestream_manager::plugin::LivestreamManagerPlugin,
-        media_player::MediaPlayerPlugin,
     ));
     app.add_plugins((
         collectibles::CollectiblesPlugin,
