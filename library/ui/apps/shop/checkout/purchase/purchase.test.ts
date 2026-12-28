@@ -1173,6 +1173,24 @@ describe("a credits group whose request is kept until its credit comes back (kee
     expect(new Set(asked()).size).toBe(1);
   });
 
+  it("asks under another id after too few Credits: the node holds none under the first", async () => {
+    const short = () => ({ status: 402, body: { ok: false, error: "Insufficient credits", balanceCents: 0, requiredCents: 100 } });
+    const { h, run, asked } = await kept([short, ok]);
+    expect(await run()).toMatchObject({ status: "failed", topUp: { requiredCents: 100, balanceCents: 0 } });
+    expect(h.store.creditsAsked([h.group])).toBe(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
+  });
+
+  it("says what the node said when it can't serve it now, and keeps the id", async () => {
+    const off = () => ({ status: 503, body: { ok: false, error: "The index is not ready" } });
+    const { run, asked } = await kept([off, off, ok]);
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.not.stringMatching(/didn't get an answer/) } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+  });
+
   it("asks under another id once a credit came back, whatever became of it", async () => {
     const { h, run, asked } = await kept([ok]);
     h.wallet.next = "reject";

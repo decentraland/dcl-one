@@ -167,6 +167,25 @@ it("a cart whose quantity changed after a lost answer is asked for anew", async 
   expect(asked[2]!.operationId).not.toBe(asked[0]!.operationId);
 }, 20_000);
 
+it("the Credits held for a lost answer count for the same lines, not for another cart", async () => {
+  // 24 Credits asked for two copies, 27 held by the buyer: 3 are left, and one copy costs 12.
+  const node = holdingNode(270, (asked) => {
+    if (asked <= 2) throw new Error("the connection dropped");
+  });
+  const { demo } = openCart(node);
+  act(() => demo.cart.setQuantity(demo.lines[0]!.id, 2));
+  await press(() => screen.getByTestId("pay-with-credits"));
+  const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+  await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 });
+  await reconnect(demo);
+  await waitFor(() => expect(within(dialog).getByTestId("cart-checkout-balance")).toHaveTextContent("27"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(await screen.findByTestId("pay-with-credits")).toBeInTheDocument();
+  act(() => demo.cart.setQuantity(demo.lines[0]!.id, 1));
+  expect(await screen.findByTestId("pay-with-credits-topup")).toBeInTheDocument();
+  expect(screen.queryByTestId("pay-with-credits")).toBeNull();
+}, 20_000);
+
 it("two tabs that pay for one cart at once hold its Credits once, and buy it once", async () => {
   const storage = memoryStorage();
   let answer = () => {};

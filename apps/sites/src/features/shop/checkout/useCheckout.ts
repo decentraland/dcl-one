@@ -166,7 +166,7 @@ export type CheckoutView = {
   pricedFor: string | null;
   changesByLine: Record<string, LineChange[]>;
   balance: UsdBalance | undefined;
-  /** The Credits this cart may pay with: `balance`, and any still held for its own last try. Null until read. */
+  /** The Credits this cart may pay with: `balance`, and any still held for the last try of the same lines. Null until read. */
   creditsBalance: UsdCents | null;
   balanceError: boolean;
   manaBalance: bigint | null;
@@ -329,10 +329,6 @@ export function useCheckout(
   // A web3 wallet's MANA, or a web2 account's: the account that holds MANA is offered it (offersMana).
   const manaQuery = useManaBalance(session.kind !== "signedOut" ? account : null, settlementChainId());
   const balance = balanceQuery.data;
-  // The balance read has what the node holds taken off. Credits it may hold for this cart's own last try, whose answer was
-  // lost, still pay for a new one, which is answered with them (CartStore.creditsAsked).
-  const heldForRetry = balance?.held ? Math.min(balance.held.cents, services.cart.creditsAsked()) : 0;
-  const creditsBalance = balance ? ((balance.balanceCents + heldForRetry) as UsdCents) : null;
   const manaBalance = manaQuery.data ?? null;
   // What decides whether MANA is shown (with the relay off a web2 account is shown none; its lines then ask how to pay).
   const relayed = manaRelayed(services.gasless);
@@ -354,6 +350,12 @@ export function useCheckout(
     }
     return out;
   }, [lines, revalidation.offers]);
+
+  // The balance read has what the node holds taken off. Credits it may hold for the last try of these very lines, whose
+  // answer was lost, still pay for a new one, which is answered with them (CartStore.creditsAsked).
+  const askedAgain = () => partitionCart(lines.map((line) => ({ line, offer: offers[line.id] ?? null })), session, { manaBalance: shownMana, report: () => {} }).groups;
+  const heldForRetry = balance?.held ? Math.min(balance.held.cents, services.cart.creditsAsked(askedAgain())) : 0;
+  const creditsBalance = balance ? ((balance.balanceCents + heldForRetry) as UsdCents) : null;
 
   // A web2 account's MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still checking
   // rather than refusing the line. The choice is the line's saved method, else the rule's default for its priced offer

@@ -78,12 +78,13 @@ export type CartStore = {
   takeStored(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
-  /** The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or `newId`'s. */
-  creditRequest(keyId: string, lines: string, cents: number, newId: () => string): string;
-  /** What the credits asked for and not yet back charge together: Credits the node holds up to it still pay for a new try. */
-  creditsAsked(): number;
-  /** The group's credit came back: its id is not asked under again. */
-  creditAnswered(keyId: string): void;
+  /**
+   * The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or
+   * `newId`'s. `forget`: its credit came back, or none is held, so it is not asked under again.
+   */
+  creditRequest(group: CartGroup, lines: string, cents: number, newId: () => string): { id: string; forget(): void };
+  /** What the credits asked for these groups and not yet back charge together: Credits the node holds up to it still pay for a new try. */
+  creditsAsked(groups: CartGroup[]): number;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -388,17 +389,15 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
         return false;
       }
     },
-    creditRequest(keyId, lines, cents, newId) {
+    creditRequest(group, lines, cents, newId) {
       const { account } = current();
-      return account ? creditRequestId(storage(), account, keyId, lines, cents, newId, now()) : newId();
+      if (!account) return { id: newId(), forget: () => {} };
+      const id = creditRequestId(storage(), account, group, lines, cents, newId, now());
+      return { id, forget: () => forgetCreditRequest(storage(), account, group.keyId, id) };
     },
-    creditsAsked() {
+    creditsAsked(groups) {
       const { account } = current();
-      return account ? creditsAsked(storage(), account, now()) : 0;
-    },
-    creditAnswered(keyId) {
-      const { account } = current();
-      if (account) forgetCreditRequest(storage(), account, keyId);
+      return account ? creditsAsked(storage(), account, groups, now()) : 0;
     },
   };
   return store;
