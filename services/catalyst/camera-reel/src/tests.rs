@@ -1080,9 +1080,18 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
         .execute(s.db().pool()).await.unwrap();
     let mut sweep = RankingSweep::new(Instant::now());
     sweep.after = Uuid::from_u128(start);
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    // However slow the database, only the broken rows fail: no time limit passes.
+    tokio::time::pause();
+    let clock = crate::shared::test_wait::hold_paused_clock();
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1109,11 +1118,19 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
             Uuid::from_u128(start + 101)
         ]
     );
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
+    drop(clock);
+    tokio::time::resume();
     assert!(
         progress.published >= 1,
         "the next page is not starved by faulty rows"
