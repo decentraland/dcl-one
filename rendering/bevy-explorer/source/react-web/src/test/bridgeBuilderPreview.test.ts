@@ -510,6 +510,77 @@ describe('after registration', () => {
     expect(http.signedBody.mock.calls.length).toBe(asked)
   })
 
+  it("holds nothing for a new account from the engine's answer to the old one", async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    let answer: (result: { status: 'failed'; reason: 'unavailable' }) => void = () => {}
+    api.BevyApi.setPreviewCollection = async (collection) => {
+      registered.push(collection)
+      return await new Promise((resolve) => (answer = resolve))
+    }
+    const stale = builder.loadBuilderCollections(on(C1))
+    await vi.waitFor(() => expect(registered).toHaveLength(1))
+    for (const listener of account.listeners) listener()
+    // the engine answers the old registration as the account changes
+    answer({ status: 'failed', reason: 'unavailable' })
+    await stale
+    api.BevyApi.setPreviewCollection = async (collection) => {
+      registered.push(collection)
+      return { status: 'registered', urns: { [ITEM_A]: `urn:decentraland:off-chain:builder-preview:${ITEM_A}` }, smart: [] }
+    }
+    expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
+    expect(builder.builderFailures()).toEqual([])
+  })
+
+  it('keeps the reason of a collection that fails while a reload is past it', async () => {
+    const { builder } = await load(NONE)
+    api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
+    builder.registerBuilderPreview(() => {})
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let c1Listings = 0
+    http.signedBody.mockImplementation(async (url: string) => {
+      if (url.endsWith(`/${C2}/items`)) return listing(wearable(ITEM_B, 'Shirt'))
+      if (++c1Listings === 1) throw new http.HttpError(503, '')
+      await held
+      return listing(wearable(ITEM_A, 'Hat'))
+    })
+    await builder.loadBuilderCollections(on(C1, C2))
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
+    for (const end of clock.deadlines.splice(0)) end()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const reload = builder.loadBuilderCollections(on(C1, C2))
+    await vi.waitFor(() => expect(c1Listings).toBe(2))
+    await streams.onItem?.({ kind: 'failed', collectionId: C2, reason: 'no-access' } satisfies SelfPreviewEvent)
+    release()
+    await reload
+    expect(builder.builderFailures()).toEqual([{ collectionId: C2, reason: 'no-access' }])
+  })
+
+  it('skips a malformed listing entry and keeps the rest', async () => {
+    const { builder } = await load(NONE)
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(null, wearable(ITEM_A, 'Hat')) })
+    expect((await builder.builderDrafts(on(C1), 'wearable')).map((d) => d.name)).toEqual(['Hat'])
+  })
+
+  it('answers the last query again after the drafts change without reading the owned list again', async () => {
+    const { selfPreview, catalog } = await load({ ...NONE, builderCollections: [C1] })
+    api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    http.getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
+    const page = ctxFor((ctx) => {
+      selfPreview.registerSelfPreview(ctx)
+      catalog.registerCatalog(ctx)
+    })
+    await page.ask('hello')
+    await page.ask('catalogQuery', { catalog: 'wearables', page: 0, pageSize: 10, requestId: 7 })
+    const reads = http.getJson.mock.calls.length
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock' } satisfies SelfPreviewEvent)
+    await vi.waitFor(() => expect(page.sent.filter((m) => m.kind === 'catalogPage')).toHaveLength(2))
+    expect(page.sent.filter((m) => m.kind === 'catalogPage').at(-1)).toMatchObject({ requestId: 7, items: [] })
+    expect(http.getJson.mock.calls.length).toBe(reads)
+  })
+
   it('keeps a draft emote with no rarity out of the base emotes', async () => {
     const { builder } = await load(NONE)
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing({ ...emote(ITEM_E), rarity: null }) })

@@ -483,7 +483,10 @@ impl IpfsIo {
         let client = &self.client;
         let request = client.get(&remote);
         #[cfg(target_arch = "wasm32")]
-        let request = if skips_browser_cache(cache_key.as_ref()) {
+        // an unsigned private read can come back with long-lived cache headers
+        let request = if private {
+            request.fetch_cache_no_store()
+        } else if skips_browser_cache(cache_key.as_ref()) {
             request.fetch_cache_reload()
         } else {
             request

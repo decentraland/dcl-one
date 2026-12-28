@@ -291,12 +291,13 @@ async function loadOne(id: string, listing: Listing, started: number): Promise<L
     return { collectionId: id, reason: listingFailure(statusOf(e), e instanceof HttpError ? e.body : '') }
   }
   const listed = listing.items
-  const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
+  const mapped = listed.flatMap((raw) => mapItem(record(raw)) ?? [])
   if (started !== generation) return null
   let urns: Partial<Record<string, string>>
   let smart: Set<string>
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
+    if (started !== generation) return null
     if (result?.status === 'failed') {
       const failure = { collectionId: id, reason: result.reason }
       if (result.reason === 'unavailable') hold(failure, true)
@@ -305,6 +306,7 @@ async function loadOne(id: string, listing: Listing, started: number): Promise<L
     urns = result?.urns ?? {}
     smart = new Set(result?.smart ?? [])
   } catch (e) {
+    if (started !== generation) return null
     console.error('[builderPreview] the engine refused a collection', String(e))
     const failure = { collectionId: id, reason: 'unavailable' as const }
     hold(failure, true)
@@ -366,7 +368,12 @@ export async function loadBuilderCollections(session: BuilderSession): Promise<v
     if (landing === load) landing = null
     for (const old of loaded) if (!load.next.some((c) => c.id === old.id)) drop(old)
     loaded = load.next
-    failures = ids.flatMap((id) => load.failed.find((f) => f.collectionId === id) ?? [])
+    // a collection that failed while this load was past it keeps that failure
+    failures = ids.flatMap(
+      (id) =>
+        load.failed.find((f) => f.collectionId === id) ??
+        (load.next.some((c) => c.id === id) ? [] : (failures.find((f) => f.collectionId === id) ?? []))
+    )
     const outcome = JSON.stringify([loaded.map((c) => c.id), failures])
     const news = lastOutcome != null && outcome !== lastOutcome
     lastOutcome = outcome

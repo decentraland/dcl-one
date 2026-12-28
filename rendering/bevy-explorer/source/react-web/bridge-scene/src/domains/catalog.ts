@@ -12,7 +12,7 @@ export function registerCatalog(ctx: Ctx): void {
   let lastWearables: CatalogQueryRequest | null = null
   // a resend shares its query's requestId, so an older answer that ends later is dropped here
   let answers = 0
-  const answer = async (msg: CatalogQueryRequest): Promise<void> => {
+  const answer = async (msg: CatalogQueryRequest, replay = false): Promise<void> => {
     if (msg.catalog === 'wearables') lastWearables = msg
     const run = ++answers
     const me = getPlayer()
@@ -29,7 +29,8 @@ export function registerCatalog(ctx: Ctx): void {
           orderBy: msg.orderBy,
           direction: msg.direction,
           collectiblesOnly: msg.collectiblesOnly,
-          smartOnly: msg.smartOnly
+          smartOnly: msg.smartOnly,
+          replay
         }).catch(() => unread)
       } else {
         // TODO(emotes): route emotes through the same paged fetcher.
@@ -43,6 +44,6 @@ export function registerCatalog(ctx: Ctx): void {
   ctx.on('catalogQuery', answer)
   // the page keeps the newest request's answer, so the last query answered again replaces its items
   onDraftsChanged(() => {
-    if (lastWearables != null) answer(lastWearables).catch((err: unknown) => console.error('[catalog] resend after the drafts changed failed', err))
+    if (lastWearables != null) answer(lastWearables, true).catch((err: unknown) => console.error('[catalog] resend after the drafts changed failed', err))
   })
 }

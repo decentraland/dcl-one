@@ -4,7 +4,7 @@
 // Unity's creator preview has no test.
 //
 // | Scenario                                                                              | Class            |
-// | a draft wearable and a draft emote show first in their grids                          | New, native only |
+// | a draft wearable shows first in its grid and a draft emote is listed                  | New, native only |
 // | a collection that answers 403 adds a line to the notice; the other one loads          | New, native only |
 // | an equipped draft renders, and a read refused as expired is followed by a new token   | New, native only |
 // | a read refused as invalid is signed once more, then fails as unreachable              | New, native only |
@@ -25,7 +25,6 @@ import {
   emoteCards,
   equipCard,
   hoverCard,
-  openBackpack,
   sameUrn,
   startLook,
   waitForCards,
@@ -78,11 +77,12 @@ after(async () => {
 })
 
 scenario(
-  'a draft wearable and a draft emote show first in their grids',
+  'a draft wearable shows first in its grid and a draft emote is listed',
   async ({ explorer }) => {
     const wearables = await waitForCards(explorer, wearableCards)
     assert.equal(wearables[0]?.name, HAT_NAME, `the draft should lead the grid: ${wearables.map((c) => c.name).join(', ')}`)
-    await openBackpack(explorer, 'emotes')
+    // the Backpack is already open, and its key would close it
+    await explorer.hud.click({ name: 'Emotes', role: 'button' })
     const emotes = await waitForCards(explorer, emoteCards)
     assert.ok(
       emotes.some((card) => card.name === DANCE_NAME),
