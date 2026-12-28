@@ -110,10 +110,33 @@ export function stateTypeText(program: AstNode): string {
     : 'State';
 }
 
-/** Whether a variable can be added to or taken from `state` with its type following: it has no annotation, or an interface of this file. */
-export function canEditStateType(program: AstNode): boolean {
+/** The type of the values of a type that takes any string key: `any`, `Record<string, V>` or `{ [key: string]: V }`. */
+function openValueType(annotation: AstNode): AstNode | undefined {
+  if (annotation.type === 'TSAnyKeyword') return annotation;
+  if (annotation.type === 'TSTypeReference' && annotation.typeName?.name === 'Record') {
+    const args = annotation.typeArguments ?? annotation.typeParameters;
+    const [key, value] = (args?.params ?? []) as AstNode[];
+    return key?.type === 'TSStringKeyword' ? value : undefined;
+  }
+  const members = (annotation.members ?? []) as AstNode[];
+  return members.length === 1 && members[0].type === 'TSIndexSignature'
+    ? members[0].typeAnnotation?.typeAnnotation
+    : undefined;
+}
+
+/** Whether a variable, of type `type` when it is added or retyped, can change in `state` with its type following: there is no annotation, an interface of this file, or one that takes any key. */
+export function canEditStateType(program: AstNode, type?: string): boolean {
   const annotation = annotationOf(stateDeclaratorOf(program));
   if (!annotation) return true;
+  const value = openValueType(annotation);
+  if (value) {
+    return (
+      !type ||
+      value.type === 'TSAnyKeyword' ||
+      value.type === 'TSUnknownKeyword' ||
+      tsAnnotationToType(value) === type
+    );
+  }
   const name = annotation.typeName?.name as string | undefined;
   return ((program.body ?? []) as AstNode[]).some(stmt => {
     const decl = declOf(stmt);
@@ -214,7 +237,7 @@ export function addStateProperty(
       edits.push({
         start: interfaceBody.start + 1,
         end: interfaceBody.end - 1,
-        text: `\n  ${name}: ${type}\n`,
+        text: `\n  ${name}: ${annotationFor(type)}\n`,
       });
     }
   }
@@ -285,7 +308,7 @@ export function setStatePropertyType(program: AstNode, name: string, newType: st
   const value = STATE_DEFAULT[newType] ?? "''";
   edits.push({ start: loc.prop.value.start, end: loc.prop.value.end, text: value });
   const ann = loc.member?.typeAnnotation?.typeAnnotation as AstNode | undefined;
-  if (ann) edits.push({ start: ann.start, end: ann.end, text: newType });
+  if (ann) edits.push({ start: ann.start, end: ann.end, text: annotationFor(newType) });
   return edits;
 }
 
