@@ -130,8 +130,11 @@ describe("one approval decision at a time for each key", () => {
     const third = decision<string>();
     void serialized("key", first.decide);
     void serialized("key", second.decide);
+    // The first decision starts in a microtask: its release exists only once it runs.
+    await settle();
     first.release();
     await settle();
+    expect(second.started()).toBe(true);
     // The second runs and holds the key; the third waits for it, and gives up after its own wait.
     const busy = serialized("key", third.decide, 20);
     await expect(busy).rejects.toBeInstanceOf(ApprovalBusyError);

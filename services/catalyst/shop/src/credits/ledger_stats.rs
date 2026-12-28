@@ -5,7 +5,7 @@
 //!
 //! - `usd`: `credits.ledger`. Issued is every grant, pack purchase and goal
 //!   claim; reversed is every removal that bought nothing (revocations,
-//!   chargebacks, expiries, the reconciler's adjustments); settled is what
+//!   chargebacks, expiries); settled is what
 //!   purchases spent net of the refunds that returned it; pending is the
 //!   credits still pledged (`credits.authorizations` authorized or retired).
 //!   So the outstanding liability is the ledger's balance minus the pledges.

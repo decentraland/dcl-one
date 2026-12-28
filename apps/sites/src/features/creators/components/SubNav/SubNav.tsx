@@ -1,6 +1,13 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { SectionSubnav, sectionField, TabsBar, type TabsBarItem, type TabsBarLinkProps } from '@dcl/one-ui'
+import {
+  SectionSubnav,
+  sectionField,
+  SitesLocaleContext,
+  TabsBar,
+  type SitesLocale,
+  type TabsBarLinkProps
+} from '@dcl/one-ui'
 import { afterLoadIdle } from '@/data/lib/creators/idle'
 import '../../styles/tokens.css'
 import styles from './SubNav.module.css'
@@ -19,12 +26,42 @@ const CurationAvailability = lazy(() =>
 // instead of hiding it again until the next idle callback.
 let idleReached = false
 
-const overview = { id: 'overview', href: '/create', label: 'Overview' }
-const collections = { id: 'collections', href: '/create/collections', label: 'Collections' }
-const curation = { id: 'curation', href: '/create/curation', label: 'Curation' }
-const landWorld = { id: 'land-world', href: '/download/creator-hub', label: 'Land/World' }
-const publicTabs: readonly TabsBarItem[] = [overview, collections, landWorld]
-const curatorTabs: readonly TabsBarItem[] = [overview, collections, curation, landWorld]
+const overview = { id: 'overview', href: '/create' } as const
+const collections = { id: 'collections', href: '/create/collections' } as const
+const curation = { id: 'curation', href: '/create/curation' } as const
+const landWorld = { id: 'land-world', href: '/download/creator-hub' } as const
+const publicTabs = [overview, collections, landWorld]
+const curatorTabs = [overview, collections, curation, landWorld]
+
+type Tab = (typeof curatorTabs)[number]
+
+// Not in the pages' message files: the server renders the tabs, and pages that never load those files show them too.
+const copy: Record<SitesLocale, { label: string; tabs: Record<Tab['id'], string> }> = {
+  en: {
+    label: 'Creator Hub sections',
+    tabs: { overview: 'Overview', collections: 'Collections', curation: 'Curation', 'land-world': 'Land/World' }
+  },
+  es: {
+    label: 'Secciones de Creator Hub',
+    tabs: { overview: 'Resumen', collections: 'Colecciones', curation: 'Curaduría', 'land-world': 'Land/World' }
+  },
+  fr: {
+    label: 'Sections du Creator Hub',
+    tabs: { overview: 'Aperçu', collections: 'Collections', curation: 'Curation', 'land-world': 'Land/World' }
+  },
+  zh: {
+    label: '创作者中心栏目',
+    tabs: { overview: '概览', collections: '系列', curation: '审核', 'land-world': 'Land/World' }
+  },
+  ko: {
+    label: '크리에이터 허브 섹션',
+    tabs: { overview: '개요', collections: '컬렉션', curation: '큐레이션', 'land-world': 'Land/World' }
+  },
+  ja: {
+    label: 'クリエイターハブのセクション',
+    tabs: { overview: '概要', collections: 'コレクション', curation: 'キュレーション', 'land-world': 'Land/World' }
+  }
+}
 
 function RouteLink({ href, ...props }: TabsBarLinkProps) {
   return <Link to={href} {...props} />
@@ -39,7 +76,8 @@ type Props = {
 export function SubNav({ landing = false }: Props) {
   const { pathname } = useLocation()
   const [isCurator, setIsCurator] = useState(false)
-  const items = isCurator ? curatorTabs : publicTabs
+  const { label, tabs: labels } = copy[useContext(SitesLocaleContext)?.locale ?? 'en']
+  const items = (isCurator ? curatorTabs : publicTabs).map(tab => ({ ...tab, label: labels[tab.id] }))
   const activeId = items.find(({ href }) =>
     pathname === href || (href !== overview.href && pathname.startsWith(`${href}/`))
   )?.id ?? null
@@ -63,7 +101,7 @@ export function SubNav({ landing = false }: Props) {
       <TabsBar
         mode="navigation"
         page="create"
-        label="Creator Hub sections"
+        label={label}
         items={items}
         activeId={activeId}
         LinkComponent={RouteLink}

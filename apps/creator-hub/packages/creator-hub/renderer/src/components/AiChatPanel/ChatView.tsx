@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -138,6 +139,16 @@ const MARKDOWN_OPTIONS: MarkdownToJSX.Options = {
   disableParsingRawHTML: true,
   overrides: { a: ReplyLink },
 };
+
+// Memoized: a reply being written updates the transcript many times a second, and only the
+// text that changed should be parsed again.
+const ReplyText = memo(({ text }: { text: string }) => (
+  <Markdown options={MARKDOWN_OPTIONS}>{text}</Markdown>
+));
+ReplyText.displayName = 'ReplyText';
+
+// How close to the end of the transcript still counts as reading its end.
+const FOLLOW_REPLY_PX = 40;
 
 // The buttons under the composer. Each one writes a prompt with blanks to fill into the composer
 // and sends nothing.
@@ -514,6 +525,24 @@ export function ChatView(props: ChatViewProps) {
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  // Follow the reply as it is written, unless the user scrolled up to read something.
+  const followReply = useRef(true);
+  const lastScrollTop = useRef(0);
+  const lastScrollHeight = useRef(0);
+  // Also called before following, since an update can land before the scroll event of a small
+  // scroll and would undo it.
+  const noteScroll = (el: HTMLElement) => {
+    const toEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // A panel that grew moves the end up, and the browser moves the view with it. The reply may
+    // have grown since, so compare with the end it had before.
+    const movedByResize = el.scrollTop >= lastScrollHeight.current - el.clientHeight - 1;
+    if (toEnd <= 1) followReply.current = true;
+    else if (el.scrollTop < lastScrollTop.current) followReply.current &&= movedByResize;
+    else if (el.scrollTop > lastScrollTop.current && toEnd < FOLLOW_REPLY_PX)
+      followReply.current = true;
+    lastScrollTop.current = el.scrollTop;
+    lastScrollHeight.current = el.scrollHeight;
+  };
   const panelRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -619,9 +648,22 @@ export function ChatView(props: ChatViewProps) {
     submitCode: handleSubmitSignInCode,
   } = useCliSignIn(provider, onRecheck);
 
+  // Sending a message, a question from the assistant or opening another chat goes back to the end.
+  const lastSentId = messages.findLast(m => m.role === 'user')?.id;
+  const lastPromptId = messages.flatMap(m => m.parts).findLast(part => part.kind === 'prompt')
+    ?.prompt.id;
+  useEffect(() => {
+    followReply.current = true;
+    lastScrollTop.current = 0;
+  }, [lastSentId, lastPromptId, currentSessionId]);
+
   useEffect(() => {
     const el = transcriptRef.current;
-    if (el !== null) el.scrollTop = el.scrollHeight;
+    if (el === null) return;
+    noteScroll(el);
+    if (!followReply.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTop.current = el.scrollTop;
   }, [messages, busy]);
 
   // No CLI installed? Reveal the scene's MCP server so a tool the user already has (Claude
@@ -930,7 +972,7 @@ export function ChatView(props: ChatViewProps) {
                     className={styles.assistantText}
                     key={i}
                   >
-                    <Markdown options={MARKDOWN_OPTIONS}>{part.text}</Markdown>
+                    <ReplyText text={part.text} />
                   </div>
                 );
               case 'tool':
@@ -1246,6 +1288,7 @@ export function ChatView(props: ChatViewProps) {
         <div
           className={styles.transcript}
           ref={transcriptRef}
+          onScroll={e => noteScroll(e.currentTarget)}
         >
           {available ? renderTranscript() : renderSetup()}
         </div>

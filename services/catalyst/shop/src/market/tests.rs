@@ -198,6 +198,163 @@ pub(crate) mod support {
             String::from_utf8(std::mem::take(&mut *self.text.lock().unwrap())).unwrap()
         }
     }
+
+    /// A TCP proxy to `target` that can stall the connections it holds: their
+    /// sockets stay open and nothing passes either way, while connections opened
+    /// afterwards pass, until [`StallProxy::resume`] lets them pass again or
+    /// [`StallProxy::release`] closes them. It can also stall the next connection
+    /// for good (until released) as soon as its client sends `LISTEN`, so the
+    /// server's acknowledgement never arrives.
+    pub(crate) struct StallProxy {
+        pub(crate) port: u16,
+        stall: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+        resume: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+        release: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+        hold_next_listen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        open: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        peak: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// One connection the proxy holds, counted while it lives.
+    struct Held(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl StallProxy {
+        pub(crate) async fn start(target: String) -> Self {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let signal = || std::sync::Arc::new(tokio::sync::watch::channel(0_u64).0);
+            let proxy = Self {
+                port,
+                stall: signal(),
+                resume: signal(),
+                release: signal(),
+                hold_next_listen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                accepted: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                open: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                peak: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let (stall, resume, release) = (
+                proxy.stall.clone(),
+                proxy.resume.clone(),
+                proxy.release.clone(),
+            );
+            let hold_next_listen = proxy.hold_next_listen.clone();
+            let (accepted, open, peak) = (
+                proxy.accepted.clone(),
+                proxy.open.clone(),
+                proxy.peak.clone(),
+            );
+            tokio::spawn(async move {
+                while let Ok((mut client, _)) = listener.accept().await {
+                    accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    peak.fetch_max(
+                        open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                    let held = Held(open.clone());
+                    let mut stalled = stall.subscribe();
+                    let mut seen = *stalled.borrow_and_update();
+                    let mut resumed = resume.subscribe();
+                    resumed.borrow_and_update();
+                    let mut released = release.subscribe();
+                    released.borrow_and_update();
+                    let hold_listen =
+                        hold_next_listen.swap(false, std::sync::atomic::Ordering::SeqCst);
+                    let target = target.clone();
+                    tokio::spawn(async move {
+                        let _held = held;
+                        let Ok(mut server) = tokio::net::TcpStream::connect(target).await else {
+                            return;
+                        };
+                        let (mut from_client, mut to_client) = client.split();
+                        let (mut from_server, mut to_server) = server.split();
+                        let (mut up, mut down) = ([0_u8; 8192], [0_u8; 8192]);
+                        loop {
+                            let stall_now = async {
+                                loop {
+                                    if *stalled.borrow_and_update() > seen {
+                                        return;
+                                    }
+                                    if stalled.changed().await.is_err() {
+                                        std::future::pending::<()>().await;
+                                    }
+                                }
+                            };
+                            tokio::select! {
+                                read = from_client.read(&mut up) => {
+                                    let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
+                                    if hold_listen && up[..n].windows(6).any(|w| w == b"LISTEN") {
+                                        let _ = released.changed().await;
+                                        return;
+                                    }
+                                    if to_server.write_all(&up[..n]).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                read = from_server.read(&mut down) => {
+                                    let n = match read { Ok(0) | Err(_) => return, Ok(n) => n };
+                                    if to_client.write_all(&down[..n]).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                () = stall_now => {
+                                    // Open and silent: a half-open connection.
+                                    tokio::select! {
+                                        _ = released.changed() => return,
+                                        _ = resumed.changed() => {}
+                                    }
+                                    // Stalls sent while it was stalled are over.
+                                    seen = *stalled.borrow_and_update();
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            proxy
+        }
+
+        /// Stalls every connection open now.
+        pub(crate) fn stall(&self) {
+            self.stall.send_modify(|generation| *generation += 1);
+        }
+
+        /// Lets every stalled connection pass again.
+        pub(crate) fn resume(&self) {
+            self.resume.send_modify(|generation| *generation += 1);
+        }
+
+        /// Closes every stalled connection.
+        pub(crate) fn release(&self) {
+            self.release.send_modify(|generation| *generation += 1);
+        }
+
+        /// Stalls the next connection when its client sends `LISTEN`.
+        pub(crate) fn hold_next_listen(&self) {
+            self.hold_next_listen
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        pub(crate) fn accepted(&self) -> usize {
+            self.accepted.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        pub(crate) fn open(&self) -> usize {
+            self.open.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        pub(crate) fn peak(&self) -> usize {
+            self.peak.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
 }
 
 use support::{state_with_db, state_without_db};
@@ -853,7 +1010,12 @@ fn tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metadata: Value) {
+pub(super) async fn seed_profile(
+    pool: &sqlx::PgPool,
+    address: &str,
+    entity_id: &str,
+    metadata: Value,
+) {
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
              entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -873,7 +1035,7 @@ async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metad
         .unwrap();
 }
 
-async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
+pub(super) async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(address)
         .execute(pool)
@@ -1182,6 +1344,86 @@ async fn compact_profiles_agree_with_the_full_answer() {
             "pointer": address, "name": "tester", "hasClaimedName": claimed, "thumbnailUrl": face
         }])
     );
+}
+
+/// A profile that lists 10,094 muted addresses, read alone and with few or many others. A read of
+/// so many that its share is smaller leaves it out, and the next read of it alone has it.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_served() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000004", &t[..32]);
+    let entity_id = format!("bafymuted{t}");
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    let avatar = json!({ "name": "tester", "avatar": {}, "muted": muted });
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [avatar] }),
+    )
+    .await;
+    for (asked, served) in [
+        (1000, false),
+        (1, true),
+        (50, true),
+        (51, true),
+        (280, true),
+    ] {
+        let others = (1..asked).map(|i| format!("0x{i:040x}"));
+        let ids: Vec<String> = std::iter::once(address.clone()).chain(others).collect();
+        let (status, body) = post_json(
+            router(state.clone()),
+            "/lambdas/profiles",
+            json!({ "ids": ids }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body.as_array().unwrap().len(),
+            usize::from(served),
+            "{asked}"
+        );
+        if served {
+            assert_eq!(body[0]["avatars"][0]["muted"], json!(muted), "{asked}");
+        }
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, body) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::OK, "after {asked}");
+        assert_eq!(body["avatars"][0]["muted"], json!(muted), "after {asked}");
+    }
+    unseed_profile(&state.pool, &address, &entity_id).await;
+}
+
+/// A stored profile past what one is read with answers as a profile this node does not hold.
+#[tokio::test]
+async fn a_profile_past_the_read_size_is_absent() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let avatars = vec![json!({ "name": "tester", "avatar": {} }); 21];
+    for (n, metadata) in [
+        json!({ "avatars": avatars }),
+        json!({ "avatars": avatars[..1], "text": "x".repeat(4 * 1024 * 1024) }),
+        json!({ "avatars": avatars[..1], "items": vec![0; 270_000] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = format!("0x{}{n:08x}", &t[..32]);
+        let entity_id = format!("bafylarge{n}{t}");
+        seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let ids = json!({ "ids": [address] });
+        let (status, body) = post_json(router(state.clone()), "/lambdas/profiles", ids).await;
+        assert_eq!((status, body), (StatusCode::OK, json!([])));
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, _) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        unseed_profile(&state.pool, &address, &entity_id).await;
+    }
 }
 
 /// Above 50 ids the batch read serves the same compact answer, once per
@@ -1910,9 +2152,16 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let pool = &state.pool;
     let t = tag();
     // 2 full pages and a short one: 205 trades, newest first.
-    let heads: Vec<Value> = (0..205)
+    let mut heads: Vec<Value> = (0..205)
         .map(|i| head(&t, i, 1_733_691_667_473 - i as i64))
         .collect();
+    // A trade already signed elsewhere remains visible even if a new
+    // local submission with the same expiry would be refused.
+    let distant = chrono::Utc::now() + chrono::Duration::days(800);
+    heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
+    let id = uuid::Uuid::parse_str(heads[0]["id"].as_str().unwrap()).unwrap();
+    let path = format!("/v1/trades/{id}");
     let up = FakeUpstream::new(heads, Some(100), false);
     let upstream = serve_fake(up.clone()).await;
     let jobs = crate::jobs::Jobs::new();
@@ -2002,6 +2251,24 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         crate::http::Outbound::for_tests(),
         settings,
     ));
+    let stored: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM shop.trades WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored.and_utc().timestamp_millis(),
+        distant.timestamp_millis()
+    );
+
+    let (status, body) = get_json(router(visible.clone()), &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["checks"]["expiration"],
+        distant.timestamp_millis()
+    );
+
     let (status, body) = get_json(router(visible), "/v1/trades-mirror").await;
     assert_eq!(status, StatusCode::OK);
     let d = &body["data"];

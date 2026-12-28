@@ -1,7 +1,8 @@
 //! Rendered and proxied avatars, kept in the ONE blob store: each image's
 //! bytes are a blob under their CIDv1 and `social.profile_images` names it
-//! per (entity, kind), with an optional TTL and a byte budget swept
-//! oldest-first in the background. Images served straight from the profile
+//! per (entity, kind), with an optional TTL and a byte budget swept in the
+//! background, replaced profiles first, then oldest first; a replaced profile's
+//! rows also go after [`REPLACED_RETENTION`]. Images served straight from the profile
 //! entity's own content files never enter it: those already live in the
 //! blob store under the entity's own rows.
 
@@ -72,6 +73,14 @@ const SWEEP_AFTER_BYTES: u64 = 64 * 1024 * 1024;
 /// amount instead of one image per subsequent write.
 const LOW_WATER: f64 = 0.9;
 
+/// How long a picture outlives its profile: a client may still hold the
+/// replaced entity's address. The history prune deletes the row that dates the
+/// replacement, and then only the picture's own age counts.
+const REPLACED_RETENTION: Duration = Duration::from_secs(30 * 86_400);
+
+/// How often [`ReplacedSweep`] walks the pictures.
+const REPLACED_SWEEP_EVERY: Duration = Duration::from_secs(86_400);
+
 #[derive(Clone)]
 pub struct ImageCache {
     pool: PgPool,
@@ -107,7 +116,7 @@ impl ImageCache {
     /// its blob. The TTL ages only a copy of the origin's picture, which the
     /// origin may have drawn again since; a picture drawn here is the
     /// picture of an entity that never changes, and stays until the byte
-    /// budget drops it. A row or blob that cannot be read is a miss: the
+    /// budget or, once its profile is replaced, [`ReplacedSweep`] drops it. A row or blob that cannot be read is a miss: the
     /// image is derived again. One probe on `profile_images_pkey`.
     pub async fn get(&self, entity: &str, kind: ImageKind) -> Option<Bytes> {
         let cid: String = sqlx::query_scalar(
@@ -235,21 +244,97 @@ impl ImageCache {
     }
 }
 
-/// Drops the oldest rows until the newest ones fit `LOW_WATER * max`; their
-/// blobs go with the next `storage::gc` run unless another row or domain
-/// names them. One sequential pass over the index, every
-/// [`SWEEP_AFTER_BYTES`] written: every image is re-derivable, so the
-/// ordering (when it was stored, not when it was last served) is a heuristic
-/// and the budget is the contract.
+/// A daily walk over the primary key that drops the rows of profiles replaced,
+/// or not held here, for [`REPLACED_RETENTION`]. The byte budget counts blobs,
+/// so rows that share a current profile's picture would otherwise stay for good.
+/// The position is this process's own: one that starts again walks from the
+/// beginning.
+#[derive(Default)]
+pub struct ReplacedSweep {
+    after: String,
+    rests_until: Option<tokio::time::Instant>,
+}
+
+impl ReplacedSweep {
+    /// Reads up to `limit` rows on; answers the rows dropped and whether more
+    /// are left to read. Each old row costs one probe of
+    /// `deployments_entity_id_key` and, for a replaced profile, one of
+    /// `deployments_pkey`.
+    pub async fn step(
+        &mut self,
+        pool: &PgPool,
+        now: NaiveDateTime,
+        limit: i64,
+    ) -> Result<(u64, bool), sqlx::Error> {
+        let clock = tokio::time::Instant::now();
+        if self.rests_until.is_some_and(|until| clock < until) {
+            return Ok((0, false));
+        }
+        let (rows, last): (i64, Option<String>) = sqlx::query_as(
+            "SELECT count(*), max(entity_id) FROM ( \
+                 SELECT entity_id FROM social.profile_images \
+                 WHERE entity_id > $1 ORDER BY entity_id LIMIT $2) page",
+        )
+        .bind(&self.after)
+        .bind(limit)
+        .fetch_one(pool)
+        .await?;
+        let mut dropped = 0;
+        if let Some(last) = &last {
+            // A scalar subquery, never a join: it runs for the old rows only.
+            dropped = sqlx::query(
+                "DELETE FROM social.profile_images i \
+                 WHERE i.entity_id > $1 AND i.entity_id <= $2 \
+                   AND i.stored_at < $3 - make_interval(secs => $4) \
+                   AND COALESCE(( \
+                       SELECT d.deleter_deployment IS NOT NULL \
+                          AND COALESCE(r.local_timestamp < $3 - make_interval(secs => $4), true) \
+                       FROM content.deployments d \
+                       LEFT JOIN content.deployments r ON r.id = d.deleter_deployment \
+                       WHERE d.entity_id = i.entity_id), true)",
+            )
+            .bind(&self.after)
+            .bind(last)
+            .bind(now)
+            .bind(REPLACED_RETENTION.as_secs_f64())
+            .execute(pool)
+            .await?
+            .rows_affected();
+        }
+        match last {
+            Some(last) if rows == limit => {
+                self.after = last;
+                Ok((dropped, true))
+            }
+            _ => {
+                self.after.clear();
+                self.rests_until = Some(clock + REPLACED_SWEEP_EVERY);
+                Ok((dropped, false))
+            }
+        }
+    }
+}
+
+/// Drops pictures until the rest fit `LOW_WATER * max`: first those that no
+/// current profile here has (replaced, or an origin's copy of one this node
+/// never held), oldest first, then the current profiles' oldest, which come
+/// back only from the origin while `serve` queues no readers' jobs. Profiles
+/// with the same avatar share a blob: it counts once and its rows go together.
+/// The next `storage::gc` run removes the blob unless another row or domain
+/// names it. One pass every [`SWEEP_AFTER_BYTES`] written, which reads
+/// `content.deployments` only over the budget.
 pub async fn sweep_to_budget(pool: &PgPool, max: u64) -> Result<u64, sqlx::Error> {
     let target = crate::casts::f64_to_i64(crate::casts::approx_u64_f64(max) * LOW_WATER);
     let done = sqlx::query(
         "DELETE FROM social.profile_images p \
-         USING (SELECT entity_id, kind, \
-                       sum(byte_size) OVER (ORDER BY stored_at DESC, entity_id, kind) AS kept \
-                FROM social.profile_images) r \
-         WHERE p.entity_id = r.entity_id AND p.kind = r.kind AND r.kept > $1 \
-           AND (SELECT sum(byte_size) FROM social.profile_images) > $2",
+         USING (SELECT i.blob_cid, \
+                       sum(max(i.byte_size)) OVER (ORDER BY bool_and(d.entity_id IS NULL), max(i.stored_at) DESC, i.blob_cid) AS kept \
+                FROM social.profile_images i \
+                LEFT JOIN content.deployments d \
+                  ON d.entity_id = i.entity_id AND d.deleter_deployment IS NULL \
+                GROUP BY i.blob_cid) r \
+         WHERE p.blob_cid = r.blob_cid AND r.kept > $1 \
+           AND (SELECT sum(byte_size) FROM (SELECT DISTINCT blob_cid, byte_size FROM social.profile_images) b) > $2",
     )
     .bind(target)
     .bind(i64::try_from(max).unwrap_or(i64::MAX))

@@ -728,6 +728,7 @@ impl TransactionComponent {
         }
         check_refused_method(settings, tx)
             .inspect_err(|_| super::metrics::validation("refused_method"))?;
+        check_reported_tokens(settings, tx)?;
         self.check_self_relay(sender)
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
@@ -962,8 +963,11 @@ impl TransactionComponent {
                     "Error simulating transaction: {detail}"
                 )))
             }
-            Err(e) => Err(ApiError::InvalidTransaction(format!(
+            Err(e @ ChainError::Response(_)) => Err(ApiError::InvalidTransaction(format!(
                 "Error simulating transaction: {e}"
+            ))),
+            Err(e @ ChainError::Transport(_)) => Err(ApiError::RelayerUnavailable(format!(
+                "Could not simulate the transaction: {e}"
             ))),
         }
     }
@@ -1163,6 +1167,32 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
             tx.params[0]
         ))),
         None => Ok(()),
+    }
+}
+
+/// Refuses to relay a sale of, or an offer on, a token reported as stolen
+/// (`crate::reported`), before any simulation or quota.
+fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return Ok(());
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    match crate::reported::relays_a_reported_sale(
+        settings.collections_chain_id,
+        contract,
+        &full_data,
+    ) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            super::metrics::validation("reported_token");
+            Err(ApiError::Forbidden(
+                crate::reported::Refusal::Reported.to_string(),
+            ))
+        }
+        Err(undecodable) => {
+            super::metrics::validation("undecodable_sale");
+            Err(ApiError::InvalidTransaction(undecodable.to_string()))
+        }
     }
 }
 
@@ -1805,6 +1835,36 @@ mod tests {
                 assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
             }
         }
+    }
+
+    #[test]
+    fn a_priced_acceptance_is_a_paid_call_and_its_cancelled_signature_is_not() {
+        use abi::trade_fixtures::{accept_of, leg, trade_of, wrap_combined};
+        let polygon_mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        // A bid paying 2 MANA for a token: a sale, so it spends no free call.
+        let bid = trade_of(
+            vec![leg(
+                1,
+                polygon_mana,
+                U256::from(2_000_000_000_000_000_000u64),
+            )],
+            vec![leg(3, Address::repeat_byte(0xd1), U256::from(7u64))],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let mut settings = Settings::for_tests();
+        settings.min_sale_value_in_wei = "1000000000000000000".into();
+        let accept = bid_accept_tx(hex_of(accept_of(vec![bid.clone()])));
+        assert!(check_sale_price(&settings, &accept).is_ok());
+        assert!(is_paid_call(&settings, &accept));
+        // Cancelling the same signature sells nothing: a free call.
+        let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
+            _trades: vec![bid],
+        });
+        let cancel = bid_accept_tx(hex_of(wrap_combined(cancel)));
+        assert!(check_sale_price(&settings, &cancel).is_ok());
+        assert!(!is_paid_call(&settings, &cancel));
     }
 
     #[test]

@@ -6,9 +6,10 @@
 //! `DATA_WRITES_ENABLED`.
 //!
 //! The facts are `explore.user_favorites` and `explore.user_likes` (one row
-//! per viewer and entity, local authority), each carrying the voter's
+//! per viewer and entity, local authority). A vote carries the voter's
 //! Snapshot voting power as `user_activity` ([`super::voting_power`],
-//! upstream `fetchScore`). The counters the routes answer are upstream's
+//! upstream `fetchScore`), asked for once the vote is written, so requests
+//! apply in the order they arrive however long the score takes. The counters the routes answer are upstream's
 //! numbers (`explore.place.{favorites,likes,dislikes}`, the mirror's) plus
 //! this node's own, kept in `explore.place_interaction_counts`: recounted
 //! from the two fact tables in the fact's transaction under a lock on the
@@ -50,18 +51,22 @@ use axum::Json;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse, Response};
+use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use super::PlaceRow;
-use super::voting_power::MIN_USER_ACTIVITY;
+use super::voting_power::{self, MIN_USER_ACTIVITY};
 use crate::SharedState;
 use crate::auth::normalize_eth_address;
 use crate::casts;
 use crate::fed;
+use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::errors::{ApiData, ApiError};
+use crate::shared::task;
 use crate::validate::{self, Flavour, ObjectSchema, UPDATE_FAVORITES_BODY, UPDATE_LIKE_BODY};
 
 #[derive(Debug, Clone, Serialize)]
@@ -457,17 +462,15 @@ pub async fn import_upstream_likes(
 
 // ── the facts ──────────────────────────────────────────────────────────────
 
-/// Sets `user`'s favorite of `entity_id` (the catalogue row id), scored
-/// `user_activity`. Idempotent.
+/// Sets `user`'s favorite of `entity_id` (the catalogue row id). Idempotent.
 pub async fn set_favorite(
     pool: &PgPool,
     entity_id: &str,
     user: &str,
     favorite: bool,
-    user_activity: f64,
 ) -> Result<(), ApiError> {
     let mut tx = pool.begin().await?;
-    set_favorite_in(&mut tx, entity_id, user, favorite, user_activity).await?;
+    set_favorite_in(&mut tx, entity_id, user, favorite).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -478,43 +481,47 @@ pub async fn set_favorite_in(
     entity_id: &str,
     user: &str,
     favorite: bool,
-    user_activity: f64,
 ) -> Result<(), ApiError> {
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
-    if favorite {
-        // `UserFavoriteModel.create({entity_id, user, user_activity, created_at})`
-        // (`UserFavorite/routes.ts:73-78`).
-        sqlx::query(r#"INSERT INTO explore.user_favorites ("user", entity_id, user_activity, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT ("user", entity_id) DO NOTHING"#)
+    let written = if favorite {
+        sqlx::query(r#"INSERT INTO explore.user_favorites ("user", entity_id, created_at) VALUES ($1, $2, $3) ON CONFLICT ("user", entity_id) DO NOTHING"#)
             .bind(&user)
             .bind(entity_id)
-            .bind(user_activity)
             .bind(now())
             .execute(&mut *tx)
-            .await?;
+            .await?
     } else {
         sqlx::query(r#"DELETE FROM explore.user_favorites WHERE "user" = $1 AND entity_id = $2"#)
             .bind(&user)
             .bind(entity_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+    };
+    if written.rows_affected() > 0 {
+        recount(&mut *tx, entity_id).await?;
     }
-    recount(&mut *tx, entity_id).await
+    Ok(())
 }
 
+/// The `user_activity` of a vote whose voting power is not stored yet; it
+/// weighs nothing.
+const UNSCORED: f64 = -1.0;
+
 /// Sets `user`'s like (`Some(true)`), dislike (`Some(false)`) or neither
-/// (`None`) of `entity_id`, scored `user_activity`. Idempotent.
+/// (`None`) of `entity_id`. Idempotent. The instant it answers is that of a
+/// vote still without voting power (a new or flipped one, or a repeated one
+/// whose score was never stored), for [`set_like_power`].
 pub async fn set_like(
     pool: &PgPool,
     entity_id: &str,
     user: &str,
     like: Option<bool>,
-    user_activity: f64,
-) -> Result<(), ApiError> {
+) -> Result<Option<NaiveDateTime>, ApiError> {
     let mut tx = pool.begin().await?;
-    set_like_in(&mut tx, entity_id, user, like, user_activity).await?;
+    let voted_at = set_like_in(&mut tx, entity_id, user, like).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(voted_at)
 }
 
 /// [`set_like`] inside the caller's transaction.
@@ -523,41 +530,252 @@ pub async fn set_like_in(
     entity_id: &str,
     user: &str,
     like: Option<bool>,
-    user_activity: f64,
-) -> Result<(), ApiError> {
+) -> Result<Option<NaiveDateTime>, ApiError> {
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
-    match like {
+    let (voted_at, changed) = match like {
         // `UserLikesModel.like` (`UserLikes/model.ts:10-51`): a new row, or
-        // the flipped one with the fresh score; an unchanged row stays. The
-        // row's `source` records its origin and stays.
+        // the flipped one; an unchanged row stays, its instant too when it
+        // still waits for its score. The row's `source` records its origin
+        // and stays.
         Some(value) => {
-            sqlx::query(
-                r#"INSERT INTO explore.user_likes ("user", entity_id, "like", user_activity, source, created_at, updated_at)
-                   VALUES ($1, $2, $3, $4, 'local', $5, $5)
+            let voted_at: Option<NaiveDateTime> = sqlx::query_scalar(
+                r#"INSERT INTO explore.user_likes AS l ("user", entity_id, "like", user_activity, source, created_at, updated_at)
+                   VALUES ($1, $2, $3, $5, 'local', $4, $4)
                    ON CONFLICT ("user", entity_id) DO UPDATE
-                   SET "like" = EXCLUDED."like", user_activity = EXCLUDED.user_activity, updated_at = EXCLUDED.updated_at
-                   WHERE explore.user_likes."like" <> EXCLUDED."like""#,
+                   SET "like" = EXCLUDED."like", user_activity = EXCLUDED.user_activity,
+                       updated_at = CASE WHEN l."like" = EXCLUDED."like" THEN l.updated_at ELSE EXCLUDED.updated_at END
+                   WHERE l."like" <> EXCLUDED."like" OR l.user_activity = $5
+                   RETURNING updated_at"#,
             )
             .bind(&user)
             .bind(entity_id)
             .bind(value)
-            .bind(user_activity)
             .bind(now())
-            .execute(&mut *tx)
+            .bind(UNSCORED)
+            .fetch_optional(&mut *tx)
             .await?;
+            (voted_at, voted_at.is_some())
         }
         // The counter row's `imported` stays, so a settled entity keeps
         // answering from the facts once this voter is gone from them.
         None => {
-            sqlx::query(r#"DELETE FROM explore.user_likes WHERE "user" = $1 AND entity_id = $2"#)
-                .bind(&user)
-                .bind(entity_id)
-                .execute(&mut *tx)
-                .await?;
+            let gone = sqlx::query(
+                r#"DELETE FROM explore.user_likes WHERE "user" = $1 AND entity_id = $2"#,
+            )
+            .bind(&user)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+            (None, gone.rows_affected() > 0)
+        }
+    };
+    if changed {
+        recount(&mut *tx, entity_id).await?;
+    }
+    Ok(voted_at)
+}
+
+/// Weighs the vote `user` cast at `voted_at` with its voting power, unless
+/// another write replaced or withdrew that vote since. Of two answers for one
+/// vote the higher stays.
+pub async fn set_like_power(
+    pool: &PgPool,
+    entity_id: &str,
+    user: &str,
+    voted_at: NaiveDateTime,
+    user_activity: f64,
+) -> Result<(), ApiError> {
+    store_like_power(pool, entity_id, user, voted_at, user_activity, false).await?;
+    Ok(())
+}
+
+/// [`set_like_power`], which `only_unscored` keeps from a vote that has its
+/// power by then. Whether it weighed the vote.
+async fn store_like_power(
+    pool: &PgPool,
+    entity_id: &str,
+    user: &str,
+    voted_at: NaiveDateTime,
+    user_activity: f64,
+    only_unscored: bool,
+) -> Result<bool, ApiError> {
+    let mut tx = pool.begin().await?;
+    lock_counts(&mut tx, entity_id).await?;
+    let weighed = sqlx::query(
+        r#"UPDATE explore.user_likes SET user_activity = GREATEST(user_activity, $4, 0) WHERE "user" = $1 AND entity_id = $2 AND updated_at = $3 AND (user_activity = $5 OR NOT $6)"#,
+    )
+    .bind(user.to_lowercase())
+    .bind(entity_id)
+    .bind(voted_at)
+    .bind(user_activity)
+    .bind(UNSCORED)
+    .bind(only_unscored)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if weighed && user_activity >= MIN_USER_ACTIVITY {
+        recount(&mut tx, entity_id).await?;
+    }
+    tx.commit().await?;
+    Ok(weighed)
+}
+
+/// Asks Snapshot for the power of a vote that has none and stores it. It runs
+/// to its end when the caller leaves. A vote Snapshot gives no answer for stays
+/// without power until it is repeated or [`score_waiting_votes`] asks again.
+async fn score_like(
+    state: &SharedState,
+    entity_id: &str,
+    user: &str,
+    voted_at: Option<NaiveDateTime>,
+) {
+    let Some(voted_at) = voted_at else {
+        return;
+    };
+    let (state, entity_id, user) = (state.clone(), entity_id.to_owned(), user.to_owned());
+    let scored = task::spawn(async move {
+        let Some(power) = state.voting_power.fetch_score(&user).await else {
+            return;
+        };
+        if let Err(error) = set_like_power(&state.pool, &entity_id, &user, voted_at, power).await {
+            tracing::warn!(%error, entity_id, "a vote has no voting power until it is scored again");
+        }
+    });
+    let _ = scored.await;
+}
+
+/// How often the votes without voting power are read, the wait while a backlog
+/// shrinks (at most 50 requests a minute), and the longest wait after passes in
+/// which Snapshot scored nobody.
+const SCORING_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const SCORING_BACKLOG_INTERVAL: Duration = Duration::from_secs(2 * 60);
+const SCORING_MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
+/// The votes one pass takes, and the voters asked for at the same time.
+const SCORING_VOTES: i64 = 100;
+const SCORING_VOTERS_AT_ONCE: usize = 4;
+/// The request that cast a younger vote may still be scoring it.
+const SCORING_MIN_AGE: Duration = Duration::from_secs(60);
+
+#[derive(sqlx::FromRow)]
+struct WaitingVote {
+    user: String,
+    entity_id: String,
+    updated_at: NaiveDateTime,
+}
+
+/// Registers the leased job that scores the votes left without voting power.
+/// A node that records no votes, or has no score API to ask, runs none.
+pub(crate) fn spawn_scoring(state: &SharedState, jobs: &Jobs) {
+    if !state.settings.user_writes_enabled || state.voting_power.endpoint().is_none() {
+        return;
+    }
+    let cfg = PeriodicCfg::every(SCORING_INTERVAL).with_error_backoff(SCORING_MAX_BACKOFF);
+    let (pool, voting_power) = (state.pool.clone(), state.voting_power.clone());
+    let asked = Arc::new(tokio::sync::Mutex::new(String::new()));
+    jobs.register_delivery_with_delay("place-vote-power", cfg, move |ctx| {
+        let (pool, voting_power, asked) = (pool.clone(), voting_power.clone(), asked.clone());
+        async move {
+            let mut asked = asked.lock().await;
+            // Each vote is stored on its own, so a pass may end at any point.
+            let pass = ctx
+                .interruptible(score_waiting_votes(
+                    &pool,
+                    &voting_power,
+                    &mut asked,
+                    SCORING_VOTES,
+                ))
+                .await??;
+            ctx.progress(format!("{} votes scored", pass.scored));
+            Ok(pass.next_delay())
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+struct ScoringPass {
+    scored: u64,
+    /// The pass read as many votes as it may, so more can wait.
+    full: bool,
+}
+
+impl ScoringPass {
+    /// Only a pass that scored a vote shortens the wait: votes Snapshot never
+    /// answers for do not keep the job busy.
+    fn next_delay(&self) -> Duration {
+        if self.full && self.scored > 0 {
+            SCORING_BACKLOG_INTERVAL
+        } else {
+            SCORING_INTERVAL
         }
     }
-    recount(&mut *tx, entity_id).await
+}
+
+/// One pass over at most `limit` votes without voting power, in voter order
+/// from the one after `asked`, the last voter a pass asked for, and around: a
+/// voter Snapshot never answers for holds nobody back. Each voter is asked for
+/// once. The pass ends when Snapshot answers for none of the voters asked for
+/// together, and fails when it answered for nobody.
+async fn score_waiting_votes(
+    pool: &PgPool,
+    voting_power: &voting_power::Client,
+    asked: &mut String,
+    limit: i64,
+) -> anyhow::Result<ScoringPass> {
+    let votes: Vec<WaitingVote> = sqlx::query_as(
+        r#"SELECT "user", entity_id, updated_at FROM explore.user_likes
+           WHERE user_activity = $1 AND updated_at < $2
+           ORDER BY "user" <= $3, "user", entity_id LIMIT $4"#,
+    )
+    .bind(UNSCORED)
+    .bind(now() - SCORING_MIN_AGE)
+    .bind(&*asked)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let voters: Vec<&[WaitingVote]> = votes.chunk_by(|a, b| a.user == b.user).collect();
+    let (mut answered, mut scored) = (false, 0);
+    for together in voters.chunks(SCORING_VOTERS_AT_ONCE) {
+        let powers = futures::future::join_all(
+            together
+                .iter()
+                .map(|votes| voting_power.fetch_score(&votes[0].user)),
+        )
+        .await;
+        if let Some(last) = together.last() {
+            asked.clone_from(&last[0].user);
+        }
+        if powers.iter().all(Option::is_none) {
+            break;
+        }
+        answered = true;
+        for (votes, power) in together.iter().zip(powers) {
+            let Some(power) = power else { continue };
+            for vote in *votes {
+                scored += u64::from(
+                    store_like_power(
+                        pool,
+                        &vote.entity_id,
+                        &vote.user,
+                        vote.updated_at,
+                        power,
+                        true,
+                    )
+                    .await?,
+                );
+            }
+        }
+    }
+    anyhow::ensure!(
+        answered || votes.is_empty(),
+        "Snapshot answered for no voter; {} votes read wait for their voting power",
+        votes.len()
+    );
+    Ok(ScoringPass {
+        scored,
+        full: i64::try_from(votes.len()) == Ok(limit),
+    })
 }
 
 // ── the lookups ────────────────────────────────────────────────────────────
@@ -612,16 +830,6 @@ async fn reread(
         .unwrap_or_else(|| entity.clone()))
 }
 
-fn current_like(row: &PlaceRow) -> Option<bool> {
-    if row.user_like {
-        Some(true)
-    } else if row.user_dislike {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 // ── the wkc routes ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -636,19 +844,12 @@ fn body_object(body: Option<Json<Value>>) -> Value {
     body.map(|Json(v)| v).unwrap_or_else(|| json!({}))
 }
 
-/// `body.like` as the route saw it: absent (`undefined`), `null`, or a boolean.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LikeBody {
-    Undefined,
-    Null,
-    Value(bool),
-}
-
-fn like_body(body: &Value) -> LikeBody {
+/// The vote `body.like` asks for: `null` is none, and an absent one likes
+/// (`UserLikes/model.ts:16`).
+fn like_body(body: &Value) -> Option<bool> {
     match body.get("like") {
-        None => LikeBody::Undefined,
-        Some(Value::Null) => LikeBody::Null,
-        Some(v) => LikeBody::Value(v.as_bool().unwrap_or(true)),
+        Some(Value::Null) => None,
+        like => Some(like.and_then(Value::as_bool).unwrap_or(true)),
     }
 }
 
@@ -664,9 +865,8 @@ fn refuse_place_uuid_as_world(world_id: &str, route: &str) -> Result<(), ApiErro
 
 /// `updateFavorites` (`UserFavorite/routes.ts:36-93`) and
 /// `updateWorldFavorites` (`updateWorldFavorites.ts:31-91`): body, auth,
-/// (the worlds route's UUID refusal,) entity, the signer's voting power, the
-/// no-op short-circuit, the fact, the recount; answered as the entity read
-/// before the write plus or minus one.
+/// (the worlds route's UUID refusal,) entity, the fact, the recount; answered
+/// as the entity read before the write, plus or minus one when it differs.
 async fn patch_favorites(
     state: SharedState,
     method: Method,
@@ -685,31 +885,24 @@ async fn patch_favorites(
         refuse_place_uuid_as_world(&entity_id, "favorites")?;
     }
     let entity = resolve_entity(&state, &entity_id, is_world, &user).await?;
-    // `fetchScore` runs before the short-circuit (`routes.ts:55-65`).
-    let user_activity = state.voting_power.fetch_score(&user).await;
     let wanted = body["favorites"].as_bool().unwrap_or(false);
-    if wanted == entity.user_favorite {
-        return Ok(Json(ApiData::ok(FavoritesResult {
-            favorites: entity.favorites,
-            user_favorite: entity.user_favorite,
-        })));
-    }
-    set_favorite(&state.pool, &entity.id, &user, wanted, user_activity).await?;
+    // Written even when the read above already says so: another request of the
+    // same viewer may have changed it since.
+    set_favorite(&state.pool, &entity.id, &user, wanted).await?;
     Ok(Json(ApiData::ok(FavoritesResult {
-        favorites: if wanted {
-            entity.favorites + 1
-        } else {
-            entity.favorites - 1
+        favorites: match (wanted, entity.user_favorite) {
+            (true, false) => entity.favorites + 1,
+            (false, true) => entity.favorites - 1,
+            _ => entity.favorites,
         },
         user_favorite: wanted,
     })))
 }
 
 /// `updateLike` (`UserLikes/routes.ts:38-102`) and `updateWorldLikes`
-/// (`updateWorldLikes.ts:34-99`): body, auth, (UUID refusal,) entity, the
-/// stored vote's short-circuit, delete on `null` else the signer's voting
-/// power and the upsert (an absent `like` stores `true`,
-/// `UserLikes/model.ts:16`), the recount, the re-read.
+/// (`updateWorldLikes.ts:34-99`): body, auth, (UUID refusal,) entity, delete
+/// on `null` else the upsert, the recount, the signer's voting power for a
+/// vote without one, the re-read.
 async fn patch_likes(
     state: SharedState,
     method: Method,
@@ -732,30 +925,8 @@ async fn patch_likes(
         refuse_place_uuid_as_world(&entity_id, "likes")?;
     }
     let entity = resolve_entity(&state, &entity_id, is_world, &user).await?;
-    let wanted = like_body(&body);
-    // `userLike && userLike.like === body.like` (`routes.ts:65-72`): only a
-    // boolean can equal the stored vote.
-    if let LikeBody::Value(value) = wanted
-        && current_like(&entity) == Some(value)
-    {
-        return Ok(Json(ApiData::ok(LikesResult {
-            likes: entity.likes,
-            dislikes: entity.dislikes,
-            user_like: entity.user_like,
-            user_dislike: entity.user_dislike,
-        })));
-    }
-    match wanted {
-        LikeBody::Null => set_like(&state.pool, &entity.id, &user, None, 0.0).await?,
-        LikeBody::Undefined | LikeBody::Value(_) => {
-            let user_activity = state.voting_power.fetch_score(&user).await;
-            let like = match wanted {
-                LikeBody::Value(v) => v,
-                _ => true,
-            };
-            set_like(&state.pool, &entity.id, &user, Some(like), user_activity).await?;
-        }
-    }
+    let voted_at = set_like(&state.pool, &entity.id, &user, like_body(&body)).await?;
+    score_like(&state, &entity.id, &user, voted_at).await;
     let row = reread(&state, &entity, &user).await?;
     Ok(Json(ApiData::ok(LikesResult {
         likes: row.likes,
@@ -794,7 +965,6 @@ async fn fed_favorites(
         .await?
         .ok_or_else(|| ApiError::not_found(format!("Not found place \"{entity_id}\"")))?;
     let favorite = signed.message.action == fed::PlaceFavoriteAction::Add;
-    let user_activity = state.voting_power.fetch_score(&signer).await;
     let hash = signed.signature_hash();
     let payload = json!({ "place_id": signed.message.place_id, "action": if favorite { "add" } else { "remove" }, "signed_at": signed.message.signed_at });
     let mut tx = state.pool.begin().await?;
@@ -811,7 +981,7 @@ async fn fed_favorites(
         },
     )
     .await?;
-    set_favorite_in(&mut tx, &place.id, &signer, favorite, user_activity).await?;
+    set_favorite_in(&mut tx, &place.id, &signer, favorite).await?;
     tx.commit().await?;
     let row = reread(state, &place, &signer).await?;
     Ok(Json(fed::SignedApiData::ok(
@@ -855,11 +1025,6 @@ async fn fed_likes(
         Some(false) => "vote_down",
         None => "vote_withdraw",
     };
-    let user_activity = if like.is_some() {
-        state.voting_power.fetch_score(&signer).await
-    } else {
-        0.0
-    };
     let hash = signed.signature_hash();
     let payload = json!({ "place_id": signed.message.place_id, "score": signed.message.score, "signed_at": signed.message.signed_at });
     let mut tx = state.pool.begin().await?;
@@ -876,8 +1041,9 @@ async fn fed_likes(
         },
     )
     .await?;
-    set_like_in(&mut tx, &place.id, &signer, like, user_activity).await?;
+    let voted_at = set_like_in(&mut tx, &place.id, &signer, like).await?;
     tx.commit().await?;
+    score_like(state, &place.id, &signer, voted_at).await;
     let row = reread(state, &place, &signer).await?;
     Ok(Json(fed::SignedApiData::ok(
         hash,
@@ -1015,11 +1181,7 @@ async fn destination_favorite(
     favorite: bool,
 ) -> Result<InteractionSummary, ApiError> {
     let entity = resolve_destination_entity(state, entity_id, user).await?;
-    if favorite == entity.user_favorite {
-        return Ok(InteractionSummary::from(&entity));
-    }
-    let user_activity = state.voting_power.fetch_score(user).await;
-    set_favorite(&state.pool, &entity.id, user, favorite, user_activity).await?;
+    set_favorite(&state.pool, &entity.id, user, favorite).await?;
     Ok(InteractionSummary::from(
         &reread(state, &entity, user).await?,
     ))
@@ -1032,15 +1194,8 @@ async fn destination_like(
     like: Option<bool>,
 ) -> Result<InteractionSummary, ApiError> {
     let entity = resolve_destination_entity(state, entity_id, user).await?;
-    if current_like(&entity) == like {
-        return Ok(InteractionSummary::from(&entity));
-    }
-    let user_activity = if like.is_some() {
-        state.voting_power.fetch_score(user).await
-    } else {
-        0.0
-    };
-    set_like(&state.pool, &entity.id, user, like, user_activity).await?;
+    let voted_at = set_like(&state.pool, &entity.id, user, like).await?;
+    score_like(state, &entity.id, user, voted_at).await;
     Ok(InteractionSummary::from(
         &reread(state, &entity, user).await?,
     ))
@@ -1155,9 +1310,9 @@ mod tests {
 
     #[test]
     fn the_wkc_bodies_read_like_as_the_route_did() {
-        assert_eq!(like_body(&json!({})), LikeBody::Undefined);
-        assert_eq!(like_body(&json!({ "like": null })), LikeBody::Null);
-        assert_eq!(like_body(&json!({ "like": false })), LikeBody::Value(false));
+        assert_eq!(like_body(&json!({})), Some(true));
+        assert_eq!(like_body(&json!({ "like": null })), None);
+        assert_eq!(like_body(&json!({ "like": false })), Some(false));
         assert_eq!(body_object(None), json!({}));
         assert_eq!(
             body_object(Some(Json(json!({ "like": true })))),
@@ -1338,9 +1493,7 @@ mod tests {
         );
         // The wallet that liked upstream dislikes here: one fact per wallet,
         // its value overridden and its origin kept.
-        set_like(&pool, &entity, &wallets[1], Some(false), 500.0)
-            .await
-            .unwrap();
+        vote(&pool, &entity, &wallets[1], false, 500.0).await;
         assert_eq!(
             counts_row(&pool, &entity).await,
             (0, 2, 2, like_rate(1, 2), like_score(1, 2), 4)
@@ -1356,9 +1509,7 @@ mod tests {
         assert_eq!(source, "upstream");
         // lone's only voter, imported, flips to a dislike: the facts alone,
         // never the mirrored like it was plus the dislike it is.
-        set_like(&pool, &lone, &wallets[0], Some(false), 150.0)
-            .await
-            .unwrap();
+        vote(&pool, &lone, &wallets[0], false, 150.0).await;
         assert_eq!(
             counts_row(&pool, &lone).await,
             (0, 0, 1, like_rate(0, 1), like_score(0, 1), 1)
@@ -1423,7 +1574,7 @@ mod tests {
         .unwrap();
         assert_eq!((out.imported, out.entities), (1, 1));
         assert_eq!(served_votes(&app, &entity).await, (json!(1), json!(0)));
-        set_like(&pool, &entity, &wallet, None, 0.0).await.unwrap();
+        set_like(&pool, &entity, &wallet, None).await.unwrap();
         assert_eq!(
             served_votes(&app, &entity).await,
             (json!(0), json!(0)),
@@ -1432,9 +1583,7 @@ mod tests {
         let (_, likes, dislikes, _, _, imported) = counts_row(&pool, &entity).await;
         assert_eq!((likes, dislikes), (0, 0));
         assert!(imported > 0, "the entity stays settled");
-        set_like(&pool, &entity, &wallet, Some(true), 150.0)
-            .await
-            .unwrap();
+        vote(&pool, &entity, &wallet, true, 150.0).await;
         assert_eq!(
             served_votes(&app, &entity).await,
             (json!(1), json!(0)),
@@ -1463,9 +1612,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((out.imported, out.entities), (2, 1));
-        set_like(&pool, &entity, &wallets[0], None, 0.0)
-            .await
-            .unwrap();
+        set_like(&pool, &entity, &wallets[0], None).await.unwrap();
         assert_eq!(served_votes(&app, &entity).await, (json!(1), json!(0)));
         // The same export plus a row for an entity the import never saw.
         let mut again = export.clone();
@@ -1527,7 +1674,7 @@ mod tests {
         .unwrap();
         let (_, body) = call(&app, "GET", &format!("/api/places/{entity}"), None, false).await;
         assert_eq!(body["data"]["like_rate"].as_f64(), Some(1.0));
-        set_like(&pool, &entity, &wallet, None, 0.0).await.unwrap();
+        set_like(&pool, &entity, &wallet, None).await.unwrap();
         let (_, body) = call(&app, "GET", &format!("/api/places/{entity}"), None, false).await;
         assert_eq!(
             (
@@ -1553,9 +1700,7 @@ mod tests {
         let wallet = format!("0x{:0>39}c", 7);
         seed_mirrored(&pool, &entity, (1, 0), (1, 0)).await;
         let app = test_app(&pool);
-        set_like(&pool, &entity, &wallet, Some(true), 150.0)
-            .await
-            .unwrap();
+        vote(&pool, &entity, &wallet, true, 150.0).await;
         assert_eq!(
             served_votes(&app, &entity).await,
             (json!(2), json!(0)),
@@ -1627,8 +1772,9 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(facts, 0, "nothing of the entity is written before its lock");
-        set_like_in(&mut voting, &entity, &voter, Some(true), 150.0)
+        let voted_at = set_like_in(&mut voting, &entity, &voter, Some(true))
             .await
+            .unwrap()
             .unwrap();
         voting.commit().await.unwrap();
         let out = import.await.unwrap().unwrap();
@@ -1642,6 +1788,9 @@ mod tests {
                 entities: 1
             }
         );
+        set_like_power(&pool, &entity, &voter, voted_at, 150.0)
+            .await
+            .unwrap();
         assert_eq!(
             counts_row(&pool, &entity).await,
             (0, 2, 0, like_rate(2, 0), like_score(2, 0), 2)
@@ -1718,6 +1867,13 @@ mod tests {
             .unwrap();
     }
 
+    /// `user`'s vote on `entity`, weighed `power`.
+    async fn vote(pool: &PgPool, entity: &str, user: &str, like: bool, power: f64) {
+        if let Some(at) = set_like(pool, entity, user, Some(like)).await.unwrap() {
+            set_like_power(pool, entity, user, at, power).await.unwrap();
+        }
+    }
+
     /// One line of the export, `row_to_json(user_likes)` as the old service
     /// wrote it: the entity under its older name, the wallet in mixed case.
     fn export_line(wallet: &str, entity: &str, like: bool, vp: f64) -> String {
@@ -1752,7 +1908,7 @@ mod tests {
     }
 
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use alloy::signers::local::PrivateKeySigner;
     use axum::body::Body;
@@ -1760,7 +1916,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::http::Outbound;
-    use crate::shared::signed_fetch::test_support::{address, signed_headers_by, wallet};
+    use crate::shared::signed_fetch::test_support::{signed_headers_by, wallet};
     use crate::{ExploreState, Settings, router};
 
     /// A stand-in for `https://score.snapshot.org/`: one voting power per
@@ -1771,6 +1927,8 @@ mod tests {
         scores: HashMap<String, f64>,
         calls: Vec<Value>,
         broken: bool,
+        /// Set, an answer waits until it is closed.
+        held: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     async fn score_api(stub: Arc<Mutex<ScoreStub>>) -> String {
@@ -1778,9 +1936,16 @@ mod tests {
             State(stub): State<Arc<Mutex<ScoreStub>>>,
             Json(body): Json<Value>,
         ) -> Response {
-            let mut stub = stub.lock().unwrap();
             let address = body["params"]["address"].as_str().unwrap_or("").to_string();
-            stub.calls.push(body);
+            let held = {
+                let mut stub = stub.lock().unwrap();
+                stub.calls.push(body);
+                stub.held.clone()
+            };
+            if let Some(held) = held {
+                let _ = held.acquire().await;
+            }
+            let stub = stub.lock().unwrap();
             if stub.broken {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "not json").into_response();
             }
@@ -1879,11 +2044,494 @@ mod tests {
         }
     }
 
+    /// The node asking `stub` for its voters' scores.
+    async fn scored_app(pool: &PgPool) -> (axum::Router, Arc<Mutex<ScoreStub>>) {
+        let stub = Arc::new(Mutex::new(ScoreStub::default()));
+        let settings = Settings {
+            user_writes_enabled: true,
+            snapshot_score_url: Some(score_api(stub.clone()).await),
+            ..Settings::for_tests()
+        };
+        let state =
+            ExploreState::new(pool.clone(), settings, None).with_outbound(Outbound::for_tests());
+        (router(Arc::new(state)), stub)
+    }
+
+    /// Returns once `stub` has been asked for a score `times` times.
+    async fn asked(stub: &Mutex<ScoreStub>, times: usize) {
+        let reached = async {
+            while stub.lock().unwrap().calls.len() < times {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), reached)
+            .await
+            .expect("the score is asked for");
+    }
+
+    /// A like whose voter Snapshot takes long to score is written before the
+    /// score is asked for: the viewer's next request finds it, and a vote it
+    /// withdraws or flips takes no score from the one before. Favorites ask
+    /// for none.
+    #[tokio::test]
+    async fn a_slow_score_never_undoes_the_viewers_next_request() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        stub.lock().unwrap().scores.insert(voter.clone(), 500.0);
+        let vote = async |place: &str, like: Value| {
+            let path = format!("/api/places/{place}/likes");
+            let body = Some(json!({ "like": like }));
+            let (status, body) = call(&app, "PATCH", &path, body, true).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["data"].clone()
+        };
+        let mut places = Vec::new();
+        for next in [Value::Null, json!(false)] {
+            let place = uuid::Uuid::new_v4().to_string();
+            seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+            places.push(place.clone());
+            let held = Arc::new(tokio::sync::Semaphore::new(0));
+            stub.lock().unwrap().held = Some(held.clone());
+            stub.lock().unwrap().calls.clear();
+            let first = tokio::spawn({
+                let (app, place) = (app.clone(), place.clone());
+                async move {
+                    let path = format!("/api/places/{place}/likes");
+                    call(&app, "PATCH", &path, Some(json!({ "like": true })), true).await
+                }
+            });
+            asked(&stub, 1).await;
+            stub.lock().unwrap().held = None;
+            stub.lock().unwrap().scores.insert(voter.clone(), 50.0);
+            vote(&place, next.clone()).await;
+            stub.lock().unwrap().scores.insert(voter.clone(), 500.0);
+            held.close();
+            let (status, late) = first.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{late}");
+            assert_eq!(late["data"]["user_like"], json!(false), "{next}");
+            assert_eq!(
+                like_activity(&pool, &voter, &place).await,
+                next.as_bool().map(|_| 50.0),
+                "the vote after the like, with its own score"
+            );
+        }
+        let place = &places[0];
+        stub.lock().unwrap().calls.clear();
+        let (status, _) = call(
+            &app,
+            "PATCH",
+            &format!("/api/places/{place}/favorites"),
+            Some(json!({ "favorites": true })),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(stub.lock().unwrap().calls.is_empty());
+
+        // A viewer that leaves before the score, or repeats the vote meanwhile,
+        // keeps a weighed vote.
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        stub.lock().unwrap().held = Some(held.clone());
+        let left = tokio::spawn({
+            let (app, place) = (app.clone(), place.clone());
+            async move {
+                let path = format!("/api/places/{place}/likes");
+                call(&app, "PATCH", &path, Some(json!({ "like": true })), true).await
+            }
+        });
+        asked(&stub, 1).await;
+        left.abort();
+        let _ = left.await;
+        let release = async {
+            asked(&stub, 2).await;
+            held.close();
+        };
+        tokio::join!(vote(place, json!(true)), release);
+        let weighed = async {
+            while like_activity(&pool, &voter, place).await != Some(500.0) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), weighed)
+            .await
+            .expect("the vote is weighed");
+        remove_entities(&pool, &places).await;
+    }
+
+    /// A vote whose score was never stored (the process stopped, or the write
+    /// failed) is scored when its voter repeats it; one Snapshot answered zero
+    /// for is not asked again.
+    #[tokio::test]
+    async fn a_repeated_vote_is_scored_when_the_first_one_was_not() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        let place = uuid::Uuid::new_v4().to_string();
+        seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+        let path = format!("/api/places/{place}/likes");
+        let mut seen = Vec::new();
+        for (like, score) in [(true, 500.0), (false, 0.0)] {
+            set_like(&pool, &place, &voter, Some(like)).await.unwrap();
+            stub.lock().unwrap().scores.insert(voter.clone(), score);
+            for _ in 0..2 {
+                stub.lock().unwrap().calls.clear();
+                let body = Some(json!({ "like": like }));
+                let (status, body) = call(&app, "PATCH", &path, body, true).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let asked = stub.lock().unwrap().calls.len();
+                seen.push((
+                    asked,
+                    like_activity(&pool, &voter, &place).await,
+                    counts_row(&pool, &place).await.3,
+                ));
+            }
+        }
+        remove_entities(&pool, &[place]).await;
+        assert_eq!(
+            seen,
+            [
+                (1, Some(500.0), Some(1.0)),
+                (0, Some(500.0), Some(1.0)),
+                (1, Some(0.0), None),
+                (0, Some(0.0), None),
+            ]
+        );
+    }
+
+    /// A vote whose score request failed takes its power from the next request
+    /// that repeats it, and a vote with its power asks for none.
+    #[tokio::test]
+    async fn a_vote_is_scored_again_after_a_failed_score_request() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        stub.lock().unwrap().scores.insert(voter.clone(), 500.0);
+        let place = uuid::Uuid::new_v4().to_string();
+        seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+        let path = format!("/api/places/{place}/likes");
+        let mut seen = Vec::new();
+        for broken in [true, true, false, false] {
+            stub.lock().unwrap().broken = broken;
+            stub.lock().unwrap().calls.clear();
+            let body = Some(json!({ "like": true }));
+            let (status, body) = call(&app, "PATCH", &path, body, true).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["user_like"], json!(true));
+            let asked = stub.lock().unwrap().calls.len();
+            seen.push((
+                asked,
+                like_activity(&pool, &voter, &place).await,
+                counts_row(&pool, &place).await.3,
+            ));
+        }
+        remove_entities(&pool, &[place]).await;
+        assert_eq!(
+            seen,
+            [
+                (1, Some(UNSCORED), None),
+                (1, Some(UNSCORED), None),
+                (1, Some(500.0), Some(1.0)),
+                (0, Some(500.0), Some(1.0)),
+            ]
+        );
+    }
+
+    /// A client of a score API that answers `scores`, null for a NaN one.
+    async fn score_client(
+        scores: impl IntoIterator<Item = (String, f64)>,
+    ) -> (voting_power::Client, Arc<Mutex<ScoreStub>>) {
+        let stub = Arc::new(Mutex::new(ScoreStub {
+            scores: scores.into_iter().collect(),
+            ..ScoreStub::default()
+        }));
+        let client = voting_power::Client::new(Some(score_api(stub.clone()).await))
+            .with_http(Outbound::for_tests());
+        (client, stub)
+    }
+
+    /// The votes on `entity` as the job reads them after `SCORING_MIN_AGE`.
+    async fn age_votes(pool: &PgPool, entity: &str) {
+        sqlx::query("UPDATE explore.user_likes SET updated_at = updated_at - interval '2 minutes' WHERE entity_id = $1")
+            .bind(entity)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Votes whose score request failed take their power from the job: one
+    /// request for all of a voter's votes, none for a vote just cast or one
+    /// that has its power, and the entity's rates follow.
+    #[tokio::test]
+    async fn votes_left_without_voting_power_are_scored_later() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let voter = lower(&wallet());
+        let [first, second, young, powerless] = [(); 4].map(|()| uuid::Uuid::new_v4().to_string());
+        stub.lock().unwrap().broken = true;
+        for place in [&first, &second, &young] {
+            seed_mirrored(&pool, place, (0, 0), (0, 0)).await;
+            let path = format!("/api/places/{place}/likes");
+            let body = Some(json!({ "like": place != &second }));
+            let (status, body) = call(&app, "PATCH", &path, body, true).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        vote(&pool, &powerless, &format!("0x{:0>40}", "a1"), true, 0.0).await;
+        for place in [&first, &second, &powerless] {
+            age_votes(&pool, place).await;
+        }
+
+        let (client, stub) = score_client([(voter.clone(), 500.0)]).await;
+        let mut asked = String::new();
+        for (scored, requests) in [(2, 1), (0, 1)] {
+            let pass = score_waiting_votes(&pool, &client, &mut asked, SCORING_VOTES).await;
+            let full = false;
+            assert_eq!(pass.unwrap(), ScoringPass { scored, full });
+            assert_eq!(stub.lock().unwrap().calls.len(), requests);
+        }
+        for (place, power, rate) in [
+            (&first, 500.0, Some(1.0)),
+            (&second, 500.0, Some(0.0)),
+            (&young, UNSCORED, None),
+        ] {
+            assert_eq!(like_activity(&pool, &voter, place).await, Some(power));
+            assert_eq!(counts_row(&pool, place).await.3, rate);
+        }
+    }
+
+    /// The job weighs only the vote it read: one flipped, withdrawn or scored
+    /// while its request was out keeps what it has.
+    #[tokio::test]
+    async fn a_late_score_leaves_a_vote_that_changed_meanwhile() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let voter = lower(&wallet());
+        let entities = ["flipped", "scored", "waiting", "withdrawn"];
+        for entity in entities {
+            set_like(&pool, entity, &voter, Some(true)).await.unwrap();
+            age_votes(&pool, entity).await;
+        }
+        let (client, stub) = score_client([(voter.clone(), 500.0)]).await;
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        stub.lock().unwrap().held = Some(held.clone());
+        let mut asked_last = String::new();
+        let pass = score_waiting_votes(&pool, &client, &mut asked_last, SCORING_VOTES);
+        let meanwhile = async {
+            asked(&stub, 1).await;
+            set_like(&pool, "flipped", &voter, Some(false))
+                .await
+                .unwrap();
+            let repeated = set_like(&pool, "scored", &voter, Some(true)).await.unwrap();
+            set_like_power(&pool, "scored", &voter, repeated.unwrap(), 50.0)
+                .await
+                .unwrap();
+            set_like(&pool, "withdrawn", &voter, None).await.unwrap();
+            held.close();
+        };
+        assert_eq!(tokio::join!(pass, meanwhile).0.unwrap().scored, 1);
+        let mut powers = Vec::new();
+        for entity in entities {
+            powers.push(like_activity(&pool, &voter, entity).await);
+        }
+        assert_eq!(powers, [Some(UNSCORED), Some(50.0), Some(500.0), None]);
+    }
+
+    /// A pass stops at the first voters asked for together that get no answer,
+    /// and the next one starts after them.
+    #[tokio::test]
+    async fn voters_without_an_answer_hold_nobody_back() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let voters: Vec<String> = (1..=SCORING_VOTERS_AT_ONCE + 1)
+            .map(|n| format!("0x{n:040x}"))
+            .collect();
+        for voter in &voters {
+            set_like(&pool, "world.dcl.eth", voter, Some(true))
+                .await
+                .unwrap();
+        }
+        age_votes(&pool, "world.dcl.eth").await;
+        let last = voters.last().unwrap();
+        let (client, stub) = score_client(
+            voters
+                .iter()
+                .map(|v| (v.clone(), if v == last { 500.0 } else { f64::NAN })),
+        )
+        .await;
+        let mut asked = String::new();
+        let failed = score_waiting_votes(&pool, &client, &mut asked, SCORING_VOTES).await;
+        assert!(failed.unwrap_err().to_string().contains("no voter"));
+        assert_eq!(stub.lock().unwrap().calls.len(), SCORING_VOTERS_AT_ONCE);
+        assert_eq!(
+            like_activity(&pool, last, "world.dcl.eth").await,
+            Some(UNSCORED)
+        );
+
+        let pass = score_waiting_votes(&pool, &client, &mut asked, 1).await;
+        let (scored, full) = (1, true);
+        assert_eq!(pass.unwrap(), ScoringPass { scored, full });
+        assert_eq!(
+            like_activity(&pool, last, "world.dcl.eth").await,
+            Some(500.0)
+        );
+    }
+
+    /// The next pass comes sooner only while full passes score votes.
+    #[test]
+    fn a_backlog_that_shrinks_is_read_again_sooner() {
+        for (scored, full, delay) in [
+            (100, true, SCORING_BACKLOG_INTERVAL),
+            (1, true, SCORING_BACKLOG_INTERVAL),
+            (0, true, SCORING_INTERVAL),
+            (99, false, SCORING_INTERVAL),
+        ] {
+            assert_eq!(ScoringPass { scored, full }.next_delay(), delay);
+        }
+    }
+
+    /// Only a node that records votes and has a score API to ask scores them.
+    #[tokio::test]
+    async fn the_scoring_job_needs_user_writes_and_a_score_api() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        for (user_writes_enabled, endpoint, runs) in [
+            (true, "https://score.example/", true),
+            (true, "", false),
+            (false, "https://score.example/", false),
+        ] {
+            let settings = Settings {
+                user_writes_enabled,
+                snapshot_score_url: Some(endpoint.into()),
+                ..Settings::for_tests()
+            };
+            let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
+            let jobs = Jobs::new();
+            state.spawn_jobs(&jobs, Outbound::for_tests());
+            let names = jobs.delivery_names();
+            assert_eq!(names.iter().any(|name| name == "place-vote-power"), runs);
+            jobs.shutdown(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// A request that changes no fact leaves the entity's counts as they are.
+    #[tokio::test]
+    async fn a_repeat_that_changes_nothing_recounts_nothing() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let entity = uuid::Uuid::new_v4().to_string();
+        let user = lower(&wallet());
+        let counted_at = async || -> NaiveDateTime {
+            sqlx::query_scalar(
+                "SELECT updated_at FROM explore.place_interaction_counts WHERE entity_id = $1",
+            )
+            .bind(&entity)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let mut moved = Vec::new();
+        for favorite in [true, false] {
+            set_favorite(&pool, &entity, &user, favorite).await.unwrap();
+            let before = counted_at().await;
+            set_favorite(&pool, &entity, &user, favorite).await.unwrap();
+            moved.push(counted_at().await != before);
+        }
+        for like in [Some(true), Some(false), None] {
+            if let Some(at) = set_like(&pool, &entity, &user, like).await.unwrap() {
+                set_like_power(&pool, &entity, &user, at, 500.0)
+                    .await
+                    .unwrap();
+            }
+            let before = counted_at().await;
+            set_like(&pool, &entity, &user, like).await.unwrap();
+            moved.push(counted_at().await != before);
+        }
+        remove_entities(&pool, &[entity]).await;
+        assert_eq!(moved, [false; 5]);
+    }
+
+    /// The same order for federation envelopes: a vote is written, then
+    /// weighed, and one withdrawn in between stays withdrawn; a favorite asks
+    /// for no score.
+    #[tokio::test]
+    async fn a_slow_score_never_undoes_the_signers_next_envelope() {
+        use catalyst_fed::test_support::sign;
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let (app, stub) = scored_app(&pool).await;
+        let key = PrivateKeySigner::random();
+        let signer = lower(&key);
+        stub.lock().unwrap().scores.insert(signer.clone(), 500.0);
+        let place = uuid::Uuid::new_v4().to_string();
+        seed_mirrored(&pool, &place, (0, 0), (0, 0)).await;
+        let vote = async |score: i8| {
+            let now = chrono::Utc::now().timestamp();
+            let message = fed::PlaceVote {
+                place_id: place.clone(),
+                score,
+                signed_at: now,
+            };
+            let vote = sign(&key, catalyst_fed::domains::places(), message, now);
+            let path = format!("/api/places/{place}/likes");
+            let body = serde_json::to_value(&vote).unwrap();
+            let (status, body) = call(&app, "PATCH", &path, Some(body), false).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["data"]["user_like"].clone()
+        };
+
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        stub.lock().unwrap().held = Some(held.clone());
+        let overtaken = async {
+            asked(&stub, 1).await;
+            stub.lock().unwrap().held = None;
+            let withdrawn = vote(0).await;
+            held.close();
+            withdrawn
+        };
+        let (late, withdrawn) = tokio::join!(vote(1), overtaken);
+        assert_eq!((late, withdrawn), (json!(false), json!(false)));
+        assert_eq!(like_activity(&pool, &signer, &place).await, None);
+
+        assert_eq!(vote(1).await, json!(true));
+        assert_eq!(like_activity(&pool, &signer, &place).await, Some(500.0));
+
+        stub.lock().unwrap().calls.clear();
+        let now = chrono::Utc::now().timestamp();
+        let message = fed::PlaceFavorite {
+            place_id: place.clone(),
+            action: fed::PlaceFavoriteAction::Add,
+            signed_at: now,
+        };
+        let favorite = sign(&key, catalyst_fed::domains::places(), message, now);
+        let path = format!("/api/places/{place}/favorites");
+        let body = serde_json::to_value(&favorite).unwrap();
+        let (status, body) = call(&app, "PATCH", &path, Some(body), false).await;
+        assert_eq!(
+            (status, body["data"]["user_favorite"].clone()),
+            (StatusCode::OK, json!(true))
+        );
+        assert!(stub.lock().unwrap().calls.is_empty());
+        remove_entities(&pool, &[place]).await;
+    }
+
     /// The wkc routes' contract (fixtures `places.patch_favorites.*`,
     /// `places.patch_likes.*`, `worlds.patch_favorites.*`, `worlds.patch_likes.*`):
     /// body before auth, auth before the worlds route's UUID refusal, the
-    /// voting power fetched and stored, `{}` liking, the computed `± 1`, the
-    /// no-op short-circuits, the mirrored counters plus this node's, the
+    /// voting power fetched and stored for a changed vote, `{}` liking, the
+    /// computed `± 1`, the repeats that change nothing, the mirrored counters plus this node's, the
     /// rates over qualified voters only, the rebuild from the facts.
     #[tokio::test]
     async fn favorites_and_likes_follow_the_wkc_routes_and_score_their_voters() {
@@ -2097,24 +2745,6 @@ mod tests {
             body["data"],
             json!({ "favorites": 11, "user_favorite": true })
         );
-        let vp: f64 = sqlx::query_scalar(r#"SELECT user_activity FROM explore.user_favorites WHERE "user" = $1 AND entity_id = $2"#)
-            .bind(address().to_lowercase())
-            .bind(&place)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(vp, 2500.0, "`(vp || 0) | 0` truncates");
-        {
-            let calls = &stub.lock().unwrap().calls;
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0]["method"], json!("get_vp"));
-            assert_eq!(calls[0]["params"]["address"], json!(lower(&whale)));
-            assert_eq!(calls[0]["params"]["space"], json!("snapshot.dcl.eth"));
-            assert_eq!(
-                calls[0]["params"]["strategies"].as_array().unwrap().len(),
-                5
-            );
-        }
         let (status, body) = call(
             &app,
             "PATCH",
@@ -2128,11 +2758,6 @@ mod tests {
             body["data"],
             json!({ "favorites": 11, "user_favorite": true }),
             "repeat: current counts"
-        );
-        assert_eq!(
-            stub.lock().unwrap().calls.len(),
-            2,
-            "fetchScore runs before the favorites short-circuit (routes.ts:55)"
         );
         let (_, body) = call(
             &app,
@@ -2168,9 +2793,12 @@ mod tests {
         )
         .await;
         assert_eq!(body["data"]["favorites"], json!(11));
+        assert!(
+            stub.lock().unwrap().calls.is_empty(),
+            "no favorite is scored"
+        );
 
         // likes: `{}` likes (model.ts:16) and stores the VP; the qualified vote moves the rates
-        stub.lock().unwrap().calls.clear();
         let (status, body) = call(&app, "PATCH", &likes_path, Some(json!({})), true).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
@@ -2179,9 +2807,20 @@ mod tests {
         );
         assert_eq!(
             like_activity(&pool, &lower(&whale), &place).await,
-            Some(2500.0)
+            Some(2500.0),
+            "`(vp || 0) | 0` truncates"
         );
-        assert_eq!(stub.lock().unwrap().calls.len(), 1);
+        {
+            let calls = &stub.lock().unwrap().calls;
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["method"], json!("get_vp"));
+            assert_eq!(calls[0]["params"]["address"], json!(lower(&whale)));
+            assert_eq!(calls[0]["params"]["space"], json!("snapshot.dcl.eth"));
+            assert_eq!(
+                calls[0]["params"]["strategies"].as_array().unwrap().len(),
+                5
+            );
+        }
         let (f, l, d, rate, score, _) = counts_row(&pool, &place).await;
         assert_eq!((f, l, d), (1, 1, 0));
         assert!(approx(rate, like_rate(4, 1)), "{rate:?}");
@@ -2215,10 +2854,10 @@ mod tests {
             1,
             "repeat_same_value skips fetchScore"
         );
-        // `{}` over a stored like: fetchScore runs, nothing changes
+        // `{}` over a stored like changes nothing and asks nothing
         let (_, body) = call(&app, "PATCH", &likes_path, Some(json!({})), true).await;
         assert_eq!(body["data"]["likes"], json!(5));
-        assert_eq!(stub.lock().unwrap().calls.len(), 2);
+        assert_eq!(stub.lock().unwrap().calls.len(), 1);
 
         // an unqualified voter counts in likes/dislikes, not in the rates (threshold)
         let (status, body) = call_as(
@@ -2284,7 +2923,7 @@ mod tests {
             "{}",
             body["data"]["like_score"]
         );
-        // a broken score API scores 0: the like lands, unqualified
+        // a broken score API scores nothing: the like lands, unqualified
         stub.lock().unwrap().broken = true;
         let (status, body) = call(
             &app,
@@ -2298,7 +2937,7 @@ mod tests {
         assert_eq!(body["data"]["likes"], json!(5));
         assert_eq!(
             like_activity(&pool, &lower(&whale), &place).await,
-            Some(0.0)
+            Some(UNSCORED)
         );
         stub.lock().unwrap().broken = false;
 

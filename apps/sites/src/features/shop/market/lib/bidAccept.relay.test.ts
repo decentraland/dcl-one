@@ -14,14 +14,16 @@ import { executeMetaTransactionData } from "./metaTx";
 import { onChainTrade, TRADE_ASSET, type Trade } from "./trades";
 
 const BIDDER = "0x00000000000000000000000000000000000000b1";
-const SELLER = "0x00000000000000000000000000000000000000c1";
 const COLLECTION = "0x00000000000000000000000000000000000000d1";
 // A token id far above any price: the relay must price the MANA the bid sends, never this.
 const TOKEN_ID = (2n ** 255n + 7n).toString();
 const TWO_MANA = (2n * 10n ** 18n).toString();
 const SIGNATURE = `0x${"11".repeat(65)}` as const;
 
-const WEB_BID_ACCEPT = (JSON.parse(readFileSync(join(__dirname, "../../../../../../../services/catalyst/shop/src/evm/tests/web-bid-accept.json"), "utf8")) as { calldata: string }).calldata;
+const FIXTURE = JSON.parse(readFileSync(join(__dirname, "../../../../../../../services/catalyst/shop/src/evm/tests/web-bid-accept.json"), "utf8")) as { seller: string; calldata: string };
+// The seller the acceptance is signed for, and the bytes: the relay's route test reads both from the same file.
+const SELLER = FIXTURE.seller;
+const WEB_BID_ACCEPT = FIXTURE.calldata;
 
 function bid(): Trade {
   return {

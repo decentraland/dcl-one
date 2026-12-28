@@ -306,7 +306,12 @@ async fn takeover(loss: Loss) {
             std::fs::rename(&contents, &offline).unwrap();
             await_status(&client, &first, "ready", StatusCode::SERVICE_UNAVAILABLE).await;
             assert_eq!(status(&client, &first, "live").await, StatusCode::OK);
-            assert_eq!(status(&client, &first, "connector").await, StatusCode::OK);
+            assert_eq!(
+                status(&client, &first, "connector").await,
+                StatusCode::OK,
+                "the connector withdrew during a tree outage: {}",
+                crate::serve::tail(&root.join("first/serve.log"))
+            );
             assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
             assert_eq!(
                 status(&client, &second, "connector").await,
@@ -380,7 +385,12 @@ async fn takeover(loss: Loss) {
             tokio::time::timeout(Duration::from_secs(4), async {
                 loop {
                     if let Err(err) = tokio::net::TcpStream::connect(addr).await {
-                        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+                        // A connection still waiting when the listener closes is reset.
+                        use std::io::ErrorKind::{ConnectionRefused, ConnectionReset};
+                        assert!(
+                            matches!(err.kind(), ConnectionRefused | ConnectionReset),
+                            "{err:?}"
+                        );
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;

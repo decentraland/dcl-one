@@ -6,7 +6,8 @@ import '../../foundations/foundations.css'
 import styles from './tabsbar-browser.module.css'
 if (new URLSearchParams(location.search).get('dir') === 'rtl') document.documentElement.dir = 'rtl'
 const pageQuery = new URLSearchParams(location.search).get('page')
-const page = pageQuery === 'shop' || pageQuery === 'learn' ? pageQuery : 'create'
+const page =
+  pageQuery === 'shop' || pageQuery === 'learn' || pageQuery === 'blog' ? pageQuery : 'create'
 const labels =
   page === 'create'
     ? ['Overview', 'Collections', 'Scenes', 'Land', 'Worlds']
@@ -26,6 +27,9 @@ function App() {
     new URLSearchParams(location.search).get('active') ?? '0'
   )
   const common = { items: [...items], activeId, onSelect: setActiveId, label: 'Fixture sections' }
+  if (page === 'blog') {
+    return <TabsBar mode="navigation" {...common} page={page} search={<input />} />
+  }
   if (pageQuery === 'shop-links') {
     return (
       <TabsBar

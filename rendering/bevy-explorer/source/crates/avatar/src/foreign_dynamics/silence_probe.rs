@@ -23,13 +23,11 @@ use super::{RemoteTimeline, SENDER_CLOCK_EPOCH};
 /// The silence that starts a probe, in delta intervals of the avatar's cadence: a single lost
 /// delta leaves a gap of two.
 const PROBE_SILENCE_INTERVALS: f64 = 3.0;
-/// The shortest silence that starts a probe, seconds.
-const PROBE_MIN_SILENCE_SECS: f64 = 0.3;
 
 impl RemoteTimeline {
     /// The Pulse sequence of the avatar's newest state, when that is a Pulse state that moves, and
-    /// nothing has been received since for [`PROBE_SILENCE_INTERVALS`] of its
-    /// cadence (at least [`PROBE_MIN_SILENCE_SECS`]) by `now_real`, real seconds.
+    /// nothing has been received since for [`PROBE_SILENCE_INTERVALS`] of its cadence by
+    /// `now_real`, real seconds.
     pub(crate) fn silent_in_motion(&self, now_real: f64) -> Option<u32> {
         let newest = self.newest?;
         if newest.sample.clock_epoch == SENDER_CLOCK_EPOCH {
@@ -53,8 +51,7 @@ impl RemoteTimeline {
         if !moving {
             return None;
         }
-        let interval = self.cadence.interval_or_nominal();
-        let silence = (PROBE_SILENCE_INTERVALS * interval).max(PROBE_MIN_SILENCE_SECS);
+        let silence = PROBE_SILENCE_INTERVALS * self.cadence.interval_or_nominal();
         (now_real - sample.received_secs >= silence).then_some(newest.seq)
     }
 }

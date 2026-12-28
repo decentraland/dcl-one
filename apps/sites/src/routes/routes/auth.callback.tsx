@@ -9,6 +9,7 @@ import {
 import { readStoredReferrer, referrerFromPath, signInReferrer } from "@/core/lib/referrer";
 import { useAuth } from "@/data/lib/auth/context";
 import { postAuthCallback } from "@/data/lib/auth/session-change";
+import { thirdwebSecretKey } from "@/data/lib/auth/thirdweb/config";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
 import { safeRedirectTarget } from "@/features/auth/login/redirect";
@@ -65,7 +66,7 @@ export async function action({ request }: Route.ActionArgs) {
     );
   }
 
-  const address = token ? await getWalletForToken(token, request.signal) : null;
+  const address = token ? await getWalletForToken(token, request.signal, thirdwebSecretKey()) : null;
   if (!address) {
     return Response.json(
       { ok: false },

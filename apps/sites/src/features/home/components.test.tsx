@@ -167,8 +167,15 @@ describe("home sections", () => {
       );
     });
 
-    it("should render both counters", () => {
-      expect(html.match(/Total Downloads: \+438K/g)).toHaveLength(2);
+    it("should show the same total in the desktop and phone layouts of each section", () => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const sections = doc.querySelectorAll("section");
+      expect(sections).toHaveLength(2);
+      for (const section of sections) {
+        const counts = within(section).getAllByText("Total Downloads: +438K");
+        expect(counts).toHaveLength(2);
+        expect(counts[1].querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+      }
     });
 
     it("should render the single solid white product badge", () => {
@@ -186,6 +193,25 @@ describe("home sections", () => {
     it("should offer the App Store", () => {
       expect(html).toContain("App Store");
       expect(html).toContain("Download on");
+    });
+  });
+
+  describe("when no download count is supplied", () => {
+    it("should keep the store links without a counter or check mark", () => {
+      const { store } = downloadActions({ kind: "unknown" }, "+438K");
+      const { container } = render(
+        <>
+          <Hero
+            title="Come Hang Out"
+            imageAlt="Decentraland"
+            mobile={{ title: "Anywhere", subtitle: "Mobile", store }}
+          />
+          <ComeHangOut title="Come Hang Out" store={store} />
+        </>,
+      );
+      expect(screen.getAllByRole("link")).toHaveLength(2);
+      expect(container.querySelector("p svg")).toBeNull();
+      expect(screen.queryByText(/Total Downloads/)).toBeNull();
     });
   });
 

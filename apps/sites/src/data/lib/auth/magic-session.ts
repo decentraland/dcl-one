@@ -13,7 +13,7 @@
 
 import { magicApiKey } from "./magic-config";
 import { signInKindFor } from "./signin-kind";
-import { WalletError } from "./wallet";
+import { WalletSignInEndedError } from "./wallet";
 
 type Eip1193 = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
 export type MagicClient = {
@@ -47,12 +47,13 @@ export function magicSigningKeyFor(account: string): string {
 type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean> } };
 
 /**
- * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
- * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
- * Every caller signs on the answer, and a signature can move the account's own funds, so only a login answer of exactly
- * `true` can be `current`: any other one is `unknown`, and Magic is asked nothing more.
+ * What Magic says of `account`'s login: `current`; `another` when it plainly answered that another address is logged in;
+ * `ended` when it plainly answered that none is (logged out, or no account). Any other answer is `unknown`; a read that
+ * fails throws. Every caller signs on the answer, and a signature can move the account's own funds, so only a login
+ * answer of exactly `true` can be `current`: any answer but `true` or `false` is `unknown`. Without a `true`, Magic is
+ * asked nothing more.
  */
-export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
+export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "another" | "ended" | "unknown"> {
   const loggedIn: unknown = await magic.user.isLoggedIn();
   if (loggedIn === false) return "ended";
   if (loggedIn !== true) return "unknown";
@@ -60,11 +61,12 @@ export async function magicAccountState(magic: MagicLogin, account: string): Pro
   if (!Array.isArray(accounts)) return "unknown";
   const [first] = accounts as unknown[];
   if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
-  return accounts.length === 0 || (typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first)) ? "ended" : "unknown";
+  if (accounts.length === 0) return "ended";
+  return typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first) ? "another" : "unknown";
 }
 
 export async function requireMagicAccount(magic: MagicLogin, account: string): Promise<void> {
-  if ((await magicAccountState(magic, account)) !== "current") throw new WalletError("Your sign-in has ended. Sign in again on this site.", 4100);
+  if ((await magicAccountState(magic, account)) !== "current") throw new WalletSignInEndedError("Your sign-in has ended. Sign in again on this site.");
 }
 
 /** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */

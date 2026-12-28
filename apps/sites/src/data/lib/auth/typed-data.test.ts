@@ -1,4 +1,5 @@
 import { encodeFunctionData } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { guardedGiftProvider } from "@play/shell/gift/guard";
@@ -285,7 +286,17 @@ describe("a confirmed operation's signature, held to the sign-in it began under"
     expect(half).toBeTypeOf("function");
   });
 
-  it("asks nothing with no sign-in to hold to, never the developer identity, nor once its confirmation ended", async () => {
+  it("never signs a confirmed operation with the developer identity, which signs one that wasn't confirmed", async () => {
+    // A developer identity on a dev host: the burner key this browser keeps for its address.
+    const pk = generatePrivateKey();
+    const dev = privateKeyToAccount(pk).address.toLowerCase();
+    window.localStorage.setItem("dcl:auth:dev-signer-pk:v1", pk);
+    vi.stubGlobal("window", { ...window, location: { hostname: "localhost" } });
+    await expect(signTypedData(META_TX, dev)).resolves.toMatch(/^0x[0-9a-f]{130}$/);
+    await expect(signTypedData(META_TX, dev, { live: () => true, signIn: null })).rejects.toMatchObject({ code: 4100 });
+  });
+
+  it("asks nothing with no sign-in to hold to, nor once its confirmation ended", async () => {
     const proxy = answering("0xenc");
     vi.stubGlobal("fetch", proxy);
     await expect(signTypedData(META_TX, from, { live: () => true, signIn: null })).rejects.toMatchObject({ code: 4100 });

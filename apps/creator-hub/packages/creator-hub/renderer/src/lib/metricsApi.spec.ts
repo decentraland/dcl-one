@@ -116,6 +116,29 @@ describe('fetchMetrics', () => {
     });
   });
 
+  describe('when a range of days is asked for', () => {
+    const range = { from: '2026-11-15', to: '2026-11-30' };
+
+    it('should send the range beside the locations of every chunk', async () => {
+      await fetchMetrics(
+        Array.from({ length: MAX_LOCATIONS_PER_REQUEST + 1 }, (_, index) => ({ x: index, y: 0 })),
+        range,
+      );
+
+      const bodies = requestBodies();
+      expect(bodies).toHaveLength(2);
+      expect(bodies.every(body => body.range === range)).toBe(true);
+    });
+  });
+
+  describe('when no range is asked for', () => {
+    it('should send no range, so the service answers its own windows', async () => {
+      await fetchMetrics([{ x: 0, y: 0 }]);
+
+      expect(requestBodies()[0]).not.toHaveProperty('range');
+    });
+  });
+
   describe('when there are more locations than one request allows', () => {
     const many = Array.from({ length: MAX_LOCATIONS_PER_REQUEST + 1 }, (_, index) => ({
       x: index,
