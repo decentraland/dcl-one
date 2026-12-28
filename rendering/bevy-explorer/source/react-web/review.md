@@ -1350,10 +1350,13 @@ Expectations:
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
-  (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
-  carries its block's time and is stored minutes later, after newer ones may have arrived
-  (`src/test/bridgeNotifications.test.ts`). The server returns the newest 50, so with 50 or more newer unread ones
-  in that window a late-stored one shows only when the panel fetches the list.
+  on ordinary unread requests (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`). A sale or gift can
+  be stored much later than its block time. Once a minute of polling has elapsed with a timestamp available,
+  the next scheduled request reads the panel's latest 50 rows instead, including read rows so older history
+  stays outside the page. Only unseen unread notices are announced. A failed refresh stays due through backoff.
+  Opening the panel also refreshes this page. On wide polls after a full initial page, history exposed by an expired
+  broadcast stays quiet. Events outside the latest 50 can still be missed
+  (`src/test/bridgeNotifications.test.ts`).
 - **A backlog opens no popup:** when the list fetch at world entry failed, the first poll's unread notifications may
   be from before the session. The bridge marks that message `backlog`, and the HUD toasts them and opens no reward
   popup, as on a first load.

@@ -19,6 +19,10 @@ export const POLL_BACKOFF_MAX_S = 60
  *  stamped with its block's time and stored once the index has published that block (64
  *  confirmations and up to 150 more blocks, about 8 minutes) and the producer's 60 s pass ran. */
 export const POLL_LOOKBACK_MS = 15 * 60_000
+/** Use a scheduled poll to check the panel's page for older events that arrived late. */
+const PAGE_REFRESH_S = 60
+const PAGE_SIZE = 50
+const PANEL_QUERY = `limit=${PAGE_SIZE}&from=0`
 
 type NotificationRaw = {
   id: string
@@ -43,7 +47,7 @@ async function fetchList(query: string): Promise<AppNotification[]> {
 
 export function registerNotifications(ctx: Ctx): void {
   // The cursor is the newest timestamp the server has sent us, never the local clock, and `from`
-  // (the server's own `occurred_at >= from` bound) is the cursor less POLL_LOOKBACK_MS. Polling
+  // on a short poll is the cursor less POLL_LOOKBACK_MS. Polling
   // starts once the page has fetched the list (world entry), so the first poll never re-announces
   // what the panel already holds. If that fetch fails, polling starts anyway with no cursor.
   let armed = false
@@ -56,11 +60,20 @@ export function registerNotifications(ctx: Ctx): void {
   let inFlight = false
   let waitS = POLL_INTERVAL_S
   let elapsedS = 0
+  let sincePageS = 0
+  // History just outside a full initial page can surface when a broadcast expires.
+  // The service orders ties by descending id, so remember both parts of the boundary.
+  let oldest: { time: number; id: string } | undefined
   // Bumped on every account switch or disarm: an answer to a request sent under an older
   // generation belongs to the previous account and is dropped.
   let generation = 0
 
   const advance = (list: AppNotification[]): void => {
+    if (!listed && list.length === PAGE_SIZE) {
+      const last = list[PAGE_SIZE - 1]
+      const time = notificationTimeMs(last.timestamp)
+      if (time != null) oldest = { time, id: last.id }
+    }
     for (const n of list) {
       const t = notificationTimeMs(n.timestamp)
       if (t != null && (cursor == null || t > cursor)) cursor = t
@@ -71,10 +84,12 @@ export function registerNotifications(ctx: Ctx): void {
     generation++
     armed = false
     cursor = undefined
+    oldest = undefined
     listed = false
     seen = new Set()
     waitS = POLL_INTERVAL_S
     elapsedS = 0
+    sincePageS = 0
   }
 
   identity.onChange(disarm)
@@ -83,7 +98,7 @@ export function registerNotifications(ctx: Ctx): void {
     const gen = generation
     let notifications: AppNotification[]
     try {
-      notifications = await fetchList('limit=50&from=0')
+      notifications = await fetchList(PANEL_QUERY)
     } catch (e) {
       // Poll anyway, from no cursor: the backed-off poll keeps retrying, so a failed fetch at
       // world entry doesn't leave toasts off for the session.
@@ -91,6 +106,7 @@ export function registerNotifications(ctx: Ctx): void {
       throw e
     }
     if (gen !== generation) return
+    sincePageS = 0
     advance(notifications)
     for (const n of notifications) seen.add(n.id)
     listed = true
@@ -108,15 +124,21 @@ export function registerNotifications(ctx: Ctx): void {
   })
 
   const poll = async (gen: number): Promise<void> => {
-    // The server returns the newest 50 (`occurred_at DESC`), and the unread ones inside the
-    // look-back come back on every poll: with 50 or more newer unread ones a late-stored
-    // notification is cut off and shows only when the panel fetches the list.
-    const query = `onlyUnread=true&limit=50${cursor != null ? `&from=${Math.max(cursor - POLL_LOOKBACK_MS, 1)}` : ''}`
+    // Include read rows on the wider pass so old unread history beyond the panel's
+    // latest 50 cannot become a new toast. Keep the pass due until a request succeeds.
+    const refresh = cursor != null && sincePageS >= PAGE_REFRESH_S
+    const query = refresh ? PANEL_QUERY : `onlyUnread=true&limit=${PAGE_SIZE}${cursor != null ? `&from=${Math.max(cursor - POLL_LOOKBACK_MS, 1)}` : ''}`
     const unread = (await fetchList(query)).filter((n) => !n.read)
     // An account switch while the request was out: its answer belongs to the old account.
     if (gen !== generation || !armed) return
+    if (refresh) sincePageS = 0
     advance(unread)
-    const fresh = unread.filter((n) => !seen.has(n.id))
+    const fresh = unread.filter((n) => {
+      if (seen.has(n.id)) return false
+      if (!refresh || oldest == null) return true
+      const time = notificationTimeMs(n.timestamp)
+      return time != null && (time > oldest.time || (time === oldest.time && n.id > oldest.id))
+    })
     for (const n of fresh) seen.add(n.id)
     const backlog = !listed
     listed = true
@@ -133,6 +155,7 @@ export function registerNotifications(ctx: Ctx): void {
     }
     if (!armed || inFlight) return
     elapsedS += dt
+    sincePageS += dt
     if (elapsedS < waitS) return
     elapsedS = 0
     inFlight = true
