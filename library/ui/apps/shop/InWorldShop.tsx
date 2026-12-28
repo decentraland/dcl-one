@@ -1415,8 +1415,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     })
                   }}
                   onCheckout={checkout}
-                  // As Favourites' error: without the saved ids the hearts are off, and the cart says why.
-                  onRetryFavourites={favouriteIds.isError && favouriteIds.data == null ? () => void favouriteIds.refetch() : undefined}
+                  // As Favourites' error: without the saved ids the hearts are off, and the cart says why. A read with no
+                  // data clears the query's error while it is out (pending again), so the notice holds through Retry's read,
+                  // its button busy and still focused, while this query has failed before.
+                  onRetryFavourites={
+                    favouriteIds.data == null && (favouriteIds.isError || (favouriteIds.isFetching && favouriteIds.errorUpdateCount > 0))
+                      ? () => void favouriteIds.refetch()
+                      : undefined
+                  }
                   retryingFavourites={favouriteIds.isFetching}
                 />
               )}

@@ -274,31 +274,50 @@ describe('the in-world Shop’s cart', () => {
       expect(await screen.findByText("Your favourites couldn't be updated. Try again in a moment.")).toBeInTheDocument()
     })
 
-    /** The Shop's reads with the buyer's saved ids, counting them; while `state.fail` each read fails. */
-    function savedIds(state: { reads: number; fail: boolean; saved: string[] }): void {
+    /** The Shop's reads with the buyer's saved ids, counting them; while `state.fail` each read fails, and while `state.hold`
+     *  each waits for `release`. */
+    function savedIds(state: { reads: number; fail: boolean; saved: string[]; hold?: boolean }): { release: () => void } {
       serveCatalogue()
       const catalogue = globalThis.fetch
+      let release = (): void => undefined
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input instanceof Request ? input.url : input), location.href)
         if (!pathname.endsWith(`/v1/lists/${DEFAULT_LIST_ID}/picks`)) return catalogue(input, init)
         state.reads++
+        if (state.hold) await new Promise<void>((resolve) => (release = resolve))
         if (state.fail) return new Response('', { status: 500 })
         return Response.json({ ok: true, data: { results: state.saved.map((itemId) => ({ itemId })), total: state.saved.length } })
       })
+      return { release: () => release() }
     }
 
     it('says why the hearts are off when the saved ids can’t be read, and Retry brings them back with the cart open', async () => {
-      const state = { reads: 0, fail: true, saved: [row.id] }
-      savedIds(state)
+      const state = { reads: 0, fail: true, saved: [row.id], hold: false }
+      const { release } = savedIds(state)
       const cart = await openCart()
       const notice = await within(cart).findByText("Couldn't load your favourites.")
       expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
       expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
-      state.fail = false
       const reads = state.reads
-      await userEvent.click(within(cart).getByRole('button', { name: 'Retry' }))
+      const retry = within(cart).getByRole('button', { name: 'Retry' })
+      // While Retry's read is out the notice stays, its button busy and still focused; a second failure leaves it as it was.
+      state.hold = true
+      await userEvent.click(retry)
+      await waitFor(() => expect(state.reads).toBe(reads + 1))
+      expect(notice).toBeInTheDocument()
+      expect(retry).toHaveAttribute('aria-busy', 'true')
+      expect(retry).toHaveFocus()
+      release()
+      await waitFor(() => expect(retry).not.toHaveAttribute('aria-busy', 'true'))
+      expect(notice).toBeInTheDocument()
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      state.fail = false
+      await userEvent.click(retry)
+      await waitFor(() => expect(state.reads).toBe(reads + 2))
+      expect(retry).toHaveAttribute('aria-busy', 'true')
+      release()
       await waitFor(() => expect(heart(cart)).toHaveAttribute('aria-pressed', 'true'))
-      expect(state.reads).toBe(reads + 1)
+      expect(state.reads).toBe(reads + 2)
       expect(heart(cart)).not.toHaveAttribute('aria-disabled')
       expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
       expect(notice).not.toBeInTheDocument()
@@ -308,7 +327,9 @@ describe('the in-world Shop’s cart', () => {
     it('reads the saved ids at most once a minute however often the cart opens', async () => {
       const state = { reads: 0, fail: false, saved: [] as string[] }
       savedIds(state)
-      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+      // Only the clock is fake, and it stands still: each reopen is exactly 59 or 61 seconds after the first read.
+      const t0 = Date.now()
+      vi.useFakeTimers({ toFake: ['Date'], now: t0 })
       try {
         let cart = await openCart()
         await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
@@ -320,11 +341,11 @@ describe('the in-world Shop’s cart', () => {
           await userEvent.click(cartButton())
           return screen.findByRole('region', { name: 'Your cart' })
         }
-        vi.setSystemTime(Date.now() + 59_000)
+        vi.setSystemTime(t0 + 59_000)
         cart = await reopen()
         await act(async () => undefined)
         expect(state.reads).toBe(1)
-        vi.setSystemTime(Date.now() + 2_000)
+        vi.setSystemTime(t0 + 61_000)
         cart = await reopen()
         await waitFor(() => expect(state.reads).toBe(2))
         cart = await reopen()
