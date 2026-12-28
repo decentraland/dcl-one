@@ -482,6 +482,34 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(checkAgain).toHaveBeenCalledOnce()
     })
 
+    it.each([
+      ['', []],
+      [` What you sent before to ${ANA} can still go through.`, [ANA]]
+    ] as const)('should say that another transaction goes first when the transfer was refused for it (earlier one: "%s")', (earlier, stillOut) => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven
+          halfway
+          waits
+          stillOut={stillOut}
+          state={{ kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [given, { step: 'transfer', state: 'waiting' }] }}
+          txUrl="https://etherscan.io/tx/0xe"
+          onCheckAgain={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('heading', { name: "The transfer didn't go through" })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        `Another transaction from your account is on its way, so the transfer wasn't sent.${earlier} The NAME is still yours, but the other account already decides where it points.`
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/stopped before|Trying again/)
+      expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+      expect(screen.getByText('ENS record handed over')).toBeInTheDocument()
+    })
+
     it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
       expect(screen.getByRole('status')).toHaveTextContent(

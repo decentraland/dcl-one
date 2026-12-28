@@ -427,8 +427,11 @@ export class EthereumPurchaseStore {
       await turn(account, chainId, run);
     } catch (e) {
       // Refused before anything was sent. Whatever else fails here isn't.
-      if (e instanceof TurnTakenError) this.set({ waitsForAnother: { hash: null, earlierTransfer: false } });
-      else if (!(e instanceof SendLockUnavailableError)) throw e;
+      if (e instanceof TurnTakenError) {
+        this.set({ waitsForAnother: { hash: null, earlierTransfer: false } });
+        return this.fail("rejected", this.waitedCause());
+      }
+      if (!(e instanceof SendLockUnavailableError)) throw e;
       this.fail("rejected", null);
     }
   }
@@ -767,7 +770,7 @@ export class EthereumPurchaseStore {
     // Where it went is known, to this transfer's recipient or by an earlier one: nothing is waited for any more.
     this.set({ wentTo, ...halfway, ...(wentTo !== null ? { waitsForAnother: null } : {}) });
     if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
-    this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
+    this.fail("rejected", halfway.stillHeld === false ? "moved" : wentTo !== null && cause === "another-pending" ? null : cause);
   }
 
   /** Whether `hash` is a step of this purchase, from this tab or another. */
@@ -776,9 +779,17 @@ export class EthereumPurchaseStore {
   }
 
   /** Another purchase's step goes before this one's, or may be reaching the network: nothing more is sent until it is settled. */
-  private behind({ hash, earlierTransfer }: { hash: Hex; earlierTransfer: boolean }): Promise<void> {
+  private behind({ hash, earlierTransfer }: { hash: Hex | null; earlierTransfer: boolean }): Promise<void> {
     this.set({ waitsForAnother: { hash, earlierTransfer } });
-    return this.refused(null);
+    return this.refused(this.waitedCause());
+  }
+
+  /**
+   * Why a step that waits for another send wasn't sent, as a transfer says it: the screen it stops on may follow a step that
+   * went (a NAME's record), and says why the rest didn't. Other purchases keep their own words.
+   */
+  private waitedCause(): ShopEthereumRefusal | null {
+    return this.purchase.kind === "transfer" ? "another-pending" : null;
   }
 
   /**
@@ -827,7 +838,7 @@ export class EthereumPurchaseStore {
           return this.moved(intent, again.kind === "moved" ? again.plan : null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
-        if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: { hash: e.another, earlierTransfer: e.earlierTransfer } });
+        if (e instanceof SendRefusedError && e.reason === "behind") return this.behind({ hash: e.another, earlierTransfer: e.earlierTransfer });
         return this.refused(e instanceof SendRefusedError ? e.cause : null);
       }
       // So that a reload shows the price that was confirmed, whatever it would be quoted at then.

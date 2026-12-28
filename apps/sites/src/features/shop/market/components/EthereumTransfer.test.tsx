@@ -680,6 +680,32 @@ describe("an email account's transfer on Ethereum", () => {
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
     });
+
+    it.each([
+      ["known", "https://etherscan.io/tx/0xe"],
+      ["unknown", null],
+    ] as const)("should say that another transaction goes first once a NAME's rest was refused for it, linking it only when its hash is %s", async (_, other) => {
+      show({
+        review: null,
+        send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] },
+        waitsForAnother: { txUrl: other, earlierTransfer: false },
+        stillHeld: true,
+        stillGiven: true,
+        halfway: true,
+        // This try's record, which went: never the link of a screen saying that another transaction goes first.
+        txUrl: "https://etherscan.io/tx/0x4ec0",
+      });
+      open();
+      await toAddress();
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Another transaction from your account is on its way, so the transfer wasn't sent. The NAME is still yours, but the other account already decides where it points.",
+      );
+      if (other) expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", other);
+      else expect(screen.queryByRole("link")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+    });
   });
 
   describe("once it went", () => {

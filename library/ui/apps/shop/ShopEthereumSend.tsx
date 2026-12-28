@@ -45,7 +45,8 @@ export type ShopEthereumCompleteSteps =
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
  * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
- * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * than were reviewed (`estate-changed`), a NAME whose record went to its recipient isn't theirs anymore (`record-moved`), or
+ * another transaction from the account is on its way and goes first (`another-pending`).
  * For a listing taken down: someone bought it before (`bought`), or rented it (`rented`), which also keeps a LAND from being
  * claimed back.
  * For an offer the account accepts: it was taken, cancelled or ran out (`offer-ended`), or who made it can't pay it now
@@ -64,6 +65,7 @@ export type ShopEthereumRefusal =
   | 'estate-empty'
   | 'estate-changed'
   | 'record-moved'
+  | 'another-pending'
   | 'bought'
   | 'rented'
   | 'offer-ended'
@@ -309,6 +311,7 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over',
+  'another-pending': 'Another transaction from your account is on its way',
   bought: 'Someone already bought it',
   rented: 'Someone rented it',
   'offer-ended': 'This offer is no longer available',

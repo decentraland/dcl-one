@@ -746,6 +746,8 @@ describe("a transfer on Ethereum", () => {
       owner = BETO;
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot()).toMatchObject({ wentTo: BETO, waitsForAnother: null, send: { kind: "failed", reason: "rejected" } });
+      // Nothing is waited for once it is known where it went: no other transaction is said to go first.
+      expect(s.snapshot().send).not.toHaveProperty("cause");
       expect(signer.signed).toEqual([]);
     });
 
@@ -1035,6 +1037,63 @@ describe("a transfer on Ethereum", () => {
     };
     beforeEach(() => {
       chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 130_000n);
+    });
+
+    /** Its record goes, then the fee rises past what was confirmed before its own step. */
+    const feeRisesAfterRecord = async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        if (isRecord(raw)) chain.baseFee = 50_000_000_000n;
+        return hash;
+      };
+      expect(await s.confirm()).toBe(false);
+      chain.broadcast = broadcast;
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] });
+      return s;
+    };
+
+    it("should say that another transaction goes first when its new fee meets one, say it again while that one is on its way, and send the rest once it ends", async () => {
+      const s = await feeRisesAfterRecord();
+      // Meanwhile another tab sends a transfer of another token, which the node has.
+      const nonce = parseTransaction(raws[0]!).nonce! + 1;
+      const elsewhere = { purchase: purchaseKey(transfer(BETO, { tokenId: "8" }), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b6".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      const refusedForIt = {
+        send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] },
+        waitsForAnother: { hash: elsewhere.hash },
+        stillHeld: true,
+        stillGiven: true,
+      };
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot()).toMatchObject(refusedForIt);
+      expect(raws).toHaveLength(1);
+      // Read again while it is on its way: the same screen.
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ ...refusedForIt, review: null });
+      // Read again once it went through: the rest is reviewed at the fee now, and goes.
+      chain.receipts.set(elsewhere.hash, { status: 1, gasUsed: 130_000n, price: 1n, block: chain.block });
+      chain.minedNonce = BigInt(nonce + 1);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, waitsForAnother: null, review: { steps: ["transfer"] } });
+      expect(await s.confirm()).toBe(true);
+      expect(raws.map(isRecord)).toEqual([true, false]);
+      expect([controller, owner]).toEqual([ANA, ANA]);
+    });
+
+    it("should say that another transaction goes first, with no hash to link, when another send holds the account's turn", async () => {
+      const s = await feeRisesAfterRecord();
+      let release!: () => void;
+      const held = turn(account, TEST_CHAIN, () => new Promise<void>((done) => (release = done)));
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "another-pending" }, waitsForAnother: { hash: null } });
+      expect(raws).toHaveLength(1);
+      release();
+      await held;
     });
 
     it("should say both steps and the fee of both, then hand over the record and give the NAME", async () => {

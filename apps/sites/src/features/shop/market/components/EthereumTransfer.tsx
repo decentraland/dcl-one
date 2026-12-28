@@ -214,12 +214,15 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
   // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
   const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
+  // Refused because another transaction goes first: the link is that one's, or none while its hash isn't known. Not this
+  // try's, a NAME's record, which went.
+  const behindAnother = failed?.reason === "rejected" && failed.cause === "another-pending";
   if (view.send && !feeHeld)
     return (
       <ShopEthereumSend
         purpose="transfer"
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={behindAnother ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         wentTo={view.wentTo}
