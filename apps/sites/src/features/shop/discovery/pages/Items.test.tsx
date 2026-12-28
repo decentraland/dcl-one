@@ -270,9 +270,10 @@ describe("the collectibles grid", () => {
         fireEvent.click(screen.getByRole("button", { name: "Price" }));
         expect([box("Minimum"), box("Maximum")].map((field) => (field as HTMLInputElement).value)).toEqual(["", ""]);
         fireEvent.change(box("Maximum"), { target: { value: "20" } });
-        await waitFor(() => expect(reads(client).at(-1)!.searchParams.get(bounds[1]!)).toBe("20"));
-        expect(reads(client).at(-1)!.searchParams.get(bounds[0]!)).toBeNull();
-        expect(screen.getByTestId("where")).toHaveTextContent(`${own[1]}=20`);
+        await waitFor(() => expect(bounds.map((bound) => reads(client).at(-1)!.searchParams.get(bound))).toEqual([null, "20"]));
+        fireEvent.change(box("Minimum"), { target: { value: "10" } });
+        await waitFor(() => expect(bounds.map((bound) => reads(client).at(-1)!.searchParams.get(bound))).toEqual(["10", "20"]));
+        expect(screen.getByTestId("where")).toHaveTextContent(new RegExp(`${own[1]}=20&${own[0]}=10`));
       });
     });
 
