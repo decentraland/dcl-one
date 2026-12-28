@@ -61,7 +61,7 @@ export default function Creator() {
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
-  const unsold = useEthereumResaleAccess() !== "off" && !priced;
+  const unsold = useEthereumResaleAccess() !== "off" && !priced && category !== "emote";
   const sortOptions = unsold ? RESALE_SORTS : SORTS;
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const narrowing = {

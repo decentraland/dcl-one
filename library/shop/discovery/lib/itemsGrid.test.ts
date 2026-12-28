@@ -107,6 +107,27 @@ describe("itemsGrid", () => {
     });
   });
 
+  it("reads emotes on no network of their own, whatever the URL says, and keeps their sorts by name and relevance", () => {
+    for (const ethereumResales of [false, true]) {
+      const read = (query: string, q = "") => {
+        const params = new URLSearchParams(query);
+        return itemsGrid(readUrlFilters(params, itemsFilterDefaults(q, false, networkRequestedIn(params), ethereumResales)), q, false, { ethereumResales });
+      };
+      for (const network of ["ethereum", "polygon"]) {
+        for (const query of ["", "&priceMin=5", "&status=all", "&status=not_for_sale", "&status=not_for_sale&sort=name"]) {
+          const { fetchPage: _, ...grid } = read(`category=emote&network=${network}${query}`);
+          const { fetchPage: __, ...without } = read(`category=emote${query}`);
+          expect(grid, `${network}${query}`).toEqual(without);
+          expect(grid, `${network}${query}`).toMatchObject({ network: "all", resold: false, unsold: false });
+        }
+      }
+      expect(read("category=emote&network=ethereum")).toMatchObject({ defaultStatus: "on_sale", status: "on_sale", isUnified: true });
+      expect(read("category=emote&status=not_for_sale&sort=name").key).toEqual(["catalog-items", expect.objectContaining({ category: "emote", isOnSale: false, sortBy: "name" })]);
+      expect(read("category=emote&status=not_for_sale", "wave").sortOptions.map((s) => s.key)).toEqual(["relevance", "newest", "price-asc", "price-desc", "name"]);
+      expect(read("category=wearable&network=ethereum").network).toBe("ethereum");
+    }
+  });
+
   it("sends Smart with wearables only, on every read", () => {
     const read = (category: string, state: object, scope = {}) => itemsGrid({ ...itemsFilterDefaults("", false), category, smart: true, ...state }, "", false, scope);
     for (const [name, state, scope, field] of [
@@ -120,7 +141,8 @@ describe("itemsGrid", () => {
         expect(read(category, state, scope).key?.[1], name).toMatchObject({ category, [field]: true });
       }
       expect(read("emote", state, scope).smart, name).toBe(false);
-      expect(read("emote", state, scope).key?.[1], name).toMatchObject({ category: "emote", [field]: undefined });
+      const emotes = read("emote", state, scope).key?.[1] as Record<string, unknown>;
+      expect([emotes.category, emotes.isSmart, emotes.isWearableSmart], name).toEqual(["emote", undefined, undefined]);
     }
   });
 

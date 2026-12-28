@@ -522,6 +522,17 @@ describe("the other pages", () => {
     }
   });
 
+  it("primes the emotes whatever their network or status: none is on Ethereum", async () => {
+    const { client } = node([
+      { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },
+      { path: "/shop-api/v3/catalog/items", body: { data: [], total: 0 } },
+    ]);
+    for (const [query, key] of [["network=ethereum", ["shop-items", { category: "emote" }]], ["status=not_for_sale", ["catalog-items", { category: "emote", isOnSale: false }]]] as const) {
+      const emotes = await loadShopPage("items", { request: request(`/shop/items?category=emote&${query}`), params: {}, client, now, env: {} });
+      expect(own(emotes.data.queries)[0]?.[0], query).toMatchObject(key);
+    }
+  });
+
   it("primes the direct Collectibles page under an offset-specific hydration key", async () => {
     const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 120 } }]);
     const page = await loadShopPage("items", { request: request("/shop/items?q=hat&page=3"), params: {}, client, now, env: {} });

@@ -21,7 +21,7 @@ import { useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { useEthereumResaleAccess } from "../lib/ethereumResales";
-import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkRequestedIn } from "../lib/itemsGrid";
+import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkFor, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
 import { peekShopQuery } from "@shop/discovery/queryCache";
 import { listingKey } from "@shop/discovery/lib/listingKey";
@@ -80,8 +80,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const { subCategory, rarities, priceMin, priceMax } = filterState;
   const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
   // Ethereum's resales are priced in MANA and every other grid in Credits: a range typed for one says nothing of the other.
-  const inMana = (grid: { network: string; deals: boolean }) => ethereumResales && grid.network === "ethereum" && !grid.deals;
-  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ network, deals, ...patch }) !== resold ? { priceMin: "", priceMax: "" } : {}) });
+  const inMana = (grid: { category: string; network: string; deals: boolean }) => ethereumResales && networkFor(grid.category, grid.network, contracts) === "ethereum" && !grid.deals;
+  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? { priceMin: "", priceMax: "" } : {}) });
   const pickNetwork = (v: string) => setPriced({ network: v });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
@@ -136,7 +136,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     return <Navigate to={nameResaleAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
   }
 
-  const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
+  const pickCategory = (key: string) => setPriced({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
   const toggleRarity = (r: string) => setFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });
   const clearFilters = () => setFilters(filterDefaults);
 
@@ -190,7 +190,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             bodyShape={bodyShape}
             onBodyShape={category !== "emote" ? (v) => setFilters({ bodyShape: v }) : undefined}
             network={network}
-            onNetwork={contracts ? undefined : pickNetwork}
+            onNetwork={contracts || category === "emote" ? undefined : pickNetwork}
             status={status}
             onStatus={pickStatus}
             hideStatus={!!lockStatus}

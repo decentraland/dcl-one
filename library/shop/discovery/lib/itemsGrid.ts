@@ -52,7 +52,9 @@ export type ItemsGridScope = {
 
 /** The network filter's URL values, with the name the catalogue routes take. */
 const NETWORKS: Record<string, CatalogNetwork> = { ethereum: "ETHEREUM", polygon: "MATIC" };
-export const networkRequestedIn = (searchParams: FilterParams): string => searchParams.get("network") ?? "all";
+/** The network a grid reads: every emote is on Polygon, and a page already scoped to its contracts (an event) offers none. */
+export const networkFor = (category: string, network: string, contracts?: string[]): string => (!contracts && category !== "emote" && Object.hasOwn(NETWORKS, network) ? network : "all");
+export const networkRequestedIn = (searchParams: FilterParams): string => networkFor(searchParams.get("category") ?? "all", searchParams.get("network") ?? "all");
 
 /**
  * Items on Ethereum are sold as MANA resales only: without them (`ethereumResales`) nothing there is on sale, so they start on
@@ -103,8 +105,7 @@ export const dealsRequestedIn = (searchParams: FilterParams, creatorSales: boole
 
 export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales: boolean, { contracts, itemIds, hideNames = false, lockStatus, marketplace = false, ethereumResales = false }: ItemsGridScope = {}) {
   const { subCategory, rarities, priceMin, priceMax, sort } = filterState;
-  // A page already scoped to its contracts (an event) offers no network.
-  const network = !contracts && Object.hasOwn(NETWORKS, filterState.network) ? filterState.network : "all";
+  const network = networkFor(filterState.category, filterState.network, contracts);
   const defaultStatus = defaultStatusFor(!!q, network, ethereumResales);
   const bodyShape = ["male", "female", "unisex"].includes(filterState.bodyShape) ? filterState.bodyShape : "all";
   const deals = creatorSales && filterState.deals;
@@ -118,8 +119,8 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const dealsNotForSale = deals && status === "not_for_sale";
   // Ethereum's items are read with their owners' copies, which say what is on sale there and for how much.
   const resold = ethereumResales && network === "ethereum" && !deals;
-  // With them, what is not for sale on every network leaves out an item whose copies are on sale there.
-  const unsold = ethereumResales && network === "all" && status === "not_for_sale" && !deals;
+  // With them, what is not for sale on every network leaves out an item whose copies are on sale there. No emote is there.
+  const unsold = ethereumResales && network === "all" && category !== "emote" && status === "not_for_sale" && !deals;
   const isUnified = !resold && (status === "on_sale" || deals);
   const min = priceMin && !Number.isNaN(Number(priceMin)) ? Number(priceMin) : undefined;
   const max = priceMax && !Number.isNaN(Number(priceMax)) ? Number(priceMax) : undefined;

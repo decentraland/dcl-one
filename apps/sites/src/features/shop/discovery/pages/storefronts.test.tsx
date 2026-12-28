@@ -164,6 +164,14 @@ describe.each([
     expect(within(screen.getByTestId("sort-select")).queryByRole("option", { name: /name/i })).toBeNull();
   });
 
+  it("read the emotes not for sale once, by name too, and offer no network", async () => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?category=emote&status=not_for_sale&sort=name`, page);
+    await screen.findAllByTestId("card");
+    expect(grid(client).map((u) => [u.pathname, u.searchParams.get("isOnSale"), u.searchParams.get("sortBy")])).toEqual([["/shop-api/v3/catalog/items", "false", "name"]]);
+    expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
+  });
+
   it("keep one read of it for who doesn't", async () => {
     const client = mount(path, `${entry}?status=not_for_sale`, page);
     await screen.findAllByTestId("card");

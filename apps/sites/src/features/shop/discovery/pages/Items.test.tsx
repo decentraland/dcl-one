@@ -249,6 +249,46 @@ describe("the collectibles grid", () => {
       expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
     });
 
+    it("offers no network among emotes, ignores the one picked, and drops its range in MANA both ways", async () => {
+      const client = resold();
+      items("/shop/items?category=wearable&network=ethereum&priceMin=50", { client, marketplace: true });
+      const where = () => screen.getByTestId("where").textContent;
+      await screen.findByTestId("card");
+      expect(screen.getByRole("button", { name: "Advanced filters" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+      await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+      expect(lastUrl(client).searchParams.get("category")).toBe("emote");
+      for (const param of ["network", "minPriceCredits", "minPrice"]) expect(lastUrl(client).searchParams.has(param), param).toBe(false);
+      expect(where()).not.toContain("priceMin");
+      expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "Network" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Remove Ethereum/ })).toBeNull();
+      expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
+      fireEvent.change(screen.getByRole("spinbutton", { name: "Minimum price in Credits" }), { target: { value: "20" } });
+      await waitFor(() => expect(where()).toContain("priceMin=20"));
+      fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+      await waitFor(() => expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog"));
+      expect(where()).not.toContain("priceMin");
+      expect(lastUrl(client).searchParams.has("minPrice")).toBe(false);
+    });
+
+    it("keeps a range in Credits between emotes and wearables", async () => {
+      const client = resold();
+      items("/shop/items?category=wearable&priceMin=50", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+      await waitFor(() => expect(lastUrl(client).searchParams.get("category")).toBe("emote"));
+      expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
+    });
+
+    it("reads the emotes not for sale once, by name too", async () => {
+      const client = resold();
+      items("/shop/items?category=emote&status=not_for_sale&sort=name", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      const reads = client.calls.map((c) => new URL(c.url)).filter((u) => /catalog\/(items|unified)$|v2\/catalog$/.test(u.pathname) && u.searchParams.has("sortBy"));
+      expect(reads.map((u) => [u.pathname, u.searchParams.get("isOnSale"), u.searchParams.get("sortBy")])).toEqual([["/shop-api/v3/catalog/items", "false", "name"]]);
+    });
+
     it("keeps what an account without MANA had: every item, with no resale price", async () => {
       const client = catalogClient("ok", { "/v3/catalog/items": { data: [ethereumRow("15", "Pumpkin Mouth", null)], total: 1 } });
       items("/shop/items?network=ethereum", { client, marketplace: true, session: "web2", manaHeld: false });

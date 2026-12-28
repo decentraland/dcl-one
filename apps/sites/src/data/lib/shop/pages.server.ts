@@ -429,7 +429,7 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   const grid = itemsGrid(filters, q, ctx.creatorSales);
   const { key, skip } = itemsPageRequest(grid.key, itemsPageIndex(url.searchParams));
   // What is on sale on Ethereum are resales, which show by the visitor's session: the browser reads the grids they decide.
-  if (!key || (!grid.deals && (grid.network === "ethereum" || (grid.network === "all" && grid.status === "not_for_sale")))) return { queries: [], seo, status: 200 };
+  if (!key || (!grid.deals && (grid.network === "ethereum" || (grid.network === "all" && grid.category !== "emote" && grid.status === "not_for_sale")))) return { queries: [], seo, status: 200 };
   const page = await settle(publicRead(ctx, JSON.stringify(key), (signal) => grid.fetchPage(skip, { client, creatorSales: () => ctx.creatorSales, signal })));
   return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }
