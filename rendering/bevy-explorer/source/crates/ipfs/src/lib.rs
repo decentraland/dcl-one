@@ -1163,7 +1163,7 @@ pub fn map_realm_name(request: &str) -> String {
     if common::trusted_realm::is_world_name(request) {
         common::base_domain::url(
             common::base_domain::Service::WorldsServer,
-            &format!("/world/{request}"),
+            &format!("/world/{}", request.to_ascii_lowercase()),
         )
     } else {
         request.to_owned()
@@ -2907,9 +2907,28 @@ fn file_url_path(remote: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_entities_from_response, b64_split_at_key, ContentMap, EndpointConfig, IpfsContext,
-        IpfsModifier, ServerAbout,
+        active_entities_from_response, b64_split_at_key, map_realm_name, ContentMap,
+        EndpointConfig, IpfsContext, IpfsModifier, ServerAbout,
     };
+
+    #[test]
+    fn a_world_name_is_entered_at_the_worlds_server() {
+        let worlds = common::base_domain::service(common::base_domain::Service::WorldsServer);
+        for (realm, name) in [
+            ("boedo.dcl.eth", "boedo.dcl.eth"),
+            ("name.eth", "name.eth"),
+            ("Sub.Name.ETH", "sub.name.eth"),
+        ] {
+            assert_eq!(map_realm_name(realm), format!("{worlds}/world/{name}"));
+        }
+        for realm in [
+            "https://realm.example/name.eth",
+            "http://localhost:8000",
+            "main",
+        ] {
+            assert_eq!(map_realm_name(realm), realm);
+        }
+    }
 
     #[test]
     fn an_active_entity_without_an_id_is_left_out_and_the_others_stay() {

@@ -30,12 +30,18 @@ const TRUSTED_DOMAINS: [&str; 1] = ["decentraland.zone"];
 /// host, anything else stays on this one.
 const NO_HOST: &str = "base.invalid";
 
-/// Whether a realm request is a world name and not a url. This is the one test of it:
-/// `ipfs::map_realm_name` sends what passes to the deployment's own worlds server, and the trust
-/// rule below lets it in unasked for that reason, so the two cannot disagree about a string
-/// such as `http://evil.example/boedo.dcl.eth`.
+/// Whether a realm request is a world name (`name.dcl.eth`, `name.eth`, in any case) and not a url:
+/// non-empty labels of letters, digits and `-`, ending in `.eth`, so one path segment of the worlds
+/// server's routes. This is the one test of it: `ipfs::map_realm_name` sends what passes to the
+/// deployment's own worlds server, and the trust rule below lets it in unasked for that reason.
 pub fn is_world_name(realm: &str) -> bool {
-    realm.ends_with(".dcl.eth") && !realm.starts_with("https://")
+    realm.to_ascii_lowercase().ends_with(".eth")
+        && realm.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// Whether `url` is `service` or a path below it, on the same scheme, host and port.
@@ -170,6 +176,37 @@ mod tests {
             .map(|case| format!("{:?} ({})", case.realm, case.why))
             .collect();
         assert!(wrong.is_empty(), "not as the table says: {wrong:#?}");
+    }
+
+    #[test]
+    fn only_a_single_path_segment_is_a_world_name() {
+        for world in [
+            "boedo.dcl.eth",
+            "name.eth",
+            "a-b.dcl.eth",
+            "sub.name.eth",
+            "Boedo.DCL.ETH",
+        ] {
+            assert!(is_world_name(world), "{world}");
+        }
+        for world in [
+            "",
+            "..",
+            ".hidden",
+            ".eth",
+            "eth",
+            "a..eth",
+            "boedo",
+            "a/b.eth",
+            "a?b.eth",
+            "a#b.eth",
+            "a%2fb.eth",
+            "a b.eth",
+            "http://realm.example/boedo.dcl.eth",
+            "https://name.eth",
+        ] {
+            assert!(!is_world_name(world), "{world}");
+        }
     }
 
     #[test]
