@@ -10,6 +10,7 @@ import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits,
 import { encodeExecuteMetaTransaction, GaslessUnavailableError, SignatureDeclinedError } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { TxPendingError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { authorizeFailure } from '../shell/shop/manaFlow'
+import { WalletRefusal } from '../shell/shop/walletGuard'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
@@ -26,7 +27,7 @@ import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
-import type { ManaEvidence, ManaExecution } from '../shell/shop/manaEvidence'
+import type { ManaEvidence, ManaExecution } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -2649,6 +2650,8 @@ describe('the in-world purchase with MANA', () => {
       expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected'))).toBe("The authorization didn't go through. Try again.")
       expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected', { error: 'quota_reached', quota: 30 }))).toMatch(/^You've used all 30 fee-free transactions/)
       expect(authorizeFailure(new SignatureDeclinedError('Signature declined'))).toBe('You declined the authorization in your wallet.')
+      // The guard's own refusal says why, and isn't taken for the wallet's.
+      expect(authorizeFailure(new WalletRefusal('Your sign-in changed meanwhile. Open the item again to buy it.', 4100))).toBe('Your sign-in changed meanwhile. Open the item again to buy it.')
     })
 
     it('says a declined approval, and AUTHORIZE tries again', async () => {

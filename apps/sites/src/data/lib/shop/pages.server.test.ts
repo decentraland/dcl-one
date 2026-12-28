@@ -509,6 +509,14 @@ describe("the other pages", () => {
     expect(asked.at(-1)).toContain("first=48");
   });
 
+  it("primes the network in the URL, from the catalogue that lists every item on Ethereum", async () => {
+    const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 0 } }]);
+    const page = await loadShopPage("items", { request: request("/shop/items?network=ethereum"), params: {}, client, now, env: {} });
+    expect(own(page.data.queries)).toHaveLength(1);
+    expect(own(page.data.queries)[0]![0]).toMatchObject(["catalog-items", { network: "ETHEREUM" }]);
+    expect(asked.at(-1)).toContain("network=ETHEREUM");
+  });
+
   it("primes the direct Collectibles page under an offset-specific hydration key", async () => {
     const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 120 } }]);
     const page = await loadShopPage("items", { request: request("/shop/items?q=hat&page=3"), params: {}, client, now, env: {} });

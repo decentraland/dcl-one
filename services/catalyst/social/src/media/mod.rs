@@ -2,8 +2,10 @@
 //! `catalyrst-media`): a LibreTranslate-compatible `POST /translate` for the
 //! explorer's chat and community text, single or batch, over an external
 //! translation engine reached on the network ([`backend`]) with the answers
-//! cached per `(backend, target_lang, sha256(text))` in
-//! `social.translation_cache` ([`cache`]).
+//! cached per `(backend, target_lang, sha256(source, format, text))` in
+//! `social.translation_cache` ([`cache`]). A request names its languages as
+//! language tags and its format as `text` or `html` (400 otherwise), and
+//! spends the budgets of [`translate::Limits`] (429 past them).
 //!
 //! The engine is an external runtime: LibreTranslate (`TRANSLATE_BACKEND=http`)
 //! or an OpenAI-compatible chat endpoint (`llm`). Without one the route
@@ -204,11 +206,15 @@ pub struct MediaState {
     pub pool: PgPool,
     pub settings: Settings,
     pub backend: Backend,
+    pub translate_limits: translate::Limits,
     /// The guarded client `/convert` fetches user-named URLs through.
     pub http: Outbound,
     pub convert_cache: crate::shared::cache::TtlMap<String, convert::Converted>,
     pub convert_slots: convert::Slots,
+    pub originals: convert::OriginalLimits,
     pub convert_sources: ConvertSources,
+    /// Keep a stored original in place while `/convert` sends it.
+    pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 
 /// Where `/convert` reads a source from. The default reads nothing: every
@@ -255,6 +261,13 @@ impl ConvertSources {
 
 pub type SharedState = Arc<MediaState>;
 
+/// `http` without a read timeout, which would count the time a slow client takes: `/convert`
+/// limits each read itself.
+fn convert_client(http: Outbound) -> Outbound {
+    let connect = Some(Duration::from_secs(8));
+    http.provider_profile(connect, None).unwrap_or(http)
+}
+
 impl MediaState {
     /// The engine is operator-configured (like `ETH_RPC_URL`, a loopback
     /// LibreTranslate is a normal deployment), so it is called through the
@@ -263,12 +276,15 @@ impl MediaState {
         let backend = Backend::build(&settings, http.raw().clone());
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
-            http,
+            http: convert_client(http),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            originals: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
     }
 
@@ -276,13 +292,22 @@ impl MediaState {
     pub fn with_backend(pool: PgPool, settings: Settings, backend: Backend) -> Self {
         Self {
             pool,
+            translate_limits: translate::Limits::new(&settings),
             settings,
             backend,
             http: Outbound::for_tests(),
             convert_cache: convert::cache(),
             convert_slots: convert::slots(),
+            originals: Default::default(),
             convert_sources: ConvertSources::default(),
+            handoff_pins: Default::default(),
         }
+    }
+
+    /// Tests: `/translate` under budgets of their own.
+    pub fn with_translate_limits(mut self, limits: translate::Limits) -> Self {
+        self.translate_limits = limits;
+        self
     }
 
     pub fn with_convert_sources(mut self, sources: ConvertSources) -> Self {
@@ -298,7 +323,7 @@ impl MediaState {
 
     /// Tests: `/convert` through `http` (a guarded client, or one admitting a loopback stub).
     pub fn with_http(mut self, http: Outbound) -> Self {
-        self.http = http;
+        self.http = convert_client(http);
         self
     }
 

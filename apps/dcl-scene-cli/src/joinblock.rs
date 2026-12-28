@@ -603,7 +603,7 @@ impl JoinBlock {
             "dcl-scene-cli start --tunnel wss://<tunnel-host>   (public https realm)",
         );
         out.push_str(
-            "  no tunnel service? dcl-scene-cli start --tunnel help   prints a zero-infra ssh -R recipe\n",
+            "  no tunnel service? dcl-scene-cli start --tunnel help   says how to run one\n",
         );
     }
 

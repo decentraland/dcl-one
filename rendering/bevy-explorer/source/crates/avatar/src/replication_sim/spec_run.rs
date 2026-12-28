@@ -1303,6 +1303,7 @@ mod tests {
                 pos: f.pos,
                 yaw: f.yaw,
                 selection: None,
+                clip_speed: 1.0,
                 t_play: None,
                 playback: None,
                 ground: None,

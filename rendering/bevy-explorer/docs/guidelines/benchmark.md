@@ -161,6 +161,30 @@ can also include a release build.
   change`, `⚠️ not compared` (no base run), `⚠️ no results` or `⚠️ results unreadable`. A cell is
   one laptop's own verdicts: unlike the headline, it does not wait for a second laptop.
 
+### Frame spikes at world entry
+
+Run `benchmark report results --entry --out entry.md` on the same result folders to add an
+*Entry intervals* table to each laptop. It reads the existing CSVs and leaves every full-session
+metric, exclusion, verdict and machine line unchanged. Keep the whole 90 s as the acceptance
+measurement. The extra rows help pick intervals for a separate trace.
+
+Each row names the build and original run number. **Peak frame** is the CSV frame ID of the
+longest CPU interval (first on ties). **Start** is the sum of the preceding CPU intervals, in
+milliseconds from the first recorded interval. **Over 100 ms** counts intervals strictly above
+100 ms that start in the first two seconds, then in the whole file. Compare the mean of the
+slowest 1% over the full file with that for intervals starting from 15 s up to but excluding
+90 s. An interval crossing a boundary belongs to the window it starts in. A dash means the
+window has no samples or the frame IDs or elapsed times could not be read.
+
+Capture a separate Chrome trace from before the first ring is ready through at least five
+measured seconds. Record the first presented world frame, the `Measuring` transition and the
+render completions feeding `Time<Real>`. Match the interval between those completions to the
+CSV. The CPU interval is two to three frames behind the row's frame ID (see [Files](#files)).
+The first CSV packet can arrive later still. For a grass comparison, apply `/session_graphics grass low` or
+`/session_graphics grass off` before placement and verify `grassTufts` with `/landscape`.
+Hiding the layer alone still allows placement. Keep the same cache policy, reverse the starting
+build in a second leg and keep traces and raw logs private.
+
 ### Reading the results
 
 Each section is a table, **Metric | Baseline | Change | Δ | Result**: *Samples* (the median rows
@@ -550,10 +574,10 @@ PR web app. Use a matching locally built runner to develop a stream format chang
 | `fetch` | Downloads or unpacks a web app (a folder, a `.zip` or the URL of one) into `--dir`. Under Actions only a folder or a `.zip` on the machine: an address or a network path (`\\host\share`, `//host/share`) is refused. |
 | `measure` | Change, base, release, change, base, release ... (`--runs` 3, `--settle` 15 s); the base (`--base-dir`) and the release (`--release-dir`) are each optional, and `--release-not-measured` writes `release_not_measured.txt` for a release the leg could not run. Each run's files become `change_build_<i>.csv/.log`, `base_build_<i>.csv/.log` and `release_build_<i>.csv/.log`, then `runs_on.txt` holds `--label`. Before its first run, `measure` removes `runs_on.txt`, `release_not_measured.txt` and every `change_build_<n>`, `base_build_<n>` and `release_build_<n>` `.csv`, `.csv.partial` and `.log` an earlier session left in `--out` (the warm-ups' `<build>.log` and the app folders stay), and before each run its own three files, so a run that crashes is never reported with an earlier session's files. `--base-query` (`BASE_EXTRA_QUERY`) adds page parameters to the base runs only, after `--query`, replacing any `--query` parameter with the same key. |
 | `leg` | `fetch` the builds (`--change`, and optionally `--base` and `--release`), warm each up, `measure`: the whole leg by hand. Its label is `local-chrome` unless `--label` gives one; `--base-query` as for `measure`, the base's warm-up included. |
-| `report [DIR]` | The report ([The report](#the-report)) of every folder under `DIR` (the working directory by default) that holds a `runs_on.txt`, written to `--out` (`summary.md` by default). The header takes `--title` (`Benchmark` by default), `--pr`, `--change`, `--base` and `--release` (how it names the builds) and `--run-url`; `--expected-runs` (3 by default: fewer CSVs mean crashed runs) and `--expected-labels` (comma-separated: one without results gets a line) shape the notes. `--machines` also writes each laptop's verdicts, a line each ([The report](#the-report)). |
+| `report [DIR]` | The report ([The report](#the-report)) of every folder under `DIR` (the working directory by default) that holds a `runs_on.txt`, written to `--out` (`summary.md` by default). The header takes `--title` (`Benchmark` by default), `--pr`, `--change`, `--base` and `--release` (how it names the builds) and `--run-url`; `--expected-runs` (3 by default: fewer CSVs mean crashed runs) and `--expected-labels` (comma-separated: one without results gets a line) shape the notes. `--machines` also writes each laptop's verdicts, a line each ([The report](#the-report)). `--entry` adds [per-run frame timings](#frame-spikes-at-world-entry). |
 
-Every option but five has an environment variable (`benchmark <command> --help` lists them), so a
-workflow step needs no shell-specific syntax: `--keep-service-worker` (by hand only), `leg`'s
+Most options have an environment variable (`benchmark <command> --help` lists them), so a
+workflow step needs no shell-specific syntax. `--keep-service-worker` (by hand only), `report --entry`, `leg`'s
 `--change`, `--base` and `--release` and `fetch`'s `--source` have none. `--chrome-arg` takes its flags from
 `CHROME_EXTRA_ARGS`, space-separated, which `--help` does not list. `report` reads
 `GITHUB_STEP_SUMMARY`, `RUN_NAME`, `PR_NUMBER`, `CHANGE_DESCRIPTION`, `BASE_DESCRIPTION`,

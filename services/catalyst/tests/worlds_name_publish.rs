@@ -13,8 +13,6 @@
 //! outside host; ownership is still the names index's. Needs
 //! CATALYST_TEST_DATABASE_URL; skipped without it.
 
-use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use alloy::signers::{Signer, local::PrivateKeySigner};
@@ -22,7 +20,7 @@ use catalyst::auth::hash::hash_bytes_v1;
 use catalyst::db::scratch::{OwnedDatabase, Schema};
 use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 /// The NAME's holder.
 const HOLDER_KEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
@@ -143,37 +141,6 @@ async fn publish(
     (status, value, entity_id)
 }
 
-/// The serve's log, for a failure message.
-fn log_tail(root: &Path) -> String {
-    let log = std::fs::read_to_string(root.join("serve.log")).unwrap_or_default();
-    let lines: Vec<&str> = log.lines().collect();
-    lines[lines.len().saturating_sub(40)..].join("\n")
-}
-
-async fn wait_healthy(child: &mut Child, client: &reqwest::Client, base: &str, root: &Path) {
-    let ready = tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve exited before it answered /health:\n{}",
-                log_tail(root)
-            );
-            if let Ok(resp) = client.get(format!("{base}/health")).send().await
-                && resp.status().is_success()
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await;
-    assert!(
-        ready.is_ok(),
-        "serve never answered /health:\n{}",
-        log_tail(root)
-    );
-}
-
 /// Publishes the Ethereum nft fold at block 100, `age_minutes` ago, with the
 /// Polygon one beside it; the cursor's update acknowledges the fold's
 /// writes.
@@ -225,21 +192,13 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         .await
         .unwrap();
 
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = format!("http://127.0.0.1:{port}");
-    let log = std::fs::File::create(root.join("serve.log")).unwrap();
-    let log_out = log.try_clone().unwrap();
+    let log = root.join("serve.log");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
         .current_dir(&root)
         .env("DATABASE_URL", &db.url)
         .env("HTTP_SERVER_HOST", "127.0.0.1")
-        .env("HTTP_SERVER_PORT", port.to_string())
         .env("SERVE_METRICS_BIND", "127.0.0.1:0")
         .env("SERVE_STANDALONE", "true")
         .env("FLEET_JOBS_ENABLED", "false")
@@ -254,19 +213,16 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         .env("ETH_NETWORK", "mainnet")
         .env("MARKETPLACE_NFT_INDEX_ENABLED", "true")
         .env("WORLDS_WRITES_ENABLED", "true")
-        .env("RUST_LOG", "info")
-        .kill_on_drop(true)
-        .stdout(Stdio::from(log_out))
-        .stderr(Stdio::from(log));
+        .env("RUST_LOG", "info");
     for variable in SUBGRAPH_URLS {
         cmd.env(variable, "");
     }
-    let mut child = cmd.spawn().unwrap();
+    let (mut child, base) =
+        crate::serve::start(cmd, "worlds", &log, crate::serve::free_port()).await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
-    wait_healthy(&mut child, &client, &base, &root).await;
 
     // Someone who holds no NAME cannot publish it (the worlds server's 400).
     let (status, body, _) = publish(&client, &base, &world, STRANGER_KEY).await;
@@ -274,7 +230,7 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         status,
         400,
         "a stranger's publish: {body}\n{}",
-        log_tail(&root)
+        crate::serve::tail(&log)
     );
     assert!(
         body["message"]
@@ -291,7 +247,7 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         status,
         200,
         "the holder's publish: {body}\n{}",
-        log_tail(&root)
+        crate::serve::tail(&log)
     );
     assert_eq!(
         body["message"].as_str().map(|m| m.contains(&world)),
@@ -320,7 +276,7 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
             status,
             503,
             "a stale names index: {body}\n{}",
-            log_tail(&root)
+            crate::serve::tail(&log)
         );
         assert_eq!(body["source"], "nft-index", "{body}");
         assert_eq!(body["configure"], "MARKETPLACE_NFT_INDEX_ENABLED", "{body}");
@@ -333,7 +289,12 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
     }
     publish_names(&db.pool, 0).await;
     let (status, body, _) = publish(&client, &base, &world, HOLDER_KEY).await;
-    assert_eq!(status, 200, "republished: {body}\n{}", log_tail(&root));
+    assert_eq!(
+        status,
+        200,
+        "republished: {body}\n{}",
+        crate::serve::tail(&log)
+    );
 
     child.kill().await.unwrap();
     db.drop().await;

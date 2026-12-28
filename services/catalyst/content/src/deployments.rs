@@ -22,29 +22,24 @@ const VALID_DEPLOYMENT_FIELDS: &[&str] = &["pointers", "content", "metadata", "a
 
 const MAX_DEPLOYMENT_FILTER_VALUES: usize = 1000;
 
-pub(crate) fn normalize_query_string(qs: &str) -> String {
-    let mut pairs: Vec<&str> = qs.split('&').filter(|s| !s.is_empty()).collect();
-    pairs.sort_unstable();
-    pairs.join("&")
-}
-
-/// Answers come out of the 5 s memo keyed by the normalized query string,
-/// prefixed by the durable flush epoch and route so an old fill cannot become
-/// current after an operator flush.
+/// Answers come out of the 5 s memo keyed by the options read from the query,
+/// so only the parameters the route knows tell two requests apart, prefixed by
+/// the durable flush epoch and route so an old fill cannot become current
+/// after an operator flush.
 /// The memo is internal: as upstream, the response carries no `cache-control`.
 pub async fn get_deployments(
     State(state): State<SharedState>,
     request: Request,
 ) -> AppResult<Response> {
-    let query_string = request.uri().query().unwrap_or("").to_string();
-    let cache_key = format!("deployments:{}", normalize_query_string(&query_string));
-    let cache_key = state.cache_epoch.key(&cache_key);
+    let params = parse_query_string(request.uri().query().unwrap_or(""));
+    let options = parse_deployment_query_options(&params)?;
+    let cache_key = state.cache_epoch.key(&format!("deployments:{options:?}"));
     let state_in_fetch = state.clone();
 
     let response_bytes = state
         .deployments_cache
-        .get_or_fetch(cache_key, move || async move {
-            fetch_deployments_response(&state_in_fetch, &query_string).await
+        .get_or_fetch_shared(cache_key, move || async move {
+            fetch_deployments_response(&state_in_fetch, &options).await
         })
         .await?;
 
@@ -55,13 +50,13 @@ pub async fn get_deployments(
         .expect("a constant status and header always build a response"))
 }
 
-async fn fetch_deployments_response(state: &SharedState, query_string: &str) -> AppResult<Bytes> {
-    let params = parse_query_string(query_string);
-    let options = parse_deployment_query_options(&params)?;
-
+async fn fetch_deployments_response(
+    state: &SharedState,
+    options: &DeploymentQueryOptions,
+) -> AppResult<Bytes> {
     let result = tokio::time::timeout(
         state.settings.deployments_query_timeout,
-        queries::get_deployments(&state.pool, &options),
+        queries::get_deployments(&state.pool, options),
     )
     .await
     .map_err(|_| {
@@ -86,7 +81,7 @@ async fn fetch_deployments_response(state: &SharedState, query_string: &str) -> 
 
     let next = if result.pagination.more_data && !deployments.is_empty() {
         Some(calculate_next_relative_path(
-            &options,
+            options,
             &deployments[deployments.len() - 1],
         ))
     } else {
@@ -306,6 +301,7 @@ fn calculate_next_relative_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query_params::MAX_QUERY_PARAMS;
 
     #[test]
     fn no_implicit_time_window_when_client_sends_no_time_filters() {
@@ -487,10 +483,14 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_ignores_parameter_order() {
-        assert_eq!(
-            normalize_query_string("entityType=scene&limit=10"),
-            normalize_query_string("limit=10&entityType=scene")
-        );
+    fn the_first_sort_field_and_the_parameter_cap_decide_a_history_query() {
+        for alias in ["sortingField", "sortingField[0]", "sorting%46ield"] {
+            let valid = format!("sortingField=entityTimestamp&{alias}=bad");
+            let invalid = format!("{alias}=bad&sortingField=entityTimestamp");
+            assert!(parse_deployment_query_options(&parse_query_string(&valid)).is_ok());
+            assert!(parse_deployment_query_options(&parse_query_string(&invalid)).is_err());
+        }
+        let beyond_cap = format!("{}sortingField=bad", "&".repeat(MAX_QUERY_PARAMS));
+        assert!(parse_deployment_query_options(&parse_query_string(&beyond_cap)).is_ok());
     }
 }

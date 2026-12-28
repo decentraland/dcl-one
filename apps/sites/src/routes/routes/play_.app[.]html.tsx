@@ -1,3 +1,4 @@
+import { preloadPlayEngine } from "@play/lib/preload";
 import { useEffect, useRef } from "react";
 
 import { SAME_ORIGIN_FRAMES } from "../lib/play-framing";
@@ -48,6 +49,7 @@ export default function PlayApp() {
     if (!container) return;
     let unmount: (() => void) | undefined;
     let cancelled = false;
+    void preloadPlayEngine();
     void import("@play/mount").then(async (m) => {
       if (cancelled) return;
       unmount = await m.mountPlayApp(container);

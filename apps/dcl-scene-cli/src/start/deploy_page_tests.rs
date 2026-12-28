@@ -342,6 +342,7 @@ fn capture_design(file: &str, badge: &'static str, tok: &'static str, card: &str
         host: "127.0.0.1:8001",
         account: Some(ADDR.into()),
         token: tok,
+        read_only: false,
     };
     let body = format!(
         r#"<main class="dash"><section id="target" class="sec">{card}</section></main><script>{TARGET_SCRIPT}</script>"#
@@ -1529,6 +1530,157 @@ async fn the_connect_post_is_gated_and_off_in_dry_runs() {
         "the dry-run seam stops the request before any network"
     );
     assert!(connect_slot(&st).is_none(), "nothing was left pending");
+}
+
+/// The pending row repeats the code the authorize page asks for, and the
+/// link carries the reader, never the secret. The code is derived from the
+/// link, so it matches an approval to this request and nothing more.
+#[test]
+fn a_pending_sign_in_shows_the_code_the_authorize_page_asks_for() {
+    let secret = "22".repeat(32);
+    let reader = deploy_rights::relay_reader(&secret);
+    let url = format!("https://example.com/auth/native?id=abc&reader={reader}");
+    let row = account_row(
+        None,
+        Some(&Connect {
+            id: "abc".to_string(),
+            url: url.clone(),
+            code: "007628".to_string(),
+            state: ConnectState::Waiting,
+        }),
+    );
+    assert!(
+        row.contains(r#"<strong id="connect-code">007 628</strong>"#),
+        "{row}"
+    );
+    assert!(!url.contains(&secret) && !row.contains(&secret));
+}
+
+fn example_bases() -> deploy_rights::AuthBases {
+    deploy_rights::AuthBases {
+        page: "https://example.com/auth/native".to_string(),
+        // Nothing listens here: the wait keeps retrying and ends with the test.
+        relay: "http://127.0.0.1:9/internal/native-auth-relay".to_string(),
+    }
+}
+
+async fn served_connect(st: &Arc<AppState>) -> Response {
+    target_connect_page(State(st.clone()), HeaderMap::new()).await
+}
+
+/// The bar offers the sign-in on every page, so a sign-in started from the
+/// Deploy page has to land on a page of this preview that shows the code and
+/// links to the authorize page in plain markup, with no script involved.
+#[tokio::test]
+async fn a_sign_in_started_outside_target_lands_on_a_page_showing_the_code() {
+    let (_dir, project) = gather("connectelsewhere");
+    let st = state(project);
+    let deploy = body_of(fetch(&st, LOCAL).await).await;
+    assert!(
+        deploy.contains(r#"<form method="post" action="/target/connect">"#)
+            && deploy.contains(">Connect with DCL</button>"),
+        "the Deploy page's bar starts the sign-in with a plain form: {deploy}"
+    );
+    assert!(
+        !include_str!("target.js").contains("/target/connect"),
+        "no page's script changes where the connect form lands"
+    );
+
+    let nothing = served_connect(&st).await;
+    assert_eq!(nothing.status(), StatusCode::SEE_OTHER);
+    assert_eq!(nothing.headers()["location"], "/target");
+
+    let started = begin_connect(&st, example_bases(), &HeaderMap::new());
+    assert_eq!(started.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        started.headers()["location"],
+        "/target/connect",
+        "the POST answers with this preview's own page, whatever page drew the button"
+    );
+    let pending = connect_slot(&st).clone().expect("a sign-in is pending");
+    let landed = served_connect(&st).await;
+    assert_eq!(landed.status(), StatusCode::OK);
+    let html = body_of(landed).await;
+    let panel = &html[html
+        .find(r#"id="connect-pending""#)
+        .expect("the pending panel")..];
+    let panel = &panel[..panel.find("</div>").unwrap()];
+    assert!(
+        panel.contains(&format!(
+            r#"<strong id="connect-code">{} {}</strong>"#,
+            &pending.code[..3],
+            &pending.code[3..]
+        )),
+        "the code is in the markup: {panel}"
+    );
+    assert!(
+        panel.contains(&format!(
+            r#"href="{}" target="_blank" rel="noopener">Open the authorize page</a>"#,
+            super::super::chrome::esc(&pending.url)
+        )) && pending
+            .url
+            .starts_with("https://example.com/auth/native?id="),
+        "an ordinary link opens the authorize page: {panel}"
+    );
+    assert!(
+        panel.contains(r#"<noscript><meta http-equiv="refresh" content="3"></noscript>"#),
+        "without scripts the page still follows the sign-in: {panel}"
+    );
+
+    let first = pending.code.clone();
+    let mut proxied = HeaderMap::new();
+    proxied.insert("x-forwarded-prefix", "/preview".parse().unwrap());
+    let again = begin_connect(&st, example_bases(), &proxied);
+    assert_eq!(again.headers()["location"], "/preview/target/connect");
+    let html = body_of(served_connect(&st).await).await;
+    let second = connect_slot(&st).clone().unwrap();
+    assert!(
+        second.id != pending.id
+            && html.contains(&format!(r#"data-request="{}""#, second.id))
+            && (second.code == first
+                || !html.contains(&format!("{} {}", &first[..3], &first[3..]))),
+        "starting again shows the new request, not the one it replaced: {html}"
+    );
+    *connect_slot(&st) = None;
+}
+
+/// A wait that outlived its request reports nothing: only the pending
+/// request's own wait may mark it failed, and an approval clears the slot.
+#[test]
+fn an_abandoned_wait_leaves_a_newer_sign_in_pending() {
+    let (_dir, project) = gather("connectstale");
+    let st = state(project);
+    let pending = |id: &str| Connect {
+        id: id.to_string(),
+        url: "https://example.com/auth/native?id=x".to_string(),
+        code: "123456".to_string(),
+        state: ConnectState::Waiting,
+    };
+    *connect_slot(&st) = Some(pending("second"));
+
+    settle_connect(&st, "first", Err("the sign-in expired".to_string()));
+    assert!(
+        matches!(
+            connect_slot(&st).as_ref().map(|c| &c.state),
+            Some(ConnectState::Waiting)
+        ),
+        "the newer request is still waiting and still shows its code"
+    );
+
+    settle_connect(&st, "second", Err("the sign-in expired".to_string()));
+    assert!(matches!(
+        connect_slot(&st).as_ref().map(|c| &c.state),
+        Some(ConnectState::Failed(why)) if why == "the sign-in expired"
+    ));
+    let failed = connect_slot(&st).clone().unwrap();
+    assert!(
+        connect_panel(&failed, "").contains("The sign-in did not finish"),
+        "the sign-in page says why instead of showing a code"
+    );
+
+    *connect_slot(&st) = Some(pending("third"));
+    settle_connect(&st, "third", Ok(()));
+    assert!(connect_slot(&st).is_none());
 }
 
 /// A finished run is history: the ring for this process, the JSONL for the

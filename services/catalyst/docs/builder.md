@@ -418,7 +418,15 @@ Decentraland's creators website, which is the API that site calls and ends in
 `SLACK_BOT_TOKEN` is also the bot social's Slack notices use: set alone, it
 leaves the curators' notices off.
 `SLACK_CURATION_CHANNEL` turns them on; set without the token, the node
-refuses to start.
+refuses to start. The bot posts each review in a thread of its own (one
+per review across replicas: a root is posted only under the collection's
+claim), with the review's state as reactions on its first message, and, while the
+review flow (`builder-auto-curation-review-flow`) is on, reports each
+verdict there with the validator's pictures: it needs the `chat:write`,
+`reactions:write` and `files:write` scopes, and `files:read` keeps a
+report's items in order without a fixed pause. A review awaiting a
+curator, which is a collection the committee's queue lists to review, is
+marked with the custom emoji `review-pls`, which the workspace must have.
 
 | Service | Settings | Without them |
 | --- | --- | --- |

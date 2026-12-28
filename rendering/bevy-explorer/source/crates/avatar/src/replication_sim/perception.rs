@@ -393,6 +393,17 @@ fn crossing(x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     }
 }
 
+/// Where `points`, `(x, y)` in order of `x`, first rise past zero: from at or under it to over it,
+/// in a straight line between those two; `None` when they never do. Points over zero from the
+/// first one on wait to fall back first: an avatar running late is still past the bar from the
+/// event before.
+fn rise_past(points: &[(f64, f64)]) -> Option<f64> {
+    points
+        .windows(2)
+        .find(|w| w[0].1 <= 0.0 && w[1].1 > 0.0)
+        .map(|w| crossing(w[0].0, w[1].0, w[0].1, w[1].1))
+}
+
 /// The `p`th percentile of the numbers among `values`, as the rig reads one ([`quantile`]).
 fn q(values: &[f64], p: usize) -> f64 {
     let mut finite: Vec<f32> = values
@@ -1089,6 +1100,17 @@ fn on_the_grid(p: &mut Perception, track: &Track, observer: &[Sample], frames: &
         .iter()
         .map(|t| drawn_velocity(&track.times, |j| track.frames[j].pos, *t))
         .collect();
+    // M4's source: drawn at the observer's own frames, read at the grid time's playhead shift held
+    // over them, as the velocity jumps read it, so the frame rate's steps cancel and a playhead's
+    // change of rate does not
+    let g_vs_seen: Vec<Vec3> = grid
+        .iter()
+        .zip(&g_tau)
+        .map(|(g, tau)| {
+            let shift = g - tau;
+            drawn_velocity(&times, |j| track.at(times[j] - shift), *g)
+        })
+        .collect();
     // where both frames around the grid's time are kept by `keep`
     let on_grid = |keep: &dyn Fn(&Frame) -> bool| -> Vec<bool> {
         grid.iter()
@@ -1157,7 +1179,10 @@ fn on_the_grid(p: &mut Perception, track: &Track, observer: &[Sample], frames: &
         }
         let across = |v: &Vec3| [f64::from(v.x), f64::from(v.z)];
         let o = low_pass(&g_vo[a..b].iter().map(across).collect::<Vec<_>>(), GRID);
-        let s = low_pass(&g_vs[a..b].iter().map(across).collect::<Vec<_>>(), GRID);
+        let s = low_pass(
+            &g_vs_seen[a..b].iter().map(across).collect::<Vec<_>>(),
+            GRID,
+        );
         perceived.extend(
             o.iter()
                 .zip(&s)
@@ -1382,6 +1407,10 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
     let source = track.frames;
     let (take_offs, landings) = track.take_offs_and_landings();
     let (mut count, mut lags, mut dips, mut ratios) = (0u32, Vec::new(), Vec::new(), Vec::new());
+    // where the avatar's climb passed half of the take-off before, on the playhead: the next one,
+    // an air jump, is looked for after it, so a late avatar's rise from the ground jump is not
+    // taken for the air jump's
+    let mut risen_at = f64::NEG_INFINITY;
     for (n, a) in take_offs.iter().copied().enumerate() {
         let next = take_offs.get(n + 1).copied();
         let land = landings
@@ -1407,8 +1436,9 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             continue;
         };
         let half = f64::from(climb(&source[a], after)) / 2.0;
+        let from = (t_to - JUMP_NEAR).max(risen_at);
         let near: Vec<usize> = (0..frames.len())
-            .filter(|i| (t_to - JUMP_NEAR..t_end.min(t_to + LAG_SEARCH)).contains(&frames[*i].tau))
+            .filter(|i| (from..t_end.min(t_to + LAG_SEARCH)).contains(&frames[*i].tau))
             .collect();
         let rises: Vec<(f64, f64)> = near
             .windows(2)
@@ -1419,14 +1449,13 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
                 ((frames[i].tau + frames[j].tau) / 2.0, rise)
             })
             .collect();
-        match rises.iter().position(|(_, rise)| *rise > 0.0) {
-            Some(k) if k > 0 => {
-                let ((x0, y0), (x1, y1)) = (rises[k - 1], rises[k]);
-                lags.push((crossing(x0, x1, y0, y1) - t_to) * 1000.0);
+        // the first rise past half; an avatar still climbing from the take-off before falls under
+        // half before it. Never past half within the search: the lag is at least the search.
+        match rise_past(&rises) {
+            Some(risen) => {
+                lags.push((risen - t_to) * 1000.0);
+                risen_at = risen;
             }
-            // past half from the first pair looked at
-            Some(_) => {}
-            // never past half within the search: the lag is at least the search
             None => lags.push(LAG_SEARCH * 1000.0),
         }
         // the dip under a take-off from the ground: the avatar's lowest point near it under the
@@ -1440,7 +1469,8 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
                 dips.push(f64::from(source[a].pos.y - lowest).max(0.0) * 100.0);
             }
         }
-        // g_eff: a parabola through each side's height over the arc, short of its ends
+        // g_eff: a parabola through each side's height over the arc, short of its ends, both at
+        // the avatar's frames' playheads, so the frame rate weighs both fits the same
         let air_jump = next.filter(|next| source[*next].t - t_to <= AIR_JUMP_WITHIN);
         // an air jump that holds the height before its launch ends the arc where it starts to: under
         // gravity no two steps in a row are level
@@ -1456,18 +1486,16 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             .map_or(f64::NAN, |i| source[i].t);
         let (lo, hi) = (t_to + ARC_TRIM, arc_end - ARC_TRIM);
         if hi - lo >= 0.1 {
-            let own: Vec<(f64, f64)> = source
-                .iter()
-                .filter(|s| (lo..=hi).contains(&s.t))
-                .map(|s| (s.t, f64::from(s.pos.y)))
-                .collect();
-            let seen: Vec<(f64, f64)> = frames
+            let (own, seen): (Vec<(f64, f64)>, Vec<(f64, f64)>) = frames
                 .iter()
                 .zip(observer)
                 .filter(|(f, _)| (lo..=hi).contains(&f.tau))
-                .map(|(f, o)| (f.tau, f64::from(o.pos.y)))
-                .collect();
-            if own.len() >= 6 && seen.len() >= 6 {
+                .map(|(f, o)| {
+                    let own = (f.tau, f64::from(track.at(f.tau).y));
+                    (own, (f.tau, f64::from(o.pos.y)))
+                })
+                .unzip();
+            if seen.len() >= 6 {
                 let (g_src, g_obs) = (-2.0 * parabola(&own), -2.0 * parabola(&seen));
                 if g_src > 0.0 {
                     ratios.push(g_obs / g_src);
@@ -1657,15 +1685,12 @@ fn facing_turns(
             .filter(|i| *i > 0)
             .map(|i| crossing(grid[i - 1], grid[i], cs[i - 1], cs[i]));
         if let Some(crossed) = crossed {
-            match co.iter().position(|c| *c >= 0.0) {
-                Some(j) if j > 0 => {
-                    let seen_crossed =
-                        crossing(frames[idx[j - 1]].tau, frames[idx[j]].tau, co[j - 1], co[j]);
-                    lags.push((seen_crossed - crossed) * 1000.0);
-                }
-                // past the middle from the first frame looked at
-                Some(_) => {}
-                // never past the middle within the turn's frames: the lag is at least their end
+            // the first time past the middle; an avatar still past it from the turn before, the
+            // other way, turns back first. Never past the middle within the turn's frames: the
+            // lag is at least their end.
+            let passing: Vec<(f64, f64)> = idx.iter().map(|i| frames[*i].tau).zip(co).collect();
+            match rise_past(&passing) {
+                Some(seen_crossed) => lags.push((seen_crossed - crossed) * 1000.0),
                 None => lags.push(((tb + TURN_AFTER).min(next) - crossed) * 1000.0),
             }
         }
@@ -1779,6 +1804,7 @@ mod tests {
             pos,
             yaw,
             selection: Some((Clip::Run, 0.0)),
+            clip_speed: 1.0,
             t_play: None,
             playback: None,
             ground: None,
@@ -1946,6 +1972,37 @@ mod tests {
         assert!(stepped.get("m4_rms") > 0.1, "{stepped:?}");
         let copy = exact(run, 4.0);
         assert!(copy.get("m4_max") < 0.02, "{copy:?}");
+    }
+
+    /// M4: an exact copy perceives no error of speed at any frame rate, its frames off the
+    /// source's by any phase: at 30 frames a second, a frame across the jog's stop moves at half
+    /// the jog, as the source drawn at the same frames does
+    #[test]
+    fn an_exact_copy_perceives_no_error_of_speed_at_any_frame_rate() {
+        for (fps, phase) in [(30.0, 0.5), (30.0, 0.25), (144.0, 0.5)] {
+            let copy = exact_at(jog, 5.5, fps, phase);
+            assert!(
+                copy.get("m4_max") < 0.01,
+                "{fps} fps, phase {phase}: {copy:?}"
+            );
+        }
+    }
+
+    /// The perception measures of an observer `fps` frames a second, its first frame `phase` of a
+    /// frame past 0.2 s, that shows the source on `path` exactly, `LAG` behind: between the
+    /// source's frames as the rig's receivers draw them.
+    fn exact_at(path: fn(f64) -> Vec3, until: f64, fps: f64, phase: f64) -> Perception {
+        let source = frames(60.0, 0.0, until, |t| sample(t, path(t), 0.0));
+        let observer = frames(fps, 0.2 + phase / fps, until, |t| Sample {
+            t_play: Some(t - LAG),
+            ..sample(t, source_pos(&source, t - LAG), 0.0)
+        });
+        measure(&Recording {
+            source,
+            observer,
+            path_delay: 0.0,
+        })
+        .perception
     }
 
     /// M5: pairs drawn on smooth motion, every other one stepped 0.3 m/s and 50 ms longer than
@@ -2146,6 +2203,77 @@ mod tests {
         assert!(later.get("m7_lag_ms").is_nan(), "{later:?}");
     }
 
+    /// A jump from standing at 1 s that rises at 8 m/s against 40 m/s² to 0.8 m at 1.2 s and
+    /// falls from there under 10 m/s², landing at 1.6 s: no one parabola.
+    fn steep_jump(t: f64) -> Vec3 {
+        let up = (t - 1.0).max(0.0);
+        let y = if up < 0.2 {
+            8.0 * up - 20.0 * up * up
+        } else {
+            0.8 - 5.0 * (up - 0.2) * (up - 0.2)
+        };
+        Vec3::Y * y.max(0.0) as f32
+    }
+
+    /// M7: an exact copy's g_eff is the source's however its frames fall over the arc: here 144
+    /// a second over the rise and 30 over the fall, which weigh one parabola through the arc
+    /// towards the rise
+    #[test]
+    fn an_exact_copy_falls_as_the_source_at_any_frame_rate() {
+        let source = frames(60.0, 0.0, 3.0, |t| sample(t, steep_jump(t), 0.0));
+        let copy = |t: f64| Sample {
+            t_play: Some(t - LAG),
+            ..sample(t, source_pos(&source, t - LAG), 0.0)
+        };
+        let observer: Vec<Sample> = frames(144.0, 0.2, 1.3, copy)
+            .into_iter()
+            .chain(frames(30.0, 1.3 + 1.0 / 30.0, 3.0, copy))
+            .collect();
+        let p = measure(&Recording {
+            source,
+            observer,
+            path_delay: 0.0,
+        })
+        .perception;
+        assert_eq!(p.get("m7_jumps"), 1.0, "{p:?}");
+        assert!(within(p.get("m7_g_min"), 0.99, 1.01), "{p:?}");
+        assert!(within(p.get("m7_g_max"), 0.99, 1.01), "{p:?}");
+    }
+
+    /// A jump from standing at 1 s, 4 m/s up under 10 m/s², and an air jump `late` past 1.25 s
+    /// that climbs at 4 m/s again from where the first one has got to.
+    fn air_jump_late(t: f64, late: f64) -> Vec3 {
+        let first = |t: f64| {
+            let up = (t - 1.0).max(0.0);
+            4.0 * up - 5.0 * up * up
+        };
+        let at = 1.25 + late;
+        let y = if t < at {
+            first(t)
+        } else {
+            let up = t - at;
+            first(at) + 4.0 * up - 5.0 * up * up
+        };
+        Vec3::Y * y.max(0.0) as f32
+    }
+
+    fn air_jump(t: f64) -> Vec3 {
+        air_jump_late(t, 0.0)
+    }
+
+    /// M7: an air jump shown 80 ms late lags by about 80 ms, though the avatar is still climbing
+    /// past half the air jump's climb from its jump when the search starts; an exact copy lags by
+    /// less than a frame at both take-offs
+    #[test]
+    fn a_late_air_jump_lags() {
+        let copy = exact(air_jump, 3.0);
+        assert_eq!(copy.get("m7_jumps"), 2.0, "{copy:?}");
+        assert!(copy.get("m7_lag_frames") <= 1.0, "{copy:?}");
+        let late = perceived(air_jump, 3.0, |t| air_jump_late(t, 0.08) - air_jump(t));
+        assert_eq!(late.get("m7_jumps"), 2.0, "{late:?}");
+        assert!(within(late.get("m7_lag_ms"), 70.0, 90.0), "{late:?}");
+    }
+
     /// M8: a walk that steps back 10 cm over 50 ms goes backward once; a jog held still for
     /// 150 ms freezes once; a stopped avatar that slides 4 cm aside at 0.2 m/s moves as a ghost
     /// and drifts 4 cm. An exact copy does none of these.
@@ -2242,6 +2370,38 @@ mod tests {
             unturned.get("m9_turn_lag_ms") >= TURN_AFTER * 1000.0,
             "{unturned:?}"
         );
+    }
+
+    /// The source standing, turning a quarter turn at 450°/s from 2 s and back from 2.4 s, each
+    /// turn `late`.
+    fn there_and_back(t: f64, late: [f64; 2]) -> f32 {
+        let quarter = |from: f64| ((t - from) / 0.2).clamp(0.0, 1.0) * PI / 2.0;
+        (quarter(2.0 + late[0]) - quarter(2.4 + late[1])) as f32
+    }
+
+    /// M9: a turn back shown 400 ms late lags by 400 ms, though the avatar, 150 ms late on the turn
+    /// out, has not turned past the turn back's middle the other way when its frames start
+    #[test]
+    fn a_late_turn_back_lags() {
+        let turned = |late: [f64; 2]| {
+            measure(&Recording {
+                source: frames(60.0, 0.0, 4.0, |t| {
+                    sample(t, Vec3::ZERO, there_and_back(t, [0.0; 2]))
+                }),
+                observer: frames(60.0, 0.2, 4.0, |t| Sample {
+                    t_play: Some(t - LAG),
+                    ..sample(t, Vec3::ZERO, there_and_back(t - LAG, late))
+                }),
+                path_delay: 0.0,
+            })
+            .perception
+        };
+        let copy = turned([0.0; 2]);
+        assert_eq!(copy.get("m9_turns"), 2.0, "{copy:?}");
+        assert!(copy.get("m9_turn_lag_ms").abs() < 20.0, "{copy:?}");
+        let late = turned([0.15, 0.4]);
+        assert_eq!(late.get("m9_turns"), 2.0, "{late:?}");
+        assert!(within(late.get("m9_turn_lag_ms"), 380.0, 420.0), "{late:?}");
     }
 
     /// M10: a playhead that plays at rate 1.1 has C3 r(t) of 1.1; one that keeps its lag, 1

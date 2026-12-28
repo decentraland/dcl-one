@@ -19,7 +19,7 @@ import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation,
 import { cartStampFor, touchCart } from './cartRecordFixture'
 import { sharedClaims } from './tabLocks'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
-import type { ManaEvidence } from '../shell/shop/manaEvidence'
+import type { ManaEvidence } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
