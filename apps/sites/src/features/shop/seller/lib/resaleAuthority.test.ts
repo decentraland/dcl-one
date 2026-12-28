@@ -3,7 +3,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags, refreshRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import { deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderBook, orderMarketplaces, type ContractData } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderBook, orderMarketplaces, type ContractData } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 
@@ -459,12 +459,16 @@ describe.each(WALLETS)("when an email account signed in with %s takes an on-chai
   let restore: () => void;
   /** What each book holds for token 42; `Error` when it can't be read. */
   let slots: Record<string, Slot | Error>;
+  /** The account's turn in each book. */
+  let turn: bigint;
   beforeEach(() => {
+    turn = BigInt(cancelOrderOf(BOOKS[0]!).typed.message.nonce);
     slots = Object.fromEntries(BOOKS.map((book) => [book.address, {}]));
     restore = fakeChain({
       contracts: Object.fromEntries(BOOKS.map((book) => [book.address, {
-        abi: LEGACY_MARKETPLACE_ABI,
-        answer: () => {
+        abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI],
+        answer: (fn: string) => {
+          if (fn === "getNonce") return turn;
           const slot = slots[book.address]!;
           if (slot instanceof Error) throw slot;
           return [slot.id ?? ORDER_ID, slot.seller ?? ACCOUNT, COLLECTION, slot.price ?? PRICE, slot.expiry ?? UNTIL];
@@ -496,6 +500,21 @@ describe.each(WALLETS)("when an email account signed in with %s takes an on-chai
     const { intent, typed } = cancelOrderOf(book!);
     slots[book!.address] = slot;
     await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should sign nothing for a turn that isn't the account's next one on the book", async () => {
+    const signer = signIn(wallet);
+    const [book] = BOOKS;
+    const { intent, typed } = cancelOrderOf(book!);
+    const signedFor = turn;
+    for (const now of [signedFor + 1n, signedFor + 2n]) {
+      turn = now;
+      await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), typed)).rejects.toMatchObject({ code: 4100 });
+    }
+    turn = signedFor;
+    const later = { ...typed, message: { ...typed.message, nonce: String(signedFor + 1n) } };
+    await expect(ask(webShop(), bound(intent, reviewResale(removal(book!), () => true)!), later)).rejects.toMatchObject({ code: 4100 });
     expect(signer.signed()).toBe(0);
   });
 

@@ -1279,7 +1279,8 @@ describe("when an email account takes its listing down on the web Shop", () => {
       mountShop({ path: page, who: "web2", wallet, host, routes });
       await waitFor(() => expect(screen.getByTestId("shop-remove")).toHaveTextContent(text));
       expect(relayedCalls()).toEqual(["cancelOrder"]);
-    });
+      // Two mounts and a real wait between the dialog's looks at the receipt.
+    }, 20_000);
 
     it("should remove only the one chosen when it has an order on each book", async () => {
       const { wallet, host } = emailAccount();
