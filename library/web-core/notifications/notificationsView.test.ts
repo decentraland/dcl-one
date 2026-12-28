@@ -100,6 +100,53 @@ describe("the row view", () => {
     expect(notificationLink(row())).toBeNull();
   });
 
+  it("follows the page in url only for the types that name one there", () => {
+    const url = "https://decentraland.org/builder/worlds?tab=dcl";
+    for (const type of ["worlds_missing_resources", "streaming_key_expired", "referral_new_tier_reached"]) {
+      expect(notificationLink(row({ type, metadata: { url } }))).toBe(url);
+      expect(notificationLink(row({ type, metadata: { url: "javascript:alert(1)" } }))).toBeNull();
+      expect(notificationLink(row({ type, metadata: { url, link: "/social" } }))).toBe("/social");
+    }
+    expect(notificationLink(row({ metadata: { url } }))).toBeNull();
+  });
+
+  it("says who sent a tip or a gift, and how much", () => {
+    const senderAddress = "0x1234567890123456789012345678901234567890";
+    const tip = (metadata: Record<string, unknown>) => notificationBody(row({ type: "tip_received", metadata }));
+    expect(tip({ amount: "166.666", senderAddress })).toBe(
+      "0x1234\u{2026}7890 sent you a tip of 166.67 MANA for one of your scenes!",
+    );
+    expect(tip({})).toBe("Someone sent you a tip for one of your scenes!");
+    const gift = row({ type: "transfer_received", metadata: { senderAddress } });
+    expect(notificationTitle(gift)).toBe("Gift received");
+    expect(notificationBody(gift)).toBe("0x1234\u{2026}7890 sent you something! It's on its way to your Backpack.");
+  });
+
+  it("says why an account was banned and until when", () => {
+    const body = (type: string, metadata: Record<string, unknown>) => notificationBody(row({ type, metadata }));
+    expect(notificationTitle(row({ type: "banned" }))).toBe("You Have Been Banned");
+    expect(
+      body("banned", { reason: "Spam.", expiresAt: "2027-01-05T23:30:00.000Z", customMessage: "See the rules." }),
+    ).toBe("Reason: Spam. Until January 5, 2027. See the rules. Contact Support for more information.");
+    expect(body("banned", { reason: "Spam", expiresAt: Date.UTC(2027, 0, 5) })).toBe(
+      "Reason: Spam. Until January 5, 2027. Contact Support for more information.",
+    );
+    for (const expiresAt of [null, undefined, "soon"]) {
+      expect(body("banned", { reason: "Spam", expiresAt })).toBe("Reason: Spam. Contact Support for more information.");
+    }
+    expect(body("ban_warning", { reason: "Spam" })).toBe(
+      "Your account has been flagged. Reason: Spam. Contact Support for more information.",
+    );
+    expect(body("ban_lifted", {})).toBe("Your ban has been lifted, and your account is now active again.");
+  });
+
+  it("names the place of a scene ban", () => {
+    const ban = row({ type: "user_banned_from_scene", metadata: { placeTitle: "Genesis Plaza" } });
+    expect(notificationTitle(ban)).toBe("Genesis Plaza");
+    expect(notificationBody(ban)).toBe("Your access to this scene has been restricted by scene admins.");
+    expect(notificationTitle(row({ type: "user_unbanned_from_scene" }))).toBe("Scene Access Restored");
+  });
+
   it("leads a friend request to its sender's profile", () => {
     const request = (metadata: Record<string, unknown>) =>
       notificationLink(row({ type: "social_service_friendship_request", metadata }));
