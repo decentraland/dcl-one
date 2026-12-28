@@ -546,7 +546,7 @@ describe('Worlds.writeInvite', () => {
 
     await expect(
       new Worlds().writeInvite(method, '0xa1', 'my name.dcl.eth', kind, id),
-    ).resolves.toBe(204);
+    ).resolves.toEqual({ status: 204 });
 
     expect(fetchMock.mock.calls).toEqual([
       [
@@ -556,11 +556,18 @@ describe('Worlds.writeInvite', () => {
     ]);
   });
 
-  it('should answer the status of a refusal', async () => {
-    fetchMock.mockResolvedValueOnce({ status: 400 });
+  it.each([
+    [
+      'its reason',
+      async () => ({ error: 'Bad Request', message: 'Not a member.' }),
+      'Not a member.',
+    ],
+    ['no reason when it has no body', () => Promise.reject(new SyntaxError()), undefined],
+  ])('should answer a refusal with %s', async (_, json, reason) => {
+    fetchMock.mockResolvedValueOnce({ status: 400, json });
 
     await expect(
       new Worlds().writeInvite('PUT', '0xa1', 'plaza.dcl.eth', 'community', COMMUNITY),
-    ).resolves.toBe(400);
+    ).resolves.toEqual({ status: 400, reason });
   });
 });

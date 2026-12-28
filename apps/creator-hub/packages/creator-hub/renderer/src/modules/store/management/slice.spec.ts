@@ -1761,7 +1761,7 @@ describe('management slice', () => {
 
     beforeEach(async () => {
       vi.mocked(AuthServerProvider.getAccount).mockReturnValue(TEST_ADDRESS);
-      mockWorldsAPI.writeInvite.mockResolvedValue(204);
+      mockWorldsAPI.writeInvite.mockResolvedValue({ status: 204 });
       mockWorldsAPI.getPermissions.mockResolvedValue({
         permissions: { access: { type: WorldPermissionType.AllowList, wallets: [] } },
         summary: {},
@@ -1779,7 +1779,7 @@ describe('management slice', () => {
         most = Math.max(most, ++running);
         await Promise.resolve();
         running--;
-        return 204;
+        return { status: 204 };
       });
 
       await add().unwrap();
@@ -1792,8 +1792,8 @@ describe('management slice', () => {
     });
 
     it.each([
-      ['held back by the pace', () => Promise.resolve(429)],
-      ['not allowed', () => Promise.resolve(403)],
+      ['held back by the pace', () => Promise.resolve({ status: 429 })],
+      ['not allowed', () => Promise.resolve({ status: 403 })],
       ['not answered', () => Promise.reject(new Error('offline'))],
     ])('should start no more after one is %s, and read the list again', async (_, answer) => {
       mockWorldsAPI.writeInvite.mockImplementationOnce(answer);
@@ -1809,18 +1809,52 @@ describe('management slice', () => {
 
     it('should write the invites after a refused one, and name the refused ones', async () => {
       mockWorldsAPI.writeInvite.mockImplementation(async (...[, , , , id]) =>
-        [wallets[1], wallets[7]].includes(id) ? 400 : 204,
+        [wallets[1], wallets[7]].includes(id)
+          ? { status: 400, reason: 'The list is full.' }
+          : { status: 204 },
       );
 
-      await expect(add().unwrap()).rejects.toEqual([wallets[1], wallets[7]]);
+      await expect(add().unwrap()).rejects.toEqual({
+        invites: [wallets[1], wallets[7]],
+        reason: 'The list is full.',
+      });
 
       expect(mockWorldsAPI.writeInvite).toHaveBeenCalledTimes(wallets.length);
       expect(store.getState().snackbar.notifications.at(-1)?.message).toBe(
         t('snackbar.generic.invites_refused', {
           count: 2,
           invites: `${wallets[1]}, ${wallets[7]}`,
+          reason: ' (The list is full.)',
         }),
       );
+    });
+
+    it('should name a refused community as it was picked', async () => {
+      const id = '6f9619ff-8b86-d011-b42d-00c04fc964ff';
+      mockWorldsAPI.writeInvite.mockResolvedValue({ status: 400 });
+
+      await store.dispatch(
+        addToAccessList({
+          worldName: TEST_WORLD_NAME,
+          wallets: [],
+          communities: [id],
+          names: { [id]: 'Fixture Club' },
+        }),
+      );
+
+      expect(store.getState().snackbar.notifications.at(-1)?.message).toBe(
+        "The World didn't accept this invite: Fixture Club",
+      );
+    });
+
+    it('should say nothing about writes that fail once the account changed', async () => {
+      mockWorldsAPI.writeInvite.mockResolvedValue({ status: 401 });
+
+      const importing = add();
+      store.dispatch(accountChanged());
+      await importing;
+
+      expect(store.getState().snackbar.notifications).toEqual([]);
     });
 
     it('should leave alone the World that was opened meanwhile', async () => {
@@ -1844,13 +1878,22 @@ describe('management slice', () => {
         most = Math.max(most, ++running);
         await Promise.resolve();
         running--;
-        return 204;
+        return { status: 204 };
       });
 
       await Promise.all([add(), add('other.dcl.eth')]);
 
       expect(mockWorldsAPI.writeInvite).toHaveBeenCalledTimes(2 * wallets.length);
       expect(most).toBe(5);
+    });
+
+    it('should give another World its turn during a long import', async () => {
+      const long = add();
+      await add('other.dcl.eth', wallets.slice(0, 1));
+
+      expect(mockWorldsAPI.writeInvite.mock.calls.length).toBeLessThan(wallets.length);
+      await long;
+      expect(mockWorldsAPI.writeInvite).toHaveBeenCalledTimes(wallets.length + 1);
     });
 
     it('should mark the World until its invites are written', async () => {

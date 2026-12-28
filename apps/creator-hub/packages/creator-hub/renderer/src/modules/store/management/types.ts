@@ -28,4 +28,9 @@ export type AccessListPayload = {
   worldName: string;
   wallets: string[];
   communities: string[];
+  /** What a notice calls a community that was picked by its name, by id. */
+  names?: Record<string, string>;
 };
+
+/** The invites that the server refused, and what it said about the first one. */
+export type RefusedInvites = { invites: string[]; reason?: string };

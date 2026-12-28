@@ -54,9 +54,11 @@ export function useAccessActions(worldName: string, access: Access) {
         }),
       ).unwrap();
     },
-    addCommunity: (id: string) => {
+    addCommunity: (id: string, name: string) => {
       if (!list || communities.includes(id)) return;
-      return dispatch(addToAccessList({ worldName, wallets: [], communities: [id] })).unwrap();
+      return dispatch(
+        addToAccessList({ worldName, wallets: [], communities: [id], names: { [id]: name } }),
+      ).unwrap();
     },
     addCsv: (data: { addresses: string[]; communityIds: string[] }) => {
       if (!list) return;

@@ -25,7 +25,7 @@ type InviteTab = 'user' | 'community' | 'csv';
 type Props = {
   disabled: boolean;
   onAddWallet: (address: string) => void;
-  onAddCommunity: (id: string) => void;
+  onAddCommunity: (id: string, name: string) => void;
   /** `false` when not every line was stored. */
   onAddCsv: (data: { addresses: string[]; communityIds: string[] }) => Promise<boolean>;
 };
@@ -71,7 +71,7 @@ function UserPanel({ onAdd }: { onAdd: (address: string) => void }) {
   );
 }
 
-function CommunityPanel({ onAdd }: { onAdd: (id: string) => void }) {
+function CommunityPanel({ onAdd }: { onAdd: Props['onAddCommunity'] }) {
   const { wallet } = useAuth();
   const listId = useId();
   const [query, setQuery] = useState('');
@@ -125,7 +125,7 @@ function CommunityPanel({ onAdd }: { onAdd: (id: string) => void }) {
           disabled={!picked}
           onClick={() => {
             if (!picked) return;
-            onAdd(picked.id);
+            onAdd(picked.id, picked.name);
             setPicked(null);
             setQuery('');
           }}

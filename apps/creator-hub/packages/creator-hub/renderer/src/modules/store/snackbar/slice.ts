@@ -128,6 +128,8 @@ const accountRequests = [
   ensActions.fetchENSList,
   landActions.fetchLandList,
   managementActions.fetchManagedProjectsFiltered,
+  managementActions.addToAccessList,
+  managementActions.removeFromAccessList,
 ] as const;
 
 // slice
@@ -629,11 +631,14 @@ export const slice = createSlice({
           managementActions.removeFromAccessList.rejected,
         ),
         (state, action) => {
+          if (!settleRequest(state.accountRequestIds, action.meta.requestId)) return;
           const refused = action.payload;
           const text = refused
             ? t('snackbar.generic.invites_refused', {
-                count: refused.length,
-                invites: refused.slice(0, 3).join(', ') + (refused.length > 3 ? '…' : ''),
+                count: refused.invites.length,
+                invites:
+                  refused.invites.slice(0, 3).join(', ') + (refused.invites.length > 3 ? '…' : ''),
+                reason: refused.reason ? ` (${refused.reason})` : '',
               })
             : t('snackbar.generic.update_invites_failed');
           state.notifications = state.notifications.filter($ => $.requestId !== 'updateInvites');

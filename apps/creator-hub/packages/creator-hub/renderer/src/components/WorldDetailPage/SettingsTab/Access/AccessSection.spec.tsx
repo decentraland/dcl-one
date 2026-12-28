@@ -103,7 +103,7 @@ async function renderSection(access: Access) {
   api.postPermissionType.mockResolvedValue(true);
   api.putPermissionType.mockResolvedValue(true);
   api.deletePermissionType.mockResolvedValue(true);
-  api.writeInvite.mockResolvedValue(204);
+  api.writeInvite.mockResolvedValue({ status: 204 });
   const store = createTestStore();
   const open = async () => {
     const { unmount } = render(
@@ -286,7 +286,7 @@ describe('AccessSection', () => {
 
     it('should keep the selection when the removal fails', async () => {
       await renderSection(invited);
-      api.writeInvite.mockResolvedValue(500);
+      api.writeInvite.mockResolvedValue({ status: 500 });
       const selectAll = () =>
         screen.getByRole<HTMLInputElement>('checkbox', {
           name: 'Select all invited',
@@ -321,8 +321,8 @@ describe('AccessSection', () => {
     });
 
     it('should block another invitation until the access list refreshes', async () => {
-      let complete!: (status: number) => void;
-      api.writeInvite.mockReturnValueOnce(new Promise<number>(done => (complete = done)));
+      let complete!: (answer: { status: number }) => void;
+      api.writeInvite.mockReturnValueOnce(new Promise(done => (complete = done)));
       const { leave, open } = await renderSection({ type: 'allow-list', wallets: [GUEST] });
       fireEvent.click(screen.getByRole('tab', { name: 'Add Community' }));
       fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), {
@@ -349,7 +349,7 @@ describe('AccessSection', () => {
       expect(form()?.disabled).toBe(true);
       expect(dropdown()).toHaveProperty('disabled', true);
 
-      await act(async () => complete(204));
+      await act(async () => complete({ status: 204 }));
       expect(form()?.disabled).toBe(false);
     });
 
@@ -379,7 +379,7 @@ describe('AccessSection', () => {
 
       it('should keep the file when a line is refused, to add what is missing', async () => {
         await renderSection({ type: 'allow-list', wallets: [GUEST] });
-        api.writeInvite.mockResolvedValueOnce(204).mockResolvedValue(400);
+        api.writeInvite.mockResolvedValueOnce({ status: 204 }).mockResolvedValue({ status: 400 });
 
         await importCsv([NEWCOMER, CLUB]);
 

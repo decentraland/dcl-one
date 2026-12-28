@@ -153,7 +153,7 @@ export function AccessSection({ worldName }: { worldName: string }) {
           <InviteForm
             disabled={writing}
             onAddWallet={address => write(() => actions.addWallet(address))}
-            onAddCommunity={id => write(() => actions.addCommunity(id))}
+            onAddCommunity={(id, name) => write(() => actions.addCommunity(id, name))}
             onAddCsv={data => write(() => actions.addCsv(data))}
           />
           <InvitedList

@@ -48,6 +48,7 @@ import {
 } from './utils';
 import type {
   AccessListPayload,
+  RefusedInvites,
   AddressPermissionPayload,
   ParcelsPermissionPayload,
   WorldPermissionsPayload,
@@ -457,12 +458,16 @@ const accessWrite = createLimit(ACCESS_WRITES_AT_ONCE);
 
 /**
  * One write for each invite. A refused one (400) leaves the others to be written, and an add is then rejected with those
- * refused; after any other failure no write starts. The list is read again if its World is still the one shown.
+ * refused; after any other failure no write starts. The list is read again if its World is still the one shown. A list
+ * waits for its own writes first, so a long one leaves another World's a turn.
  */
 const accessListThunk = (type: string, change: 'add' | 'remove') =>
-  createAsyncThunk<void, AccessListPayload, { rejectValue: string[] }>(
+  createAsyncThunk<void, AccessListPayload, { rejectValue: RefusedInvites }>(
     `management/${type}`,
-    async ({ worldName, wallets, communities }, { dispatch, getState, rejectWithValue }) => {
+    async (
+      { worldName, wallets, communities, names = {} },
+      { dispatch, getState, rejectWithValue },
+    ) => {
       const connectedAccount = AuthServerProvider.getAccount();
       if (!connectedAccount) throw new Error('No connected account found');
 
@@ -472,34 +477,39 @@ const accessListThunk = (type: string, change: 'add' | 'remove') =>
         ...wallets.map(id => ({ kind: 'wallet' as const, id })),
         ...communities.map(id => ({ kind: 'community' as const, id })),
       ];
-      const refused: string[] = [];
+      const refused: RefusedInvites = { invites: [] };
+      const ownWrite = createLimit(ACCESS_WRITES_AT_ONCE);
       let failed = false;
       await Promise.all(
         invites.map(({ kind, id }) =>
-          accessWrite(async () => {
-            if (failed) return;
-            const pause =
-              invites.length > ACCESS_WRITES_AT_ONCE ? delay(ACCESS_WRITE_MS) : undefined;
-            const status = await WorldsAPI.writeInvite(
-              method,
-              connectedAccount,
-              worldName,
-              kind,
-              id,
-            ).catch(() => 0);
-            if (status === 400) refused.push(id);
-            else if (status !== 204) failed = true;
-            await pause;
-          }),
+          ownWrite(() =>
+            accessWrite(async () => {
+              if (failed) return;
+              const pause =
+                invites.length > ACCESS_WRITES_AT_ONCE ? delay(ACCESS_WRITE_MS) : undefined;
+              const { status, reason } = await WorldsAPI.writeInvite(
+                method,
+                connectedAccount,
+                worldName,
+                kind,
+                id,
+              ).catch(() => ({ status: 0, reason: undefined }));
+              if (status === 400) {
+                refused.reason ??= reason;
+                refused.invites.push(names[id] ?? id);
+              } else if (status !== 204) failed = true;
+              await pause;
+            }),
+          ),
         ),
       );
       if (getState().management.worldPermissions.worldName === worldName) {
         await dispatch(fetchWorldPermissions({ worldName }));
       }
-      if (failed || (refused.length && change === 'remove')) {
+      if (failed || (refused.invites.length && change === 'remove')) {
         throw new Error('Failed to update the access list');
       }
-      if (refused.length) return rejectWithValue(refused);
+      if (refused.invites.length) return rejectWithValue(refused);
     },
   );
 
