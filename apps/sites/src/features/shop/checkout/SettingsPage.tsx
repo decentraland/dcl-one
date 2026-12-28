@@ -54,14 +54,6 @@ const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minute
 const NOT_SENT = "That didn't go through. Try again.";
 const SIGN_IN_AGAIN = "Sign in again to turn this off. It's still on.";
 
-/** The wallet wasn't asked to send it: `needless`, it is off or on its way already; otherwise nothing could tell. */
-class NotAskedError extends Error {
-  constructor(readonly needless: boolean) {
-    super("The wallet was not asked to send it.");
-    this.name = "NotAskedError";
-  }
-}
-
 /** Whether a revocation that failed with `e` may still land. A confirmation that ended is read right before the relay is asked: nothing was handed over. One the network rejected may still land: its nonce isn't spent, or another one ran at it. */
 const mayHaveLanded = (e: unknown, signed: boolean) => signed && !provedNotSent(e) && !(e instanceof ReviewEndedError);
 
@@ -161,14 +153,15 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
   }
 
   /**
-   * Right before the wallet is asked for a transaction it pays for. Since the press, another tab or the relay may have
-   * turned it off, another tab may have sent its own, and the connection or the page may have gone.
+   * `pressed`, while the connection is up and nothing sent for this permission is on its way. Whoever asks the wallet reads
+   * it last: the site's reads the account and the network first, and another tab may send its own meanwhile.
    */
-  async function assertStillToSend(review: ReviewToken) {
-    const on = await readNow();
+  const whileUnsent = (pressed: ReviewToken) => liveWhile(pressed, () => onlineManager.isOnline() && !sentPermission(account, permission.id));
+
+  /** Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have turned it off. */
+  async function assertStillOn(review: ReviewToken) {
+    if (!(await readNow())) throw new ReviewEndedError();
     assertReviewLive(review);
-    if (on === null || !onlineManager.isOnline()) throw new NotAskedError(false);
-    if (!on || sentPermission(account, permission.id)) throw new NotAskedError(true);
   }
 
   /** An email account's: only through the relay, and only under the sign-in that pressed it. */
@@ -208,9 +201,10 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
     if (signed) await readNow();
   }
 
-  async function turnOffByWallet(review: ReviewToken) {
+  async function turnOffByWallet(pressed: ReviewToken) {
     const provider = wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
+    const review = whileUnsent(pressed);
     let signed = false;
     try {
       await setAuthorization({
@@ -218,7 +212,7 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
         provider: {
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
-            if (sends) await assertStillToSend(review);
+            if (sends) await assertStillOn(review);
             const answer = await provider.request(asked).catch((e: unknown) => {
               sent.current ||= sends && !walletRefused(e);
               throw e;
@@ -238,8 +232,11 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
       });
       await readAgain();
     } catch (e) {
-      // Needless, its row goes, or links the one on its way.
-      if (e instanceof NotAskedError) return e.needless ? undefined : setError({ text: sent.current ? UNKNOWN : NOT_SENT });
+      if (e instanceof ReviewEndedError) {
+        // Off or on its way already: its row goes, or links the one on its way.
+        const needless = qc.getQueryData(query.queryKey)?.on === false || sentPermission(account, permission.id);
+        return needless ? undefined : setError({ text: sent.current ? UNKNOWN : NOT_SENT });
+      }
       sent.current ||= mayHaveLanded(e, signed);
       if (isPendingTxError(e)) return keepPending(e as TxPendingError);
       if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });

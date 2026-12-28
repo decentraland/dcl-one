@@ -13,6 +13,7 @@ import { ContractName, getContract } from "@/data/lib/creators/chain/contracts";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { accountWallet } from "../market/lib/accountWallet";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
 
@@ -351,6 +352,43 @@ describe("the settings page (authorizations)", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(said);
       expect(demo.wallet.sent).toHaveLength(0);
       expect((await turnOff(BUTTON)).hasAttribute("disabled")).toBe(said === UNKNOWN);
+    });
+
+    // The site's wallet reads its account and network again before each request: twice for a transaction, once for a signature.
+    describe.each([
+      ["transaction", 1, BIDS, 2],
+      ["signature for the relay", 137, MARKET, 1],
+    ] as const)("asks for no %s", (_, chain, spender, last) => {
+      it.each([
+        ["another tab sent one", () => keepSentPermission(BOOK.buyer, `mana:${chain}:${spender.toLowerCase()}`, LATER), UNKNOWN],
+        ["the connection went", () => onlineManager.setOnline(false), RETRY],
+      ])("when, while the wallet's account is read, %s", async (_, then, said) => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        // Counted from the press: the page reads the account as it opens too.
+        let reads = Number.NaN;
+        const demo = renderSettings({ walletChainId: chain }, (d) => {
+          allow(d, chain, spender);
+          d.chain.transactionSender = async () => ({ from: BOOK.buyer, nonce: 7n, chainId: chain });
+          d.chain.minedTransactionCount = async () => 7n;
+          const wallet = d.host.provider!()!;
+          const request = wallet.request.bind(wallet);
+          wallet.request = async (asked) => {
+            const answer = await request(asked);
+            if (asked.method === "eth_accounts" && ++reads === last) then();
+            return answer;
+          };
+          d.host.provider = () => accountWallet(wallet, BOOK.buyer);
+        });
+        const button = await turnOff(/^Turn off/);
+        await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+        reads = 0;
+        await press(button);
+        expect(await screen.findByRole("alert")).toHaveTextContent(said);
+        expect(reads).toBe(last);
+        expect([demo.wallet.sent, demo.relay.posts, demo.wallet.requests.filter(({ method }) => /sign|send/i.test(method))]).toEqual([[], [], []]);
+        expect(sentPermission(BOOK.buyer, `mana:${chain}:${spender.toLowerCase()}`)?.hash).toBe(said === UNKNOWN ? LATER : undefined);
+        expect((await turnOff(/^Turn off/)).hasAttribute("disabled")).toBe(said === UNKNOWN);
+      });
     });
 
     it("doesn't ask the wallet for one another tab made needless since the press: its row goes", async () => {
