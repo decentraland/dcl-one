@@ -16,20 +16,18 @@ Review what each crate owns, whether the split is adequate and what to change. R
 | `explore` | catalyst-explore |
 | `shop` | catalyst-shop, catalyst-price |
 | `builder-creator-sdk` | catalyst-builder, the scene SDK crates identified by the target workspace manifests |
-| `camera-reel-quests-governance` | catalyst-camera-reel, catalyst-quests, catalyst-governance |
-| `shared-backend` | catalyst-http, catalyst-db, catalyst-auth, catalyst-jobs, catalyst-fed, catalyst-shared, catalyst-testing, catalyst-config, and the root crate `src/` (ops, presence, serve, index, main) |
+| `camera-reel-quests-governance` | catalyst-camera-reel |
+| `shared-backend` | catalyst-db, catalyst-jobs, catalyst-fed, catalyst-shared, catalyst-testing, catalyst-config, the `library/dcl-*` crates `ownership.json` assigns to it, and the root crate `src/` (ops, presence, serve, index, main and the other root modules) |
+
+The comms workflow owns `catalyst-comms` and the crates `ownership.json` places with it: message-router, multiplayer, scene-supervisor, scene-insights, comms-e2e and `cast-bot`.
 
 ## Contracts every proposal keeps
 
-From the root `AGENTS.md`, `README.md`, `DATABASE.md` and the comms decisions:
+Every contract in root `AGENTS.md`, `README.md`, `DATABASE.md` and the comms decisions holds (layers per `docs/module-layers.toml`, one fresh-schema bootstrap, no database reset, no internal HTTP hops or per-service pools, preserved paths, room names, authorization and crash/resume). In particular:
 
-- Layers follow `docs/module-layers.toml`.
 - Dependencies never point upward; peers on one layer do not use each other.
 - A back-edge is designed away with a trait the lower layer owns; it is never added to `[allow]`.
 - A new crate needs an independent consumer or a concrete build requirement (e.g. dev-loop compile time in the measurement record); size alone is not a reason.
-- One PostgreSQL database, one fresh-schema bootstrap; existing databases are never reset to fit a schema; atomic workflows use direct SQL joins and a passed transaction.
-- No internal HTTP hops and no per-service pools.
-- HTTP paths, room names, authorization and crash/resume contracts are preserved when code moves.
 - A change lands with everything it touches; internal contracts get no compatibility shims, only client-facing contracts stay compatible.
 - Comms placement follows root `AGENTS.md`, `docs/module-layers.toml` and `docs/comms/comms-crate.md`. Read the current decisions before proposing changes; older review snapshots are not a separate ownership authority.
 
@@ -39,7 +37,7 @@ Per module (roughly each directory or large file under `src/`): **job** (one lin
 
 Fit is one of: `Fits`; `Misplaced` (belongs to another area or crate); `Duplicated` (same job elsewhere); `Oversized` (several jobs to split inside the crate); `Retiring` (replaced by catalyst-comms or going away); `Thin` (too small for its own crate or module: merge); `Unclear` (overlapping or undocumented job).
 
-Per area: cohesion (crate description, `AGENTS.md` Ownership and code agree; name modules doing another area's job); coupling (module edges derived from the pinned manifests and imports, plus cross-domain SQL found by grepping SQL strings for schema names; real vs accidental edges); layer position (too high blocks peers, too low forces callbacks); duplication; size and shape (splits need the new-crate rule); stubs and gaps that affect distribution (501 routes, empty modules, dead code); tests and odd cross-area `test-support` features; whether `ownership.json` matches crate boundaries.
+Per area: cohesion (crate description, root `AGENTS.md` "Ownership", with any file it names, and code agree; name modules doing another area's job); coupling (module edges derived from the pinned manifests and imports, plus cross-domain SQL found by grepping SQL strings for schema names; real vs accidental edges); layer position (too high blocks peers, too low forces callbacks); duplication; size and shape (splits need the new-crate rule); stubs and gaps that affect distribution (501 routes, empty modules, dead code); tests and odd cross-area `test-support` features; whether `ownership.json` matches crate boundaries.
 
 This is not a security audit. Return security leads only through the authorized private review workflow; never copy them into public files or PR text.
 

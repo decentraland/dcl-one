@@ -26,9 +26,7 @@ The same client source root contains:
 | Native source termination | `livekit/mic.rs`: `mute_local_track`, `build_audio_local_track`, async publication cleanup | Muted versus RTC enabled, publish completing after revoke, capture abort request versus awaited termination, stopped capture versus in-flight/buffered audio. |
 | Browser acknowledgement | `livekit/web/local_audio_track.rs`: `new`, `stop`; `livekit/web/mod.rs`: `request`, replies; `livekit/web/host.rs`: `StopLocalAudio`; crate-root `livekit_web_bindings.js` and its tests | Inner creation failure versus missing reply, correlated stop success versus transport error, disable-before-stop, registry release and late publish completion. A successful Rust future alone proves no browser hardware behavior. |
 
-When the checkout contains `voice_room.rs`, also inspect `VoiceRouting`, `ActiveVoiceRoom` and `update_voice_room` for on-demand session ownership.
-
-Useful implementation probes already exist alongside these modules. Inspect and run the targeted test that reaches the claimed boundary; integration evidence must still name whether it executes native, browser, fake SDK or real SDK behavior.
+Inspect and run the existing test beside these modules that reaches the claimed boundary; integration evidence must still name whether it executes native, browser, fake SDK or real SDK behavior.
 
 ## Backend authority and Pulse
 
