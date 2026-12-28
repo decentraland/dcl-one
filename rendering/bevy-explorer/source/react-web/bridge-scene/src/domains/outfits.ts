@@ -215,16 +215,19 @@ type OutfitEntity = { id: string; timestamp: number; metadata: OutfitsData }
 
 // The outfits service filters wearables by ownership and can lag the active content pointer.
 // Reuse our last deploy while it is still active. Otherwise edit only the matching filtered list.
-async function currentMetadata(address: string, shown: OutfitsMetadata): Promise<OutfitsMetadata> {
+async function currentMetadata(
+  address: string,
+  shown: OutfitsMetadata
+): Promise<{ metadata: OutfitsMetadata; hiddenShownSlot: boolean }> {
   const base = await catalystBase()
   const pointer = address.toLowerCase() + ':outfits'
   const entities = await signedBody<OutfitEntity[]>(`${base}/content/entities/active`, 'POST', { pointers: [pointer] })
   if (!Array.isArray(entities) || entities.length > 1) throw new Error('Invalid active outfits response')
-  if (entities.length === 0 && shown.outfits.length === 0) return shown
+  if (entities.length === 0 && shown.outfits.length === 0) return { metadata: shown, hiddenShownSlot: false }
   const active = entities[0]
   if (typeof active?.id !== 'string' || !active.id || !Array.isArray(active.metadata?.outfits)) throw new Error('Missing active outfits')
   const slots = normalizedMetadata(active.metadata).outfits
-  if (sameSlots(slots, shown.outfits)) return shown
+  if (sameSlots(slots, shown.outfits)) return { metadata: shown, hiddenShownSlot: false }
   // Both reads can agree on a previous entity while this node catches up with the one we wrote to.
   const started = lastDeployStart.get(address.toLowerCase())
   if (started != null && (!Number.isFinite(active.timestamp) || active.timestamp <= started)) {
@@ -238,7 +241,12 @@ async function currentMetadata(address: string, shown: OutfitsMetadata): Promise
   if (filtered.namesForExtraSlots?.length === 0 && !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)) {
     filtered.outfits.push(...slots.filter((o) => o.slot >= FREE_SLOTS))
   }
-  return filtered
+  // A sold wearable can hide a slot that is still stored. Let the player
+  // see the filtered list before an edit removes that slot from storage.
+  const hiddenShownSlot = shown.outfits.some(({ slot }) =>
+    slots.some((o) => o.slot === slot) && !filtered.outfits.some((o) => o.slot === slot)
+  )
+  return { metadata: filtered, hiddenShownSlot }
 }
 
 function sameSlots(a: OutfitsMetadata['outfits'], b: OutfitsMetadata['outfits']): boolean {
@@ -336,9 +344,11 @@ export function registerOutfits(ctx: Ctx): void {
       if (!current()) return null
       const shown = metadata
       if (!me.isGuest) {
-        metadata = await currentMetadata(me.userId, shown)
+        const latest = await currentMetadata(me.userId, shown)
         if (!current()) return null
+        metadata = latest.metadata
         known.set(me.userId.toLowerCase(), metadata)
+        if (latest.hiddenShownSlot) throw new Error('An outfit is no longer available')
       }
       const next = edit(metadata, shown)
       return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)

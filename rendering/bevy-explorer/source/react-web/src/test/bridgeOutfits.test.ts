@@ -219,6 +219,28 @@ describe('the bridge outfits domain', () => {
       expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([6, 7, 8])
     })
 
+    it.each(['save', 'delete'])('stops a %s when the ownership filter hides a displayed outfit', async (action) => {
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 1, outfit: deployed(['urn:sold']) }] }
+      getJson.mockResolvedValue({ id: 'older', metadata: stored })
+      const { request, failures, lastOutfits } = await bridge()
+      await request({ kind: 'getOutfits' })
+      stored = { ...stored, outfits: [...stored.outfits, { slot: 2, outfit: deployed(['urn:new']) }] }
+      const filtered = { ...stored, outfits: stored.outfits.filter((o) => o.slot !== 1) }
+      getJson.mockResolvedValue({ id: 'latest', metadata: filtered })
+
+      if (action === 'delete') await request({ kind: 'deleteOutfit', slot: 1 })
+      else await request({ kind: 'saveOutfit', slot: 3 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(failures()).toMatchObject([{ action }])
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, 1, 2])
+      await request({ kind: 'getOutfits' })
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 2])
+
+      // The player can now save against the list they just saw.
+      await request({ kind: 'saveOutfit', slot: 3 })
+      expect(stored.outfits.map((o) => o.slot)).toEqual([0, 2, 3])
+    })
+
     it('keeps a hidden extra row on the first edit after reloading without a NAME', async () => {
       const visible = stored
       stored = { outfits: [...visible.outfits, { slot: 6, outfit: deployed(['urn:extra']) }], namesForExtraSlots: ['sold'] }
