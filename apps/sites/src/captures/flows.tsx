@@ -223,7 +223,7 @@ export const FLOWS: BuyFlow[] = [
       { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
       { id: "approve", title: "Buy asks to authorize the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "Decentraland Collection Store"], within: DIALOG },
       { id: "approving", title: "Authorize sends the authorization", act: { click: { role: "button", name: { pattern: "^authorize$", flags: "i" }, within: DIALOG } }, shows: ["Authorizing your MANA. The purchase comes next."], within: DIALOG, release: "relay" },
-      { id: "processing", title: "The sale is sent", shows: ["Complete your purchase", "Next, your purchase", "Preparing your purchase…"], within: DIALOG, release: "relay" },
+      { id: "processing", title: "The sale is sent", shows: ["Complete your purchase", "Your purchase was sent", "Waiting for the transaction to confirm…"], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
