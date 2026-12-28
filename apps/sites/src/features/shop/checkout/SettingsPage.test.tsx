@@ -255,15 +255,20 @@ describe("the settings page (authorizations)", () => {
     expect(screen.queryByText(/^Turned off/)).toBeNull();
   });
 
-  it("names the coin of the permission's network when the wallet can't pay its fee", async () => {
-    renderSettings({ relay: "refuse" }, (d) => {
+  it.each([
+    ["names the coin of its network", "refuse", "You don't have enough POL for the network fee."],
+    ["says the outcome isn't known, for the relay's answer was lost", "down", "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check."],
+  ] as const)("when the wallet can't pay the network fee, %s", async (_, relay, said) => {
+    const asked: string[] = [];
+    renderSettings({ relay }, (d) => {
       allow(d, 137, MARKET);
       const provider = d.host.provider!()!;
       const request = provider.request.bind(provider);
-      provider.request = (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(new Error("insufficient funds for gas * price + value")) : request(asked));
+      provider.request = (call) => (asked.push(call.method), call.method === "eth_sendTransaction" ? Promise.reject(new Error("insufficient funds for gas * price + value")) : request(call));
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    expect((await screen.findByRole("alert")).textContent).toBe("You don't have enough POL for the network fee.");
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+    expect(asked.filter((method) => method === "eth_sendTransaction")).toHaveLength(1);
   });
 
   it("tells apart the two permissions to pay for a publication, and which one each publication asks for", async () => {
