@@ -38,6 +38,8 @@ export type ShopPermission =
       of: 'collection'
       /** LAND and NAMEs have no collection their owner knows of: they are named instead. */
       sells?: 'parcel' | 'estate' | 'name'
+      /** The item being sold, by name, when no screen before this one shows it. */
+      item?: ReactNode
     })
   | (PermissionOn & { of: 'rentals'; rents: 'parcel' | 'estate' })
 
@@ -87,7 +89,7 @@ function says(permission: ShopPermission) {
       lead: (
         <>
           First, authorize the {contract} on {permission.chain} to transfer your {SOLD[permission.sells ?? 'collection'].all} when you sell them.
-          {permission.networkFee ? ' Nothing is sold yet: you only pay the network fee.' : null}
+          {permission.networkFee ? <> {permission.item ? <>{permission.item} isn&apos;t</> : 'Nothing is'} sold yet: you only pay the network fee.</> : null}
         </>
       ),
       parts: undefined,

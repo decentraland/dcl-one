@@ -5,11 +5,13 @@ import "../../test-setup";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import type { CartAddInput } from "@shop/cart/store";
-import { createDemo, DemoShell, type DemoScenario } from "../../checkout/demo";
+import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "../../checkout/demo";
+import { marketplaceOn } from "../../market/testing-flags";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { stashCartTopUp, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "../../credits/returns";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
@@ -18,7 +20,7 @@ import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import { BOOK, storeMint } from "@shop/payment/fixtures";
+import { BOOK, storeMint, wearableResale } from "@shop/payment/fixtures";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import BuyModal, { resetBuyNowCarts, splitReason } from "./BuyModal";
 import { readSplitHold, SPLIT_EXPIRY_CONFIRM_MS, SPLIT_HOLD_MS, splitHoldLine } from "@dcl/one-ui/apps/shop/checkout/purchase/splitHold";
@@ -49,10 +51,13 @@ type Opts = {
   changed?: boolean;
   /** The token was reported as stolen since the dialog opened. */
   reported?: boolean;
+  /** What is bought: a creator's mint unless a test says so. */
+  item?: DemoLine;
+  onSent?: () => void;
 };
 
 function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
-  const demo = createDemo({ ...s, lines: [{ offer: (x) => storeMint(x), name: "Rainbow Hat", rarity: "epic", category: "wearable" }] });
+  const demo = createDemo({ ...s, lines: [opts.item ?? { offer: (x) => storeMint(x), name: "Rainbow Hat", rarity: "epic", category: "wearable" }] });
   opts.tweak?.(demo);
   const first = demo.lines[0]!;
   const seen = first.seen && opts.seenAt !== undefined ? { ...first.seen, quotedAt: opts.seenAt } : first.seen;
@@ -68,14 +73,15 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
   function Dialog() {
     const [now, set] = useState(opts.changed);
     setChangedNow = set;
-    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} />;
+    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} onSent={opts.onSent} />;
   }
   const dialog = (
     <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
       <Dialog />
     </DemoShell>
   );
-  const view = render(opts.strict ? <StrictMode>{dialog}</StrictMode> : dialog);
+  const holding = opts.item ? <ShopManaHeldContext.Provider value={true}>{dialog}</ShopManaHeldContext.Provider> : dialog;
+  const view = render(opts.strict ? <StrictMode>{holding}</StrictMode> : holding);
   return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
 }
 
@@ -132,6 +138,82 @@ const leaving = () => {
   window.dispatchEvent(event);
   return event.defaultPrevented;
 };
+
+describe("the dialog on a resale, which only MANA pays", () => {
+  const RESALE: DemoLine = { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" };
+  const buyResale = (session: "web2" | "web3", wei: bigint, opts: Opts = {}) => {
+    onTestFinished(marketplaceOn());
+    return renderBuy({ session, balanceCents: 0 }, { item: RESALE, ...opts, tweak: (d) => {
+      holdMana(wei)(d);
+      opts.tweak?.(d);
+    } });
+  };
+
+  it.each(["web2", "web3"] as const)("shows the price and the balance in MANA, and buys it after the approval, with no Credits anywhere (%s)", async (session) => {
+    const onSent = vi.fn();
+    const { demo } = buyResale(session, 10n ** 21n, { onSent });
+    const dialog = await settledDialog();
+    expect(dialog).toHaveAccessibleName("Buy Item — Vintage Jacket");
+    expect(within(dialog).getByTestId("buy-modal-asset")).toHaveTextContent(/2/);
+    expect(dialog).toHaveTextContent("Paid with MANA on Polygon.");
+    expect(dialog.textContent!.includes("There's no network fee.")).toBe(session === "web2");
+    expect(dialog).not.toHaveTextContent(/credit/i);
+    expect(within(dialog).queryByTestId("payment-method-step")).toBeNull();
+    expect(within(dialog).queryByTestId("credit-packs")).toBeNull();
+    expect(onSent).not.toHaveBeenCalled();
+    await pressBuy(dialog);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    await act(async () => fireEvent.click(approve));
+    expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(onSent).toHaveBeenCalled();
+    expect(demo.relay.posts.length).toBeGreaterThan(0);
+    expect(authorizations(demo)).toHaveLength(0);
+    // The buyer's own cart never held it.
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
+  });
+
+  it.each(["web2", "web3"] as const)("too little MANA says what the buyer has, and Buy waits: no pack of Credits is offered (%s)", async (session) => {
+    const { demo } = buyResale(session, 10n ** 18n);
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("mana-short")).toHaveTextContent("You have 1 MANA on Polygon, which doesn't cover this price.");
+    // Said once: the checkout's own line for it stays out.
+    expect(within(dialog).queryByTestId("buy-modal-held")).toBeNull();
+    expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+    expect(phaseOf(dialog)).toBe("ready");
+    expect(within(dialog).queryByTestId("credit-packs")).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("a purchase the wallet declines ends on the failure panel, and Try again goes back to the price in MANA", async () => {
+    const { demo } = buyResale("web3", 10n ** 21n);
+    const dialog = await settledDialog();
+    demo.wallet.next = "reject";
+    await pressBuy(dialog);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }, { timeout: 5000 }));
+    await waitFor(() => expect(["ready", "error"]).toContain(phaseOf(screen.getByTestId("buy-modal"))));
+    expect(screen.queryByTestId("credit-packs")).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("a resale whose price is out says so instead of showing one", async () => {
+    const out: DemoLine = { ...RESALE, offer: (x) => {
+      const offer = wearableResale(x);
+      return { ...offer, quotes: [], unavailable: [{ method: "mana", missing: "manaUsdRate" }] };
+    } };
+    buyResale("web3", 10n ** 21n, { item: out });
+    const dialog = await settledDialog();
+    expect(phaseOf(dialog)).toBe("error");
+    expect(dialog).not.toHaveTextContent(/0 MANA/);
+  });
+
+  it("the page moved to another listing: Buy stays off", async () => {
+    const { demo } = buyResale("web3", 10n ** 21n, { changed: true });
+    const dialog = await settledDialog();
+    expect(within(dialog).getByTestId("purchase-changed")).toBeTruthy();
+    expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+});
 
 describe("Buy now's dialog", () => {
   it("the offer the page showed moments ago shows the price at once; Buy waits for the check", async () => {

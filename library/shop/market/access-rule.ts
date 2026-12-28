@@ -73,8 +73,8 @@ export function marketplaceSession(session: Session, web3Usable: boolean): Sessi
 }
 
 /** Who a Marketplace cart line is priced for: a Polygon resale spends Polygon MANA (`resales`); anything on Ethereum
- * (`ethereumResales`), or a rental, needs a web3 wallet. A visitor who isn't signed in keeps the resales they added and
- * signs in to check out. */
+ * (`ethereumResales`), or a rental, needs a web3 wallet. The web Shop buys such a line from its own page: its cart keeps one
+ * saved before, unpriced, until it is removed. */
 export function lineAudience(line: CartLine): "resales" | "ethereumResales" | "web3" {
   if (line.listing.rentalId) return "web3";
   return isPolygon(line.asset.chainId) ? "resales" : "ethereumResales";

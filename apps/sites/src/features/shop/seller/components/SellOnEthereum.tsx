@@ -211,7 +211,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function check(self: string): Promise<`0x${string}` | undefined> {
     if (!(await standing(self))) {
       qc.setQueryData(approvalKey, false);
-      throw new ListingStoppedError("The Marketplace isn't allowed to move this item yet. Try again to allow it.");
+      throw new ListingStoppedError("The Marketplace isn't authorized to move this item yet. Try again to authorize it.");
     }
     const fingerprint = await estate.fingerprint({ tries: 3 });
     if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);

@@ -195,7 +195,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
 
   async function check(self: string): Promise<[string, string, string]> {
     const { nonces, mayMove } = await look(self);
-    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't allowed to move your LAND yet. Try again to allow it.");
+    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't authorized to move your LAND yet. Try again to authorize it.");
     return nonces;
   }
 

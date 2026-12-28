@@ -161,8 +161,8 @@ describe('ShopEthereumSend, by what is sent', () => {
     ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
     ['unlist', 'unlist', 'Removing your listing', "Your listing wasn't removed", "so your listing wasn't removed."],
     ['take-back', 'take-back', 'Claiming your LAND back', "Your LAND wasn't claimed back", 'so your LAND is still in the Rentals contract.'],
-    ['allow', 'allow', 'Allowing the marketplace', "The marketplace wasn't allowed", "so the marketplace can't move your items."],
-    ['allow-rentals', 'allow-rentals', 'Allowing the Rentals contract', "The Rentals contract wasn't allowed", "so your LAND can't be listed for rent yet."],
+    ['allow', 'allow', 'Authorizing the marketplace', "The marketplace wasn't authorized", "so the marketplace can't move your items."],
+    ['allow-rentals', 'allow-rentals', 'Authorizing the Rentals contract', "The Rentals contract wasn't authorized", "so your LAND can't be listed for rent yet."],
     ['accept', 'accept', 'Accepting the offer', "The offer wasn't accepted", "so the item wasn't sold."],
     ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
@@ -172,6 +172,23 @@ describe('ShopEthereumSend, by what is sent', () => {
     const dialog = screen.getByRole('dialog', { name: failed })
     expect(dialog).toHaveTextContent(left)
     expect(dialog).not.toHaveTextContent(/purchase/i)
+  })
+
+  it.each([
+    ['allow', "The network turned the authorization down, so the marketplace can't move your items."],
+    ['allow-rentals', "The network turned the authorization down, so your LAND can't be listed for rent yet."]
+  ] as const)('should call it the authorization, as its step does, all along for %s', (step, turnedDown) => {
+    const page = (state: ShopEthereumSendState) => <ShopEthereumSend purpose={step} state={state} onClose={noop} />
+    const { rerender } = render(page({ kind: 'sending', steps: [{ step, state: 'waiting' }] }))
+    const says = (text: string) => {
+      expect(screen.getByRole('dialog')).toHaveTextContent(text)
+      expect(screen.getByRole('dialog')).not.toHaveTextContent(/permission/i)
+    }
+    says('keep this open until the authorization is sent.')
+    rerender(page({ kind: 'unconfirmed' }))
+    says("Ethereum hasn't confirmed the authorization yet.")
+    rerender(page({ kind: 'failed', reason: 'reverted', steps: [{ step, state: 'failed', fee: 1n }] }))
+    says(turnedDown)
   })
 })
 

@@ -77,7 +77,7 @@ export const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }>
   reported: { title: 'This item was reported as stolen', text: "It can't be bought, sold or rented here." }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Allow the marketplace', 'allow-rentals': 'Allow the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Authorize the marketplace', 'allow-rentals': 'Authorize the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back' } as const
 
 function stepText(
   step: ShopEthereumStep,

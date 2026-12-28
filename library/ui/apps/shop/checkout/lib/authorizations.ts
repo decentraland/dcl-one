@@ -56,20 +56,20 @@ function allowanceData(auth: ShopAuthorization, owner: string): Hex {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
 }
 
-export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider()): Promise<boolean> {
+export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider(), signal?: AbortSignal): Promise<boolean> {
   switch (auth.kind) {
     case AuthorizationKind.Allowance: {
-      const allowance = await readAllowance(auth, owner, reader);
+      const allowance = await readAllowance(auth, owner, reader, signal);
       return requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei;
     }
     case AuthorizationKind.Approval: {
       const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner as Hex, auth.spenderAddress as Hex] });
-      return decodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", data: await reader.call(auth.chainId, auth.contractAddress, data) });
+      return decodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", data: await reader.call(auth.chainId, auth.contractAddress, data, signal) });
     }
     case AuthorizationKind.Minter: {
       try {
         const data = encodeFunctionData({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", args: [auth.spenderAddress as Hex] });
-        return decodeFunctionResult({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", data: await reader.call(auth.chainId, auth.contractAddress, data) });
+        return decodeFunctionResult({ abi: COLLECTION_MINTER_ABI, functionName: "globalMinters", data: await reader.call(auth.chainId, auth.contractAddress, data, signal) });
       } catch {
         return false;
       }
@@ -141,6 +141,8 @@ export type AuthorizationContext = {
    * whose answer is lost: that error, and the wallet is never asked to send it.
    */
   relayOnly?: boolean;
+  /** Told why the relay didn't carry it, right before the wallet is asked to send it instead: it may still have it. */
+  onRelayFailed?: (e: unknown) => void;
   /**
    * The buyer's confirmation the grant is for (`@shop/model/review`): its dialog may close, or its listing change, while
    * the wallet asks. Read before the wallet is asked, once the approve is signed and before it is recorded or sent (or
@@ -481,6 +483,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       // and a late relayed revoke turns off one granted again since. Accepted, not handled.
       const fallback = canPayGasItself(opts.walletKind) && (await onChain(provider, auth.chainId));
       if (!fallback) throw e;
+      opts.onRelayFailed?.(e);
     }
   }
   await sendAndConfirm({

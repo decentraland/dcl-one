@@ -2,6 +2,8 @@ import * as components from '../../packages/@dcl/ecs/src/components'
 import { TRANSFORM_LENGTH } from '../../packages/@dcl/ecs/src/components/manual/Transform'
 import type { Entity } from '../../packages/@dcl/ecs/src/engine'
 import { Engine } from '../../packages/@dcl/ecs/src/engine'
+import type { LastWriteWinElementSetComponentDefinition } from '../../packages/@dcl/ecs/src/engine/component'
+import { Schemas } from '../../packages/@dcl/ecs/src/schemas'
 import { Quaternion, Vector3 } from '../../packages/@dcl/sdk/src/math'
 
 import { ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
@@ -16,6 +18,7 @@ import {
 } from '../../packages/@dcl/ecs/src/serialization/crdt'
 import { DeleteEntity } from '../../packages/@dcl/ecs/src/serialization/crdt/deleteEntity'
 import { readMessage } from '../../packages/@dcl/ecs/src/serialization/crdt/message'
+import type { Transport } from '../../packages/@dcl/ecs/src/systems/crdt/types'
 
 describe('Component operation tests', () => {
   it('validate corrupt message', () => {
@@ -128,5 +131,83 @@ describe('Component operation tests', () => {
     expect(buf.remainingBytes()).toBe(12)
     expect(CrdtMessageProtocol.consumeMessage(buf)).toBe(true)
     expect(buf.remainingBytes()).toBe(0)
+  })
+})
+
+describe('when a record declares a length below its own header', () => {
+  // length < CRDT_MESSAGE_HEADER_LENGTH (8): the record cannot hold its own header. The reader
+  // advances by the declared length, so a zero-length record would leave the offset unchanged
+  // and the surrounding read loop would never terminate.
+  const malformed = (declaredLength: number) =>
+    new ReadWriteByteBuffer(
+      // declared length, an unknown type, then padding so the buffer outlives one record
+      new Uint8Array([declaredLength, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      0
+    )
+
+  it('and the length is zero, should reject it rather than loop', () => {
+    const buf = malformed(0)
+    expect(CrdtMessageProtocol.validate(buf)).toBe(false)
+    expect(CrdtMessageProtocol.getHeader(buf)).toBe(null)
+    expect(CrdtMessageProtocol.consumeMessage(buf)).toBe(false)
+    expect(readMessage(buf)).toBe(null)
+  })
+
+  it('and the length is non-zero but below the header, should reject it', () => {
+    for (const declaredLength of [1, 4, 7]) {
+      const buf = malformed(declaredLength)
+      expect(CrdtMessageProtocol.validate(buf)).toBe(false)
+      expect(CrdtMessageProtocol.getHeader(buf)).toBe(null)
+    }
+  })
+})
+
+describe.each([
+  { made: 'this SDK', builtWith: undefined },
+  { made: 'the SDK for an authoritative server', builtWith: { authoritativePuts: true } }
+])('when an engine for $made receives a record of no length between two valid ones', ({ builtWith }) => {
+  let Component: LastWriteWinElementSetComponentDefinition<{ n: number }>
+  let before: Entity
+  let after: Entity
+
+  beforeEach(async () => {
+    const schema = Schemas.Map({ n: Schemas.Int })
+    const engine = Engine(undefined, builtWith)
+    const transport: Transport = { filter: () => false, send: async () => {} }
+    engine.addTransport(transport)
+    Component = engine.defineComponentFromSchema('test::malformed-record', schema)
+    before = engine.addEntity()
+    after = engine.addEntity()
+
+    const value = new ReadWriteByteBuffer()
+    schema.serialize({ n: 7 }, value)
+    const chunk = new ReadWriteByteBuffer()
+    PutComponentOperation.write(before, 1, Component.componentId, value.toBinary(), chunk)
+    chunk.writeUint32(0)
+    chunk.writeUint32(99)
+    PutComponentOperation.write(after, 1, Component.componentId, value.toBinary(), chunk)
+
+    // a reader that stays on the record fails here, where it would otherwise never return
+    const getHeader = CrdtMessageProtocol.getHeader
+    let reads = 0
+    jest.spyOn(CrdtMessageProtocol, 'getHeader').mockImplementation((buf) => {
+      if (++reads > 10) throw new Error('the reader stays on the malformed record')
+      return getHeader(buf)
+    })
+
+    transport.onmessage!(chunk.toBinary())
+    await engine.update(1)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('should apply the record before it', () => {
+    expect(Component.getOrNull(before)).toStrictEqual({ n: 7 })
+  })
+
+  it('should ignore the rest of the chunk', () => {
+    expect(Component.getOrNull(after)).toBeNull()
   })
 })

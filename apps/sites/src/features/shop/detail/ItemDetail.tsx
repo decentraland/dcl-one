@@ -81,7 +81,7 @@ import { DialogBoundary, preloadable } from "./lib/preloadable";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { fetchItemHides, fetchVrmExportBlocked } from "./lib/wearable-rules";
 import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
-import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
+import { offerQueryKey, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { manaRelayed, shownManaBalance, useManaBalance } from "../credits/hooks";
 import { decodeCardPurchases } from "@shop/credits/credits";
@@ -100,6 +100,7 @@ import "./itemdetail.css";
 // or on a LAND token, so they load on demand and the item page hydrates without them.
 const BuyModal = preloadable(() => import("./components/BuyModal"));
 const LegacyOrderBuy = preloadable(() => import("./components/LegacyOrderBuy"));
+const SignedResaleBuy = preloadable(() => import("./components/LandTradeBuy"));
 const LandBranch = preloadable(() => import("./components/LandBranch"));
 
 type IdleWindow = Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
@@ -681,11 +682,14 @@ export default function ItemDetail() {
   const tradesOnEthereum = useTradesOnEthereum(isTokenRoute ? current : null);
   const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
+  // A resale signed on Ethereum, bought from the wallet in its own dialog, as LAND's is.
+  const [buyingTrade, setBuyingTrade] = useState<{ tradeId: string; tokenId: string; quoted: ManaWei; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
   const { arm: readOrderAgainOnClose, fire: readIfOrdered } = useReadOnClose(invalidateShopQueries);
   const closeOrderBuy = () => {
     setBuyingOrder(null);
+    setBuyingTrade(null);
     readIfOrdered();
   };
   const orderQuote = offer ? offerQuote(offer, "mana") : null;
@@ -730,6 +734,11 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
+  // A token bought here is no longer for sale: the page reads it again once the dialog is gone.
+  const closeBuyNow = () => {
+    setBuyNow(null);
+    readIfOrdered();
+  };
   useEffect(() => {
     const search = new URLSearchParams(location.search);
     if (search.get("buy") !== "resume" || session.kind === "signedOut" || !account) return;
@@ -753,7 +762,10 @@ export default function ItemDetail() {
     if (!buysOverPage) return;
     const preload = () => {
       void BuyModal.preload();
-      if (isTokenRoute) void LegacyOrderBuy.preload();
+      if (isTokenRoute) {
+        void LegacyOrderBuy.preload();
+        void SignedResaleBuy.preload();
+      }
     };
     const w = window as IdleWindow;
     if (w.requestIdleCallback) {
@@ -871,6 +883,14 @@ export default function ItemDetail() {
       setBuyingOrder({ order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
     }
+    // A signed resale is bought here, never through the cart: on Polygon over the page as Buy now is, relayed; on Ethereum
+    // from the wallet, whose network and MANA there its own dialog reads.
+    const { token } = cartInput.asset;
+    if (buysInPlace && method === "mana" && token.kind === "token" && listingRef.tradeId && liveBuyLine) {
+      if (isPolygon(current.chainId)) setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey });
+      else if (orderQuote?.method === "mana") setBuyingTrade({ tradeId: listingRef.tradeId, tokenId: token.tokenId, quoted: orderQuote.amount, reviewed: reviewKey });
+      return;
+    }
     launch({ line: cartInput, method, offer }, (to) => navigate(to));
   };
   const onAddToCart = (method: PaymentMethod | null) => {
@@ -913,9 +933,11 @@ export default function ItemDetail() {
   // the way to a copy's page, where its offer is made.
   const picksCopy = !offerOn && network === "ethereum";
   // Signed out, an offer asks to sign in first: what the account can offer with isn't known until then.
-  const openOffer = offerOn && marketplace && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
+  // An email account offers on Ethereum only where it can send there itself; elsewhere it isn't shown the offer, as on LAND.
+  const takesOffers = marketplace && (session.kind !== "web2" || network === "polygon" || sendsOnEthereum);
+  const openOffer = offerOn && takesOffers && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
   const makeOffer =
-    showActivity && marketplace && !owns && !reported && (openOffer || picksCopy) ? (
+    showActivity && takesOffers && !owns && !reported && (openOffer || picksCopy) ? (
       <div className="shop-pdp__make-offer">
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
@@ -1190,7 +1212,6 @@ export default function ItemDetail() {
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
                     onSwitchAccount: wallet.host?.onSwitchAccount,
-                    onSwitchNetwork: (id) => void wallet.switchTo(id),
                   }}
                   item={{ name: current.name, href: itemHref }}
                   creditsBalance={creditsBalance}
@@ -1202,7 +1223,6 @@ export default function ItemDetail() {
                   sale={sale}
                   resale={resaleOffer}
                   setupUrl={services.walletSetupUrl}
-                  revalidation={offersRevalidation(offers.status, offers.retry)}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onEthereum={onEthereum.offered ? onEthereum : null}
@@ -1329,7 +1349,7 @@ export default function ItemDetail() {
           listingsRead={listingsRead}
           network={network}
           viewer={account}
-          bidHref={reported ? undefined : bidHref}
+          bidHref={reported || !takesOffers ? undefined : bidHref}
           reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
           // Signed out, an Ethereum item's offer route would only lead back here.
           onMakeOffer={picksCopy && session.kind === "signedOut" ? () => openActivity("owners") : openOffer}
@@ -1370,8 +1390,8 @@ export default function ItemDetail() {
       {onEthereum.dialog}
       <DialogBoundary
         onClose={() => {
-          setBuyNow(null);
-          // Through the order dialog's own close: an order that went out before the error still has the page read again.
+          // Through the dialogs' own close: a purchase that went out before the error still has the page read again.
+          closeBuyNow();
           closeOrderBuy();
         }}
       >
@@ -1382,7 +1402,8 @@ export default function ItemDetail() {
               returnPath={itemHref}
               resume={buyNow.resume}
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
-              onClose={() => setBuyNow(null)}
+              onClose={closeBuyNow}
+              onSent={buyNow.line?.asset.token.kind === "token" ? readOrderAgainOnClose : undefined}
               changed={
                 buyNow.line
                   ? buyNow.reviewed !== reviewKey
@@ -1400,6 +1421,20 @@ export default function ItemDetail() {
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
               changed={buyingOrder.reviewed !== reviewKey}
+              reported={reported}
+              onClose={closeOrderBuy}
+              onDone={readOrderAgainOnClose}
+              onPending={readOrderAgainOnClose}
+            />
+          ) : null}
+          {buyingTrade ? (
+            <SignedResaleBuy
+              name={current.name}
+              display={cartInput?.display}
+              tradeId={buyingTrade.tradeId}
+              quoted={buyingTrade.quoted}
+              land={{ contractAddress, tokenId: buyingTrade.tokenId }}
+              changed={buyingTrade.reviewed !== reviewKey}
               reported={reported}
               onClose={closeOrderBuy}
               onDone={readOrderAgainOnClose}

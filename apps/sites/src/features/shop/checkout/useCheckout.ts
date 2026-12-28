@@ -228,7 +228,7 @@ export type Blocker = { kind: BlockerKind; text: string };
 
 const IN_FLIGHT = "A purchase from this cart is still being confirmed.";
 export const OFF_MARKET = "Resales can't be bought in the Shop right now. Remove them to continue.";
-const OFF_ACCOUNT = "Some items can't be bought with your account. See the note on each item.";
+const OWN_PAGE = "Some items are bought on their own page, not in the cart. See the note on each item.";
 const CHECKING = "Checking prices and availability…";
 const NONE: string[] = [];
 /** How long a checkout resumed after a sign-in or a top-up may wait for its prices and balances before it needs a press. */
@@ -274,6 +274,11 @@ export function useCheckout(
     claimsCartResume?: boolean;
     shopCheckout?: CheckoutDeps["shopCheckout"];
     /**
+     * Buy now's one-line checkout buys a resale. The buyer's cart takes none: a resale is a single copy, bought on its own
+     * page, so one saved in a cart before is neither priced nor bought there, and its line says where it is.
+     */
+    takesResales?: boolean;
+    /**
      * The page has moved from what the buyer reviewed (Buy now's listing). Each confirmation begins a review token
      * (`useReviewAttempts`) that every approval, credit and sale of its run reads; this revokes it at once, and it stays
      * revoked, so nothing more of that run is signed for or sent. The token also ends when the checkout goes.
@@ -288,16 +293,22 @@ export function useCheckout(
   const snapshot = useCart((s) => s, services.cart);
   const allLines = snapshot.lines;
   const checkout = snapshot.checkout;
-  // A resale or a rental saved before is the Marketplace's (market/access.tsx): until it is on for this visitor the
-  // line is neither priced nor bought. Off, it blocks the checkout until removed; pending, the cart is still checking.
-  // Everything below prices and pays `lines`.
+  // A resale or a rental is bought from its own page, over a cart of its own (`takesResales`), once the Marketplace is on
+  // for this visitor (market/access.tsx). The buyer's cart sells none: one saved before is neither priced nor bought, and
+  // it blocks the checkout until removed. Everything below prices and pays `lines`.
   // Each line by its own audience (lineAudience).
   const resaleAccess = useMarketplaceAccess("resales");
   const ethereumAccess = useMarketplaceAccess("ethereumResales");
   const web3Access = useMarketplaceAccess("web3");
-  // With the Marketplace on, a line that stays off is one this account can't pay: the line says what it takes.
-  const rollout = useMarketplaceAccess("everyone") === "on";
-  const lineAccess = useCallback((line: CartLine) => ({ resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access })[lineAudience(line)], [resaleAccess, ethereumAccess, web3Access]);
+  // With the Marketplace on, the cart's note on a resale leads to its page; with it off, resales aren't sold at all.
+  const rollout = useMarketplaceAccess("everyone") !== "off";
+  // A line this checkout already sent keeps its place whatever the cart takes now: its purchase is followed to the end.
+  const sentLineIds = useMemo(() => sentLines(checkout), [checkout]);
+  const takesResales = opts.takesResales === true;
+  const lineAccess = useCallback(
+    (line: CartLine) => (takesResales || sentLineIds.has(line.id) ? { resales: resaleAccess, ethereumResales: ethereumAccess, web3: web3Access }[lineAudience(line)] : "off"),
+    [takesResales, sentLineIds, resaleAccess, ethereumAccess, web3Access],
+  );
   const heldBack = useMemo(() => allLines.filter((l) => needsMarketplace(l) && lineAccess(l) !== "on").map((l) => l.id), [allLines, lineAccess]);
   const offMarket = useMemo(() => {
     const off = allLines.filter((l) => needsMarketplace(l) && lineAccess(l) === "off").map((l) => l.id);
@@ -454,7 +465,6 @@ export function useCheckout(
   // MANA on the one chain the relay serves, so its groups' totals add up against that one balance.
   // A line the checkout already sent or confirmed spends nothing more, and is never bought again, whatever method it is on
   // now (a reload can find it still in the cart, and a method change gives it another settlement key).
-  const sentLineIds = useMemo(() => sentLines(checkout), [checkout]);
   // What a fresh confirmation can buy: the cart's lines less those.
   const buyPartition = useMemo(() => {
     const open = lines.filter((l) => !sentLineIds.has(l.id));
@@ -518,7 +528,7 @@ export function useCheckout(
     const add = (kind: BlockerKind, text: string) => out.push({ kind, text });
     if (allLines.length === 0) return out;
     if (session.kind === "signedOut") add("signIn", "Sign in to check out.");
-    if (offMarket.length > 0) add("offMarket", rollout ? OFF_ACCOUNT : OFF_MARKET);
+    if (offMarket.length > 0) add("offMarket", rollout ? OWN_PAGE : OFF_MARKET);
     if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
     if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
@@ -526,7 +536,7 @@ export function useCheckout(
     if (reviewChanges.some((c) => c.kind !== "priceChanged")) add("itemsChanged", "Some items changed since you added them. See the note on each item.");
     for (const method of quoteOutage) add("quoteOutage", outageText(method, null));
     const refused = refusals.filter((r) => r.code !== "quoteUnavailable" && r.code !== "offerUnavailable");
-    if (refused.some((r) => r.code === "methodNotAllowed" && r.allowed.length > 0)) add("methodNotAllowed", "Some items can't be paid the way they're set. Choose how to pay for them.");
+    if (refused.some((r) => r.code === "methodNotAllowed" && r.allowed.length > 0)) add("methodNotAllowed", "Some items can't be paid the way they're set. See the note on each item.");
     if (refused.some((r) => r.code !== "methodNotAllowed" || r.allowed.length === 0)) add("refused", "Some items can't be bought as they are. See the note on each item.");
     if (partition?.creditsShort) add("creditsShort", CREDITS_SHORT);
     if (manaHeldKeys.length > 0 && !manaReading) {

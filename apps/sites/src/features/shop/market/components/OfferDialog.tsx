@@ -9,17 +9,15 @@
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
-import { useLinkClickHandler, useLocation } from "react-router";
+import { useLinkClickHandler } from "react-router";
 
-import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopManaText, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import type { EvmAddress } from "@shop/model/address";
-import { chainLabel, isPolygon, nativeGasRequired } from "@shop/model/chain";
+import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, formatManaPrice, formatUsd, manaUsdCentsCeil, type ManaUsdRate, type ManaWei } from "@shop/model/money";
 import type { CreditCatalogItem } from "@catalyst-api/market/CreditCatalogItem";
 import { ReviewEndedError } from "@shop/model/review";
-import type { WalletGuidance } from "@shop/model/settlement";
 import { shopPath } from "@shop/route-pages";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { fetchBidsByAsset } from "@shop/market/lib/api";
@@ -27,7 +25,6 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
-import ManaGuidance from "../../wallet/ManaGuidance";
 import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, typedManaProblem } from "../lib/mana";
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { approveBid, DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
@@ -135,30 +132,6 @@ export function manaInUsd(wei: ManaWei | null, rate: ManaUsdRate | undefined): s
   return cents === null ? undefined : `≈ ${formatUsd(cents)}`;
 }
 
-export function BidGuidance({ subject, amount }: { subject: BidSubject; amount: ManaWei | null }) {
-  const wallet = useShopWallet();
-  const location = useLocation();
-  const chainId = subject.target.chainId;
-  const guidance: WalletGuidance = {
-    chainId,
-    nativeGasRequired: nativeGasRequired(chainId),
-    account: wallet.session.kind === "web2" ? (wallet.session.account as EvmAddress) : null,
-  };
-  return (
-    <ManaGuidance
-      guidance={guidance}
-      required={amount}
-      requiredNote={`The MANA you offer, held on ${chainLabel(chainId)}.`}
-      reasons={["secondarySale"]}
-      item={{ name: subject.name, href: subject.href }}
-      returnTo={location.pathname + location.search}
-      onSignIn={wallet.host?.onSignIn}
-      onConnectWallet={wallet.host?.onConnectWallet}
-      onSwitchAccount={wallet.host?.onSwitchAccount}
-    />
-  );
-}
-
 /**
  * The offer dialog on `subject`. An owner is told they can't offer; a buyer who can't sign here is told what they need
  * (sign in, a wallet, MANA); otherwise the price and the expiry, then the offer's write. Closing it while the write runs
@@ -166,7 +139,7 @@ export function BidGuidance({ subject, amount }: { subject: BidSubject; amount: 
  */
 export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { subject: BidSubject; isOwner: boolean; onClose: () => void; now?: () => number }) {
   const qc = useQueryClient();
-  const { session, account } = useShopWallet();
+  const { session, account, host } = useShopWallet();
   const chainId = subject.target.chainId;
   // On Polygon a web2 account bids with its in-app signer too (the route lets it in while it holds MANA): the MANA
   // approval is relayed and the bid is a signed trade. Elsewhere a bid's MANA approval is a transaction that needs a
@@ -176,7 +149,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const provider = useShopProvider({ managed: relayed });
   const inApp = useSignsInApp();
   const signs = !!provider && (session.kind === "web3" || (relayed && session.kind === "web2"));
-  const block = useWalletBlock("Placing a bid", { managed: relayed });
+  const block = useWalletBlock("Making an offer", { managed: relayed });
   const existing = useQuery({
     // Token 0 and item 0 of a collection are two assets, and each account has its own offers on them.
     queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? "token" : "item", "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId, account],
@@ -422,8 +395,22 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
               </p>
             ),
           }
-        : !signs
-          ? { kind: "message", message: <BidGuidance subject={subject} amount={null} /> }
+        : !signs && !relayed
+          ? {
+              kind: "message",
+              message:
+                session.kind === "web2" ? (
+                  // Its page offers it nothing here: only a link to the offer leads to this.
+                  <Alert tone="info" data-testid="shop-offer-not-here">
+                    You can&apos;t make offers on {chainLabel(chainId)} from this account.
+                  </Alert>
+                ) : (
+                  <Alert tone="info" data-testid="shop-offer-needs-wallet">
+                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
+                  </Alert>
+                ),
+              action: session.kind !== "web2" && host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
+            }
           : block
             ? { kind: "message", message: block }
             : estate.empty
