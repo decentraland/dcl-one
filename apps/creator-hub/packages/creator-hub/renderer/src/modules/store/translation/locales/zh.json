@@ -157,6 +157,7 @@
       "retry": "重试",
       "revert": "撤销 AI 的更改",
       "revert_blocked": "无法撤销：另一个 AI 应用在此之后修改了场景，现在撤销会连同它的更改一起移除。请改用编辑器中的撤销。",
+      "revert_scene_closed": "无法撤销：场景在此之后已关闭，编辑器中不再保留这些步骤。",
       "revert_failed": "无法撤销 AI 的更改。请改用编辑器中的撤销。",
       "selection": "选择：{names}",
       "selection_clear": "清除",

@@ -475,11 +475,12 @@ export const revertTurn = createAsyncThunk<
   dispatch(actions.markReverted(id));
   // Any other failure leaves it marked: some steps may have been undone, and a retry could
   // then undo the user's own edits.
-  if ((await ai.revertTurn(count)) === 'blocked') {
-    // An outside agent edited the scene since the turn started, so the turn's undo steps are
-    // no longer on top. Nothing was undone (the snackbar says why).
+  const result = await ai.revertTurn(count);
+  if (result === 'blocked' || result === 'scene_closed') {
+    // The turn's undo steps are no longer on top: an outside agent edited the scene since, or
+    // the scene was closed. Nothing was undone (the snackbar says why).
     dispatch(actions.unmarkReverted(id));
-    return rejectWithValue('blocked');
+    return rejectWithValue(result);
   }
 });
 

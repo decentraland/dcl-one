@@ -157,6 +157,7 @@
       "retry": "Retry",
       "revert": "Undo AI changes",
       "revert_blocked": "Couldn't undo: another AI app changed the scene after this, and undoing now would remove its changes too. Use Undo in the editor instead.",
+      "revert_scene_closed": "Couldn't undo: the scene was closed after this, so the editor no longer has those steps.",
       "revert_failed": "Couldn't undo the AI changes. Use Undo in the editor instead.",
       "selection": "Selection: {names}",
       "selection_clear": "Clear",

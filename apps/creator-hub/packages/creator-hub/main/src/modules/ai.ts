@@ -43,9 +43,8 @@ import {
   clearPendingAsks,
   ensureSceneMcpServer,
   getTurnMutations,
-  resetTurnMutations,
   type SceneMcpInfo,
-  setSceneMcpProject,
+  startSceneTurn,
   writeSceneMcpConfigFile,
 } from './scene-mcp';
 import { ensureGitignored, upsertMcpServer } from './project-config-files';
@@ -1421,10 +1420,10 @@ export async function aiSend(
     log.warn('[AI] could not link SDK skills:', e);
   }
 
-  // Point the CH MCP server at this project and hand it to the CLI (both providers get the
-  // scene + Explorer-gateway tools; each wires the server its own way in buildArgs). If the
-  // server can't start, degrade gracefully — the turn still runs without the tools (the CLI
-  // can still read files directly).
+  // Start the CH MCP server and hand it to the CLI (both providers get the scene +
+  // Explorer-gateway tools; each wires the server its own way in buildArgs). If the server
+  // can't start, degrade gracefully — the turn still runs without the tools (the CLI can still
+  // read files directly).
   let mcp: SceneMcpInfo | undefined;
   try {
     mcp = await ensureSceneMcpServer();
@@ -1476,8 +1475,8 @@ export async function aiSend(
     throw new Error(
       'The assistant is still working on your previous message. Wait for it to finish, or stop it first.',
     );
-  if (mcp !== undefined) setSceneMcpProject(projectDir);
-  resetTurnMutations(); // start counting this turn's scene-graph changes for "revert turn"
+  // The turn's tools stay with this scene, and its changes to it are counted for "revert turn".
+  startSceneTurn(projectDir);
   // Prepend editor context (when present) to the prompt so the assistant sees editor
   // state without the user retyping it. Not shown in the chat bubble.
   let prompt =
@@ -1543,7 +1542,7 @@ export async function aiSend(
 
   const turn = { child, turnId, done: false, cancel: () => finish(false, undefined, 'cancelled') };
   current = turn;
-  emit({ kind: 'started', turnId });
+  emit({ kind: 'started', turnId, sessionId });
 
   // Usage analytics (fire-and-forget, never blocks the turn; no prompt/scene content, only
   // the anonymous project id + provider/model + turn outcome). Resolve the project id once

@@ -157,6 +157,7 @@
       "retry": "Reintentar",
       "revert": "Deshacer los cambios de la IA",
       "revert_blocked": "No se pudo deshacer: otra app de IA cambió la escena después, y deshacer ahora también quitaría sus cambios. Usa Deshacer en el editor.",
+      "revert_scene_closed": "No se pudo deshacer: la escena se cerró después, así que el editor ya no tiene esos pasos.",
       "revert_failed": "No se pudieron deshacer los cambios de la IA. Usa Deshacer en el editor.",
       "selection": "Selección: {names}",
       "selection_clear": "Limpiar",

@@ -480,12 +480,12 @@ describe('when a turn ends', () => {
   });
 });
 
-describe('when main refuses to revert a turn', () => {
+describe.each(['blocked', 'scene_closed'])('when main refuses to revert a turn as %s', reason => {
   let dispatched: { type: string; payload?: unknown }[];
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    preloadAi.revertTurn.mockResolvedValue('blocked');
+    preloadAi.revertTurn.mockResolvedValue(reason);
     dispatched = [];
     const ai = {
       ...reducer(undefined, { type: 'init' }),
@@ -506,9 +506,9 @@ describe('when main refuses to revert a turn', () => {
     expect(dispatched).toContainEqual(actions.unmarkReverted('a-1'));
   });
 
-  it('should report the turn as blocked so the snackbar can say why', () => {
+  it('should report the reason so the snackbar can say why', () => {
     expect(dispatched).toContainEqual(
-      expect.objectContaining({ type: revertTurn.rejected.type, payload: 'blocked' }),
+      expect.objectContaining({ type: revertTurn.rejected.type, payload: reason }),
     );
   });
 });

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   treeKill: vi.fn(),
   ensureSceneMcpServer: vi.fn(),
   setSceneMcpProject: vi.fn(),
+  startSceneTurn: vi.fn(),
   ensureSkillsLinked: vi.fn(async (): Promise<string | null> => null),
   listAssistantTools: vi.fn(async (): Promise<{ name: string }[]> => []),
 }));
@@ -44,8 +45,8 @@ vi.mock('../src/modules/scene-mcp', () => ({
   ensureSceneMcpServer: mocks.ensureSceneMcpServer,
   getTurnMutations: () => 0,
   listAssistantTools: mocks.listAssistantTools,
-  resetTurnMutations: vi.fn(),
   setSceneMcpProject: mocks.setSceneMcpProject,
+  startSceneTurn: mocks.startSceneTurn,
   writeSceneMcpConfigFile: vi.fn(),
 }));
 
@@ -121,8 +122,15 @@ describe('when running AI turns', () => {
   });
 
   describe('and a turn is still running', () => {
+    let events: AiEvent[];
+
     beforeEach(async () => {
-      await send(projectDir);
+      events = [];
+      await send(projectDir, e => events.push(e));
+    });
+
+    it('should name the chat it was sent from when it starts', () => {
+      expect(events[0]).toMatchObject({ kind: 'started', sessionId: 's1' });
     });
 
     it('should refuse a second message instead of starting another CLI', async () => {
@@ -396,8 +404,12 @@ describe('when running AI turns', () => {
       await send(otherDir).catch(() => {});
     });
 
-    it("should keep the scene tools pointed at the running turn's scene", () => {
-      expect(mocks.setSceneMcpProject).not.toHaveBeenCalledWith(otherDir);
+    it("should keep the scene tools with the running turn's scene", () => {
+      expect(mocks.startSceneTurn.mock.calls).toEqual([[projectDir]]);
+    });
+
+    it('should leave it to the editor to say which scene is open', () => {
+      expect(mocks.setSceneMcpProject).not.toHaveBeenCalled();
     });
   });
 

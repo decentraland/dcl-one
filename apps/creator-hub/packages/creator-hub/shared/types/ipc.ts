@@ -137,7 +137,9 @@ export const AI_EXTERNAL_ACCESS_REQUESTED = 'ai.externalAccessRequested';
 
 // What `ai.revertTurn` did: 'blocked' means an outside agent edited the scene after the turn
 // started, so nothing was undone (undoing would have removed the agent's edits instead).
-export type AiRevertResult = 'reverted' | 'blocked';
+// 'scene_closed' means the turn's scene is not open, or was closed since: the editor keeps its
+// undo history only while a scene is open, so nothing was undone either.
+export type AiRevertResult = 'reverted' | 'blocked' | 'scene_closed';
 
 export type AiAskExpired = { id: string };
 
