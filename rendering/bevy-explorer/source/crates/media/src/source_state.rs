@@ -606,14 +606,6 @@ fn fail(
         } => resume_position_seconds,
         _ => None,
     };
-    // the load with CORS may have failed for a passing reason: the reopen tries it again, if the
-    // sound is still panned
-    if matches!(state.sound_route, SoundRoute::Direct | SoundRoute::Refused) {
-        state.sound_route = match state.panning {
-            Some(_) => SoundRoute::Requested,
-            None => SoundRoute::Direct,
-        };
-    }
     let resume_position_seconds = match state.stream_kind {
         MediaStreamKind::Live => None,
         MediaStreamKind::OnDemand => pending_resume
@@ -650,6 +642,15 @@ fn fail(
 /// Attaches the source again and plays it: a failed source reopens only while the scene plays it.
 fn reopen(state: &mut MediaSourceState, resume_position_seconds: Option<f64>) -> MediaSourceCmd {
     let media_id = state.media_id;
+    // a refused load with CORS may have failed for a passing reason, so it is tried again while the
+    // sound is panned. A source loaded with CORS keeps it: the page's audio context may own its
+    // element, and plays a load without CORS as silence
+    if state.sound_route != SoundRoute::Pannable {
+        state.sound_route = match state.panning {
+            Some(_) => SoundRoute::Requested,
+            None => SoundRoute::Direct,
+        };
+    }
     state.phase = MediaSourcePhase::Opening {
         resume_position_seconds,
     };
@@ -1684,21 +1685,30 @@ mod tests {
         );
     }
 
-    /// A source refused with CORS and no longer panned reopens without trying it again.
+    /// A source without CORS and no longer panned reopens without trying it, whether the panning
+    /// ended before the failure or during the wait.
     #[test]
-    fn a_refused_source_no_longer_panned_reopens_without_cors() {
-        let mut state = playing();
-        update(&mut state, pan(0.2));
-        update(&mut state, failed(0.0));
-        assert_eq!(update(&mut state, UNPAN), MediaSourceCmd::None);
-        update(&mut state, failed(0.0));
-        assert_eq!(
-            update(
-                &mut state,
-                MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
-            ),
-            reopened(false)
-        );
+    fn a_source_no_longer_panned_reopens_without_cors() {
+        let refused = [pan(0.2), failed(0.0)];
+        for before_reopen in [
+            [&refused[..], &[UNPAN, failed(0.0)]].concat(),
+            [&refused[..], &[failed(0.0), UNPAN]].concat(),
+            // never loaded with CORS: panned only during the wait
+            vec![failed(0.0), pan(0.2), UNPAN],
+        ] {
+            let mut state = playing();
+            for msg in &before_reopen {
+                update(&mut state, *msg);
+            }
+            assert_eq!(
+                update(
+                    &mut state,
+                    MediaSourceMsg::ReopenTimerFired { failure_count: 1 }
+                ),
+                reopened(false),
+                "{before_reopen:?}"
+            );
+        }
     }
 
     /// The element keeps its panning across a reload, so turning it off reaches it in any phase.

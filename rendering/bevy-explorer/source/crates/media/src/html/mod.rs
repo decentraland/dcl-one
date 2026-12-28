@@ -155,8 +155,9 @@ impl AvSource {
 
 /// Plays `url` in a page element whose frames are copied into `image`: the web counterpart of
 /// native's ffmpeg thread, driven by `commands` and reporting on `video`. `None` opens a
-/// placeholder that never plays. Without `has_video` (an audio stream) no frames are read. One that is
-/// not `spatial` yet is loaded again when it is first panned. Returns the source's reopen state.
+/// placeholder that never plays. Without `has_video` (an audio stream) no frames are read. An
+/// audio stream that is not `spatial` yet is loaded again when it is first panned. Returns the
+/// source's reopen state.
 pub fn spawn_av(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,

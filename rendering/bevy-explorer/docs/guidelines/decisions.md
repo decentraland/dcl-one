@@ -570,7 +570,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     from the start. Don't load every stream with CORS: one whose server sends no CORS headers
     would fall silent.
     - A stream made spatial later is loaded again with CORS, from the same position. A paused or
-      ended one is loaded again when it next plays.
+      ended one is loaded again when it next plays. The scene's audio events report that load.
     - When the load with CORS fails, the stream plays without it, with its distance fade and no
       panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
       only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
