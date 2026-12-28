@@ -1,0 +1,11 @@
+{
+  "name": "edge-hunt",
+  "private": true,
+  "type": "module",
+  "description": "Measurement only: play a local build and catch a key released and pressed again within one frame",
+  "scripts": {
+    "start": "node serve.mjs",
+    "scene": "node build-scene.mjs",
+    "test": "node --test analyze.test.mjs"
+  }
+}
