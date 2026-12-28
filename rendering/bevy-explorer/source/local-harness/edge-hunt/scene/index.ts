@@ -7,7 +7,7 @@ type Load = { x: number; crowd: number; layers: number }
 const PAD_Z = 8
 const PADS: Load[] = [
   { x: 98, crowd: 0, layers: 0 }, { x: 118, crowd: 80, layers: 0 },
-  { x: 138, crowd: 0, layers: 320 }, { x: 158, crowd: 80, layers: 320 },
+  { x: 138, crowd: 0, layers: 160 }, { x: 158, crowd: 80, layers: 160 },
 ]
 
 const SIZE = 256
